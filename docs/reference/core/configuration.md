@@ -24,6 +24,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Read-only  | Local model catalog and pricing overrides (project file requires workspace trust)                                                                                    |
 | `.ox/` and `.agents/skills/`                         | Read-only  | Project prompts, profiles, skills, guard, and MCP configs (requires trust)                                                                                           |
 | `$XDG_DATA_HOME/ox/sessions.db`                      | Read-write | SQLite session transcripts, blobs, and compaction epochs (`--session-db`, see [Sessions])                                                                            |
+| `$XDG_STATE_HOME/ox/schedules.json`                  | Read-write | Private (`0600`) persisted timers and cron jobs managed by [`ox-plugin-schedule`][Schedule Plugin] (`OX_SCHEDULE_STORE`)                                             |
 | `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`)                                                                         |
 | `$XDG_STATE_HOME/ox/reports/`                        | Read-write | Offline analytics reports written by `/stats report` (`OX_STATS_REPORT_DIR`)                                                                                         |
 | `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts, dismissals, and demonstrated-feature retirements                                                                                 |
@@ -429,6 +430,7 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
+[Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
 [Sessions]: sessions.md
 [Skills]: ../extensions/skills.md
 [Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md

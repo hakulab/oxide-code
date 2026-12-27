@@ -2197,6 +2197,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
+ "indoc",
  "jiff",
  "ox-jsonrpc",
  "ox-protocol",

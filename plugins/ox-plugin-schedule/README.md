@@ -22,7 +22,7 @@ Run `/schedule` interactively to inspect and manage scheduled prompts:
 
 ## Deferred Model Tools
 
-`ox-plugin-schedule` exposes three deferred tools (`deferred: true`) so the model can schedule and manage wake-ups on demand without adding schema overhead to ordinary turns:
+`ox-plugin-schedule` exposes deferred tools (`deferred: true`) so the model can schedule and manage wake-ups on demand without adding schema overhead to ordinary turns. All model tool calls require a non-empty `session_id` and scope listing and cancellation strictly to that session:
 
 - `schedule_create`: Creates a one-shot (`in_secs` or `fire_at`), interval (`every_secs`), or 5-field `cron` (with optional `tz`) schedule bound to the active session.
 - `schedule_list`: Returns persisted schedules as JSON, optionally filtering out paused or completed entries via `include_disabled: false`.
@@ -57,7 +57,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Reads optional `config.store_path`, loads the schedule store, starts the timer engine, emits `host/standing_state` if enabled schedules exist, and returns a manifest advertising `capabilities.standing_hooks`, the `/schedule` command, and the three deferred scheduling tools.
+- **`initialize`**: Reads optional `config.store_path`, loads the schedule store, starts the timer engine, emits `host/standing_state` if enabled schedules exist, and returns a manifest advertising `capabilities.standing_hooks`, the `/schedule` command, and the deferred scheduling tools.
 - **`command/list`**: Returns `{ commands }` listing `/schedule`.
 - **`command/invoke`**: Executes `/schedule` subcommands and returns Markdown output.
 - **`tool/call`**: Executes `schedule_create`, `schedule_list`, and `schedule_cancel`.

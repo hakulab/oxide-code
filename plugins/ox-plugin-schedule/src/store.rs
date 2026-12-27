@@ -1,67 +1,75 @@
 //! Atomic `0600` JSON persistence for scheduled timers and cron jobs.
 
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use ox_sys::fs::{atomic_write_private, ensure_private_parent_dir, read_optional};
+use ox_sys::fs::{
+    atomic_write_private, ensure_private_parent_dir, open_regular_nofollow_nonblocking,
+};
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 
 /// Current on-disk JSON schema version.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Environment variable overriding the default schedule store path.
-pub const ENV_SCHEDULE_STORE: &str = "OX_SCHEDULE_STORE";
+pub(crate) const ENV_SCHEDULE_STORE: &str = "OX_SCHEDULE_STORE";
 
 /// Schedule trigger specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Trigger {
+pub(crate) enum Trigger {
     /// Fires once at the specified Unix epoch millisecond timestamp.
     OneShot { fire_at_ms: i64 },
     /// Fires repeatedly every `every_secs` seconds.
     Interval { every_secs: u64 },
-    /// Fires according to a 5-field cron expression evaluated in an IANA timezone.
-    Cron { expr: String, tz: String },
+    /// Fires according to a 5-field cron expression evaluated in an optional IANA timezone
+    /// (`None` uses the local system timezone).
+    Cron {
+        expr: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tz: Option<String>,
+    },
 }
 
 /// Persisted schedule record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Schedule {
+pub(crate) struct Schedule {
     /// Stable unique schedule identifier (such as `schedule-1`).
-    pub id: String,
+    pub(crate) id: String,
     /// Optional target session identifier for prompt delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub(crate) session_id: Option<String>,
     /// Optional working directory recorded when the schedule was created.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<PathBuf>,
+    pub(crate) cwd: Option<PathBuf>,
     /// Prompt text enqueued when the schedule fires.
-    pub prompt: String,
+    pub(crate) prompt: String,
     /// Trigger timing definition.
-    pub trigger: Trigger,
+    pub(crate) trigger: Trigger,
     /// Whether this schedule is currently active.
-    pub enabled: bool,
+    pub(crate) enabled: bool,
     /// Next scheduled fire timestamp in Unix epoch milliseconds, if active.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_fire_at_ms: Option<i64>,
+    pub(crate) next_fire_at_ms: Option<i64>,
     /// Most recent fire timestamp in Unix epoch milliseconds, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_fired_at_ms: Option<i64>,
+    pub(crate) last_fired_at_ms: Option<i64>,
     /// Total number of times this schedule has fired.
-    pub fire_count: u64,
+    pub(crate) fire_count: u64,
     /// Creation timestamp in Unix epoch milliseconds.
-    pub created_at_ms: i64,
+    pub(crate) created_at_ms: i64,
 }
 
 /// Root JSON document stored at `schedules.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScheduleFile {
+pub(crate) struct ScheduleFile {
     /// Schema version (`1`).
-    pub schema_version: u32,
+    pub(crate) schema_version: u32,
     /// Persisted schedules in creation order.
     #[serde(default)]
-    pub schedules: Vec<Schedule>,
+    pub(crate) schedules: Vec<Schedule>,
 }
 
 impl Default for ScheduleFile {
@@ -74,7 +82,7 @@ impl Default for ScheduleFile {
 }
 
 /// Returns the default schedule store path (`$XDG_STATE_HOME/ox/schedules.json`).
-pub fn default_store_path() -> Option<PathBuf> {
+pub(crate) fn default_store_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("schedules.json"))
 }
 
@@ -82,7 +90,7 @@ pub fn default_store_path() -> Option<PathBuf> {
 /// 1. explicit `config_path`
 /// 2. `OX_SCHEDULE_STORE` environment variable
 /// 3. `$XDG_STATE_HOME/ox/schedules.json`
-pub fn resolve_store_path(config_path: Option<&Path>) -> Result<PathBuf> {
+pub(crate) fn resolve_store_path(config_path: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = config_path
         && !path.as_os_str().is_empty()
     {
@@ -97,34 +105,42 @@ pub fn resolve_store_path(config_path: Option<&Path>) -> Result<PathBuf> {
         .context("could not resolve schedule store path: neither XDG_STATE_HOME nor HOME is set")
 }
 
-/// Loads `ScheduleFile` from `path`, returning an empty schema-v1 document if the file does not
-/// exist.
-pub fn load_store(path: &Path) -> Result<ScheduleFile> {
-    let Some(raw) = read_optional(path)
-        .with_context(|| format!("failed to read schedule store `{}`", path.display()))?
-    else {
-        return Ok(ScheduleFile::default());
+/// Loads `ScheduleFile` from `path`, rejecting symlinks and non-regular files, and returning an
+/// empty schema-v1 document if the file does not exist.
+pub(crate) fn load_store(path: &Path) -> Result<ScheduleFile> {
+    let mut file = match open_regular_nofollow_nonblocking(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(ScheduleFile::default()),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to open schedule store `{}`", path.display()));
+        }
     };
+
+    let mut raw = String::new();
+    _ = file
+        .read_to_string(&mut raw)
+        .with_context(|| format!("failed to read schedule store `{}`", path.display()))?;
 
     if raw.trim().is_empty() {
         return Ok(ScheduleFile::default());
     }
 
-    let file: ScheduleFile = serde_json::from_str(&raw)
+    let parsed: ScheduleFile = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse schedule store `{}`", path.display()))?;
-    if file.schema_version != CURRENT_SCHEMA_VERSION {
+    if parsed.schema_version != CURRENT_SCHEMA_VERSION {
         bail!(
             "unsupported schedule store schema_version {} in `{}` (expected {CURRENT_SCHEMA_VERSION})",
-            file.schema_version,
+            parsed.schema_version,
             path.display()
         );
     }
-    Ok(file)
+    Ok(parsed)
 }
 
 /// Persists `file` atomically with `0o600` permissions, ensuring the parent directory is private
 /// (`0o700`) when owned by the user and non-sticky.
-pub fn save_store(path: &Path, file: &ScheduleFile) -> Result<()> {
+pub(crate) fn save_store(path: &Path, file: &ScheduleFile) -> Result<()> {
     ensure_private_parent_dir(path)
         .with_context(|| format!("failed to prepare directory for `{}`", path.display()))?;
     let mut bytes =
@@ -138,22 +154,34 @@ pub fn save_store(path: &Path, file: &ScheduleFile) -> Result<()> {
     })
 }
 
-/// Generates the next sequential `schedule-<n>` identifier that does not collide with any existing
+/// Generates the next unique `schedule-<n>` identifier that does not collide with any existing
 /// schedule in `schedules`.
-pub fn next_schedule_id(schedules: &[Schedule]) -> String {
+pub(crate) fn next_schedule_id(schedules: &[Schedule]) -> String {
     let max_num = schedules
         .iter()
         .filter_map(|schedule| schedule.id.strip_prefix("schedule-"))
         .filter_map(|suffix| suffix.parse::<u64>().ok())
         .max()
         .unwrap_or(0);
-    format!("schedule-{}", max_num.saturating_add(1))
+
+    if let Some(next) = max_num.checked_add(1) {
+        return format!("schedule-{next}");
+    }
+
+    for candidate in 1..=u64::MAX {
+        let id = format!("schedule-{candidate}");
+        if !schedules.iter().any(|schedule| schedule.id == id) {
+            return id;
+        }
+    }
+
+    unreachable!("in-memory schedule vector cannot contain u64::MAX entries")
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::PathBuf;
 
     use tempfile::TempDir;
@@ -206,7 +234,7 @@ mod tests {
                     prompt: "Daily digest".into(),
                     trigger: Trigger::Cron {
                         expr: "0 9 * * 1-5".into(),
-                        tz: "UTC".into(),
+                        tz: Some("UTC".into()),
                     },
                     enabled: true,
                     next_fire_at_ms: Some(1_800_010_000_000),
@@ -239,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_json_and_unknown_schema_version_return_errors() {
+    fn corrupt_json_symlink_and_unknown_schema_version_return_errors() {
         let dir = TempDir::new().expect("tempdir");
 
         let corrupt = dir.path().join("corrupt.json");
@@ -255,5 +283,29 @@ mod tests {
             err.to_string()
                 .contains("unsupported schedule store schema_version 99")
         );
+
+        let target = dir.path().join("target.json");
+        fs::write(&target, r#"{"schema_version":1,"schedules":[]}"#).expect("write target");
+        let link = dir.path().join("link.json");
+        symlink(&target, &link).expect("create symlink");
+        let err = load_store(&link).expect_err("symlink store must be rejected");
+        assert!(err.to_string().contains("failed to open schedule store"));
+    }
+
+    #[test]
+    fn next_schedule_id_avoids_u64_max_collision() {
+        let existing = vec![Schedule {
+            id: format!("schedule-{}", u64::MAX),
+            session_id: None,
+            cwd: None,
+            prompt: "max".into(),
+            trigger: Trigger::Interval { every_secs: 60 },
+            enabled: true,
+            next_fire_at_ms: None,
+            last_fired_at_ms: None,
+            fire_count: 0,
+            created_at_ms: 0,
+        }];
+        assert_eq!(next_schedule_id(&existing), "schedule-1");
     }
 }

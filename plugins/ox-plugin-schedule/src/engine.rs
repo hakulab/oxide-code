@@ -3,40 +3,44 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use ox_jsonrpc::{PeerHandle, RpcError};
 use ox_protocol::plugin::{
     HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_STANDING_STATE, HostEnqueuePromptParams,
     HostEnqueuePromptResult, HostStandingStateParams,
 };
+use ox_sys::sync::lock_unpoisoned;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::cron::CronExpr;
+use crate::cron::{CronExpr, resolve_timezone};
 use crate::store::{Schedule, ScheduleFile, Trigger, load_store, next_schedule_id, save_store};
 
 /// Maximum delay past `fire_at_ms` within which a one-shot timer still fires (5 minutes).
-pub const ONE_SHOT_GRACE_WINDOW_MS: i64 = 5 * 60 * 1_000;
+pub(crate) const ONE_SHOT_GRACE_WINDOW_MS: i64 = 5 * 60 * 1_000;
 
 /// Maximum delay past `next_fire_at_ms` within which a recurring job fires instead of skipping
 /// missed occurrences (60 seconds).
-pub const RECURRING_MISFIRE_GRACE_MS: i64 = 60 * 1_000;
+pub(crate) const RECURRING_MISFIRE_GRACE_MS: i64 = 60 * 1_000;
+
+/// Upper bound on a single `sleep_until` interval (60 seconds) so far-future schedules cannot
+/// overflow `tokio::time::Instant` and wall-clock drift after host suspend is detected promptly.
+const MAX_SLEEP_MS: u64 = 60_000;
 
 /// Wall-clock source for schedule timing in Unix epoch milliseconds.
-pub trait Clock: Send + Sync + 'static {
+pub(crate) trait Clock: Send + Sync + 'static {
     /// Returns the current Unix epoch timestamp in milliseconds.
     fn now_ms(&self) -> i64;
 }
 
 /// Production wall-clock backed by [`jiff::Timestamp::now`].
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemClock;
+pub(crate) struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
@@ -45,7 +49,7 @@ impl Clock for SystemClock {
 }
 
 /// Outbound host callback sink used by [`ScheduleEngine`].
-pub trait HostSink: Send + Sync + 'static {
+pub(crate) trait HostSink: Send + Sync + 'static {
     /// Enqueues a due schedule prompt into the target host session.
     fn enqueue_prompt(
         &self,
@@ -84,7 +88,7 @@ struct EngineState {
 }
 
 /// Shared scheduler engine owning persisted state and the timer wake signal.
-pub struct ScheduleEngine {
+pub(crate) struct ScheduleEngine {
     state: Mutex<EngineState>,
     notify: Notify,
     clock: Arc<dyn Clock>,
@@ -92,12 +96,13 @@ pub struct ScheduleEngine {
 }
 
 impl ScheduleEngine {
-    /// Loads persisted schedules from `store_path` and emits an initial `host/standing_state`
-    /// notification when at least one schedule is enabled.
-    pub fn load(
+    /// Loads persisted schedules from `store_path` and emits `host/standing_state` whenever the
+    /// loaded active count differs from `prior_active_count` (on initial startup, pass `0`).
+    pub(crate) fn load(
         store_path: PathBuf,
         clock: Arc<dyn Clock>,
         sink: Arc<dyn HostSink>,
+        prior_active_count: usize,
     ) -> Result<Arc<Self>> {
         let mut file = load_store(&store_path)?;
         let now = clock.now_ms();
@@ -119,7 +124,7 @@ impl ScheduleEngine {
         }
 
         let active = active_count(&file.schedules);
-        if active > 0 {
+        if active != prior_active_count {
             _ = sink.standing_state(active);
         }
 
@@ -135,14 +140,19 @@ impl ScheduleEngine {
         }))
     }
 
+    /// Returns the most recently reported active standing schedule count.
+    pub(crate) fn last_reported_active_count(&self) -> usize {
+        lock_unpoisoned(&self.state).last_reported_active_count
+    }
+
     /// Returns the current clock timestamp in Unix epoch milliseconds.
-    pub fn now_ms(&self) -> i64 {
+    pub(crate) fn now_ms(&self) -> i64 {
         self.clock.now_ms()
     }
 
-    /// Lists schedules, optionally filtering out disabled schedules.
-    pub fn list(&self, include_disabled: bool) -> Vec<Schedule> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Lists all schedules, optionally filtering out disabled schedules.
+    pub(crate) fn list(&self, include_disabled: bool) -> Vec<Schedule> {
+        let state = lock_unpoisoned(&self.state);
         state
             .file
             .schedules
@@ -152,8 +162,28 @@ impl ScheduleEngine {
             .collect()
     }
 
+    /// Lists schedules belonging strictly to `session_id`, optionally filtering out disabled
+    /// schedules.
+    pub(crate) fn list_for_session(
+        &self,
+        session_id: &str,
+        include_disabled: bool,
+    ) -> Vec<Schedule> {
+        let state = lock_unpoisoned(&self.state);
+        state
+            .file
+            .schedules
+            .iter()
+            .filter(|schedule| {
+                schedule.session_id.as_deref() == Some(session_id)
+                    && (include_disabled || schedule.enabled)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Creates, persists, and arms a new schedule.
-    pub fn add(
+    pub(crate) fn add(
         &self,
         trigger: Trigger,
         prompt: &str,
@@ -168,110 +198,108 @@ impl ScheduleEngine {
         let now = self.clock.now_ms();
         let next_fire = compute_next_fire(&trigger, now)?;
 
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let id = next_schedule_id(&state.file.schedules);
-        let schedule = Schedule {
-            id,
-            session_id,
-            cwd,
-            prompt,
-            trigger,
-            enabled: true,
-            next_fire_at_ms: Some(next_fire),
-            last_fired_at_ms: None,
-            fire_count: 0,
-            created_at_ms: now,
-        };
-
-        state.file.schedules.push(schedule.clone());
-        if let Err(err) = save_store(&state.store_path, &state.file) {
-            _ = state.file.schedules.pop();
-            return Err(err);
-        }
-        self.sync_standing_state(&mut state);
-        drop(state);
-
-        self.notify.notify_one();
-        Ok(schedule)
+        self.mutate_and_persist(|schedules| {
+            let id = next_schedule_id(schedules);
+            let schedule = Schedule {
+                id,
+                session_id,
+                cwd,
+                prompt,
+                trigger,
+                enabled: true,
+                next_fire_at_ms: Some(next_fire),
+                last_fired_at_ms: None,
+                fire_count: 0,
+                created_at_ms: now,
+            };
+            schedules.push(schedule.clone());
+            Ok(schedule)
+        })
     }
 
     /// Pauses an existing schedule by ID.
-    pub fn pause(&self, id: &str) -> Result<Schedule> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(idx) = state.file.schedules.iter().position(|s| s.id == id) else {
-            bail!("schedule `{id}` not found");
-        };
-
-        let prev = state.file.schedules[idx].clone();
-        state.file.schedules[idx].enabled = false;
-        state.file.schedules[idx].next_fire_at_ms = None;
-
-        if let Err(err) = save_store(&state.store_path, &state.file) {
-            state.file.schedules[idx] = prev;
-            return Err(err);
-        }
-
-        let updated = state.file.schedules[idx].clone();
-        self.sync_standing_state(&mut state);
-        drop(state);
-
-        self.notify.notify_one();
-        Ok(updated)
+    pub(crate) fn pause(&self, id: &str) -> Result<Schedule> {
+        self.mutate_and_persist(|schedules| {
+            let Some(schedule) = schedules.iter_mut().find(|s| s.id == id) else {
+                bail!("schedule `{id}` not found");
+            };
+            schedule.enabled = false;
+            schedule.next_fire_at_ms = None;
+            Ok(schedule.clone())
+        })
     }
 
     /// Resumes a paused schedule by ID, recomputing its next fire timestamp.
-    pub fn resume(&self, id: &str) -> Result<Schedule> {
+    pub(crate) fn resume(&self, id: &str) -> Result<Schedule> {
         let now = self.clock.now_ms();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(idx) = state.file.schedules.iter().position(|s| s.id == id) else {
-            bail!("schedule `{id}` not found");
-        };
-
-        let next_fire = compute_next_fire(&state.file.schedules[idx].trigger, now)?;
-        let prev = state.file.schedules[idx].clone();
-        state.file.schedules[idx].enabled = true;
-        state.file.schedules[idx].next_fire_at_ms = Some(next_fire);
-
-        if let Err(err) = save_store(&state.store_path, &state.file) {
-            state.file.schedules[idx] = prev;
-            return Err(err);
-        }
-
-        let updated = state.file.schedules[idx].clone();
-        self.sync_standing_state(&mut state);
-        drop(state);
-
-        self.notify.notify_one();
-        Ok(updated)
+        self.mutate_and_persist(|schedules| {
+            let Some(schedule) = schedules.iter_mut().find(|s| s.id == id) else {
+                bail!("schedule `{id}` not found");
+            };
+            let next_fire = compute_next_fire(&schedule.trigger, now)?;
+            schedule.enabled = true;
+            schedule.next_fire_at_ms = Some(next_fire);
+            Ok(schedule.clone())
+        })
     }
 
-    /// Cancels and removes a schedule by ID.
-    pub fn cancel(&self, id: &str) -> Result<Schedule> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(idx) = state.file.schedules.iter().position(|s| s.id == id) else {
-            bail!("schedule `{id}` not found");
-        };
-
-        let removed = state.file.schedules.remove(idx);
-        if let Err(err) = save_store(&state.store_path, &state.file) {
-            state.file.schedules.insert(idx, removed);
-            return Err(err);
-        }
-
-        self.sync_standing_state(&mut state);
-        drop(state);
-
-        self.notify.notify_one();
-        Ok(removed)
+    /// Cancels and removes any schedule by ID (used by human `/schedule cancel`).
+    pub(crate) fn cancel(&self, id: &str) -> Result<Schedule> {
+        self.mutate_and_persist(|schedules| {
+            let Some(idx) = schedules.iter().position(|s| s.id == id) else {
+                bail!("schedule `{id}` not found");
+            };
+            Ok(schedules.remove(idx))
+        })
     }
 
-    /// Spawns the single background timer loop that sleeps until the earliest due schedule,
-    /// waking immediately on store mutations or `cancel`.
-    pub fn spawn_loop(self: &Arc<Self>, cancel: CancellationToken) -> JoinHandle<()> {
+    /// Cancels and removes a schedule by ID only if it belongs to `session_id` (used by model
+    /// tools to enforce cross-session isolation).
+    pub(crate) fn cancel_for_session(&self, id: &str, session_id: &str) -> Result<Schedule> {
+        self.mutate_and_persist(|schedules| {
+            let Some(idx) = schedules
+                .iter()
+                .position(|s| s.id == id && s.session_id.as_deref() == Some(session_id))
+            else {
+                bail!("schedule `{id}` not found in session `{session_id}`");
+            };
+            Ok(schedules.remove(idx))
+        })
+    }
+
+    /// Spawns the single background timer loop that sleeps until the earliest due schedule (capped
+    /// at [`MAX_SLEEP_MS`]), waking immediately on store mutations or `cancel`.
+    pub(crate) fn spawn_loop(self: &Arc<Self>, cancel: CancellationToken) -> JoinHandle<()> {
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             engine.run_loop(cancel).await;
         })
+    }
+
+    fn mutate_and_persist<T>(
+        &self,
+        mutate: impl FnOnce(&mut Vec<Schedule>) -> Result<T>,
+    ) -> Result<T> {
+        let mut state = lock_unpoisoned(&self.state);
+        let previous = state.file.schedules.clone();
+        let output = match mutate(&mut state.file.schedules) {
+            Ok(output) => output,
+            Err(err) => {
+                state.file.schedules = previous;
+                return Err(err);
+            }
+        };
+
+        if let Err(err) = save_store(&state.store_path, &state.file) {
+            state.file.schedules = previous;
+            return Err(err);
+        }
+
+        self.sync_standing_state(&mut state);
+        drop(state);
+
+        self.notify.notify_one();
+        Ok(output)
     }
 
     async fn run_loop(&self, cancel: CancellationToken) {
@@ -281,7 +309,7 @@ impl ScheduleEngine {
             }
 
             let earliest_due = {
-                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let state = lock_unpoisoned(&self.state);
                 state
                     .file
                     .schedules
@@ -301,7 +329,9 @@ impl ScheduleEngine {
 
             let now = self.clock.now_ms();
             if due_ms > now {
-                let wait_ms = u64::try_from(due_ms - now).unwrap_or(0);
+                let wait_ms = u64::try_from(due_ms - now)
+                    .unwrap_or(MAX_SLEEP_MS)
+                    .min(MAX_SLEEP_MS);
                 let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
                 tokio::select! {
                     biased;
@@ -322,7 +352,7 @@ impl ScheduleEngine {
     }
 
     fn collect_and_advance_due(&self, now: i64) -> Vec<HostEnqueuePromptParams> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = lock_unpoisoned(&self.state);
         let mut to_fire = Vec::new();
         let mut mutated = false;
 
@@ -337,15 +367,11 @@ impl ScheduleEngine {
             mutated = true;
             let lag_ms = now.saturating_sub(due_ms);
 
-            match &schedule.trigger {
+            let grace_ms = match &schedule.trigger {
                 Trigger::OneShot { .. } => {
                     schedule.enabled = false;
                     schedule.next_fire_at_ms = None;
-                    if lag_ms <= ONE_SHOT_GRACE_WINDOW_MS {
-                        schedule.last_fired_at_ms = Some(now);
-                        schedule.fire_count = schedule.fire_count.saturating_add(1);
-                        to_fire.push(build_enqueue_params(schedule));
-                    }
+                    ONE_SHOT_GRACE_WINDOW_MS
                 }
 
                 Trigger::Interval { every_secs } => {
@@ -353,36 +379,31 @@ impl ScheduleEngine {
                         .unwrap_or(i64::MAX / 1_000)
                         .saturating_mul(1_000)
                         .max(1_000);
-                    let grace_ms = every_ms.min(RECURRING_MISFIRE_GRACE_MS);
                     let steps = lag_ms / every_ms + 1;
                     schedule.next_fire_at_ms =
                         Some(due_ms.saturating_add(steps.saturating_mul(every_ms)));
-
-                    if lag_ms <= grace_ms {
-                        schedule.last_fired_at_ms = Some(now);
-                        schedule.fire_count = schedule.fire_count.saturating_add(1);
-                        to_fire.push(build_enqueue_params(schedule));
-                    }
+                    every_ms.min(RECURRING_MISFIRE_GRACE_MS)
                 }
 
                 Trigger::Cron { expr, tz } => {
                     let next = CronExpr::parse(expr)
                         .ok()
-                        .zip(TimeZone::get(tz).ok())
-                        .and_then(|(parsed, zone)| parsed.next_fire_after(now, &zone));
+                        .zip(resolve_timezone(tz.as_deref()).ok())
+                        .and_then(|(parsed, (zone, _))| parsed.next_fire_after(now, &zone));
                     if let Some(next_ms) = next {
                         schedule.next_fire_at_ms = Some(next_ms);
                     } else {
                         schedule.enabled = false;
                         schedule.next_fire_at_ms = None;
                     }
-
-                    if lag_ms <= RECURRING_MISFIRE_GRACE_MS {
-                        schedule.last_fired_at_ms = Some(now);
-                        schedule.fire_count = schedule.fire_count.saturating_add(1);
-                        to_fire.push(build_enqueue_params(schedule));
-                    }
+                    RECURRING_MISFIRE_GRACE_MS
                 }
+            };
+
+            if lag_ms <= grace_ms {
+                schedule.last_fired_at_ms = Some(now);
+                schedule.fire_count = schedule.fire_count.saturating_add(1);
+                to_fire.push(build_enqueue_params(schedule));
             }
         }
 
@@ -403,21 +424,19 @@ impl ScheduleEngine {
     }
 }
 
-fn active_count(schedules: &[Schedule]) -> usize {
-    schedules.iter().filter(|schedule| schedule.enabled).count()
-}
-
-fn build_enqueue_params(schedule: &Schedule) -> HostEnqueuePromptParams {
-    HostEnqueuePromptParams {
-        prompt: schedule.prompt.clone(),
-        session_id: schedule.session_id.clone(),
-        source: Some(format!("schedule:{}", schedule.id)),
-        wake_if_idle: true,
-    }
+/// Adds `secs` (converted to milliseconds) to `base_ms` with overflow checking.
+pub(crate) fn checked_add_secs_ms(base_ms: i64, secs: u64) -> Result<i64> {
+    let delta_ms = i64::try_from(secs)
+        .ok()
+        .and_then(|s| s.checked_mul(1_000))
+        .context("duration overflow")?;
+    base_ms
+        .checked_add(delta_ms)
+        .context("fire timestamp overflow")
 }
 
 /// Validates `trigger` and computes its next firing timestamp strictly after `now_ms`.
-pub fn compute_next_fire(trigger: &Trigger, now_ms: i64) -> Result<i64> {
+pub(crate) fn compute_next_fire(trigger: &Trigger, now_ms: i64) -> Result<i64> {
     match trigger {
         Trigger::OneShot { fire_at_ms } => {
             if *fire_at_ms <= now_ms {
@@ -430,19 +449,12 @@ pub fn compute_next_fire(trigger: &Trigger, now_ms: i64) -> Result<i64> {
             if *every_secs == 0 {
                 bail!("interval must be at least 1 second");
             }
-            let delta_ms = i64::try_from(*every_secs)
-                .ok()
-                .and_then(|secs| secs.checked_mul(1_000))
-                .context("interval duration overflow")?;
-            now_ms
-                .checked_add(delta_ms)
-                .context("interval next-fire timestamp overflow")
+            checked_add_secs_ms(now_ms, *every_secs)
         }
 
         Trigger::Cron { expr, tz } => {
             let parsed = CronExpr::parse(expr)?;
-            let zone =
-                TimeZone::get(tz).with_context(|| format!("unknown IANA timezone `{tz}`"))?;
+            let (zone, _) = resolve_timezone(tz.as_deref())?;
             parsed.next_fire_after(now_ms, &zone).with_context(|| {
                 format!("cron expression `{expr}` has no future firing date within 8 years")
             })
@@ -450,32 +462,44 @@ pub fn compute_next_fire(trigger: &Trigger, now_ms: i64) -> Result<i64> {
     }
 }
 
+fn active_count(schedules: &[Schedule]) -> usize {
+    schedules.iter().filter(|schedule| schedule.enabled).count()
+}
+
+fn build_enqueue_params(schedule: &Schedule) -> HostEnqueuePromptParams {
+    let id = &schedule.id;
+    HostEnqueuePromptParams {
+        prompt: schedule.prompt.clone(),
+        session_id: schedule.session_id.clone(),
+        source: Some(format!("schedule:{id}")),
+        wake_if_idle: true,
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use anyhow::Result;
     use jiff::Timestamp;
     use ox_jsonrpc::RpcError;
     use ox_protocol::plugin::{EnqueueDelivery, HostEnqueuePromptParams, HostEnqueuePromptResult};
-    use tempfile::TempDir;
+    use ox_sys::sync::lock_unpoisoned;
     use tokio_util::sync::CancellationToken;
 
-    use super::{Clock, HostSink, ScheduleEngine};
-    use crate::store::{Trigger, load_store};
+    use super::{Clock, HostSink};
 
-    struct TestClock {
+    pub(crate) struct TestClock {
         base_ms: i64,
         start: tokio::time::Instant,
         offset_ms: AtomicI64,
     }
 
     impl TestClock {
-        fn new(iso: &str) -> Arc<Self> {
+        pub(crate) fn new(iso: &str) -> Arc<Self> {
             let base_ms = iso
                 .parse::<Timestamp>()
                 .expect("valid timestamp")
@@ -487,7 +511,7 @@ mod tests {
             })
         }
 
-        fn jump_wall_clock(&self, delta_ms: i64) {
+        pub(crate) fn jump_wall_clock(&self, delta_ms: i64) {
             self.offset_ms.fetch_add(delta_ms, Ordering::SeqCst);
         }
     }
@@ -502,21 +526,18 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct MockSink {
+    pub(crate) struct MockSink {
         enqueued: Mutex<Vec<HostEnqueuePromptParams>>,
         standing_states: Mutex<Vec<usize>>,
     }
 
     impl MockSink {
-        fn enqueued(&self) -> Vec<HostEnqueuePromptParams> {
-            self.enqueued.lock().expect("lock enqueued").clone()
+        pub(crate) fn enqueued(&self) -> Vec<HostEnqueuePromptParams> {
+            lock_unpoisoned(&self.enqueued).clone()
         }
 
-        fn standing_states(&self) -> Vec<usize> {
-            self.standing_states
-                .lock()
-                .expect("lock standing_states")
-                .clone()
+        pub(crate) fn standing_states(&self) -> Vec<usize> {
+            lock_unpoisoned(&self.standing_states).clone()
         }
     }
 
@@ -527,7 +548,7 @@ mod tests {
             _cancel: CancellationToken,
         ) -> Pin<Box<dyn Future<Output = Result<HostEnqueuePromptResult, RpcError>> + Send + '_>>
         {
-            self.enqueued.lock().expect("lock enqueued").push(params);
+            lock_unpoisoned(&self.enqueued).push(params);
             Box::pin(async {
                 Ok(HostEnqueuePromptResult {
                     accepted: true,
@@ -537,13 +558,24 @@ mod tests {
         }
 
         fn standing_state(&self, active_count: usize) -> Result<()> {
-            self.standing_states
-                .lock()
-                .expect("lock standing_states")
-                .push(active_count);
+            lock_unpoisoned(&self.standing_states).push(active_count);
             Ok(())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+    use tempfile::TempDir;
+    use tokio_util::sync::CancellationToken;
+
+    use super::test_support::{MockSink, TestClock};
+    use super::{Clock as _, ONE_SHOT_GRACE_WINDOW_MS, ScheduleEngine};
+    use crate::store::{Trigger, load_store};
 
     #[tokio::test(start_paused = true)]
     async fn one_shot_fires_once_auto_disables_and_updates_standing_state() {
@@ -552,7 +584,7 @@ mod tests {
         let clock = TestClock::new("2026-06-01T10:00:00Z");
         let sink = Arc::new(MockSink::default());
 
-        let engine = ScheduleEngine::load(store_path.clone(), clock.clone(), sink.clone())
+        let engine = ScheduleEngine::load(store_path.clone(), clock.clone(), sink.clone(), 0)
             .expect("load engine");
         assert_eq!(sink.standing_states(), Vec::<usize>::new());
 
@@ -591,10 +623,180 @@ mod tests {
         assert!(persisted.schedules[0].last_fired_at_ms.is_some());
         assert_eq!(persisted.schedules[0].next_fire_at_ms, None);
 
-        // Advancing further does not fire again.
         tokio::time::advance(Duration::from_secs(60)).await;
         tokio::task::yield_now().await;
         assert_eq!(sink.enqueued().len(), 1);
+
+        cancel.cancel();
+        handle.await.expect("join engine");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_shot_grace_window_fires_within_limit_and_skips_past_limit() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("schedules.json");
+        let clock = TestClock::new("2026-06-01T10:00:00Z");
+        let sink = Arc::new(MockSink::default());
+
+        let engine = ScheduleEngine::load(store_path.clone(), clock.clone(), sink.clone(), 0)
+            .expect("load engine");
+        let cancel = CancellationToken::new();
+        let handle = engine.spawn_loop(cancel.clone());
+
+        // Within grace window: due at +10s, wall clock jumps +3m before waking.
+        let due_within = clock.now_ms() + 10_000;
+        _ = engine
+            .add(
+                Trigger::OneShot {
+                    fire_at_ms: due_within,
+                },
+                "Late but within grace",
+                None,
+                None,
+            )
+            .expect("add within grace");
+        clock.jump_wall_clock(3 * 60 * 1_000);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(sink.enqueued().len(), 1);
+        assert_eq!(sink.enqueued()[0].prompt, "Late but within grace");
+
+        // Beyond grace window: due at +10s, wall clock jumps past ONE_SHOT_GRACE_WINDOW_MS.
+        let due_expired = clock.now_ms() + 10_000;
+        let expired = engine
+            .add(
+                Trigger::OneShot {
+                    fire_at_ms: due_expired,
+                },
+                "Expired one-shot",
+                None,
+                None,
+            )
+            .expect("add expired");
+        clock.jump_wall_clock(ONE_SHOT_GRACE_WINDOW_MS + 60_000);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        assert_eq!(sink.enqueued().len(), 1);
+        let persisted = load_store(&store_path).expect("reload store");
+        let expired_row = persisted
+            .schedules
+            .iter()
+            .find(|s| s.id == expired.id)
+            .expect("expired row");
+        assert!(!expired_row.enabled);
+        assert_eq!(expired_row.fire_count, 0);
+        assert_eq!(expired_row.last_fired_at_ms, None);
+
+        cancel.cancel();
+        handle.await.expect("join engine");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cron_fires_on_schedule_and_advances_next_fire() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("schedules.json");
+        let clock = TestClock::new("2026-06-01T10:00:00Z");
+        let sink = Arc::new(MockSink::default());
+
+        let engine = ScheduleEngine::load(store_path.clone(), clock.clone(), sink.clone(), 0)
+            .expect("load engine");
+        let cancel = CancellationToken::new();
+        let handle = engine.spawn_loop(cancel.clone());
+
+        let schedule = engine
+            .add(
+                Trigger::Cron {
+                    expr: "*/5 * * * *".into(),
+                    tz: Some("UTC".into()),
+                },
+                "Every 5 min",
+                Some("session-cron".into()),
+                None,
+            )
+            .expect("add cron");
+        let expected_first = "2026-06-01T10:05:00Z"
+            .parse::<Timestamp>()
+            .expect("ts")
+            .as_millisecond();
+        let expected_second = "2026-06-01T10:10:00Z"
+            .parse::<Timestamp>()
+            .expect("ts")
+            .as_millisecond();
+        assert_eq!(schedule.next_fire_at_ms, Some(expected_first));
+
+        // Advance 5 minutes in 60s chunks (matching capped sleep_until).
+        for _ in 0..5 {
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+
+        assert_eq!(sink.enqueued().len(), 1);
+        assert_eq!(sink.enqueued()[0].prompt, "Every 5 min");
+
+        let persisted = load_store(&store_path).expect("reload store");
+        assert_eq!(persisted.schedules[0].fire_count, 1);
+        assert_eq!(
+            persisted.schedules[0].next_fire_at_ms,
+            Some(expected_second)
+        );
+
+        cancel.cancel();
+        handle.await.expect("join engine");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn earlier_schedule_preempts_existing_sleep_and_far_future_does_not_panic() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("schedules.json");
+        let clock = TestClock::new("2026-06-01T10:00:00Z");
+        let sink = Arc::new(MockSink::default());
+
+        let engine =
+            ScheduleEngine::load(store_path, clock.clone(), sink.clone(), 0).expect("load engine");
+        let cancel = CancellationToken::new();
+        let handle = engine.spawn_loop(cancel.clone());
+
+        // Arm a far-future schedule (year 3000) to confirm capped sleep never overflows Instant.
+        let far_future_ms = "3000-01-01T00:00:00Z"
+            .parse::<Timestamp>()
+            .expect("ts")
+            .as_millisecond();
+        _ = engine
+            .add(
+                Trigger::OneShot {
+                    fire_at_ms: far_future_ms,
+                },
+                "Millennium check",
+                None,
+                None,
+            )
+            .expect("add far future");
+        tokio::task::yield_now().await;
+
+        // Add an earlier 5s schedule; notify preempts the capped sleep immediately.
+        let soon_ms = clock.now_ms() + 5_000;
+        _ = engine
+            .add(
+                Trigger::OneShot {
+                    fire_at_ms: soon_ms,
+                },
+                "Preempted wake-up",
+                None,
+                None,
+            )
+            .expect("add soon");
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        let enqueued = sink.enqueued();
+        assert_eq!(enqueued.len(), 1);
+        assert_eq!(enqueued[0].prompt, "Preempted wake-up");
 
         cancel.cancel();
         handle.await.expect("join engine");
@@ -607,7 +809,7 @@ mod tests {
         let clock = TestClock::new("2026-06-01T10:00:00Z");
         let sink = Arc::new(MockSink::default());
 
-        let engine = ScheduleEngine::load(store_path.clone(), clock.clone(), sink.clone())
+        let engine = ScheduleEngine::load(store_path.clone(), clock.clone(), sink.clone(), 0)
             .expect("load engine");
         let cancel = CancellationToken::new();
         let handle = engine.spawn_loop(cancel.clone());
@@ -624,7 +826,7 @@ mod tests {
             .add(
                 Trigger::Cron {
                     expr: "*/5 * * * *".into(),
-                    tz: "UTC".into(),
+                    tz: Some("UTC".into()),
                 },
                 "Cron check",
                 None,
@@ -632,13 +834,11 @@ mod tests {
             )
             .expect("add cron");
 
-        // Simulate 2-hour laptop sleep before the first 30s tick completes.
         clock.jump_wall_clock(2 * 60 * 60 * 1_000);
         tokio::time::advance(Duration::from_secs(30)).await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
 
-        // Misfire policy = skip: neither job fires a catch-up storm!
         assert_eq!(
             sink.enqueued(),
             Vec::new(),
@@ -656,7 +856,6 @@ mod tests {
             );
         }
 
-        // Next regular 30s tick fires normally once.
         tokio::time::advance(Duration::from_secs(30)).await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
@@ -674,8 +873,8 @@ mod tests {
         let clock = TestClock::new("2026-06-01T10:00:00Z");
 
         let sink1 = Arc::new(MockSink::default());
-        let engine1 =
-            ScheduleEngine::load(store_path.clone(), clock.clone(), sink1.clone()).expect("load 1");
+        let engine1 = ScheduleEngine::load(store_path.clone(), clock.clone(), sink1.clone(), 0)
+            .expect("load 1");
         let schedule = engine1
             .add(Trigger::Interval { every_secs: 60 }, "Ping", None, None)
             .expect("add");
@@ -687,9 +886,8 @@ mod tests {
         _ = engine1.resume(&schedule.id).expect("resume");
         assert_eq!(sink1.standing_states(), vec![1, 0, 1]);
 
-        // Reloading from disk with an enabled schedule emits initial standing_state(1).
         let sink2 = Arc::new(MockSink::default());
-        let engine2 = ScheduleEngine::load(store_path, clock, sink2.clone()).expect("load 2");
+        let engine2 = ScheduleEngine::load(store_path, clock, sink2.clone(), 0).expect("load 2");
         assert_eq!(sink2.standing_states(), vec![1]);
 
         _ = engine2.cancel(&schedule.id).expect("cancel");

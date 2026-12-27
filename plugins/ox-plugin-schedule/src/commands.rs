@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result, bail};
+use indoc::{formatdoc, indoc};
 use jiff::Timestamp;
 use ox_protocol::plugin::{
     CommandInvokeParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
@@ -10,7 +11,7 @@ use ox_protocol::plugin::{
 };
 
 use crate::cron::{CronExpr, resolve_timezone};
-use crate::engine::ScheduleEngine;
+use crate::engine::{ScheduleEngine, checked_add_secs_ms};
 use crate::store::{Schedule, Trigger};
 
 pub(crate) const SCHEDULE_COMMAND_NAME: &str = "schedule";
@@ -23,7 +24,7 @@ pub(crate) fn schedule_command() -> PluginCommand {
         arguments: vec![PluginCommandArg {
             name: "action".to_owned(),
             description: Some(
-                "list | add <in <dur> | every <dur> | cron \"<expr>\" [tz <iana>] | <iso>> <prompt> | pause <id> | resume <id> | cancel <id>".to_owned(),
+                r#"list | add <in <dur> | every <dur> | cron "<expr>" [tz <iana>] | <iso>> <prompt> | pause <id> | resume <id> | cancel <id>"#.to_owned(),
             ),
             required: false,
         }],
@@ -34,20 +35,13 @@ pub(crate) fn handle_command(
     engine: &ScheduleEngine,
     params: &CommandInvokeParams,
 ) -> Result<PluginCommandOutput> {
-    let args = params.args.trim();
-    if args.is_empty() || args == "list" {
-        return Ok(render_list(&engine.list(true)));
-    }
-
-    if args == "help" || args == "--help" || args == "-h" {
-        return Ok(markdown_output("Schedule usage", usage_help()));
-    }
-
-    let (subcommand, rest) = split_first_word(args);
+    let (subcommand, rest) = split_first_word(params.args.trim());
     let rest = rest.trim();
 
     match subcommand {
-        "list" => Ok(render_list(&engine.list(true))),
+        "" | "list" => Ok(render_list(&engine.list(true))),
+
+        "help" | "--help" | "-h" => Ok(markdown_output("Schedule usage", usage_help().to_owned())),
 
         "add" => {
             let (trigger, prompt) = parse_add_args(rest, engine.now_ms())?;
@@ -57,12 +51,16 @@ pub(crate) fn handle_command(
                 params.context.session_id.clone(),
                 params.context.cwd.clone(),
             )?;
+            let id = &schedule.id;
             let next_str = format_timestamp(schedule.next_fire_at_ms);
             let trig_str = format_trigger(&schedule.trigger);
-            let body = format!(
-                "Created schedule `{}` ({trig_str}).\n\n- **Next fire**: `{next_str}`\n- **Prompt**: {}",
-                schedule.id, schedule.prompt
-            );
+            let prompt_text = &schedule.prompt;
+            let body = formatdoc! {"
+                Created schedule `{id}` ({trig_str}).
+
+                - **Next fire**: `{next_str}`
+                - **Prompt**: {prompt_text}"
+            };
             Ok(markdown_output("Schedule created", body))
         }
 
@@ -71,9 +69,10 @@ pub(crate) fn handle_command(
                 bail!("missing schedule ID: usage `/schedule pause <id>`");
             }
             let schedule = engine.pause(rest)?;
+            let id = &schedule.id;
             Ok(markdown_output(
                 "Schedule paused",
-                format!("Paused schedule `{}`.", schedule.id),
+                format!("Paused schedule `{id}`."),
             ))
         }
 
@@ -82,13 +81,11 @@ pub(crate) fn handle_command(
                 bail!("missing schedule ID: usage `/schedule resume <id>`");
             }
             let schedule = engine.resume(rest)?;
+            let id = &schedule.id;
             let next_str = format_timestamp(schedule.next_fire_at_ms);
             Ok(markdown_output(
                 "Schedule resumed",
-                format!(
-                    "Resumed schedule `{}` (next fire: `{next_str}`).",
-                    schedule.id
-                ),
+                format!("Resumed schedule `{id}` (next fire: `{next_str}`)."),
             ))
         }
 
@@ -97,9 +94,10 @@ pub(crate) fn handle_command(
                 bail!("missing schedule ID: usage `/schedule cancel <id>`");
             }
             let schedule = engine.cancel(rest)?;
+            let id = &schedule.id;
             Ok(markdown_output(
                 "Schedule cancelled",
-                format!("Cancelled schedule `{}`.", schedule.id),
+                format!("Cancelled schedule `{id}`."),
             ))
         }
 
@@ -128,13 +126,7 @@ fn parse_add_args(input: &str, now_ms: i64) -> Result<(Trigger, String)> {
                 );
             }
             let secs = parse_duration_secs(dur_str)?;
-            let delta_ms = i64::try_from(secs)
-                .ok()
-                .and_then(|s| s.checked_mul(1_000))
-                .context("duration overflow")?;
-            let fire_at_ms = now_ms
-                .checked_add(delta_ms)
-                .context("fire timestamp overflow")?;
+            let fire_at_ms = checked_add_secs_ms(now_ms, secs)?;
             Ok((Trigger::OneShot { fire_at_ms }, prompt.to_owned()))
         }
 
@@ -152,7 +144,7 @@ fn parse_add_args(input: &str, now_ms: i64) -> Result<(Trigger, String)> {
 
         "cron" => {
             let (expr_str, after_expr) = parse_quoted_string(rest)
-                .context("usage: `/schedule add cron \"<5-field>\" [tz <iana>] <prompt>`")?;
+                .context(r#"usage: `/schedule add cron "<5-field>" [tz <iana>] <prompt>`"#)?;
             let parsed = CronExpr::parse(&expr_str)?;
             let after_expr = after_expr.trim();
 
@@ -268,7 +260,7 @@ fn parse_quoted_string(input: &str) -> Result<(String, &str)> {
         bail!("expected quoted cron expression");
     };
     if quote != '"' && quote != '\'' {
-        bail!("cron expression must be wrapped in quotes (such as `\"0 9 * * 1-5\"`)");
+        bail!(r#"cron expression must be wrapped in quotes (such as `"0 9 * * 1-5"`)"#);
     }
 
     for (idx, ch) in chars {
@@ -291,24 +283,31 @@ fn split_first_word(input: &str) -> (&str, &str) {
 
 fn render_list(schedules: &[Schedule]) -> PluginCommandOutput {
     if schedules.is_empty() {
+        let help = usage_help();
         return markdown_output(
             "Schedules",
-            format!("No schedules configured.\n\n{}", usage_help()),
+            formatdoc! {"
+                No schedules configured.
+
+                {help}"
+            },
         );
     }
 
-    let mut out = String::from(
-        "| ID | Status | Trigger | Next Fire | Fires | Prompt |\n| --- | --- | --- | --- | --- | --- |\n",
-    );
+    let mut out = String::from(indoc! {"
+        | ID | Status | Trigger | Next Fire | Fires | Prompt |
+        | --- | --- | --- | --- | --- | --- |
+    "});
     for schedule in schedules {
+        let id = &schedule.id;
         let status = if schedule.enabled { "active" } else { "paused" };
         let trigger = format_trigger(&schedule.trigger);
         let next = format_timestamp(schedule.next_fire_at_ms);
+        let fire_count = schedule.fire_count;
         let prompt = schedule.prompt.replace('|', "\\|").replace('\n', " ");
         _ = writeln!(
             out,
-            "| `{}` | {status} | `{trigger}` | `{next}` | {} | {prompt} |",
-            schedule.id, schedule.fire_count
+            "| `{id}` | {status} | `{trigger}` | `{next}` | {fire_count} | {prompt} |"
         );
     }
 
@@ -317,9 +316,18 @@ fn render_list(schedules: &[Schedule]) -> PluginCommandOutput {
 
 fn format_trigger(trigger: &Trigger) -> String {
     match trigger {
-        Trigger::OneShot { fire_at_ms } => format!("at {}", format_timestamp(Some(*fire_at_ms))),
-        Trigger::Interval { every_secs } => format!("every {}", format_duration(*every_secs)),
-        Trigger::Cron { expr, tz } => format!("cron \"{expr}\" ({tz})"),
+        Trigger::OneShot { fire_at_ms } => {
+            let ts = format_timestamp(Some(*fire_at_ms));
+            format!("at {ts}")
+        }
+        Trigger::Interval { every_secs } => {
+            let dur = format_duration(*every_secs);
+            format!("every {dur}")
+        }
+        Trigger::Cron { expr, tz } => {
+            let zone = tz.as_deref().unwrap_or("local");
+            format!(r#"cron "{expr}" ({zone})"#)
+        }
     }
 }
 
@@ -343,22 +351,21 @@ fn format_timestamp(ts_ms: Option<i64>) -> String {
 }
 
 fn usage_line() -> &'static str {
-    "expected `in <dur> <prompt>`, `every <dur> <prompt>`, `cron \"<5-field>\" [tz <iana>] <prompt>`, or `<iso-timestamp> <prompt>`"
+    r#"expected `in <dur> <prompt>`, `every <dur> <prompt>`, `cron "<5-field>" [tz <iana>] <prompt>`, or `<iso-timestamp> <prompt>`"#
 }
 
-fn usage_help() -> String {
-    [
-        "Usage:",
-        "- `/schedule list`",
-        "- `/schedule add in 10m Check build status`",
-        "- `/schedule add every 30m Run health check`",
-        "- `/schedule add cron \"0 9 * * 1-5\" tz UTC Morning review`",
-        "- `/schedule add 2026-12-27T15:00:00Z Deploy release`",
-        "- `/schedule pause <id>`",
-        "- `/schedule resume <id>`",
-        "- `/schedule cancel <id>`",
-    ]
-    .join("\n")
+fn usage_help() -> &'static str {
+    indoc! {r#"
+        Usage:
+        - `/schedule list`
+        - `/schedule add in 10m Check build status`
+        - `/schedule add every 30m Run health check`
+        - `/schedule add cron "0 9 * * 1-5" tz UTC Morning review`
+        - `/schedule add 2026-12-27T15:00:00Z Deploy release`
+        - `/schedule pause <id>`
+        - `/schedule resume <id>`
+        - `/schedule cancel <id>`"#
+    }
 }
 
 fn markdown_output(description: &str, content: String) -> PluginCommandOutput {
@@ -373,7 +380,16 @@ fn markdown_output(description: &str, content: String) -> PluginCommandOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_duration_secs;
+    use jiff::Timestamp;
+
+    use super::{parse_add_args, parse_duration_secs, render_list};
+    use crate::store::{Schedule, Trigger};
+
+    fn ts_ms(iso: &str) -> i64 {
+        iso.parse::<Timestamp>()
+            .expect("valid timestamp")
+            .as_millisecond()
+    }
 
     #[test]
     fn parses_simple_and_compound_durations() {
@@ -386,5 +402,100 @@ mod tests {
         for bad in ["", "0s", "10", "5w", "m10"] {
             _ = parse_duration_secs(bad).expect_err(&format!("expected error for `{bad}`"));
         }
+    }
+
+    #[test]
+    fn parses_add_trigger_specs_and_rejects_malformed_inputs() {
+        let now = ts_ms("2026-06-01T10:00:00Z");
+
+        let valid_cases = [
+            (
+                "in 10m Check build",
+                Trigger::OneShot {
+                    fire_at_ms: now + 600_000,
+                },
+                "Check build",
+            ),
+            (
+                "every 30m Run health check",
+                Trigger::Interval { every_secs: 1_800 },
+                "Run health check",
+            ),
+            (
+                r#"cron "0 9 * * 1-5" tz UTC Morning review"#,
+                Trigger::Cron {
+                    expr: "0 9 * * 1-5".into(),
+                    tz: Some("UTC".into()),
+                },
+                "Morning review",
+            ),
+            (
+                "cron '*/15 * * * *' tz America/New_York Check inbox",
+                Trigger::Cron {
+                    expr: "*/15 * * * *".into(),
+                    tz: Some("America/New_York".into()),
+                },
+                "Check inbox",
+            ),
+            (
+                "at 2026-12-27T15:00:00Z Deploy release",
+                Trigger::OneShot {
+                    fire_at_ms: ts_ms("2026-12-27T15:00:00Z"),
+                },
+                "Deploy release",
+            ),
+            (
+                "2026-12-27T15:00:00Z Bare timestamp",
+                Trigger::OneShot {
+                    fire_at_ms: ts_ms("2026-12-27T15:00:00Z"),
+                },
+                "Bare timestamp",
+            ),
+        ];
+
+        for (raw, expected_trigger, expected_prompt) in valid_cases {
+            let (trigger, prompt) = parse_add_args(raw, now).expect(raw);
+            assert_eq!(trigger, expected_trigger, "case `{raw}`");
+            assert_eq!(prompt, expected_prompt, "case `{raw}`");
+        }
+
+        for invalid in [
+            "",
+            "in 10m",
+            "every 0s Nope",
+            "cron 0 9 * * * Missing quotes",
+            r#"cron "0 9 * * *""#,
+            r#"cron "0 9 * * *" tz Invalid/Zone Prompt"#,
+            "at not-a-timestamp Prompt",
+            "2026-12-27T15:00:00Z",
+            "unknown 10m Prompt",
+        ] {
+            _ = parse_add_args(invalid, now).expect_err(&format!("expected error for `{invalid}`"));
+        }
+    }
+
+    #[test]
+    fn render_list_escapes_pipes_and_newlines_in_markdown_table() {
+        let empty = render_list(&[]);
+        assert!(empty.content.contains("No schedules configured."));
+
+        let rendered = render_list(&[Schedule {
+            id: "schedule-1".into(),
+            session_id: None,
+            cwd: None,
+            prompt: "Run `a | b`\nsecond line".into(),
+            trigger: Trigger::Cron {
+                expr: "0 9 * * *".into(),
+                tz: None,
+            },
+            enabled: false,
+            next_fire_at_ms: None,
+            last_fired_at_ms: None,
+            fire_count: 2,
+            created_at_ms: 0,
+        }]);
+        assert!(rendered.content.contains(r"Run `a \| b` second line"));
+        assert!(rendered.content.contains("| paused |"));
+        assert!(rendered.content.contains(r#"`cron "0 9 * * *" (local)`"#));
     }
 }

@@ -95,7 +95,7 @@ pub(crate) struct PluginDiscoveryContext<'a> {
 }
 
 pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
-    matches!(name, "compaction" | "stats" | "memory" | "schedule")
+    matches!(name, "compaction" | "memory" | "schedule" | "stats")
 }
 
 pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {

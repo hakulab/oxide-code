@@ -65,6 +65,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | [`ox-plugin-guard`][ox-plugin-guard]           | Declarative TOML prompt and agent lifecycle hooks                                  |
 | [`ox-plugin-mcp`][ox-plugin-mcp]               | Stdio and Streamable HTTP MCP bridge configuration                                 |
 | [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`)           |
+| [`ox-plugin-schedule`][ox-plugin-schedule]     | One-shot timers, fixed intervals, timezone-aware cron, and deferred wake-up tools  |
 | [`ox-plugin-stats`][ox-plugin-stats]           | Hook-based telemetry (`TurnEnd` / `PostToolUse` → `stats.db`) and `/stats` reports |
 | [`ox-plugin-statusline`][ox-plugin-statusline] | Shared daemon, styles, segments, and CLI / RPC                                     |
 | [`ox-plugin-tools`][ox-plugin-tools]           | Core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools                     |
@@ -103,6 +104,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [ox-plugin-guard]: ../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
+[ox-plugin-schedule]: ../plugins/ox-plugin-schedule/README.md
 [ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md

@@ -1,7 +1,7 @@
 //! Bidirectional NDJSON-RPC 2.0 server loop and dispatch for `ox-plugin-schedule`.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -10,9 +10,10 @@ use ox_jsonrpc::{
     serve_ndjson_bidirectional,
 };
 use ox_protocol::plugin::{
-    CommandInvokeParams, CommandListResult, InitializeParams, PluginCapabilities, PluginManifest,
-    ToolCallParams,
+    CommandInvokeParams, CommandListResult, InitializeParams, PluginCapabilities,
+    PluginCommandOutput, PluginManifest, ToolCallParams, ToolCallResult,
 };
+use ox_sys::sync::lock_unpoisoned;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -103,11 +104,7 @@ where
                 },
 
                 "shutdown" => {
-                    if let Some(running) = runtime_dispatch
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .as_ref()
-                    {
+                    if let Some(running) = lock_unpoisoned(&runtime_dispatch).as_ref() {
                         running.cancel.cancel();
                     }
                     ConcurrentAction::Shutdown(Response::ok(id, json!({})))
@@ -122,10 +119,7 @@ where
     .await
     .context("failed to serve NDJSON-RPC loop");
 
-    let running = runtime
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    let running = lock_unpoisoned(&runtime).take();
     if let Some(running) = running {
         _ = running.stop().await;
     }
@@ -145,23 +139,35 @@ fn handle_initialize(
     let store_path = resolve_store_path(cfg.store_path.as_deref())
         .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
 
-    let engine = ScheduleEngine::load(store_path, Arc::clone(clock), Arc::new(peer.clone()))
-        .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
+    // Cancel any previous timer loop before loading and spawning the replacement so two loops
+    // never race on the store or standing_state notifications.
+    let prior_active_count = {
+        let mut slot = lock_unpoisoned(runtime);
+        if let Some(prev) = slot.take() {
+            let count = prev.engine.last_reported_active_count();
+            prev.cancel.cancel();
+            count
+        } else {
+            0
+        }
+    };
+
+    let engine = ScheduleEngine::load(
+        store_path,
+        Arc::clone(clock),
+        Arc::new(peer.clone()),
+        prior_active_count,
+    )
+    .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
 
     let cancel = CancellationToken::new();
     let handle = engine.spawn_loop(cancel.clone());
 
-    let previous = runtime
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .replace(RunningEngine {
-            engine,
-            cancel,
-            handle,
-        });
-    if let Some(prev) = previous {
-        prev.cancel.cancel();
-    }
+    _ = lock_unpoisoned(runtime).replace(RunningEngine {
+        engine,
+        cancel,
+        handle,
+    });
 
     Ok(plugin_manifest())
 }
@@ -169,7 +175,7 @@ fn handle_initialize(
 fn handle_command_invoke(
     params: Value,
     runtime: &Mutex<Option<RunningEngine>>,
-) -> std::result::Result<ox_protocol::plugin::PluginCommandOutput, RpcError> {
+) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
     if invoke.name != SCHEDULE_COMMAND_NAME {
         return Err(RpcError::invalid_params(format!(
@@ -184,7 +190,7 @@ fn handle_command_invoke(
 fn handle_tool_call_rpc(
     params: Value,
     runtime: &Mutex<Option<RunningEngine>>,
-) -> std::result::Result<ox_protocol::plugin::ToolCallResult, RpcError> {
+) -> std::result::Result<ToolCallResult, RpcError> {
     let call: ToolCallParams = parse_params("tool/call", params)?;
     let engine = active_engine(runtime)?;
     Ok(handle_tool_call(&engine, &call))
@@ -193,9 +199,7 @@ fn handle_tool_call_rpc(
 fn active_engine(
     runtime: &Mutex<Option<RunningEngine>>,
 ) -> std::result::Result<Arc<ScheduleEngine>, RpcError> {
-    runtime
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    lock_unpoisoned(runtime)
         .as_ref()
         .map(|running| Arc::clone(&running.engine))
         .ok_or_else(|| RpcError::internal_error("plugin not initialized"))
@@ -215,11 +219,12 @@ fn plugin_manifest() -> PluginManifest {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::time::Duration;
 
-    use jiff::Timestamp;
-    use ox_jsonrpc::{LineReader, ParsedFrame, Request, Response, parse_frame, write_message};
+    use ox_jsonrpc::{
+        INTERNAL_ERROR, INVALID_PARAMS, LineReader, METHOD_NOT_FOUND, ParsedFrame, Request,
+        Response, parse_frame, write_message,
+    };
     use ox_protocol::plugin::{
         EnqueueDelivery, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_STANDING_STATE,
         HostEnqueuePromptParams, HostEnqueuePromptResult, HostStandingStateParams,
@@ -229,34 +234,234 @@ mod tests {
     use tempfile::TempDir;
 
     use super::serve_with_clock;
-    use crate::engine::Clock;
+    use crate::engine::test_support::TestClock;
 
-    struct PausedClock {
-        base_ms: i64,
-        start: tokio::time::Instant,
+    #[tokio::test(start_paused = true)]
+    async fn jsonrpc_round_trip_commands_standing_state_and_enqueue() {
+        let (mut h, manifest) = TestHarness::start().await;
+        assert_eq!(manifest.name, "ox-plugin-schedule");
+        assert!(manifest.capabilities.standing_hooks);
+        assert_eq!(manifest.commands.len(), 1);
+        assert_eq!(manifest.commands[0].name, "schedule");
+        assert_eq!(manifest.tools.len(), 3);
+        assert!(manifest.tools.iter().all(|tool| tool.deferred));
+
+        let (add_resp, add_notifs) = h
+            .call(
+                "command/invoke",
+                json!({
+                    "name": "schedule",
+                    "args": "add in 15s Check build",
+                    "context": { "session_id": "session-42", "cwd": "/repo" }
+                }),
+            )
+            .await;
+        let add_out: PluginCommandOutput =
+            serde_json::from_value(add_resp.into_result().expect("add ok")).expect("decode add");
+        assert!(add_out.content.contains("schedule-1"));
+        assert_standing_state(&add_notifs, 1);
+
+        let (list_resp, _) = h
+            .call(
+                "command/invoke",
+                json!({ "name": "schedule", "args": "list" }),
+            )
+            .await;
+        let list_out: PluginCommandOutput =
+            serde_json::from_value(list_resp.into_result().expect("list ok")).expect("decode list");
+        assert!(list_out.content.contains("schedule-1"));
+        assert!(list_out.content.contains("Check build"));
+
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let mut saw_standing_zero = false;
+        let mut saw_enqueue = false;
+        while !(saw_standing_zero && saw_enqueue) {
+            let line = h
+                .reader
+                .read_line()
+                .await
+                .expect("read line")
+                .expect("unexpected EOF");
+            let ParsedFrame::Request(frame) = parse_frame(&line).expect("parse frame") else {
+                panic!("expected request/notification frame");
+            };
+            match frame.method.as_str() {
+                HOST_METHOD_STANDING_STATE => {
+                    let st: HostStandingStateParams =
+                        serde_json::from_value(frame.params.expect("standing params"))
+                            .expect("decode standing");
+                    assert_eq!(st.active_count, 0);
+                    saw_standing_zero = true;
+                }
+                HOST_METHOD_ENQUEUE_PROMPT => {
+                    let req_id = frame.id.expect("enqueue request id");
+                    let params: HostEnqueuePromptParams =
+                        serde_json::from_value(frame.params.expect("enqueue params"))
+                            .expect("decode enqueue");
+                    assert_eq!(params.prompt, "Check build");
+                    assert_eq!(params.session_id.as_deref(), Some("session-42"));
+                    assert!(params.wake_if_idle);
+                    let reply = Response::ok_serialize(
+                        req_id,
+                        &HostEnqueuePromptResult {
+                            accepted: true,
+                            delivery: EnqueueDelivery::StartedTurn,
+                        },
+                    );
+                    write_message(&mut h.writer, &reply)
+                        .await
+                        .expect("write enqueue reply");
+                    saw_enqueue = true;
+                }
+                unexpected => panic!("unexpected outbound method `{unexpected}`"),
+            }
+        }
+
+        h.shutdown().await;
     }
 
-    impl PausedClock {
-        fn new(iso: &str) -> Arc<Self> {
-            Arc::new(Self {
-                base_ms: iso
-                    .parse::<Timestamp>()
-                    .expect("valid timestamp")
-                    .as_millisecond(),
-                start: tokio::time::Instant::now(),
-            })
-        }
+    #[tokio::test(start_paused = true)]
+    async fn jsonrpc_round_trip_deferred_tools_and_unknown_tool() {
+        let (mut h, _) = TestHarness::start().await;
+
+        let (create_resp, create_notifs) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "schedule_create",
+                    "arguments": { "cron": "0 9 * * 1-5", "tz": "UTC", "prompt": "Standup" },
+                    "session_id": "session-42"
+                }),
+            )
+            .await;
+        let create_out: ToolCallResult =
+            serde_json::from_value(create_resp.into_result().expect("create ok"))
+                .expect("decode create");
+        assert!(!create_out.is_error);
+        let created_json: Value =
+            serde_json::from_str(&create_out.content).expect("parse created json");
+        assert_eq!(created_json["id"], "schedule-1");
+        assert_standing_state(&create_notifs, 1);
+
+        let (tool_list_resp, _) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "schedule_list",
+                    "arguments": { "include_disabled": false },
+                    "session_id": "session-42"
+                }),
+            )
+            .await;
+        let tool_list_out: ToolCallResult =
+            serde_json::from_value(tool_list_resp.into_result().expect("tool list ok"))
+                .expect("decode tool list");
+        assert!(!tool_list_out.is_error);
+        let listed: Vec<Value> =
+            serde_json::from_str(&tool_list_out.content).expect("parse list json");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "schedule-1");
+
+        let (cancel_resp, cancel_notifs) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "schedule_cancel",
+                    "arguments": { "id": "schedule-1" },
+                    "session_id": "session-42"
+                }),
+            )
+            .await;
+        let cancel_out: ToolCallResult =
+            serde_json::from_value(cancel_resp.into_result().expect("cancel ok"))
+                .expect("decode cancel");
+        assert!(!cancel_out.is_error);
+        assert_standing_state(&cancel_notifs, 0);
+
+        let (unknown_resp, _) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "__ox_conformance_nonexistent_tool__",
+                    "arguments": {}
+                }),
+            )
+            .await;
+        let unknown_out: ToolCallResult =
+            serde_json::from_value(unknown_resp.into_result().expect("unknown ok"))
+                .expect("decode unknown");
+        assert!(unknown_out.is_error);
+
+        h.shutdown().await;
     }
 
-    impl Clock for PausedClock {
-        fn now_ms(&self) -> i64 {
-            let elapsed = i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX);
-            self.base_ms.saturating_add(elapsed)
-        }
+    #[tokio::test(start_paused = true)]
+    async fn rejects_pre_initialize_unknown_command_unknown_method_and_resets_standing() {
+        let mut h = TestHarness::start_uninitialized();
+
+        let (pre_init, _) = h
+            .call(
+                "command/invoke",
+                json!({ "name": "schedule", "args": "list" }),
+            )
+            .await;
+        assert_eq!(
+            pre_init.into_result().expect_err("pre-init").code,
+            INTERNAL_ERROR
+        );
+
+        let (unknown_method, _) = h.call("nonexistent/method", json!({})).await;
+        assert_eq!(
+            unknown_method
+                .into_result()
+                .expect_err("unknown method")
+                .code,
+            METHOD_NOT_FOUND
+        );
+
+        let store_a = h.dir.path().join("a.json");
+        let store_b = h.dir.path().join("b.json");
+        _ = h
+            .call(
+                "initialize",
+                json!({ "protocol_version": 1, "config": { "store_path": store_a } }),
+            )
+            .await
+            .0
+            .into_result()
+            .expect("init a");
+
+        let (unknown_cmd, _) = h
+            .call("command/invoke", json!({ "name": "other", "args": "" }))
+            .await;
+        assert_eq!(
+            unknown_cmd.into_result().expect_err("unknown command").code,
+            INVALID_PARAMS
+        );
+
+        let (_, add_notifs) = h
+            .call(
+                "command/invoke",
+                json!({ "name": "schedule", "args": "add every 60s Ping" }),
+            )
+            .await;
+        assert_standing_state(&add_notifs, 1);
+
+        // Re-initializing onto an empty store emits standing_state(0).
+        let (second_init_resp, second_init_notifs) = h
+            .call(
+                "initialize",
+                json!({ "protocol_version": 1, "config": { "store_path": store_b } }),
+            )
+            .await;
+        assert!(second_init_resp.into_result().is_ok());
+        assert_standing_state(&second_init_notifs, 0);
+
+        h.shutdown().await;
     }
 
     struct TestHarness {
-        _dir: TempDir,
+        dir: TempDir,
         writer: tokio::io::DuplexStream,
         reader: LineReader<tokio::io::DuplexStream>,
         server: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -264,21 +469,24 @@ mod tests {
     }
 
     impl TestHarness {
-        async fn start() -> (Self, PluginManifest) {
+        fn start_uninitialized() -> Self {
             let dir = TempDir::new().expect("tempdir");
-            let store_path = dir.path().join("schedules.json");
-            let clock = PausedClock::new("2026-06-01T10:00:00Z");
-
+            let clock = TestClock::new("2026-06-01T10:00:00Z");
             let (writer, server_r) = tokio::io::duplex(16 * 1024);
             let (server_w, client_r) = tokio::io::duplex(16 * 1024);
             let server = tokio::spawn(serve_with_clock(server_r, server_w, clock));
-            let mut harness = Self {
-                _dir: dir,
+            Self {
+                dir,
                 writer,
                 reader: LineReader::new(client_r),
                 server,
                 next_id: 1,
-            };
+            }
+        }
+
+        async fn start() -> (Self, PluginManifest) {
+            let mut harness = Self::start_uninitialized();
+            let store_path = harness.dir.path().join("schedules.json");
             let (resp, notifs) = harness
                 .call(
                     "initialize",
@@ -322,161 +530,12 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn jsonrpc_round_trip_commands_standing_state_and_enqueue() {
-        let (mut h, manifest) = TestHarness::start().await;
-        assert_eq!(manifest.name, "ox-plugin-schedule");
-        assert!(manifest.capabilities.standing_hooks);
-        assert_eq!(manifest.commands.len(), 1);
-        assert_eq!(manifest.commands[0].name, "schedule");
-        assert_eq!(manifest.tools.len(), 3);
-        assert!(manifest.tools.iter().all(|tool| tool.deferred));
-
-        let (add_resp, add_notifs) = h
-            .call(
-                "command/invoke",
-                json!({
-                    "name": "schedule",
-                    "args": "add in 15s Check build",
-                    "context": { "session_id": "session-42", "cwd": "/repo" }
-                }),
-            )
-            .await;
-        let add_out: PluginCommandOutput =
-            serde_json::from_value(add_resp.into_result().expect("add ok")).expect("decode add");
-        assert!(add_out.content.contains("schedule-1"));
-        assert_eq!(add_notifs.len(), 1);
-        assert_eq!(add_notifs[0].method, HOST_METHOD_STANDING_STATE);
-        let standing: HostStandingStateParams =
-            serde_json::from_value(add_notifs[0].params.clone().expect("params"))
+    fn assert_standing_state(notifs: &[Request], expected_active: usize) {
+        assert_eq!(notifs.len(), 1, "expected 1 standing_state notification");
+        assert_eq!(notifs[0].method, HOST_METHOD_STANDING_STATE);
+        let parsed: HostStandingStateParams =
+            serde_json::from_value(notifs[0].params.clone().expect("standing params"))
                 .expect("decode standing_state");
-        assert_eq!(standing.active_count, 1);
-
-        let (list_resp, _) = h
-            .call(
-                "command/invoke",
-                json!({ "name": "schedule", "args": "list" }),
-            )
-            .await;
-        let list_out: PluginCommandOutput =
-            serde_json::from_value(list_resp.into_result().expect("list ok")).expect("decode list");
-        assert!(list_out.content.contains("schedule-1"));
-        assert!(list_out.content.contains("Check build"));
-
-        tokio::time::advance(Duration::from_secs(15)).await;
-        let mut saw_standing_zero = false;
-        let mut saw_enqueue = false;
-        while !(saw_standing_zero && saw_enqueue) {
-            let line = h
-                .reader
-                .read_line()
-                .await
-                .expect("read line")
-                .expect("unexpected EOF");
-            let ParsedFrame::Request(frame) = parse_frame(&line).expect("parse frame") else {
-                panic!("expected request/notification frame");
-            };
-            if frame.method == HOST_METHOD_STANDING_STATE {
-                let st: HostStandingStateParams =
-                    serde_json::from_value(frame.params.expect("standing params"))
-                        .expect("decode standing");
-                assert_eq!(st.active_count, 0);
-                saw_standing_zero = true;
-            } else if frame.method == HOST_METHOD_ENQUEUE_PROMPT {
-                let req_id = frame.id.expect("enqueue request id");
-                let params: HostEnqueuePromptParams =
-                    serde_json::from_value(frame.params.expect("enqueue params"))
-                        .expect("decode enqueue");
-                assert_eq!(params.prompt, "Check build");
-                assert_eq!(params.session_id.as_deref(), Some("session-42"));
-                assert!(params.wake_if_idle);
-                let reply = Response::ok_serialize(
-                    req_id,
-                    &HostEnqueuePromptResult {
-                        accepted: true,
-                        delivery: EnqueueDelivery::StartedTurn,
-                    },
-                );
-                write_message(&mut h.writer, &reply)
-                    .await
-                    .expect("write enqueue reply");
-                saw_enqueue = true;
-            }
-        }
-
-        h.shutdown().await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn jsonrpc_round_trip_deferred_tools_and_unknown_tool() {
-        let (mut h, _) = TestHarness::start().await;
-
-        let (create_resp, create_notifs) = h
-            .call(
-                "tool/call",
-                json!({
-                    "name": "schedule_create",
-                    "arguments": { "cron": "0 9 * * 1-5", "tz": "UTC", "prompt": "Standup" },
-                    "session_id": "session-42"
-                }),
-            )
-            .await;
-        let create_out: ToolCallResult =
-            serde_json::from_value(create_resp.into_result().expect("create ok"))
-                .expect("decode create");
-        assert!(!create_out.is_error);
-        let created_json: Value =
-            serde_json::from_str(&create_out.content).expect("parse created json");
-        assert_eq!(created_json["id"], "schedule-1");
-        assert_eq!(create_notifs.len(), 1);
-
-        let (tool_list_resp, _) = h
-            .call(
-                "tool/call",
-                json!({
-                    "name": "schedule_list",
-                    "arguments": { "include_disabled": false }
-                }),
-            )
-            .await;
-        let tool_list_out: ToolCallResult =
-            serde_json::from_value(tool_list_resp.into_result().expect("tool list ok"))
-                .expect("decode tool list");
-        assert!(!tool_list_out.is_error);
-        let listed: Vec<Value> =
-            serde_json::from_str(&tool_list_out.content).expect("parse list json");
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0]["id"], "schedule-1");
-
-        let (cancel_resp, cancel_notifs) = h
-            .call(
-                "tool/call",
-                json!({
-                    "name": "schedule_cancel",
-                    "arguments": { "id": "schedule-1" }
-                }),
-            )
-            .await;
-        let cancel_out: ToolCallResult =
-            serde_json::from_value(cancel_resp.into_result().expect("cancel ok"))
-                .expect("decode cancel");
-        assert!(!cancel_out.is_error);
-        assert_eq!(cancel_notifs.len(), 1);
-
-        let (unknown_resp, _) = h
-            .call(
-                "tool/call",
-                json!({
-                    "name": "__ox_conformance_nonexistent_tool__",
-                    "arguments": {}
-                }),
-            )
-            .await;
-        let unknown_out: ToolCallResult =
-            serde_json::from_value(unknown_resp.into_result().expect("unknown ok"))
-                .expect("decode unknown");
-        assert!(unknown_out.is_error);
-
-        h.shutdown().await;
+        assert_eq!(parsed.active_count, expected_active);
     }
 }
