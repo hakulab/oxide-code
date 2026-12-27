@@ -108,6 +108,11 @@ impl App {
     }
 
     pub fn apply_plugin_notice_event(&mut self, event: &PluginNoticeEvent) {
+        if event.params.key == ox_core::plugin::AUTH_CHALLENGE_NOTICE_KEY
+            && self.auth_login_plugin.as_deref() != Some(event.plugin_name.as_str())
+        {
+            return;
+        }
         let key = plugin_notice_key(&event.plugin_name, &event.params.key);
         let severity = match event.params.severity {
             PluginNoticeSeverity::Info => NoticeSeverity::Info,

@@ -312,6 +312,7 @@ impl App {
     pub fn set_daemon_model(&mut self, model: String) {
         let meta = &mut self.sessions.root_mut().meta;
         meta.model.clone_from(&model);
+        meta.active_model_key = Some(model.clone());
         meta.model_display_name = Some(model);
     }
 

@@ -53,8 +53,8 @@ use self::host::{
     reload_plugins_in_place, sync_agent_context_metadata,
 };
 pub use self::host::{
-    AuthLoginExecutor, AuthLoginRequest, AuthLoginTarget, PluginReloadOutcome, PluginReloader,
-    PreparedPlugins, SinglePluginReloadOutcome,
+    AuthLoginExecutor, AuthLoginRequest, PluginReloadOutcome, PluginReloader, PreparedPlugins,
+    SinglePluginReloadOutcome,
 };
 #[cfg(test)]
 use self::host::{CompactPrepared, CompleteFuture, DetachedCompactFuture, spawn_prompt_wait_hooks};

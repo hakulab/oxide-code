@@ -13,7 +13,9 @@ use ox_core::agent::{
     SteeringReceiver,
 };
 use ox_core::catalog::{ModelCatalog, ModelPricing};
-use ox_core::client::{ClientError, EventStream, ReasoningEffort, Request, Usage, Wire};
+use ox_core::client::{
+    ClientError, EventStream, ReasoningEffort, Request, ResolvedAuthProvider, Usage, Wire,
+};
 use ox_core::compaction::{
     CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
 };
@@ -43,7 +45,7 @@ use super::super::actions::{
     apply_auth_login_outcome, handle_auth_login, handle_cancel_auth_login,
     spawn_plugin_view_resize_refresh,
 };
-use super::super::host::{AuthLoginExecutor, AuthLoginRequest, AuthLoginTarget};
+use super::super::host::{AuthLoginExecutor, AuthLoginRequest};
 use super::super::state::AuthLoginOutcome;
 use super::super::{
     ActiveBackgroundOp, ActiveTurn, BackgroundEvent, LoopState, MAX_SHELL_OUTPUT_BYTES,
@@ -2552,29 +2554,72 @@ fn apply_auth_login_outcome_updates_notices_and_ignores_stale_generations() {
     assert!(app.notices().get(AUTH_LOGIN_NOTICE_KEY).is_none());
 }
 
+struct RecordedAuthLoginCall {
+    active_model_key: Option<String>,
+    requested_provider: Option<String>,
+    target: Option<ResolvedAuthProvider>,
+    request: Option<AuthLoginRequest>,
+}
+
 struct ScriptedAuthLoginExecutor {
-    target: std::result::Result<AuthLoginTarget, String>,
+    target: std::result::Result<ResolvedAuthProvider, String>,
     notice_tx: tokio::sync::mpsc::UnboundedSender<PluginNoticeEvent>,
     wait_for_cancel: bool,
     cancelled_count: Arc<AtomicUsize>,
+    recorded: Arc<std::sync::Mutex<RecordedAuthLoginCall>>,
+}
+
+impl ScriptedAuthLoginExecutor {
+    fn new(
+        target: std::result::Result<ResolvedAuthProvider, String>,
+        notice_tx: tokio::sync::mpsc::UnboundedSender<PluginNoticeEvent>,
+        wait_for_cancel: bool,
+        cancelled_count: Arc<AtomicUsize>,
+    ) -> (Self, Arc<std::sync::Mutex<RecordedAuthLoginCall>>) {
+        let recorded = Arc::new(std::sync::Mutex::new(RecordedAuthLoginCall {
+            active_model_key: None,
+            requested_provider: None,
+            target: None,
+            request: None,
+        }));
+        (
+            Self {
+                target,
+                notice_tx,
+                wait_for_cancel,
+                cancelled_count,
+                recorded: Arc::clone(&recorded),
+            },
+            recorded,
+        )
+    }
 }
 
 #[async_trait]
 impl AuthLoginExecutor for ScriptedAuthLoginExecutor {
     fn resolve_target(
         &self,
-        _active_model_key: Option<&str>,
-        _requested_provider: Option<&str>,
-    ) -> std::result::Result<AuthLoginTarget, String> {
+        active_model_key: Option<&str>,
+        requested_provider: Option<&str>,
+    ) -> std::result::Result<ResolvedAuthProvider, String> {
+        let mut guard = self.recorded.lock().expect("lock recorded");
+        guard.active_model_key = active_model_key.map(str::to_owned);
+        guard.requested_provider = requested_provider.map(str::to_owned);
+        drop(guard);
         self.target.clone()
     }
 
     async fn login(
         &self,
-        target: AuthLoginTarget,
-        _request: AuthLoginRequest,
+        target: ResolvedAuthProvider,
+        request: AuthLoginRequest,
         cancel: CancellationToken,
     ) -> std::result::Result<AuthLoginResult, String> {
+        {
+            let mut guard = self.recorded.lock().expect("lock recorded");
+            guard.target = Some(target.clone());
+            guard.request = Some(request);
+        }
         _ = self.notice_tx.send(PluginNoticeEvent {
             plugin_name: target.plugin_name,
             params: HostNoticeParams {
@@ -2603,65 +2648,26 @@ impl AuthLoginExecutor for ScriptedAuthLoginExecutor {
 }
 
 #[tokio::test]
-async fn handle_auth_login_reports_missing_executor_and_target_errors() {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
-
-    let mut app_no_cfg = App::new(TEST_MODEL);
-    let mut host = TestHost::<TestBackend>::default();
-    let mut state = LoopState::new((80, 24), &mut app_no_cfg, &host);
-    {
-        let mut ctx = state.context(&mut terminal, &mut app_no_cfg, &mut host);
-        handle_auth_login(&mut ctx, None, false, false);
-    }
-    assert!(
-        app_no_cfg
-            .entries()
-            .iter()
-            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("config.toml")))
-    );
-
-    let (err_notice_tx, _err_notice_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut app_err = App::new(TEST_MODEL)
-        .with_daemon_mode(true)
-        .with_auth_login_executor(Arc::new(ScriptedAuthLoginExecutor {
-            target: Err("provider `unknown` not found".to_owned()),
-            notice_tx: err_notice_tx,
-            wait_for_cancel: false,
-            cancelled_count: Arc::new(AtomicUsize::new(0)),
-        }));
-    let mut err_host = TestHost::<TestBackend>::default();
-    let mut err_state = LoopState::new((80, 24), &mut app_err, &err_host);
-    {
-        let mut ctx = err_state.context(&mut terminal, &mut app_err, &mut err_host);
-        handle_auth_login(&mut ctx, Some("unknown"), false, false);
-    }
-    assert!(!app_err.is_auth_logging_in());
-    assert!(
-        app_err
-            .entries()
-            .iter()
-            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("provider `unknown` not found")))
-    );
-}
-
-#[tokio::test]
 async fn handle_auth_login_supports_daemon_mode_challenges_and_completion() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
 
+    let expected_target = ResolvedAuthProvider {
+        provider_name: "openai-sub".to_owned(),
+        plugin_name: "auth-openai".to_owned(),
+        account: Some("work".to_owned()),
+    };
     let (notice_tx, notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (executor, recorded) = ScriptedAuthLoginExecutor::new(
+        Ok(expected_target.clone()),
+        notice_tx,
+        false,
+        Arc::new(AtomicUsize::new(0)),
+    );
     let mut app_daemon = App::new(TEST_MODEL)
         .with_daemon_mode(true)
+        .with_active_model_key("sub-model")
         .with_plugin_notice_receiver(notice_rx)
-        .with_auth_login_executor(Arc::new(ScriptedAuthLoginExecutor {
-            target: Ok(AuthLoginTarget {
-                provider_name: "openai-sub".to_owned(),
-                plugin_name: "auth-openai".to_owned(),
-                account: None,
-            }),
-            notice_tx,
-            wait_for_cancel: false,
-            cancelled_count: Arc::new(AtomicUsize::new(0)),
-        }));
+        .with_auth_login_executor(Arc::new(executor));
     let mut daemon_host = TestHost::<TestBackend>::default();
     let mut daemon_state = LoopState::new((80, 24), &mut app_daemon, &daemon_host);
     {
@@ -2713,6 +2719,18 @@ async fn handle_auth_login_supports_daemon_mode_challenges_and_completion() {
                 |n| n.severity == NoticeSeverity::Info && n.message.contains("alice@example.test")
             )
     );
+
+    let guard = recorded.lock().expect("lock recorded");
+    assert_eq!(guard.active_model_key.as_deref(), Some("sub-model"));
+    assert_eq!(guard.requested_provider.as_deref(), Some("openai-sub"));
+    assert_eq!(guard.target.as_ref(), Some(&expected_target));
+    assert_eq!(
+        guard.request,
+        Some(AuthLoginRequest {
+            device: true,
+            no_browser: true,
+        })
+    );
 }
 
 #[tokio::test]
@@ -2721,19 +2739,20 @@ async fn handle_auth_login_cancels_daemon_mode_login_and_clears_challenge_notice
 
     let cancelled_count = Arc::new(AtomicUsize::new(0));
     let (cancel_notice_tx, cancel_notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (executor, _recorded) = ScriptedAuthLoginExecutor::new(
+        Ok(ResolvedAuthProvider {
+            provider_name: "openai-sub".to_owned(),
+            plugin_name: "auth-openai".to_owned(),
+            account: None,
+        }),
+        cancel_notice_tx,
+        true,
+        Arc::clone(&cancelled_count),
+    );
     let mut app_cancel = App::new(TEST_MODEL)
         .with_daemon_mode(true)
         .with_plugin_notice_receiver(cancel_notice_rx)
-        .with_auth_login_executor(Arc::new(ScriptedAuthLoginExecutor {
-            target: Ok(AuthLoginTarget {
-                provider_name: "openai-sub".to_owned(),
-                plugin_name: "auth-openai".to_owned(),
-                account: None,
-            }),
-            notice_tx: cancel_notice_tx,
-            wait_for_cancel: true,
-            cancelled_count: Arc::clone(&cancelled_count),
-        }));
+        .with_auth_login_executor(Arc::new(executor));
     let mut cancel_host = TestHost::<TestBackend>::default();
     let mut cancel_state = LoopState::new((80, 24), &mut app_cancel, &cancel_host);
     {
@@ -2761,4 +2780,77 @@ async fn handle_auth_login_cancels_daemon_mode_login_and_clears_challenge_notice
     );
     _ = cancel_state.background_rx.recv().await;
     assert_eq!(cancelled_count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn handle_auth_login_reports_missing_executor_and_target_errors() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+    let mut app_no_cfg = App::new(TEST_MODEL);
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 24), &mut app_no_cfg, &host);
+    {
+        let mut ctx = state.context(&mut terminal, &mut app_no_cfg, &mut host);
+        handle_auth_login(&mut ctx, None, false, false);
+    }
+    assert!(
+        app_no_cfg
+            .entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("config.toml")))
+    );
+
+    let (err_notice_tx, _err_notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (executor, _recorded) = ScriptedAuthLoginExecutor::new(
+        Err("provider `unknown` not found".to_owned()),
+        err_notice_tx,
+        false,
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let mut app_err = App::new(TEST_MODEL)
+        .with_daemon_mode(true)
+        .with_auth_login_executor(Arc::new(executor));
+    let mut err_host = TestHost::<TestBackend>::default();
+    let mut err_state = LoopState::new((80, 24), &mut app_err, &err_host);
+    {
+        let mut ctx = err_state.context(&mut terminal, &mut app_err, &mut err_host);
+        handle_auth_login(&mut ctx, Some("unknown"), false, false);
+    }
+    assert!(!app_err.is_auth_logging_in());
+    assert!(
+        app_err
+            .entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("provider `unknown` not found")))
+    );
+}
+
+#[test]
+fn apply_plugin_notice_event_drops_late_auth_challenge_when_no_login_is_active() {
+    let mut app = App::new(TEST_MODEL);
+    let challenge = PluginNoticeEvent {
+        plugin_name: "auth-openai".to_owned(),
+        params: HostNoticeParams {
+            key: AUTH_CHALLENGE_NOTICE_KEY.to_owned(),
+            message: Some("Open https://auth.example.test/device".to_owned()),
+            started_at_ms: None,
+            severity: PluginNoticeSeverity::Accent,
+            session_id: None,
+        },
+    };
+
+    app.apply_plugin_notice_event(&challenge);
+    assert!(app.notices().is_empty());
+
+    app.begin_auth_login("other-plugin".to_owned());
+    app.apply_plugin_notice_event(&challenge);
+    assert!(app.notices().is_empty());
+
+    app.begin_auth_login("auth-openai".to_owned());
+    app.apply_plugin_notice_event(&challenge);
+    assert!(
+        app.notices()
+            .iter()
+            .any(|n| n.message.contains("auth.example.test"))
+    );
 }

@@ -37,21 +37,6 @@ impl AuthPluginRegistry {
         *write_unpoisoned(&self.plugins) = collect_auth_clients(clients);
     }
 
-    /// Replaces the registry contents with `provider_auth` clients from `clients` only when the
-    /// registered client set changed.
-    pub fn sync_if_changed(&self, clients: &[Arc<PluginClient>]) {
-        let next = collect_auth_clients(clients);
-        let mut guard = write_unpoisoned(&self.plugins);
-        let unchanged = guard.len() == next.len()
-            && guard
-                .iter()
-                .zip(next.iter())
-                .all(|((k1, c1), (k2, c2))| k1 == k2 && Arc::ptr_eq(c1, c2));
-        if !unchanged {
-            *guard = next;
-        }
-    }
-
     /// Returns the registered provider-auth plugin client for `plugin_name`, if available.
     #[must_use]
     pub fn get(&self, plugin_name: &str) -> Option<Arc<PluginClient>> {

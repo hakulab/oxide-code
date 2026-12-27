@@ -13,7 +13,7 @@ use ox_core::agent::{
     Agent, AgentEventStream, CancellationToken, DetachHandle, PreparedCompaction, RunOptions,
     SteeringOrigin, SteeringReceiver,
 };
-use ox_core::client::ReasoningEffort;
+use ox_core::client::{ReasoningEffort, ResolvedAuthProvider};
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::context::compute_agent_context_metadata;
@@ -93,25 +93,12 @@ impl Default for SinglePluginReloadOutcome {
 }
 
 /// Request parameters for an interactive TUI `/login` flow.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthLoginRequest {
-    /// Optional explicit provider alias from `[providers.<name>]`.
-    pub provider: Option<String>,
     /// Use the headless device-code flow instead of the local browser callback.
     pub device: bool,
     /// Do not automatically open a local browser window.
     pub no_browser: bool,
-}
-
-/// Resolved target metadata for an interactive TUI `/login` flow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthLoginTarget {
-    /// Configured `[providers.<name>]` key.
-    pub provider_name: String,
-    /// Configured `auth_plugin` manifest name.
-    pub plugin_name: String,
-    /// Optional `auth_account` selector.
-    pub account: Option<String>,
 }
 
 /// Async executor that runs interactive provider authentication for TUI `/login` in both
@@ -123,13 +110,13 @@ pub trait AuthLoginExecutor: Send + Sync {
         &self,
         active_model_key: Option<&str>,
         requested_provider: Option<&str>,
-    ) -> std::result::Result<AuthLoginTarget, String>;
+    ) -> std::result::Result<ResolvedAuthProvider, String>;
 
     /// Runs `auth/login` for `target`, forwarding `auth/challenge` notifications to the TUI
     /// notice channel and honoring `cancel`.
     async fn login(
         &self,
-        target: AuthLoginTarget,
+        target: ResolvedAuthProvider,
         request: AuthLoginRequest,
         cancel: CancellationToken,
     ) -> std::result::Result<AuthLoginResult, String>;

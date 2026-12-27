@@ -682,11 +682,7 @@ pub(in crate::runner) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
         format!("Authenticating `{provider_name}`... Press Esc to cancel."),
     ));
 
-    let request = AuthLoginRequest {
-        provider: Some(provider_name.clone()),
-        device,
-        no_browser,
-    };
+    let request = AuthLoginRequest { device, no_browser };
     let tx = ctx.state.background_tx.clone();
     tokio::spawn(async move {
         let result = executor.login(target, request, cancel).await;
