@@ -38,7 +38,14 @@ fn official_default_package_skills_are_discovered() {
         discovery.diagnostics
     );
 
-    for (name, expected_user_invocable) in [("feedback", true), ("goal", false)] {
+    let expected = [("feedback", true), ("goal", false)];
+    assert_eq!(
+        discovery.registry.len(),
+        expected.len(),
+        "unexpected bundled skill count in packages/default/skills"
+    );
+
+    for (name, expected_user_invocable) in expected {
         let skill = discovery
             .registry
             .get(name)

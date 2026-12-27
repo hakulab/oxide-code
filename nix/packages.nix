@@ -96,6 +96,7 @@ let
     in
     pkgs.runCommand "ox-resources-${version}"
       {
+        passthru.packageNames = builtins.attrNames resourcePackages;
         meta = {
           description = "Bundled official resource packages for oxide-code";
           homepage = "https://github.com/hakulab/oxide-code";

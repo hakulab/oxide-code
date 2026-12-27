@@ -19,7 +19,7 @@ sidebar:
 6. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
 7. `<bundled_package>/skills` from auto-discovered bundled resource packages (see [Bundled Resource Packages])
 
-Bundled skills ship in the auto-discovered `default` and `essentials` resource packages (see [Bundled Resource Packages]). Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+Bundled skills ship in auto-discovered resource packages (see [Bundled Resource Packages]). Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 

@@ -70,23 +70,23 @@ If the running version of `ox` is older than `min_ox_version` or the declared ve
 
 Install additional packages from [`hakulab/plugins`][hakulab-plugins-root] or any custom repository on demand:
 
-1. **Explicit `package_roots` in `config.toml`**: Clone the repository and add each package directory to `package_roots`.
+- **Explicit `package_roots` in `config.toml`**: Clone the repository and add each package directory to `package_roots`.
 
-   ```toml title="config.toml"
-   package_roots = ["/path/to/plugins/plugins/rust"]
-   ```
+  ```toml title="config.toml"
+  package_roots = ["/path/to/plugins/plugins/hakula-languages"]
+  ```
 
-2. **User data directory (`$XDG_DATA_HOME/ox/packages/<name>`)**: Copy or symlink a directory containing `package.toml` into `$XDG_DATA_HOME/ox/packages/<name>` so `ox` auto-discovers it without changing `config.toml`.
+- **User data directory (`$XDG_DATA_HOME/ox/packages/<name>`)**: Copy or symlink a directory containing `package.toml` into `$XDG_DATA_HOME/ox/packages/<name>` so `ox` auto-discovers it without changing `config.toml`.
 
-3. **Home Manager (`programs.oxide-code.resourcePackages`)**: Link flake-pinned packages declaratively into `$XDG_DATA_HOME/ox/packages/<name>` (see [Nix]).
+- **Home Manager (`programs.oxide-code.resourcePackages`)**: Link flake-pinned packages declaratively into `$XDG_DATA_HOME/ox/packages/<name>` (see [Nix]).
 
-   ```nix
-   programs.oxide-code.resourcePackages = {
-     rust = "${inputs.plugins}/plugins/rust";
-   };
-   ```
+  ```nix
+  programs.oxide-code.resourcePackages = {
+    hakula-languages = "${inputs.plugins}/plugins/hakula-languages";
+  };
+  ```
 
-[default-package]: ../../../packages/default/package.toml
+[default-package]: ../../../packages/default/
 [Directory Layout and Layering]: ../core/configuration.md#directory-layout-and-layering
 [hakulab-plugins-root]: https://github.com/hakulab/plugins
 [Nix]: ../../guides/nix.md#home-manager

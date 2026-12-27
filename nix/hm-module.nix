@@ -26,6 +26,13 @@ self: {
             name: plugin: lib.optional cfg.defaultPlugins.${name} selfPkgs.${plugin.package}
           ) officialPlugins
         );
+
+        defaultResourcePackages = lib.genAttrs selfPkgs.ox-resources.packageNames (
+          name: "${selfPkgs.ox-resources}/share/ox/packages/${name}"
+        );
+
+        linkedResourcePackages =
+          lib.optionalAttrs cfg.defaultResources.enable defaultResourcePackages // cfg.resourcePackages;
       in
       {
         # ------------------------------------------------------------------------------------------
@@ -50,6 +57,13 @@ self: {
             }
           ) officialPlugins;
 
+          plugins = lib.mkOption {
+            type = lib.types.listOf lib.types.package;
+            default = [ ];
+            example = lib.literalExpression "[ pkgs.my-ox-plugin ]";
+            description = "Extra plugin packages to install alongside oxide-code.";
+          };
+
           defaultResources.enable = lib.mkOption {
             type = lib.types.bool;
             default = true;
@@ -61,17 +75,10 @@ self: {
             default = { };
             example = lib.literalExpression ''
               {
-                rust = "''${inputs.plugins}/plugins/rust";
+                hakula-languages = "''${inputs.plugins}/plugins/hakula-languages";
               }
             '';
             description = "Extra resource packages to link into `$XDG_DATA_HOME/ox/packages/<name>`.";
-          };
-
-          plugins = lib.mkOption {
-            type = lib.types.listOf lib.types.package;
-            default = [ ];
-            example = lib.literalExpression "[ pkgs.my-ox-plugin ]";
-            description = "Extra plugin packages to install alongside oxide-code.";
           };
 
           settings = lib.mkOption {
@@ -101,30 +108,13 @@ self: {
             source = toml.generate "ox-config.toml" cfg.settings;
           };
 
-          xdg.dataFile =
-            lib.optionalAttrs cfg.defaultResources.enable (
-              lib.listToAttrs (
-                map
-                  (name: {
-                    name = "ox/packages/${name}";
-                    value = {
-                      source = "${selfPkgs.ox-resources}/share/ox/packages/${name}";
-                      recursive = true;
-                    };
-                  })
-                  [
-                    "default"
-                    "essentials"
-                  ]
-              )
-            )
-            // lib.mapAttrs' (
-              name: source:
-              lib.nameValuePair "ox/packages/${name}" {
-                inherit source;
-                recursive = true;
-              }
-            ) cfg.resourcePackages;
+          xdg.dataFile = lib.mapAttrs' (
+            name: source:
+            lib.nameValuePair "ox/packages/${name}" {
+              inherit source;
+              recursive = true;
+            }
+          ) linkedResourcePackages;
         };
       }
     )
