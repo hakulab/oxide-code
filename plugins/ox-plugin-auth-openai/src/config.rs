@@ -272,6 +272,8 @@ mod tests {
     async fn http_client_allows_same_origin_307_and_308_and_rejects_302_cross_origin_and_loops() {
         let server = MockServer::start().await;
         let other_server = MockServer::start().await;
+        let base = server.uri();
+        let other_base = other_server.uri();
         let client = build_http_client().expect("build http client");
 
         Mock::given(method("POST"))
@@ -284,13 +286,12 @@ mod tests {
             Mock::given(method("POST"))
                 .and(path(route))
                 .respond_with(
-                    ResponseTemplate::new(status)
-                        .insert_header("Location", format!("{}/dest", server.uri())),
+                    ResponseTemplate::new(status).insert_header("Location", format!("{base}/dest")),
                 )
                 .mount(&server)
                 .await;
             let resp = client
-                .post(format!("{}{route}", server.uri()))
+                .post(format!("{base}{route}"))
                 .send()
                 .await
                 .expect("same-origin 307/308 should succeed");
@@ -301,14 +302,13 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/redirect-302"))
             .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("Location", format!("{}/dest", server.uri())),
+                ResponseTemplate::new(302).insert_header("Location", format!("{base}/dest")),
             )
             .mount(&server)
             .await;
         assert!(
             client
-                .post(format!("{}/redirect-302", server.uri()))
+                .post(format!("{base}/redirect-302"))
                 .send()
                 .await
                 .is_err()
@@ -318,14 +318,13 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/redirect-cross"))
             .respond_with(
-                ResponseTemplate::new(307)
-                    .insert_header("Location", format!("{}/dest", other_server.uri())),
+                ResponseTemplate::new(307).insert_header("Location", format!("{other_base}/dest")),
             )
             .mount(&server)
             .await;
         assert!(
             client
-                .post(format!("{}/redirect-cross", server.uri()))
+                .post(format!("{base}/redirect-cross"))
                 .send()
                 .await
                 .is_err()
@@ -336,13 +335,13 @@ mod tests {
             .and(path("/redirect-loop"))
             .respond_with(
                 ResponseTemplate::new(307)
-                    .insert_header("Location", format!("{}/redirect-loop", server.uri())),
+                    .insert_header("Location", format!("{base}/redirect-loop")),
             )
             .mount(&server)
             .await;
         assert!(
             client
-                .post(format!("{}/redirect-loop", server.uri()))
+                .post(format!("{base}/redirect-loop"))
                 .send()
                 .await
                 .is_err()
