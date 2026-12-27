@@ -834,13 +834,22 @@ async fn deferred_goal_tools_update_and_deactivate_standing_state() {
         )
         .await;
     assert!(!report.is_error);
-    assert_eq!(
-        harness.notices.last().and_then(|n| n.message.as_ref()),
-        None
-    );
+    let last_notice = harness.notices.last().expect("deactivation notice");
+    assert_eq!(last_notice.message, None);
+    assert_eq!(last_notice.session_id.as_deref(), Some("session-tools"));
     assert_eq!(
         harness.standing_states.last().map(|s| s.active_count),
         Some(0)
+    );
+
+    let persisted = GoalStore::new(dir.path().to_path_buf())
+        .load("session-tools")
+        .expect("load persisted goal")
+        .expect("goal present");
+    assert_eq!(persisted.status, GoalStatus::Completed);
+    assert_eq!(
+        persisted.last_verdict_reason.as_deref(),
+        Some("Refactor verified")
     );
 
     harness.shutdown().await;
@@ -992,7 +1001,6 @@ async fn initialize_recovers_only_current_workspace_and_legacy_active_sessions()
         .save("session-legacy", &legacy_goal)
         .expect("save legacy");
 
-    // Workspace 2 recovers its own session plus legacy unscoped files, ignoring Workspace 1.
     let mut harness_ws2 =
         TestHarness::spawn_with_workspace(config.clone(), Some("/workspaces/two".to_owned()));
     let _manifest: PluginManifest = harness_ws2
@@ -1003,7 +1011,6 @@ async fn initialize_recovers_only_current_workspace_and_legacy_active_sessions()
         vec![HostStandingStateParams { active_count: 2 }]
     );
 
-    // Starting a new goal sets `session_id` on emitted `host/notice` notifications.
     _ = harness_ws2
         .invoke_goal("session-ws2-new", "Ship feature")
         .await;
@@ -1018,7 +1025,6 @@ async fn initialize_recovers_only_current_workspace_and_legacy_active_sessions()
 
     harness_ws2.shutdown().await;
 
-    // A third workspace with no active sessions of its own sees only the legacy file (1, not 4).
     let mut harness_ws3 =
         TestHarness::spawn_with_workspace(config, Some("/workspaces/three".to_owned()));
     let _manifest: PluginManifest = harness_ws3

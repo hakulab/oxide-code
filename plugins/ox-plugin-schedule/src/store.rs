@@ -1,13 +1,13 @@
 //! Atomic `0600` JSON persistence for scheduled timers and cron jobs.
 
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_parent_dir, open_private_lock_file,
+    acquire_private_lock, atomic_write_private, ensure_private_parent_dir, lock_path_for,
     open_regular_nofollow_nonblocking,
 };
 use ox_sys::xdg;
@@ -18,9 +18,6 @@ pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Environment variable overriding the default schedule store path.
 pub(crate) const ENV_SCHEDULE_STORE: &str = "OX_SCHEDULE_STORE";
-
-const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Schedule trigger specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,39 +98,13 @@ pub(crate) fn resolve_store_path(config_path: Option<&Path>) -> Result<PathBuf> 
 }
 
 /// Acquires an exclusive cross-process lock on the sibling `<store_path>.lock` file, waiting up
-/// to [`LOCK_TIMEOUT`] before failing.
-pub(crate) fn acquire_store_lock(store_path: &Path) -> Result<File> {
+/// to `timeout` before failing.
+pub(crate) fn acquire_store_lock(store_path: &Path, timeout: Duration) -> Result<File> {
     ensure_private_parent_dir(store_path)
         .with_context(|| format!("failed to prepare directory for `{}`", store_path.display()))?;
     let lock_path = lock_path_for(store_path);
-    let file = open_private_lock_file(&lock_path)
-        .with_context(|| format!("failed to open schedule lock `{}`", lock_path.display()))?;
-    let deadline = Instant::now() + LOCK_TIMEOUT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    bail!(
-                        "timed out waiting for schedule store lock `{}`",
-                        lock_path.display()
-                    );
-                }
-                std::thread::sleep(LOCK_POLL_INTERVAL);
-            }
-            Err(TryLockError::Error(err)) => {
-                return Err(err).with_context(|| {
-                    format!("failed to lock schedule store `{}`", lock_path.display())
-                });
-            }
-        }
-    }
-}
-
-fn lock_path_for(path: &Path) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(".lock");
-    PathBuf::from(os)
+    acquire_private_lock(&lock_path, timeout)
+        .with_context(|| format!("failed to lock schedule store `{}`", lock_path.display()))
 }
 
 /// Loads `ScheduleFile` from `path`, rejecting symlinks and non-regular files, and returning an

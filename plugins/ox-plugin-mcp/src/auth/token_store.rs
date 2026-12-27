@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_parent_dir, open_private_lock_file, read_optional,
+    acquire_private_lock, atomic_write_private, ensure_private_parent_dir, lock_path_for,
+    read_optional,
 };
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
@@ -19,7 +21,6 @@ use thiserror::Error;
 pub(crate) const TOKEN_STORE_PATH_ENV: &str = "OX_MCP_TOKEN_STORE";
 
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TOKEN_STORE_VERSION: u32 = 1;
 
 /// Errors returned while reading, writing, or locking the OAuth token store.
@@ -268,37 +269,19 @@ fn resolve_default_store_path(
         .ok_or(TokenStoreError::NoStateDir)
 }
 
-fn lock_path_for(path: &Path) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(".lock");
-    PathBuf::from(os)
-}
-
 fn acquire_exclusive_lock(lock_path: &Path, timeout: Duration) -> Result<File, TokenStoreError> {
-    let file = open_private_lock_file(lock_path).map_err(|source| TokenStoreError::Io {
-        path: lock_path.to_path_buf(),
-        source,
-    })?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(TokenStoreError::LockTimeout {
-                        path: lock_path.to_path_buf(),
-                    });
-                }
-                std::thread::sleep(LOCK_POLL_INTERVAL);
+    acquire_private_lock(lock_path, timeout).map_err(|source| {
+        if source.kind() == ErrorKind::TimedOut {
+            TokenStoreError::LockTimeout {
+                path: lock_path.to_path_buf(),
             }
-            Err(TryLockError::Error(source)) => {
-                return Err(TokenStoreError::Io {
-                    path: lock_path.to_path_buf(),
-                    source,
-                });
+        } else {
+            TokenStoreError::Io {
+                path: lock_path.to_path_buf(),
+                source,
             }
         }
-    }
+    })
 }
 
 fn read_store_file(path: &Path) -> Result<TokenStoreFile, TokenStoreError> {

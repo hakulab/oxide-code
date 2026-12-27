@@ -152,12 +152,14 @@ pub fn execute_goal_command(
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
     let session_id = trim_non_empty(params.context.session_id.as_deref())
         .ok_or_else(|| anyhow!("cannot manage a goal without an active session_id"))?;
-    let effective_workspace = params
-        .context
-        .cwd
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned())
-        .or_else(|| workspace.map(str::to_owned));
+    let effective_workspace = workspace.map(str::to_owned).or_else(|| {
+        params
+            .context
+            .cwd
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned())
+    });
 
     match parse_goal_command(&params.args)? {
         GoalCommand::Status => cmd_status(session_id, store),

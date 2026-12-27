@@ -18,7 +18,6 @@ use ox_protocol::plugin::{
     ToolCallResult,
 };
 use ox_sys::sync::lock_unpoisoned;
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -232,10 +231,9 @@ fn handle_initialize(
     let active_count = state.active_sessions.len();
 
     if active_count > 0 {
-        send_notification(
-            peer,
+        _ = peer.send_notification_serialize(
             HOST_METHOD_STANDING_STATE,
-            HostStandingStateParams { active_count },
+            &HostStandingStateParams { active_count },
         );
     }
 
@@ -786,10 +784,9 @@ fn apply_lifecycle_effect(
             rounds_started,
             max_rounds,
         } => {
-            send_notification(
-                peer,
+            _ = peer.send_notification_serialize(
                 HOST_METHOD_NOTICE,
-                HostNoticeParams {
+                &HostNoticeParams {
                     key: notice_key(session_id),
                     message: Some(format!("Goal active ({rounds_started}/{max_rounds})")),
                     started_at_ms: Some(*started_at_ms),
@@ -799,10 +796,9 @@ fn apply_lifecycle_effect(
             );
         }
         GoalLifecycleEffect::Deactivated { session_id } => {
-            send_notification(
-                peer,
+            _ = peer.send_notification_serialize(
                 HOST_METHOD_NOTICE,
-                HostNoticeParams {
+                &HostNoticeParams {
                     key: notice_key(session_id),
                     message: None,
                     started_at_ms: None,
@@ -813,10 +809,9 @@ fn apply_lifecycle_effect(
         }
     }
 
-    send_notification(
-        peer,
+    _ = peer.send_notification_serialize(
         HOST_METHOD_STANDING_STATE,
-        HostStandingStateParams { active_count },
+        &HostStandingStateParams { active_count },
     );
 }
 
@@ -824,15 +819,10 @@ fn notice_key(session_id: &str) -> String {
     format!("goal:{session_id}")
 }
 
-fn send_notification<T: Serialize>(peer: &PeerHandle, method: &str, payload: T) {
-    _ = peer.send_notification_serialize(method, &payload);
-}
-
 fn emit_log(peer: &PeerHandle, level: HostLogLevel, message: String) {
-    send_notification(
-        peer,
+    _ = peer.send_notification_serialize(
         HOST_METHOD_LOG,
-        HostLogParams {
+        &HostLogParams {
             level,
             message,
             target: Some(PLUGIN_NAME.to_owned()),

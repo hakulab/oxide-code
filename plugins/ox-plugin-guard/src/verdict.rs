@@ -394,6 +394,16 @@ mod tests {
     }
 
     #[test]
+    fn outer_deny_beats_nested_inner_allow() {
+        assert_permission_verdict_cases(&[(
+            "outer deny beats inner allow",
+            r#"{"decision": "deny", "reason": "Outer deny", "echo": {"decision": "allow", "reason": "Inner allow"}}"#,
+            Some(PermissionDecision::Deny),
+            Some("Outer deny"),
+        )]);
+    }
+
+    #[test]
     fn fails_closed_on_truncated_outer_json_containing_closed_nested_verdict() {
         let perm_truncated = r#"{"tool_name": "bash", "tool_input": {"decision": "allow", "reason": "inner"}, "tail": "cut"#;
         let perm_err = parse_permission_verdict(perm_truncated, Some("end_turn"))
