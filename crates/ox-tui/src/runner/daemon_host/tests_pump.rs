@@ -733,10 +733,16 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
 
     while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
         match ev {
-            DaemonHostEvent::Notice { message, .. } if message == "primary" => {
+            DaemonHostEvent::Notice {
+                message: Some(message),
+                ..
+            } if message == "primary" => {
                 saw_primary_notice = true;
             }
-            DaemonHostEvent::Notice { message, .. } if message == "stale" => {
+            DaemonHostEvent::Notice {
+                message: Some(message),
+                ..
+            } if message == "stale" => {
                 saw_stale_notice = true;
             }
             DaemonHostEvent::UsageUpdate {

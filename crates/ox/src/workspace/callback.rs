@@ -18,7 +18,8 @@ use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     EnqueueDelivery, HostCallback, HostEmitHintResult, HostEnqueuePromptParams, HostLogLevel,
-    HostLogParams, HostNoticeParams, HostRequest, PluginHint, PluginTaskEvent, RpcError,
+    HostLogParams, HostNoticeParams, HostRequest, PluginHint, PluginNoticeEvent, PluginTaskEvent,
+    RpcError,
 };
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamHandle};
 use ox_core::tools::ToolRegistry;
@@ -37,13 +38,6 @@ pub(crate) type EnqueuePromptHandler =
     Arc<dyn Fn(HostEnqueuePromptParams) -> EnqueuePromptFuture + Send + Sync>;
 
 const MAX_PLUGIN_STANDING_HOOKS: usize = 65_535;
-
-/// Plugin notice update or clear emitted via `host/notice`, attributed to its owning plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PluginNoticeEvent {
-    pub(crate) plugin_name: String,
-    pub(crate) params: HostNoticeParams,
-}
 
 struct WorkspaceState {
     workdir: PathBuf,
@@ -329,6 +323,16 @@ impl WorkspaceHostCallback {
             || self.current_session_id().as_deref() == Some(session_id)
     }
 
+    pub(crate) fn registered_session_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.read_sessions().keys().cloned().collect();
+        if let Some(current) = self.current_session_id()
+            && !ids.iter().any(|existing| existing == &current)
+        {
+            ids.push(current);
+        }
+        ids
+    }
+
     pub(crate) fn update_standing_state(&self, plugin_name: &str, active_count: usize) {
         let clamped = active_count.min(MAX_PLUGIN_STANDING_HOOKS);
         let mut state = self.write_state();
@@ -366,7 +370,6 @@ impl WorkspaceHostCallback {
         self.write_state().enqueue_prompt_handler = handler;
     }
 
-    #[cfg(test)]
     pub(crate) fn set_notice_sender(&self, tx: Option<mpsc::UnboundedSender<PluginNoticeEvent>>) {
         self.write_state().notice_tx = tx;
     }

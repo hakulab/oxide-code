@@ -3245,3 +3245,145 @@ fn assert_quit_notice_case(case: &QuitHintCase) {
         }
     }
 }
+
+#[test]
+fn notice_bar_renders_accent_severity_with_elapsed_suffix_and_truncation_cascade() {
+    let base = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(base + Duration::from_secs(30)));
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "plugin.notice.goal.loop",
+            NoticeSeverity::Accent,
+            "Goal loop active",
+        )
+        .with_started_at(Some(base))
+        .with_action_hint("click to dismiss"),
+        base,
+    );
+
+    let wide = render_buffer(&app, 80, 12);
+    let wide_text = buffer_text(&wide);
+    let notice_y = find_row(&wide_text, "Goal loop active");
+    let notice_row = wide_text.lines().nth(notice_y).expect("notice row");
+    assert!(
+        notice_row.ends_with("◆ Goal loop active (30s) · click to dismiss "),
+        "wide accent notice should show Unicode glyph, message, elapsed suffix, and hint: {notice_row:?}"
+    );
+    let glyph_x = notice_row
+        .chars()
+        .position(|ch| ch == '◆')
+        .expect("accent glyph column");
+    let glyph_cell = &wide[(
+        u16::try_from(glyph_x).expect("col fits"),
+        u16::try_from(notice_y).expect("row fits"),
+    )];
+    assert_eq!(
+        glyph_cell.fg,
+        app.theme().chrome.accent.fg.expect("accent fg")
+    );
+    let elapsed_x = notice_row.find("(30s)").expect("elapsed column");
+    let elapsed_cell = &wide[(
+        u16::try_from(elapsed_x).expect("col fits"),
+        u16::try_from(notice_y).expect("row fits"),
+    )];
+    assert_eq!(
+        elapsed_cell.fg,
+        app.theme().chrome.muted.fg.expect("muted fg")
+    );
+
+    // Advance elapsed time to 2m15s and verify formatting.
+    app.set_task_clock_override(Some(base + Duration::from_secs(135)));
+    let later = render_to_string(&app, 80, 12);
+    assert!(
+        later.contains("◆ Goal loop active (2m15s)"),
+        "elapsed suffix should format minutes and seconds: {later}"
+    );
+
+    // Medium width drops action_hint before elapsed_text.
+    let medium = render_to_string(&app, 32, 12);
+    let medium_y = find_row(&medium, "◆ ");
+    let medium_row = medium.lines().nth(medium_y).expect("medium row");
+    assert!(
+        !medium_row.contains("click to dismiss"),
+        "medium width should drop hint before elapsed: {medium_row:?}"
+    );
+    assert!(
+        medium_row.contains("(2m15s)"),
+        "medium width should retain elapsed suffix: {medium_row:?}"
+    );
+
+    // Narrow width drops elapsed_text when message would squeeze below minimum columns.
+    let narrow = render_to_string(&app, 12, 12);
+    let narrow_y = find_row(&narrow, "◆ ");
+    let narrow_row = narrow.lines().nth(narrow_y).expect("narrow row");
+    assert!(
+        !narrow_row.contains("(2m15s)"),
+        "narrow width should drop elapsed suffix to preserve message: {narrow_row:?}"
+    );
+}
+
+#[test]
+fn notice_bar_accent_ascii_spinner_and_theme_fallback() {
+    let base = Instant::now();
+    let mut app = test_app().with_tui_config(preset_config("ascii"));
+    app.set_task_clock_override(Some(base + Duration::from_secs(135)));
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "plugin.notice.goal.loop",
+            NoticeSeverity::Accent,
+            "Goal loop active",
+        )
+        .with_started_at(Some(base)),
+        base,
+    );
+
+    let ascii_screen = render_to_string(&app, 80, 12);
+    assert!(
+        ascii_screen.contains("* Goal loop active (2m15s)"),
+        "ASCII mode should render `*` for Accent notice: {ascii_screen}"
+    );
+
+    // Spinning Accent notice uses accent style for the spinner indicator.
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "plugin.notice.goal.loop",
+            NoticeSeverity::Accent,
+            "Goal loop active",
+        )
+        .with_spinner(true)
+        .with_started_at(Some(base)),
+        base,
+    );
+    let spin_buf = render_buffer(&app, 80, 12);
+    let spin_text = buffer_text(&spin_buf);
+    let spin_y = find_row(&spin_text, "Goal loop active");
+    let spin_row = spin_text.lines().nth(spin_y).expect("spin row");
+    let spin_x = spin_row
+        .find("Goal loop active")
+        .expect("message start")
+        .saturating_sub(2);
+    let spin_cell = &spin_buf[(
+        u16::try_from(spin_x).expect("col fits"),
+        u16::try_from(spin_y).expect("row fits"),
+    )];
+    assert_eq!(
+        spin_cell.fg,
+        app.theme().chrome.accent.fg.expect("accent fg")
+    );
+
+    // Custom theme omitting chrome.accent falls back to overlay.title.
+    let mut fallback_theme = app.theme().clone();
+    fallback_theme.chrome.accent = ratatui::style::Style::default();
+    app = app.with_theme(fallback_theme);
+    let fallback_buf = render_buffer(&app, 80, 12);
+    let fallback_text = buffer_text(&fallback_buf);
+    let fb_y = find_row(&fallback_text, "Goal loop active");
+    let fb_row = fallback_text.lines().nth(fb_y).expect("fallback row");
+    let fb_x = fb_row.find("Goal loop active").expect("fallback msg col");
+    let fb_cell = &fallback_buf[(
+        u16::try_from(fb_x).expect("col fits"),
+        u16::try_from(fb_y).expect("row fits"),
+    )];
+    assert_eq!(fb_cell.fg, app.theme().overlay.title.fg.expect("title fg"));
+}

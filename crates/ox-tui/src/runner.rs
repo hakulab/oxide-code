@@ -351,10 +351,7 @@ where
             break;
         }
         notify_observer(&mut on_iteration, app);
-        let statusline_debounce = state.refresher.debounce_deadline();
-        let notice_deadline = notice_expiry_deadline(app);
-        let idle_compact_deadline = idle_compaction_deadline(app, &state, host);
-        let today_rollover = today_rollover_deadline(app, &state.today_cost);
+        let deadlines = next_loop_deadlines(app, &state, host);
         tokio::select! {
             maybe_signal = signals.next(), if !state.signals_closed => {
                 if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, host)?, LoopControl::Break) {
@@ -415,6 +412,10 @@ where
                 handle_plugin_task_select(maybe_task, app, &mut state, redraw_timer.as_mut());
             }
 
+            maybe_notice = next_from_rx(&mut state.plugin_notice_rx), if state.plugin_notice_rx.is_some() => {
+                handle_optional_event(maybe_notice, &mut state.plugin_notice_rx, &mut state.redraw, |ev| app.apply_plugin_notice_event(&ev));
+            }
+
             maybe_team = next_from_rx(&mut state.team_event_rx), if state.team_event_rx.is_some() => {
                 handle_team_select(maybe_team, app, &mut state, redraw_timer.as_mut());
             }
@@ -431,7 +432,7 @@ where
                 state.redraw.needs_redraw |= apply_statusline_result(app, &mut state.refresher, rendered);
             }
 
-            () = sleep_until_optional(statusline_debounce), if statusline_debounce.is_some() => {
+            () = sleep_until_optional(deadlines.statusline_debounce), if deadlines.statusline_debounce.is_some() => {
                 state.refresher.flush_resize_debounce();
             }
 
@@ -440,15 +441,15 @@ where
                 flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
             }
 
-            () = sleep_until_optional(notice_deadline.map(|(at, _)| at)), if notice_deadline.is_some() => {
-                handle_notice_expiry(app, notice_deadline, &mut state.redraw);
+            () = sleep_until_optional(deadlines.notice.map(|(at, _)| at)), if deadlines.notice.is_some() => {
+                handle_notice_expiry(app, deadlines.notice, &mut state.redraw);
             }
 
-            () = sleep_until_optional(idle_compact_deadline), if idle_compact_deadline.is_some() => {
+            () = sleep_until_optional(deadlines.idle_compact), if deadlines.idle_compact.is_some() => {
                 spawn_idle_compact(app, &mut state.active_idle_compact, host, &state.background_tx);
             }
 
-            () = sleep_until_optional(today_rollover), if today_rollover.is_some() => {
+            () = sleep_until_optional(deadlines.today_rollover), if deadlines.today_rollover.is_some() => {
                 handle_today_cost_rollover(app, &mut state);
             }
         }
@@ -456,6 +457,26 @@ where
 
     finalize_run_loop(app, host);
     Ok(())
+}
+
+struct LoopDeadlines {
+    statusline_debounce: Option<tokio::time::Instant>,
+    notice: Option<(tokio::time::Instant, std::time::Instant)>,
+    idle_compact: Option<tokio::time::Instant>,
+    today_rollover: Option<tokio::time::Instant>,
+}
+
+fn next_loop_deadlines<B: Backend, H: RunnerHost<B>>(
+    app: &App,
+    state: &LoopState,
+    host: &H,
+) -> LoopDeadlines {
+    LoopDeadlines {
+        statusline_debounce: state.refresher.debounce_deadline(),
+        notice: notice_expiry_deadline(app),
+        idle_compact: idle_compaction_deadline(app, state, host),
+        today_rollover: today_rollover_deadline(app, &state.today_cost),
+    }
 }
 
 fn finalize_run_loop<B: Backend, H: RunnerHost<B>>(app: &mut App, host: &H) {

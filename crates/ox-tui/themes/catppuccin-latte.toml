@@ -14,6 +14,9 @@ fg = "#9ca0b0"
 fg = "#4c4f69"
 bg = "#ccd0da"
 
+[chrome.accent]
+fg = "#8839ef"
+
 [message.user_prefix]
 fg = "#209fb5"
 bold = true

@@ -760,6 +760,10 @@ impl DaemonPump {
         }
 
         let (_, translated) = translate_session_update(params);
+        self.dispatch_session_update(translated);
+    }
+
+    fn dispatch_session_update(&mut self, translated: TranslatedSessionUpdate) {
         match translated {
             TranslatedSessionUpdate::Btw { btw_id, event } => {
                 if let Some(tx) = self.active_btw_streams.get(&btw_id) {
@@ -804,13 +808,18 @@ impl DaemonPump {
 
             TranslatedSessionUpdate::Notice {
                 session_id,
+                key,
                 level,
                 message,
+                started_at_ms,
             } => {
                 if self.is_primary_session(&session_id) {
-                    _ = self
-                        .daemon_tx
-                        .send(DaemonHostEvent::Notice { level, message });
+                    _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+                        key,
+                        level,
+                        message,
+                        started_at_ms,
+                    });
                 }
             }
 

@@ -117,6 +117,7 @@ Slots are grouped into two-level TOML tables: `[chrome.*]`, `[message.*]`, `[too
 | `chrome.border_focused`    | Active input or overlay borders                                 |
 | `chrome.muted`             | Placeholders and secondary metadata                             |
 | `chrome.status_bar`        | Status bar foreground and background                            |
+| `chrome.accent`            | Highlighted accent notices                                      |
 | `message.user_prefix`      | Prefix label for user prompts                                   |
 | `message.user_body`        | Body text for user prompts                                      |
 | `message.thinking_prefix`  | Prefix label for model reasoning                                |

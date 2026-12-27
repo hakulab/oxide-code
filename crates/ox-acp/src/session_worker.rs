@@ -22,6 +22,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::ROOT_PEER_ID;
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
+use ox_core::plugin::PluginNoticeEvent;
 use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionLease, SessionStore, derive_session_title_from_message};
 use ox_core::subagent::{TeamEvent, TeamHandle};
@@ -213,6 +214,7 @@ pub(crate) enum SessionCommand {
         plugin_name: String,
         reason: String,
     },
+    PublishPluginNotice(PluginNoticeEvent),
     CancelSession {
         id: Option<Value>,
         reply_to: OutboundWriter,
@@ -592,6 +594,8 @@ impl SessionWorker {
                 plugin_name,
                 reason,
             } => self.handle_plugin_unavailable(&plugin_name, &reason).await,
+
+            SessionCommand::PublishPluginNotice(event) => self.write_plugin_notice(&event).await,
 
             _ => unreachable!("non-shared command routed before handle_shared_command"),
         }

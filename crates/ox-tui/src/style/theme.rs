@@ -81,6 +81,8 @@ pub struct ChromeTheme {
     pub muted: Style,
     #[serde(deserialize_with = "deserialize_style")]
     pub status_bar: Style,
+    #[serde(deserialize_with = "deserialize_style")]
+    pub accent: Style,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

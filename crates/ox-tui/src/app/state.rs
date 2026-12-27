@@ -19,7 +19,9 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::context::AgentContextMetadata;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
+use ox_core::plugin::{
+    PluginClient, PluginHint, PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent,
+};
 use ox_core::session::{SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
@@ -1640,6 +1642,7 @@ pub(super) struct PluginRuntimeState {
     pub(super) hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     pub(super) lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     pub(super) task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+    pub(super) notice_rx: Option<mpsc::UnboundedReceiver<PluginNoticeEvent>>,
     pub(super) restarting: Vec<PluginRestartStatus>,
     pub(super) reloading: BTreeSet<String>,
     pub(super) restarting_services: BTreeSet<(String, String)>,

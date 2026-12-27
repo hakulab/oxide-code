@@ -14,7 +14,7 @@ use ox_core::agent::{CancellationToken, SteeringMode};
 use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::elicitation::ElicitationHandler;
 use ox_core::message::Message;
-use ox_core::plugin::PluginLifecycleEvent;
+use ox_core::plugin::{PluginLifecycleEvent, PluginNoticeEvent};
 use ox_core::session::{
     ForkPoint, SessionArchiveFilter, SessionError, SessionLease, SessionListCursor, SessionRecord,
     SessionStore, generate_session_id,
@@ -427,6 +427,32 @@ impl SessionHost {
         delivery_rx
             .await
             .unwrap_or(EnqueueDelivery::SessionNotFound)
+    }
+
+    /// Broadcasts a plugin `host/notice` update or clear to target live sessions (or all active
+    /// sessions when `session_ids` is `None`).
+    pub fn publish_plugin_notice(&self, session_ids: Option<&[String]>, event: &PluginNoticeEvent) {
+        let guard = lock_unpoisoned(&self.state);
+        match session_ids {
+            Some(ids) => {
+                for id in ids {
+                    if let Some(hosted) = guard.sessions.get(id) {
+                        _ = hosted
+                            .handle
+                            .cmd_tx
+                            .send(SessionCommand::PublishPluginNotice(event.clone()));
+                    }
+                }
+            }
+            None => {
+                for hosted in guard.sessions.values() {
+                    _ = hosted
+                        .handle
+                        .cmd_tx
+                        .send(SessionCommand::PublishPluginNotice(event.clone()));
+                }
+            }
+        }
     }
 
     fn notify_plugin_restarted(&self, plugin_name: &str) {

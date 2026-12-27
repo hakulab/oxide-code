@@ -478,12 +478,19 @@ pub(super) fn render_notice_footer_message(
         return;
     }
     let ascii = config.glyphs.is_ascii();
+    let accent_style = if ctx.theme.chrome.accent == Style::default() {
+        ctx.theme.overlay.title
+    } else {
+        ctx.theme.chrome.accent
+    };
     let (glyph, style) = match severity {
         NoticeSeverity::Error => (config.glyphs.tool_error.as_str(), ctx.theme.tool.error),
         NoticeSeverity::Danger if ascii => ("!", ctx.theme.tool.error.add_modifier(Modifier::BOLD)),
         NoticeSeverity::Danger => ("⚠", ctx.theme.tool.error.add_modifier(Modifier::BOLD)),
         NoticeSeverity::Warn if ascii => ("!", ctx.theme.tool.running),
         NoticeSeverity::Warn => ("⚠", ctx.theme.tool.running),
+        NoticeSeverity::Accent if ascii => ("*", accent_style),
+        NoticeSeverity::Accent => ("◆", accent_style),
         NoticeSeverity::Info => (config.glyphs.tool_ok.as_str(), ctx.theme.tool.ok),
     };
     let text = format!("{glyph} {message}");

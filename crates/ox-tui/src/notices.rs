@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(5);
 
-/// Ordered from lowest to highest priority (`Error > Danger > Warn > Info`).
+/// Ordered from lowest to highest priority (`Error > Danger > Warn > Accent > Info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoticeSeverity {
     Info,
+    Accent,
     Warn,
     Danger,
     Error,
@@ -63,6 +64,7 @@ pub struct Notice {
     pub action: NoticeAction,
     pub action_hint: Option<String>,
     pub lifetime: NoticeLifetime,
+    pub started_at: Option<Instant>,
 }
 
 impl Notice {
@@ -82,7 +84,14 @@ impl Notice {
             action: NoticeAction::Dismiss,
             action_hint: None,
             lifetime: NoticeLifetime::Persistent,
+            started_at: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_started_at(mut self, started_at: Option<Instant>) -> Self {
+        self.started_at = started_at;
+        self
     }
 
     #[must_use]
@@ -312,6 +321,16 @@ impl NoticeCenter {
     }
 
     #[must_use]
+    pub fn next_elapsed_tick(&self, now: Instant) -> Option<Instant> {
+        let started_at = self.primary()?.started_at?;
+        let next_sec = now
+            .saturating_duration_since(started_at)
+            .as_secs()
+            .saturating_add(1);
+        Some(started_at + Duration::from_secs(next_sec))
+    }
+
+    #[must_use]
     pub fn has_spinner(&self) -> bool {
         self.entries.iter().any(|notice| notice.spinner)
     }
@@ -390,11 +409,22 @@ impl NoticeCenter {
     }
 }
 
+/// Converts a Unix epoch millisecond timestamp into a monotonic [`Instant`] anchored at
+/// `(wall_now_ms, mono_now)`, clamping future timestamps to `mono_now` and avoiding underflow on
+/// short-uptime hosts.
+#[must_use]
+pub fn epoch_ms_to_instant(started_at_ms: i64, wall_now_ms: i64, mono_now: Instant) -> Instant {
+    let elapsed_ms = u64::try_from(wall_now_ms.saturating_sub(started_at_ms).max(0)).unwrap_or(0);
+    mono_now
+        .checked_sub(Duration::from_millis(elapsed_ms))
+        .unwrap_or(mono_now)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Notice, NoticeAction, NoticeCenter, NoticeSeverity};
+    use super::{Notice, NoticeAction, NoticeCenter, NoticeSeverity, epoch_ms_to_instant};
 
     #[test]
     fn primary_orders_urgent_then_spinner_then_fifo_queue() {
@@ -610,17 +640,30 @@ mod tests {
     }
 
     #[test]
-    fn notice_severity_orders_danger_between_warn_and_error() {
-        assert!(NoticeSeverity::Info < NoticeSeverity::Warn);
+    fn notice_severity_orders_accent_and_danger() {
+        assert!(NoticeSeverity::Info < NoticeSeverity::Accent);
+        assert!(NoticeSeverity::Accent < NoticeSeverity::Warn);
         assert!(NoticeSeverity::Warn < NoticeSeverity::Danger);
         assert!(NoticeSeverity::Danger < NoticeSeverity::Error);
 
         let base = Instant::now();
         let mut center = NoticeCenter::new();
         center.upsert_at(
+            Notice::new("info", NoticeSeverity::Info, "info").with_urgent(true),
+            base,
+        );
+        center.upsert_at(
+            Notice::new("accent", NoticeSeverity::Accent, "accent").with_urgent(true),
+            base,
+        );
+        assert_eq!(center.primary().map(|n| n.key.as_str()), Some("accent"));
+
+        center.upsert_at(
             Notice::new("warn", NoticeSeverity::Warn, "warn").with_urgent(true),
             base,
         );
+        assert_eq!(center.primary().map(|n| n.key.as_str()), Some("warn"));
+
         center.upsert_at(
             Notice::new("danger", NoticeSeverity::Danger, "danger").with_urgent(true),
             base,
@@ -632,5 +675,82 @@ mod tests {
             base,
         );
         assert_eq!(center.primary().map(|n| n.key.as_str()), Some("error"));
+    }
+
+    #[test]
+    fn next_elapsed_tick_tracks_primary_started_at() {
+        let base = Instant::now();
+        let mut center = NoticeCenter::new();
+        assert_eq!(center.next_elapsed_tick(base), None);
+
+        center.upsert_at(Notice::new("plain", NoticeSeverity::Info, "plain"), base);
+        assert_eq!(center.next_elapsed_tick(base), None);
+
+        center.upsert_at(
+            Notice::new("timed", NoticeSeverity::Accent, "goal running")
+                .with_urgent(true)
+                .with_started_at(Some(base)),
+            base,
+        );
+        assert_eq!(
+            center.next_elapsed_tick(base),
+            Some(base + Duration::from_secs(1))
+        );
+        assert_eq!(
+            center.next_elapsed_tick(base + Duration::from_millis(999)),
+            Some(base + Duration::from_secs(1))
+        );
+        assert_eq!(
+            center.next_elapsed_tick(base + Duration::from_secs(1)),
+            Some(base + Duration::from_secs(2))
+        );
+        assert_eq!(
+            center.next_elapsed_tick(base + Duration::from_millis(2450)),
+            Some(base + Duration::from_secs(3))
+        );
+    }
+
+    #[test]
+    fn epoch_ms_to_instant_handles_past_future_and_underflow() {
+        let mono_now = Instant::now();
+        let wall_now_ms = 1_700_000_000_000_i64;
+
+        let past = epoch_ms_to_instant(wall_now_ms - 5_000, wall_now_ms, mono_now);
+        assert_eq!(
+            mono_now.saturating_duration_since(past),
+            Duration::from_secs(5)
+        );
+
+        let future = epoch_ms_to_instant(wall_now_ms + 30_000, wall_now_ms, mono_now);
+        assert_eq!(future, mono_now);
+
+        let ancient = epoch_ms_to_instant(i64::MIN, wall_now_ms, mono_now);
+        assert!(ancient <= mono_now);
+    }
+
+    #[test]
+    fn remove_prefix_clears_matching_entries_only() {
+        let base = Instant::now();
+        let mut center = NoticeCenter::new();
+        center.upsert_at(
+            Notice::new("plugin.notice.goal.loop", NoticeSeverity::Accent, "a"),
+            base,
+        );
+        center.upsert_at(
+            Notice::new("plugin.notice.goal.gate", NoticeSeverity::Info, "b"),
+            base,
+        );
+        center.upsert_at(
+            Notice::new("plugin.notice.other.x", NoticeSeverity::Info, "c"),
+            base,
+        );
+
+        assert_eq!(center.remove_prefix("plugin.notice.goal."), 2);
+        assert_eq!(center.len(), 1);
+        assert_eq!(
+            center.primary().map(|n| n.key.as_str()),
+            Some("plugin.notice.other.x")
+        );
+        assert_eq!(center.remove_prefix("plugin.notice.goal."), 0);
     }
 }

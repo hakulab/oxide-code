@@ -136,9 +136,15 @@ fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::In
 
 pub(super) fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::Instant)> {
     let now = app.task_clock_now();
-    let expires_at = app.next_transient_expiry(now)?;
-    let remaining = expires_at.saturating_duration_since(now);
-    Some((Instant::now() + remaining, expires_at))
+    let next_deadline = [
+        app.next_transient_expiry(now),
+        app.notices().next_elapsed_tick(now),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
+    let remaining = next_deadline.saturating_duration_since(now);
+    Some((Instant::now() + remaining, next_deadline))
 }
 
 pub(super) fn idle_compaction_deadline<B: Backend, H: RunnerHost<B>>(

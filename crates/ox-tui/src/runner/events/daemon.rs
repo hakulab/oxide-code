@@ -5,7 +5,7 @@ use ox_core::message::Message;
 use ratatui::backend::Backend;
 
 use crate::app::App;
-use crate::notices::NoticeSeverity;
+use crate::notices::{Notice, NoticeAction, NoticeSeverity, epoch_ms_to_instant};
 use crate::runner::daemon_host::DaemonHostEvent;
 use crate::runner::{LoopControl, LoopState, RunnerHost};
 
@@ -63,13 +63,19 @@ pub(in crate::runner) fn apply_daemon_host_event(
             app.set_daemon_usage(used_tokens, cost_micros);
         }
 
-        DaemonHostEvent::Notice { level, message } => {
-            let severity = match level.as_str() {
-                "error" => NoticeSeverity::Error,
-                "warning" | "warn" => NoticeSeverity::Warn,
-                _ => NoticeSeverity::Info,
-            };
-            app.push_notice(DAEMON_NOTICE_KEY, severity, message);
+        DaemonHostEvent::Notice {
+            key,
+            level,
+            message,
+            started_at_ms,
+        } => {
+            apply_daemon_notice(
+                app,
+                key.as_deref(),
+                &level,
+                message.as_deref(),
+                started_at_ms,
+            );
         }
 
         DaemonHostEvent::ModeUpdated { mode } => {
@@ -131,4 +137,35 @@ pub(in crate::runner) fn apply_daemon_host_event(
         }
     }
     LoopControl::Continue
+}
+
+fn apply_daemon_notice(
+    app: &mut App,
+    key: Option<&str>,
+    level: &str,
+    message: Option<&str>,
+    started_at_ms: Option<i64>,
+) {
+    let notice_key = key.unwrap_or(DAEMON_NOTICE_KEY);
+    let Some(message) = message.map(str::trim).filter(|msg| !msg.is_empty()) else {
+        app.remove_notice(notice_key);
+        return;
+    };
+    let severity = match level {
+        "error" => NoticeSeverity::Error,
+        "warning" | "warn" => NoticeSeverity::Warn,
+        "accent" => NoticeSeverity::Accent,
+        _ => NoticeSeverity::Info,
+    };
+    let started_at = started_at_ms
+        .map(|ms| epoch_ms_to_instant(ms, app.wall_clock_now_ms(), app.task_clock_now()));
+    if key.is_some() || started_at.is_some() {
+        app.upsert_notice(
+            Notice::new(notice_key, severity, message.to_owned())
+                .with_started_at(started_at)
+                .with_action(NoticeAction::Dismiss),
+        );
+    } else {
+        app.push_notice(DAEMON_NOTICE_KEY, severity, message.to_owned());
+    }
 }

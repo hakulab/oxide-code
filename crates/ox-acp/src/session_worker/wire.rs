@@ -9,6 +9,7 @@ use ox_core::client::Usage;
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::SessionMode;
+use ox_core::plugin::{PluginNoticeEvent, PluginNoticeSeverity};
 use ox_core::subagent::TeamEvent;
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
@@ -324,6 +325,33 @@ impl SessionWorker {
             "content": content,
         }))
         .await
+    }
+
+    pub(super) async fn write_plugin_notice(&mut self, event: &PluginNoticeEvent) -> WriteStatus {
+        if !self.client_session_caps.notices {
+            return self.write_status();
+        }
+        let key = format!("plugin.notice.{}.{}", event.plugin_name, event.params.key);
+        let level = match event.params.severity {
+            PluginNoticeSeverity::Info => "info",
+            PluginNoticeSeverity::Warn => "warning",
+            PluginNoticeSeverity::Error => "error",
+            PluginNoticeSeverity::Accent => "accent",
+        };
+        let mut payload = json!({
+            "sessionUpdate": "notice",
+            "key": key,
+            "level": level,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(message) = &event.params.message {
+                obj.insert("message".to_owned(), json!(message));
+            }
+            if let Some(started_at_ms) = event.params.started_at_ms {
+                obj.insert("startedAtMs".to_owned(), json!(started_at_ms));
+            }
+        }
+        self.send_session_update(payload).await
     }
 
     pub(super) async fn write_warning_notice(

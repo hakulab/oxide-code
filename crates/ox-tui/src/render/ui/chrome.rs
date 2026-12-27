@@ -662,6 +662,7 @@ fn build_pending_steering_row(
 pub(super) struct NoticeBarParts<'a> {
     prefix: String,
     message: Cow<'a, str>,
+    elapsed_text: Option<String>,
     hint_text: Option<String>,
     extra_text: Option<String>,
     indicator_style: Style,
@@ -672,6 +673,7 @@ impl NoticeBarParts<'_> {
     fn natural_width(&self) -> usize {
         self.prefix.width()
             + self.message.width()
+            + self.elapsed_text.as_deref().map_or(0, str::width)
             + self.hint_text.as_deref().map_or(0, str::width)
             + self.extra_text.as_deref().map_or(0, str::width)
             + 1
@@ -687,6 +689,12 @@ pub(super) fn build_notice_bar_parts<'a>(
     let primary = app.notices().primary()?;
     let (indicator, indicator_style, message_style) =
         notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
+    let elapsed_text = primary.started_at.map(|start| {
+        format!(
+            " ({})",
+            format_elapsed_compact(app.task_clock_now().saturating_duration_since(start))
+        )
+    });
     let sep = &config.glyphs.status_separator;
     let hint_text = primary
         .action_hint
@@ -697,11 +705,19 @@ pub(super) fn build_notice_bar_parts<'a>(
     Some(NoticeBarParts {
         prefix: format!("{indicator} "),
         message: crate::sanitize_body_line(&primary.message),
+        elapsed_text,
         hint_text,
         extra_text,
         indicator_style,
         message_style,
     })
+}
+
+#[derive(Clone, Copy)]
+struct NoticeSuffixFlags {
+    elapsed: bool,
+    hint: bool,
+    extra: bool,
 }
 
 pub(super) fn render_notice_bar(
@@ -721,49 +737,7 @@ pub(super) fn render_notice_bar(
     // character off the right edge.
     let right_margin = usize::from(area_width > 1);
     let width = area_width - right_margin;
-    let prefix_w = parts.prefix.width();
-    let msg_w = parts.message.width();
-    let hint_w = parts.hint_text.as_deref().map_or(0, str::width);
-    let extra_w = parts.extra_text.as_deref().map_or(0, str::width);
-    let muted = ctx.theme.chrome.muted;
-
-    let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
-        build_notice_spans(parts, parts.message.as_ref().to_owned(), true, true, muted)
-    } else if hint_w > 0 && prefix_w + MIN_NOTICE_MESSAGE_COLS + hint_w + extra_w <= width {
-        let msg_budget = width - prefix_w - hint_w - extra_w;
-        build_notice_spans(
-            parts,
-            truncate_to_width(&parts.message, msg_budget, ascii),
-            true,
-            true,
-            muted,
-        )
-    } else if prefix_w + msg_w + extra_w <= width {
-        build_notice_spans(parts, parts.message.as_ref().to_owned(), false, true, muted)
-    } else if extra_w > 0 && prefix_w + MIN_NARROW_NOTICE_MESSAGE_COLS + extra_w <= width {
-        let msg_budget = width - prefix_w - extra_w;
-        build_notice_spans(
-            parts,
-            truncate_to_width(&parts.message, msg_budget, ascii),
-            false,
-            true,
-            muted,
-        )
-    } else if prefix_w < width {
-        let msg_budget = width - prefix_w;
-        build_notice_spans(
-            parts,
-            truncate_to_width(&parts.message, msg_budget, ascii),
-            false,
-            false,
-            muted,
-        )
-    } else {
-        vec![Span::styled(
-            truncate_to_width(&format!("{}{}", parts.prefix, parts.message), width, ascii),
-            parts.indicator_style,
-        )]
-    };
+    let spans = fit_notice_spans(parts, width, ascii, ctx.theme.chrome.muted);
 
     let content_w: usize = spans.iter().map(Span::width).sum();
     let max_pill_w = area.width.saturating_sub(u16::from(area.width > 1));
@@ -776,6 +750,100 @@ pub(super) fn render_notice_bar(
     frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);
 }
 
+fn fit_notice_spans(
+    parts: &NoticeBarParts<'_>,
+    width: usize,
+    ascii: bool,
+    muted: Style,
+) -> Vec<Span<'static>> {
+    let prefix_w = parts.prefix.width();
+    let msg_w = parts.message.width();
+    let elapsed_w = parts.elapsed_text.as_deref().map_or(0, str::width);
+    let hint_w = parts.hint_text.as_deref().map_or(0, str::width);
+    let extra_w = parts.extra_text.as_deref().map_or(0, str::width);
+
+    if prefix_w + msg_w + elapsed_w + hint_w + extra_w <= width {
+        build_notice_spans(
+            parts,
+            parts.message.as_ref().to_owned(),
+            NoticeSuffixFlags {
+                elapsed: true,
+                hint: true,
+                extra: true,
+            },
+            muted,
+        )
+    } else if hint_w > 0
+        && prefix_w + MIN_NOTICE_MESSAGE_COLS + elapsed_w + hint_w + extra_w <= width
+    {
+        let msg_budget = width - prefix_w - elapsed_w - hint_w - extra_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            NoticeSuffixFlags {
+                elapsed: true,
+                hint: true,
+                extra: true,
+            },
+            muted,
+        )
+    } else if prefix_w + msg_w + elapsed_w + extra_w <= width {
+        build_notice_spans(
+            parts,
+            parts.message.as_ref().to_owned(),
+            NoticeSuffixFlags {
+                elapsed: true,
+                hint: false,
+                extra: true,
+            },
+            muted,
+        )
+    } else if (elapsed_w > 0 || extra_w > 0)
+        && prefix_w + MIN_NARROW_NOTICE_MESSAGE_COLS + elapsed_w + extra_w <= width
+    {
+        let msg_budget = width - prefix_w - elapsed_w - extra_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            NoticeSuffixFlags {
+                elapsed: true,
+                hint: false,
+                extra: true,
+            },
+            muted,
+        )
+    } else if extra_w > 0 && prefix_w + MIN_NARROW_NOTICE_MESSAGE_COLS + extra_w <= width {
+        let msg_budget = width - prefix_w - extra_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            NoticeSuffixFlags {
+                elapsed: false,
+                hint: false,
+                extra: true,
+            },
+            muted,
+        )
+    } else if prefix_w < width {
+        let msg_budget = width - prefix_w;
+        build_notice_spans(
+            parts,
+            truncate_to_width(&parts.message, msg_budget, ascii),
+            NoticeSuffixFlags {
+                elapsed: false,
+                hint: false,
+                extra: false,
+            },
+            muted,
+        )
+    } else {
+        vec![Span::styled(
+            truncate_to_width(&format!("{}{}", parts.prefix, parts.message), width, ascii),
+            parts.indicator_style,
+        )]
+    }
+}
+
 fn notice_indicator_and_styles<'a>(
     notice: &Notice,
     ctx: RenderCtx<'_>,
@@ -783,21 +851,24 @@ fn notice_indicator_and_styles<'a>(
     spinner_tick: usize,
     ascii: bool,
 ) -> (&'a str, Style, Style) {
+    let accent_style = if ctx.theme.chrome.accent == Style::default() {
+        ctx.theme.overlay.title
+    } else {
+        ctx.theme.chrome.accent
+    };
     let message_style = match notice.severity {
         NoticeSeverity::Error => ctx.theme.tool.error,
         NoticeSeverity::Danger => ctx.theme.tool.error.add_modifier(Modifier::BOLD),
         NoticeSeverity::Warn => ctx.theme.tool.running,
+        NoticeSeverity::Accent => accent_style,
         NoticeSeverity::Info if notice.spinner => ctx.theme.overlay.title,
         NoticeSeverity::Info => ctx.theme.chrome.muted,
     };
     if notice.spinner {
-        let indicator_style = if matches!(
-            notice.severity,
-            NoticeSeverity::Error | NoticeSeverity::Danger
-        ) {
-            ctx.theme.tool.error
-        } else {
-            ctx.theme.tool.running
+        let indicator_style = match notice.severity {
+            NoticeSeverity::Error | NoticeSeverity::Danger => ctx.theme.tool.error,
+            NoticeSeverity::Accent => accent_style,
+            NoticeSeverity::Warn | NoticeSeverity::Info => ctx.theme.tool.running,
         };
         return (
             config.glyphs.spinner_frame(spinner_tick),
@@ -809,7 +880,8 @@ fn notice_indicator_and_styles<'a>(
         NoticeSeverity::Error => config.glyphs.tool_error.as_str(),
         NoticeSeverity::Danger | NoticeSeverity::Warn if ascii => "!",
         NoticeSeverity::Danger | NoticeSeverity::Warn => "⚠",
-        NoticeSeverity::Info if ascii => "*",
+        NoticeSeverity::Accent | NoticeSeverity::Info if ascii => "*",
+        NoticeSeverity::Accent => "◆",
         NoticeSeverity::Info => "·",
     };
     (glyph, message_style, message_style)
@@ -818,18 +890,26 @@ fn notice_indicator_and_styles<'a>(
 fn build_notice_spans(
     parts: &NoticeBarParts<'_>,
     message: String,
-    include_hint: bool,
-    include_extra: bool,
+    flags: NoticeSuffixFlags,
     muted_style: Style,
 ) -> Vec<Span<'static>> {
     let mut spans = vec![
         Span::styled(parts.prefix.clone(), parts.indicator_style),
         Span::styled(message, parts.message_style),
     ];
-    if include_hint && let Some(hint) = &parts.hint_text {
+    if flags.elapsed
+        && let Some(elapsed) = &parts.elapsed_text
+    {
+        spans.push(Span::styled(elapsed.clone(), muted_style));
+    }
+    if flags.hint
+        && let Some(hint) = &parts.hint_text
+    {
         spans.push(Span::styled(hint.clone(), muted_style));
     }
-    if include_extra && let Some(badge) = &parts.extra_text {
+    if flags.extra
+        && let Some(badge) = &parts.extra_text
+    {
         spans.push(Span::styled(badge.clone(), muted_style));
     }
     spans

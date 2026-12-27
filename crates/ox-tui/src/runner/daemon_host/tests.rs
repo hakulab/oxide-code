@@ -177,8 +177,50 @@ fn translate_session_update_handles_usage_compaction_and_notices() {
         notice,
         TranslatedSessionUpdate::Notice {
             session_id: "s1".to_owned(),
+            key: None,
             level: "warning".to_owned(),
-            message: "hook blocked".to_owned(),
+            message: Some("hook blocked".to_owned()),
+            started_at_ms: None,
+        }
+    );
+
+    let (_, accent_notice) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "notice",
+            "key": "plugin.notice.goal.active",
+            "level": "accent",
+            "message": "Goal loop running",
+            "startedAtMs": 1_700_000_000_000_i64
+        }
+    }));
+    assert_eq!(
+        accent_notice,
+        TranslatedSessionUpdate::Notice {
+            session_id: "s1".to_owned(),
+            key: Some("plugin.notice.goal.active".to_owned()),
+            level: "accent".to_owned(),
+            message: Some("Goal loop running".to_owned()),
+            started_at_ms: Some(1_700_000_000_000_i64),
+        }
+    );
+
+    let (_, cleared_notice) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "notice",
+            "key": "plugin.notice.goal.active",
+            "level": "accent"
+        }
+    }));
+    assert_eq!(
+        cleared_notice,
+        TranslatedSessionUpdate::Notice {
+            session_id: "s1".to_owned(),
+            key: Some("plugin.notice.goal.active".to_owned()),
+            level: "accent".to_owned(),
+            message: None,
+            started_at_ms: None,
         }
     );
 }
@@ -824,12 +866,15 @@ fn apply_daemon_host_event_covers_all_variants() {
     for (level, expected_severity) in [
         ("error", crate::notices::NoticeSeverity::Error),
         ("warning", crate::notices::NoticeSeverity::Warn),
+        ("accent", crate::notices::NoticeSeverity::Accent),
         ("info", crate::notices::NoticeSeverity::Info),
     ] {
         _ = apply_daemon_host_event(
             DaemonHostEvent::Notice {
+                key: None,
                 level: level.to_owned(),
-                message: format!("msg-{level}"),
+                message: Some(format!("msg-{level}")),
+                started_at_ms: None,
             },
             &mut app,
         );
@@ -905,4 +950,37 @@ fn apply_daemon_host_event_covers_all_variants() {
     let control =
         apply_daemon_host_event(DaemonHostEvent::Disconnected("eof".to_owned()), &mut app);
     assert!(matches!(control, LoopControl::Break));
+}
+
+#[test]
+fn apply_daemon_host_event_handles_keyed_accent_and_clear_notices() {
+    let mut app = App::new(ox_core::test_support::TEST_MODEL);
+    let wall_now_ms = app.wall_clock_now_ms();
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::Notice {
+            key: Some("plugin.notice.goal.loop".to_owned()),
+            level: "accent".to_owned(),
+            message: Some("Goal loop active".to_owned()),
+            started_at_ms: Some(wall_now_ms - 15_000),
+        },
+        &mut app,
+    );
+    let keyed = app
+        .notices()
+        .get("plugin.notice.goal.loop")
+        .expect("keyed daemon notice");
+    assert_eq!(keyed.severity, crate::notices::NoticeSeverity::Accent);
+    assert_eq!(keyed.message, "Goal loop active");
+    assert!(keyed.started_at.is_some());
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::Notice {
+            key: Some("plugin.notice.goal.loop".to_owned()),
+            level: "accent".to_owned(),
+            message: None,
+            started_at_ms: None,
+        },
+        &mut app,
+    );
+    assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
 }
