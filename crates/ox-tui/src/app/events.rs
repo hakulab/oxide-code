@@ -586,7 +586,12 @@ impl App {
         exit_code: Option<i32>,
         injected: bool,
     ) {
-        self.active_session_mut()
+        let session = if injected {
+            self.sessions.root_mut()
+        } else {
+            self.active_session_mut()
+        };
+        session
             .transcript
             .record_shell_result(command, output, exit_code, injected);
     }

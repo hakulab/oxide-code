@@ -1167,6 +1167,78 @@ async fn root_mailbox_turn_and_completion_persist_root_without_corrupting_focuse
     assert_eq!(saved[0].len(), 2);
 }
 
+#[test]
+fn injected_shell_outcome_records_into_root_while_subagent_is_focused() {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory store"),
+    ));
+    let root_id = store
+        .lock()
+        .expect("lock store")
+        .create_session("root-shell", "root", TEST_MODEL, "/work")
+        .expect("create root session")
+        .id;
+
+    let mut app = test_app()
+        .with_session_store(store)
+        .with_session_id(root_id);
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-1".into(),
+        description: "audit".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: ox_core::client::Usage::default(),
+        lifecycle: SpawnLifecycle::Persistent,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("child-shell".into()),
+    }));
+    assert!(app.focus_subagent("worker-1"));
+    assert!(app.is_busy());
+    assert!(!app.root_is_busy());
+
+    let persisted = Arc::new(Mutex::new(Vec::<Vec<Message>>::new()));
+    let persisted_capture = Arc::clone(&persisted);
+    let mut host = TestHost::<TestBackend> {
+        persist_turn_messages: Box::new(move |msgs, _prefix, _compacted| {
+            persisted_capture
+                .lock()
+                .expect("lock persisted")
+                .push(msgs.to_vec());
+            Ok(())
+        }),
+        ..TestHost::default()
+    };
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+
+    crate::runner::events::handle_background_event(
+        crate::runner::BackgroundEvent::ShellCommand(crate::runner::ShellCommandOutcome {
+            command: "echo hi".into(),
+            output: "hi\n".into(),
+            exit_code: Some(0),
+            inject: true,
+            session_generation: state.session_generation,
+        }),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+
+    assert_eq!(app.entries(), []);
+    assert_eq!(app.root_messages().len(), 1);
+    assert!(matches!(
+        app.root_session().entries().last(),
+        Some(TranscriptEntry::Shell {
+            command,
+            injected: true,
+            ..
+        }) if command == "echo hi"
+    ));
+    assert_eq!(persisted.lock().expect("lock persisted").len(), 1);
+}
+
 #[tokio::test]
 async fn run_loop_handles_compact_action_and_reports_outcome() {
     let mut app = test_app();
