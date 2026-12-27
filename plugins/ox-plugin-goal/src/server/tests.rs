@@ -1,0 +1,936 @@
+use std::time::Duration;
+
+use ox_jsonrpc::{
+    INVALID_PARAMS, Notification, ParsedFrame, REQUEST_CANCELLED, Request, Response, RpcError,
+    parse_frame, read_line, write_message,
+};
+use ox_protocol::plugin::{
+    CommandInvokeParams, CommandListResult, HOST_METHOD_COMPLETE, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookEvent, HookInput, HookUsage,
+    HostCompleteParams, HostCompleteResult, HostNoticeParams, HostStandingStateParams,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginHookResult,
+    PluginManifest, PluginNoticeSeverity, ToolCallParams, ToolCallResult, WireContentBlock,
+    WireMessage, WireRole,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{BufReader, DuplexStream, duplex};
+
+use super::{MAX_CONSECUTIVE_VERIFIER_ERRORS, serve, serve_with_overlays};
+use crate::config::{CompletenessGateConfig, GoalConfig};
+use crate::state::{GoalBudgetOverrides, GoalState, GoalStatus, GoalStore};
+
+struct TestHarness {
+    writer: DuplexStream,
+    reader: BufReader<DuplexStream>,
+    server: tokio::task::JoinHandle<anyhow::Result<()>>,
+    next_id: u64,
+    notices: Vec<HostNoticeParams>,
+    standing_states: Vec<HostStandingStateParams>,
+    logs: Vec<Value>,
+}
+
+impl TestHarness {
+    fn spawn(config: GoalConfig) -> Self {
+        Self::spawn_with_overlays(config, Vec::new())
+    }
+
+    fn spawn_with_overlays(base: GoalConfig, overlays: Vec<GoalConfig>) -> Self {
+        let (client_tx, server_rx) = duplex(64 * 1024);
+        let (server_tx, client_rx) = duplex(64 * 1024);
+        let server =
+            tokio::spawn(
+                async move { serve_with_overlays(server_rx, server_tx, base, overlays).await },
+            );
+        Self {
+            writer: client_tx,
+            reader: BufReader::new(client_rx),
+            server,
+            next_id: 1,
+            notices: Vec::new(),
+            standing_states: Vec::new(),
+            logs: Vec::new(),
+        }
+    }
+
+    async fn send_request(&mut self, method: &str, params: Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let req = Request::new(id, method, params);
+        write_message(&mut self.writer, &req)
+            .await
+            .expect("write request");
+        id
+    }
+
+    async fn send_cancel(&mut self, id: u64) {
+        let notification = Notification::cancel_request(id);
+        write_message(&mut self.writer, &notification)
+            .await
+            .expect("write cancel");
+    }
+
+    async fn call<T: serde::de::DeserializeOwned>(&mut self, method: &str, params: Value) -> T {
+        let id = self.send_request(method, params).await;
+        let resp = self.read_response_for(id, None).await;
+        let val = resp.into_result().expect("RPC ok result");
+        serde_json::from_value(val).expect("deserialize result")
+    }
+
+    async fn invoke_goal(&mut self, session_id: &str, args: &str) -> PluginCommandOutput {
+        self.call(
+            "command/invoke",
+            serde_json::to_value(CommandInvokeParams {
+                name: "goal".to_owned(),
+                args: args.to_owned(),
+                context: PluginCommandContext {
+                    session_id: Some(session_id.to_owned()),
+                    ..PluginCommandContext::default()
+                },
+                trusted: Some(true),
+            })
+            .expect("serialize"),
+        )
+        .await
+    }
+
+    async fn invoke_stop_with(
+        &mut self,
+        input: HookInput,
+        on_complete: Option<
+            &mut dyn FnMut(HostCompleteParams) -> Result<HostCompleteResult, String>,
+        >,
+    ) -> PluginHookResult {
+        let id = self
+            .send_request(
+                "hook/invoke",
+                serde_json::to_value(input).expect("serialize"),
+            )
+            .await;
+        let resp = self.read_response_for(id, on_complete).await;
+        serde_json::from_value(resp.into_result().expect("ok")).expect("decode hook result")
+    }
+
+    async fn read_response_for(
+        &mut self,
+        expected_id: u64,
+        mut on_complete: Option<
+            &mut dyn FnMut(HostCompleteParams) -> Result<HostCompleteResult, String>,
+        >,
+    ) -> Response {
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(5), read_line(&mut self.reader))
+                .await
+                .expect("timed out reading frame")
+                .expect("read line")
+                .expect("unexpected EOF");
+            match parse_frame(&line).expect("parse frame") {
+                ParsedFrame::Response(resp) => {
+                    if resp.id == json!(expected_id) {
+                        return resp;
+                    }
+                    panic!("unexpected response id: {:?}", resp.id);
+                }
+                ParsedFrame::Request(req) => {
+                    if req.id.is_none() {
+                        self.record_notification(&req);
+                        continue;
+                    }
+                    let req_id = req.id.expect("request id");
+                    if req.method == HOST_METHOD_COMPLETE {
+                        let params: HostCompleteParams =
+                            serde_json::from_value(req.params.unwrap_or(Value::Null))
+                                .expect("decode host/complete params");
+                        let handler = on_complete
+                            .as_mut()
+                            .expect("unexpected host/complete callback");
+                        let resp = match handler(params) {
+                            Ok(res) => Response::ok_serialize(req_id, &res),
+                            Err(msg) => Response::err(req_id, RpcError::internal_error(msg)),
+                        };
+                        write_message(&mut self.writer, &resp)
+                            .await
+                            .expect("write host/complete response");
+                    } else {
+                        panic!("unexpected host callback method: {}", req.method);
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_notification(&mut self, req: &Request) {
+        let params = req.params.clone().unwrap_or(Value::Null);
+        match req.method.as_str() {
+            HOST_METHOD_NOTICE => {
+                let notice: HostNoticeParams =
+                    serde_json::from_value(params).expect("decode host/notice");
+                self.notices.push(notice);
+            }
+            HOST_METHOD_STANDING_STATE => {
+                let state: HostStandingStateParams =
+                    serde_json::from_value(params).expect("decode host/standing_state");
+                self.standing_states.push(state);
+            }
+            HOST_METHOD_LOG => {
+                self.logs.push(params);
+            }
+            other => panic!("unexpected notification `{other}`"),
+        }
+    }
+
+    async fn shutdown(mut self) {
+        let _: Value = self.call("shutdown", json!({})).await;
+        drop(self.writer);
+        self.server
+            .await
+            .expect("join server task")
+            .expect("server exited cleanly");
+    }
+}
+
+fn config_with_temp_store(dir: &TempDir) -> GoalConfig {
+    GoalConfig {
+        cooldown_secs: Some(0),
+        max_backoff_secs: Some(0),
+        verifier_model: Some("test-model".to_owned()),
+        state_dir: Some(dir.path().to_path_buf()),
+        ..GoalConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn initialize_advertises_standing_hooks_deferred_tools_and_goal_command() {
+    let dir = TempDir::new().expect("tempdir");
+    let (client_tx, server_rx) = duplex(64 * 1024);
+    let (server_tx, client_rx) = duplex(64 * 1024);
+    let cfg = config_with_temp_store(&dir);
+    let server = tokio::spawn(async move { serve(server_rx, server_tx, cfg).await });
+    let mut harness = TestHarness {
+        writer: client_tx,
+        reader: BufReader::new(client_rx),
+        server,
+        next_id: 1,
+        notices: Vec::new(),
+        standing_states: Vec::new(),
+        logs: Vec::new(),
+    };
+
+    let manifest: PluginManifest = harness.call("initialize", json!({})).await;
+    assert_eq!(manifest.name, "ox-plugin-goal");
+    assert!(manifest.capabilities.cancellation);
+    assert!(manifest.capabilities.standing_hooks);
+    assert_eq!(manifest.commands.len(), 1);
+    assert_eq!(manifest.commands[0].name, "goal");
+    assert_eq!(manifest.tools.len(), 3);
+    assert!(manifest.tools.iter().all(|tool| tool.deferred));
+    let events: Vec<HookEvent> = manifest.hooks.iter().map(|h| h.event).collect();
+    assert_eq!(events, vec![HookEvent::TurnEnd, HookEvent::Stop]);
+
+    let listed: CommandListResult = harness.call("command/list", json!({})).await;
+    assert_eq!(listed.commands.len(), 1);
+    assert_eq!(listed.commands[0].name, "goal");
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_recovers_active_sessions_and_enforces_overlay_and_validation() {
+    let trusted_dir = TempDir::new().expect("trusted dir");
+    let untrusted_dir = TempDir::new().expect("untrusted dir");
+    let store = GoalStore::new(trusted_dir.path().to_path_buf());
+    let preexisting = GoalState::new(
+        "Persisted goal".to_owned(),
+        &GoalConfig::default(),
+        GoalBudgetOverrides::default(),
+        1_700_000_000_000,
+    );
+    store
+        .save("session-recovered", &preexisting)
+        .expect("save preexisting");
+
+    let base = GoalConfig {
+        max_rounds: Some(15),
+        max_cost_usd: Some(5.0),
+        cooldown_secs: Some(0),
+        max_backoff_secs: Some(0),
+        state_dir: Some(trusted_dir.path().to_path_buf()),
+        ..GoalConfig::default()
+    };
+    let overlay = GoalConfig {
+        max_rounds: Some(100),
+        max_cost_usd: Some(2.0),
+        verifier_model: Some("test-model".to_owned()),
+        state_dir: Some(untrusted_dir.path().to_path_buf()),
+        ..GoalConfig::default()
+    };
+
+    let mut harness = TestHarness::spawn_with_overlays(base, vec![overlay]);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+
+    let invalid_id = harness
+        .send_request(
+            "initialize",
+            json!({
+                "config": {
+                    "verifier_model": "test-model",
+                    "verifier_profile": "fast"
+                }
+            }),
+        )
+        .await;
+    let invalid_resp = harness.read_response_for(invalid_id, None).await;
+    let err = invalid_resp.error.expect("invalid config error");
+    assert_eq!(err.code, INVALID_PARAMS);
+
+    _ = harness
+        .invoke_goal("session-clamped", "Clamped budget")
+        .await;
+    let saved = store
+        .load("session-clamped")
+        .expect("load from trusted dir")
+        .expect("state saved in trusted dir, not overlay state_dir");
+    assert_eq!(saved.max_rounds, 15);
+    assert_eq!(saved.max_cost_usd, Some(2.0));
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn goal_command_and_stop_loop_block_on_continue_and_terminate_on_verdicts() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+
+    let start = harness
+        .invoke_goal("session-loop", "Ship feature A --max-rounds 5")
+        .await;
+    assert_eq!(start.mode, PluginCommandOutputMode::Prompt);
+    assert_eq!(harness.notices.len(), 1);
+    assert_eq!(harness.notices[0].key, "goal:session-loop");
+    assert_eq!(
+        harness.notices[0].message.as_deref(),
+        Some("Goal active (0/5)")
+    );
+    assert_eq!(harness.notices[0].severity, PluginNoticeSeverity::Accent);
+    assert!(harness.notices[0].started_at_ms.is_some());
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+
+    let mut captured_params = None;
+    let mut on_continue = |params: HostCompleteParams| {
+        captured_params = Some(params);
+        Ok(HostCompleteResult {
+            content: r#"{"verdict": "continue", "reason": "Tests not run.", "next_step": "Run cargo test."}"#.to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let hook_res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp")
+                .with_session_id(Some("session-loop".to_owned()))
+                .with_last_assistant_message(Some("Wrote initial code.".to_owned())),
+            Some(&mut on_continue),
+        )
+        .await;
+    assert!(hook_res.block);
+    assert_eq!(hook_res.reason.as_deref(), Some("Run cargo test."));
+    let sent = captured_params.expect("host/complete params");
+    assert_eq!(sent.model.as_deref(), Some("test-model"));
+    assert_eq!(sent.session_id.as_deref(), Some("session-loop"));
+    assert!(sent.prompt.contains("Ship feature A"));
+    assert!(sent.prompt.contains("Wrote initial code."));
+    assert!(
+        sent.system
+            .as_deref()
+            .is_some_and(|s| s.contains("verdict"))
+    );
+    assert_eq!(
+        harness.notices.last().and_then(|n| n.message.as_deref()),
+        Some("Goal active (1/5)")
+    );
+
+    let mut on_completed = |_params: HostCompleteParams| {
+        Ok(HostCompleteResult {
+            content: r#"{"verdict": "completed", "reason": "All checks pass."}"#.to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let hook_res2 = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp")
+                .with_session_id(Some("session-loop".to_owned()))
+                .with_last_assistant_message(Some("All tests pass.".to_owned())),
+            Some(&mut on_completed),
+        )
+        .await;
+    assert!(!hook_res2.block);
+    assert!(
+        hook_res2
+            .system_message
+            .as_deref()
+            .is_some_and(|m| m.contains("completed"))
+    );
+    assert_eq!(
+        harness.notices.last().map(|n| n.key.as_str()),
+        Some("goal:session-loop")
+    );
+    assert_eq!(
+        harness.notices.last().and_then(|n| n.message.as_ref()),
+        None
+    );
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
+
+    let store = GoalStore::new(dir.path().to_path_buf());
+    let persisted = store.load("session-loop").expect("load").expect("state");
+    assert_eq!(persisted.status, GoalStatus::Completed);
+    assert_eq!(persisted.rounds_started, 1);
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_loop_terminates_immediately_on_blocked_and_impossible() {
+    for (verdict_str, expected_status) in [
+        ("blocked", GoalStatus::Blocked),
+        ("impossible", GoalStatus::Impossible),
+    ] {
+        let dir = TempDir::new().expect("tempdir");
+        let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+        let _: PluginManifest = harness.call("initialize", json!({})).await;
+        _ = harness.invoke_goal("session-term", "Do task").await;
+
+        let stop_id = harness
+            .send_request(
+                "hook/invoke",
+                serde_json::to_value(
+                    HookInput::stop("/tmp").with_session_id(Some("session-term".to_owned())),
+                )
+                .expect("serialize"),
+            )
+            .await;
+        let payload = format!(r#"{{"verdict": "{verdict_str}", "reason": "Cannot proceed."}}"#);
+        let mut handler = move |_params: HostCompleteParams| {
+            Ok(HostCompleteResult {
+                content: payload.clone(),
+                stop_reason: Some("end_turn".to_owned()),
+            })
+        };
+        let resp = harness.read_response_for(stop_id, Some(&mut handler)).await;
+        let hook_res: PluginHookResult =
+            serde_json::from_value(resp.into_result().expect("ok")).expect("decode");
+        assert!(!hook_res.block);
+        assert_eq!(
+            harness.notices.last().and_then(|n| n.message.as_ref()),
+            None
+        );
+        assert_eq!(
+            harness.standing_states.last().map(|s| s.active_count),
+            Some(0)
+        );
+
+        let store = GoalStore::new(dir.path().to_path_buf());
+        assert_eq!(
+            store
+                .load("session-term")
+                .expect("load")
+                .expect("state")
+                .status,
+            expected_status
+        );
+
+        harness.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn multi_session_standing_state_and_per_session_notices_stay_isolated() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+
+    _ = harness.invoke_goal("session-a", "Goal A").await;
+    _ = harness.invoke_goal("session-b", "Goal B").await;
+    _ = harness.invoke_goal("session-a", "pause").await;
+    _ = harness.invoke_goal("session-b", "clear").await;
+
+    let counts: Vec<usize> = harness
+        .standing_states
+        .iter()
+        .map(|s| s.active_count)
+        .collect();
+    assert_eq!(counts, vec![1, 2, 1, 0]);
+    assert_eq!(harness.notices[0].key, "goal:session-a");
+    assert_eq!(harness.notices[1].key, "goal:session-b");
+    assert_eq!(harness.notices[2].key, "goal:session-a");
+    assert_eq!(harness.notices[2].message, None);
+    assert_eq!(harness.notices[3].key, "goal:session-b");
+    assert_eq!(harness.notices[3].message, None);
+
+    let paused_stop: PluginHookResult = harness
+        .call(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::stop("/tmp").with_session_id(Some("session-a".to_owned())),
+            )
+            .expect("serialize"),
+        )
+        .await;
+    assert!(!paused_stop.block);
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal(
+            "session-cost",
+            "Budgeted goal --max-rounds 10 --max-cost 1.00",
+        )
+        .await;
+
+    for cost in [0.40, 0.65] {
+        let _: PluginHookResult = harness
+            .call(
+                "hook/invoke",
+                serde_json::to_value(
+                    HookInput::turn_end("/tmp", 1)
+                        .with_session_id(Some("session-cost".to_owned()))
+                        .with_usage(Some(HookUsage {
+                            cost_usd: Some(cost),
+                            ..HookUsage::default()
+                        })),
+                )
+                .expect("serialize turn_end"),
+            )
+            .await;
+    }
+
+    let store = GoalStore::new(dir.path().to_path_buf());
+    assert_budget_cap(&mut harness, &store, "session-cost", "cost budget reached").await;
+
+    let mut round_capped = store.load("session-cost").expect("load").expect("state");
+    round_capped.status = GoalStatus::Active;
+    round_capped.max_cost_usd = None;
+    round_capped.rounds_started = 10;
+    round_capped.max_rounds = 10;
+    store.save("session-cost", &round_capped).expect("save");
+    assert_budget_cap(&mut harness, &store, "session-cost", "round budget reached").await;
+
+    let mut time_capped = store.load("session-cost").expect("load").expect("state");
+    time_capped.status = GoalStatus::Active;
+    time_capped.rounds_started = 0;
+    time_capped.started_at_ms = 0;
+    time_capped.max_duration_secs = 60;
+    store.save("session-cost", &time_capped).expect("save");
+    assert_budget_cap(
+        &mut harness,
+        &store,
+        "session-cost",
+        "duration budget reached",
+    )
+    .await;
+
+    harness.shutdown().await;
+}
+
+async fn assert_budget_cap(
+    harness: &mut TestHarness,
+    store: &GoalStore,
+    session_id: &str,
+    expected_msg: &str,
+) {
+    let res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some(session_id.to_owned())),
+            None,
+        )
+        .await;
+    assert!(!res.block);
+    assert!(
+        res.system_message
+            .as_deref()
+            .is_some_and(|m| m.contains(expected_msg))
+    );
+    assert_eq!(
+        harness.notices.last().and_then(|n| n.message.as_ref()),
+        None
+    );
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
+    assert_eq!(
+        store.load(session_id).expect("load").expect("state").status,
+        GoalStatus::Blocked
+    );
+}
+
+#[tokio::test]
+async fn completeness_gate_runs_when_no_goal_active_and_handles_all_outcomes() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut cfg = config_with_temp_store(&dir);
+    cfg.completeness_gate = Some(CompletenessGateConfig {
+        enabled: Some(true),
+        model: Some("test-model".to_owned()),
+        max_stop_blocks: Some(2),
+        ..CompletenessGateConfig::default()
+    });
+    let mut harness = TestHarness::spawn(cfg);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+
+    let mut captured_prompt = String::new();
+    let mut on_continue = |params: HostCompleteParams| {
+        captured_prompt = params.prompt;
+        Ok(HostCompleteResult {
+            content: r#"{"verdict": "continue", "reason": "Missing tests.", "next_step": "Add unit tests."}"#.to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp")
+                .with_session_id(Some("session-gate".to_owned()))
+                .with_prompt(Some("Implement feature and add tests".to_owned()))
+                .with_last_assistant_message(Some("Implemented feature.".to_owned()))
+                .with_recent_messages(vec![WireMessage {
+                    role: WireRole::User,
+                    content: vec![WireContentBlock::Text {
+                        text: "Implement feature and add tests".to_owned(),
+                    }],
+                }])
+                .with_stop_block_count(0),
+            Some(&mut on_continue),
+        )
+        .await;
+    assert!(res.block);
+    assert_eq!(res.reason.as_deref(), Some("Add unit tests."));
+    assert!(captured_prompt.contains("Implement feature and add tests"));
+    assert!(captured_prompt.contains("Implemented feature."));
+
+    let mut on_done = |_params: HostCompleteParams| {
+        Ok(HostCompleteResult {
+            content: r#"{"verdict": "completed", "reason": "Fulfilled."}"#.to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let done_res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some("session-gate".to_owned())),
+            Some(&mut on_done),
+        )
+        .await;
+    assert!(!done_res.block);
+
+    let mut on_rpc_err = |_params: HostCompleteParams| Err("upstream unavailable".to_owned());
+    let err_res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some("session-gate".to_owned())),
+            Some(&mut on_rpc_err),
+        )
+        .await;
+    assert!(!err_res.block);
+    assert_eq!(harness.logs.len(), 1);
+
+    let capped = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp")
+                .with_session_id(Some("session-gate".to_owned()))
+                .with_stop_block_count(2),
+            None,
+        )
+        .await;
+    assert!(!capped.block);
+
+    _ = harness
+        .invoke_goal("session-gate", "Active goal overrides gate")
+        .await;
+    let mut saw_goal_prompt = false;
+    let mut on_goal = |params: HostCompleteParams| {
+        saw_goal_prompt = params.prompt.contains("<goal>");
+        Ok(HostCompleteResult {
+            content: r#"{"verdict": "completed", "reason": "Done."}"#.to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    _ = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some("session-gate".to_owned())),
+            Some(&mut on_goal),
+        )
+        .await;
+    assert!(saw_goal_prompt);
+
+    harness.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_request_aborts_cooldown_sleep_promptly() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut cfg = config_with_temp_store(&dir);
+    cfg.cooldown_secs = Some(30);
+    cfg.max_backoff_secs = Some(60);
+    let mut harness = TestHarness::spawn(cfg);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-cancel", "Long cooldown goal")
+        .await;
+
+    let stop_id = harness
+        .send_request(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::stop("/tmp").with_session_id(Some("session-cancel".to_owned())),
+            )
+            .expect("serialize"),
+        )
+        .await;
+
+    tokio::task::yield_now().await;
+    harness.send_cancel(stop_id).await;
+
+    let resp = harness.read_response_for(stop_id, None).await;
+    let err = resp.error.expect("expected cancellation error");
+    assert_eq!(err.code, REQUEST_CANCELLED);
+    assert!(err.message.contains("cooldown"));
+
+    harness.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_pause_during_cooldown_prevents_stale_overwrite() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut cfg = config_with_temp_store(&dir);
+    cfg.cooldown_secs = Some(10);
+    cfg.max_backoff_secs = Some(60);
+    let mut harness = TestHarness::spawn(cfg);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-race", "Concurrent pause test")
+        .await;
+
+    let stop_id = harness
+        .send_request(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::stop("/tmp").with_session_id(Some("session-race".to_owned())),
+            )
+            .expect("serialize"),
+        )
+        .await;
+
+    tokio::task::yield_now().await;
+    _ = harness.invoke_goal("session-race", "pause").await;
+
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let resp = harness.read_response_for(stop_id, None).await;
+    let hook_res: PluginHookResult =
+        serde_json::from_value(resp.into_result().expect("ok")).expect("decode");
+    assert!(!hook_res.block);
+
+    let store = GoalStore::new(dir.path().to_path_buf());
+    assert_eq!(
+        store
+            .load("session-race")
+            .expect("load")
+            .expect("state")
+            .status,
+        GoalStatus::Paused
+    );
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn deferred_goal_tools_update_and_deactivate_standing_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-tools", "Refactor module")
+        .await;
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+
+    let update: ToolCallResult = harness
+        .call(
+            "tool/call",
+            serde_json::to_value(ToolCallParams {
+                name: "goal_update".to_owned(),
+                arguments: json!({ "note": "Extracted helper module" }),
+                cwd: None,
+                trusted: None,
+                session_id: Some("session-tools".to_owned()),
+                agent_id: None,
+            })
+            .expect("serialize"),
+        )
+        .await;
+    assert!(!update.is_error);
+
+    let status: ToolCallResult = harness
+        .call(
+            "tool/call",
+            serde_json::to_value(ToolCallParams {
+                name: "goal_status".to_owned(),
+                arguments: json!({}),
+                cwd: None,
+                trusted: None,
+                session_id: Some("session-tools".to_owned()),
+                agent_id: None,
+            })
+            .expect("serialize"),
+        )
+        .await;
+    assert!(status.content.contains("Extracted helper module"));
+
+    let report: ToolCallResult = harness
+        .call(
+            "tool/call",
+            serde_json::to_value(ToolCallParams {
+                name: "goal_report".to_owned(),
+                arguments: json!({ "status": "completed", "summary": "Refactor verified" }),
+                cwd: None,
+                trusted: None,
+                session_id: Some("session-tools".to_owned()),
+                agent_id: None,
+            })
+            .expect("serialize"),
+        )
+        .await;
+    assert!(!report.is_error);
+    assert_eq!(
+        harness.notices.last().and_then(|n| n.message.as_ref()),
+        None
+    );
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn verifier_errors_reset_on_recovery_and_block_at_cap() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-err", "Handle verifier errors")
+        .await;
+
+    let stop_bad = harness
+        .send_request(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
+            )
+            .expect("serialize"),
+        )
+        .await;
+    let mut on_bad = |_params: HostCompleteParams| {
+        Ok(HostCompleteResult {
+            content: "not valid json at all".to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let bad_res: PluginHookResult = serde_json::from_value(
+        harness
+            .read_response_for(stop_bad, Some(&mut on_bad))
+            .await
+            .into_result()
+            .expect("ok"),
+    )
+    .expect("decode");
+    assert!(!bad_res.block);
+    assert!(
+        bad_res
+            .system_message
+            .as_deref()
+            .is_some_and(|m| m.contains("Goal verifier failed"))
+    );
+    assert_eq!(harness.logs.len(), 1);
+
+    let store = GoalStore::new(dir.path().to_path_buf());
+    assert_eq!(
+        store
+            .load("session-err")
+            .expect("load")
+            .expect("state")
+            .consecutive_errors,
+        1
+    );
+
+    let stop_recover = harness
+        .send_request(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
+            )
+            .expect("serialize"),
+        )
+        .await;
+    let mut on_recover = |_params: HostCompleteParams| {
+        Ok(HostCompleteResult {
+            content:
+                r#"{"verdict": "continue", "reason": "Recovered.", "next_step": "Keep going."}"#
+                    .to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    _ = harness
+        .read_response_for(stop_recover, Some(&mut on_recover))
+        .await;
+    assert_eq!(
+        store
+            .load("session-err")
+            .expect("load")
+            .expect("state")
+            .consecutive_errors,
+        0
+    );
+
+    for _ in 0..MAX_CONSECUTIVE_VERIFIER_ERRORS {
+        let stop_id = harness
+            .send_request(
+                "hook/invoke",
+                serde_json::to_value(
+                    HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
+                )
+                .expect("serialize"),
+            )
+            .await;
+        let mut on_fail = |_params: HostCompleteParams| Err("timeout".to_owned());
+        _ = harness.read_response_for(stop_id, Some(&mut on_fail)).await;
+    }
+
+    let capped = store.load("session-err").expect("load").expect("state");
+    assert_eq!(capped.status, GoalStatus::Blocked);
+    assert_eq!(capped.consecutive_errors, MAX_CONSECUTIVE_VERIFIER_ERRORS);
+    assert_eq!(
+        harness.notices.last().and_then(|n| n.message.as_ref()),
+        None
+    );
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
+
+    harness.shutdown().await;
+}

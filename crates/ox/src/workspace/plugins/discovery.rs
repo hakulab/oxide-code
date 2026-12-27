@@ -57,6 +57,13 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
+        name: "goal",
+        binary: "ox-plugin-goal",
+        policy: AutoEnablePolicy::WhenConfiguredLayered(&["goal.toml"]),
+        default_timeout_ms: Some(0),
+        default_startup_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "guard",
         binary: "ox-plugin-guard",
         policy: AutoEnablePolicy::WhenConfiguredLayered(&["guard.toml"]),

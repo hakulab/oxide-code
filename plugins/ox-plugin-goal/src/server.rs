@@ -1,0 +1,848 @@
+//! Bidirectional NDJSON-RPC 2.0 server loop and dispatch for `ox-plugin-goal`.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use ox_jsonrpc::{
+    ConcurrentAction, PeerHandle, REQUEST_CANCELLED, Response, RpcError, parse_optional_params,
+    parse_params, serve_ndjson_bidirectional,
+};
+use ox_protocol::plugin::{
+    CommandInvokeParams, CommandListResult, HOST_METHOD_COMPLETE, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookErrorPolicy, HookEvent, HookInput,
+    HostCompleteParams, HostCompleteResult, HostLogLevel, HostLogParams, HostNoticeParams,
+    HostStandingStateParams, InitializeParams, PluginCapabilities, PluginCommandOutput,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity, ToolCallParams,
+    ToolCallResult,
+};
+use ox_sys::sync::lock_unpoisoned;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
+
+use crate::commands::{GOAL_COMMAND_NAME, execute_goal_command, goal_command_spec};
+use crate::config::{CompletenessGateConfig, GoalConfig};
+use crate::state::{
+    GoalLifecycleEffect, GoalState, GoalStatus, GoalStore, now_epoch_ms, trim_non_empty,
+};
+use crate::tools::{execute_tool_call, tool_definitions};
+use crate::verdict::{
+    COMPLETENESS_GATE_SYSTEM_PROMPT, GOAL_VERIFIER_SYSTEM_PROMPT, GoalVerdict, VerdictKind,
+    build_completeness_gate_prompt, build_goal_verifier_prompt, parse_verdict,
+};
+
+const PLUGIN_NAME: &str = "ox-plugin-goal";
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum consecutive verifier errors before automatically marking an active goal `blocked`.
+pub const MAX_CONSECUTIVE_VERIFIER_ERRORS: u32 = 5;
+
+struct RuntimeState {
+    config: GoalConfig,
+    store: GoalStore,
+    active_sessions: HashSet<String>,
+}
+
+struct GoalStopContext<'a> {
+    session_id: &'a str,
+    input: &'a HookInput,
+    config: &'a GoalConfig,
+    runtime: &'a Mutex<RuntimeState>,
+    peer: &'a PeerHandle,
+    cancel: &'a CancellationToken,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GoalIdentity {
+    started_at_ms: i64,
+    objective: String,
+}
+
+impl GoalIdentity {
+    fn from_state(state: &GoalState) -> Self {
+        Self {
+            started_at_ms: state.started_at_ms,
+            objective: state.objective.clone(),
+        }
+    }
+
+    fn matches_active(&self, state: &GoalState) -> bool {
+        state.status.is_active()
+            && state.started_at_ms == self.started_at_ms
+            && state.objective == self.objective
+    }
+}
+
+/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
+pub async fn serve<R, W>(reader: R, writer: W, initial_config: GoalConfig) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_with_overlays(reader, writer, initial_config, Vec::new()).await
+}
+
+/// Serves NDJSON-RPC 2.0 plugin requests with a global `base_config` and Layer 2 non-weakening
+/// `overlay_configs`.
+pub async fn serve_with_overlays<R, W>(
+    reader: R,
+    writer: W,
+    base_config: GoalConfig,
+    overlay_configs: Vec<GoalConfig>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let initial = compose_effective(&base_config, &overlay_configs)?;
+    let store = GoalStore::resolve(initial.state_dir.as_deref())?;
+    let runtime = Arc::new(Mutex::new(RuntimeState {
+        config: initial,
+        store,
+        active_sessions: HashSet::new(),
+    }));
+
+    serve_ndjson_bidirectional(
+        reader,
+        writer,
+        SHUTDOWN_DRAIN_TIMEOUT,
+        "goal",
+        move |req, cancel, peer| {
+            let id = req
+                .id
+                .expect("serve_ndjson_bidirectional filters notifications");
+            let params = req.params.unwrap_or(Value::Null);
+
+            match req.method.as_str() {
+                "initialize" => {
+                    match handle_initialize(params, &base_config, &overlay_configs, &runtime, peer)
+                    {
+                        Ok(manifest) => {
+                            ConcurrentAction::Reply(Response::ok_serialize(id, &manifest))
+                        }
+                        Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                    }
+                }
+
+                "command/list" => {
+                    let result = CommandListResult {
+                        commands: vec![goal_command_spec()],
+                    };
+                    ConcurrentAction::Reply(Response::ok_serialize(id, &result))
+                }
+
+                "command/invoke" => match handle_command_invoke(params, &runtime, peer) {
+                    Ok(output) => ConcurrentAction::Reply(Response::ok_serialize(id, &output)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
+
+                "tool/call" => match handle_tool_call(params, &runtime, peer) {
+                    Ok(result) => ConcurrentAction::Reply(Response::ok_serialize(id, &result)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
+
+                "hook/invoke" => {
+                    let runtime = Arc::clone(&runtime);
+                    let peer = peer.clone();
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        match handle_hook_invoke(params, &runtime, &peer, &cancel).await {
+                            Ok(result) => Response::ok_serialize(id, &result),
+                            Err(err) => Response::err(id, err),
+                        }
+                    }))
+                }
+
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+
+                other => {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other)))
+                }
+            }
+        },
+    )
+    .await
+    .context("failed to serve NDJSON-RPC loop")
+}
+
+fn compose_effective(base: &GoalConfig, overlays: &[GoalConfig]) -> Result<GoalConfig> {
+    let mut effective = base.clone();
+    effective.validate()?;
+    for overlay in overlays {
+        overlay.validate()?;
+        effective.merge_overlay(overlay.clone());
+    }
+    effective.validate()?;
+    Ok(effective)
+}
+
+fn handle_initialize(
+    params: Value,
+    startup_base: &GoalConfig,
+    overlay_configs: &[GoalConfig],
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+) -> std::result::Result<PluginManifest, RpcError> {
+    let parsed: InitializeParams<GoalConfig> = parse_optional_params("initialize", params)?;
+    parsed
+        .config
+        .validate()
+        .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+
+    let mut candidate_base = startup_base.clone();
+    candidate_base.merge_override(parsed.config);
+    let effective = compose_effective(&candidate_base, overlay_configs)
+        .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+    let store = GoalStore::resolve(effective.state_dir.as_deref())
+        .map_err(|err| RpcError::internal_error(err.to_string()))?;
+    let recovered = store.list_active_sessions().unwrap_or_default();
+
+    let active_count = {
+        let mut state = lock_unpoisoned(runtime);
+        state.config = effective;
+        state.store = store;
+        state.active_sessions = recovered.into_iter().collect();
+        state.active_sessions.len()
+    };
+
+    if active_count > 0 {
+        send_notification(
+            peer,
+            HOST_METHOD_STANDING_STATE,
+            HostStandingStateParams { active_count },
+        );
+    }
+
+    Ok(plugin_manifest())
+}
+
+fn plugin_manifest() -> PluginManifest {
+    PluginManifest {
+        capabilities: PluginCapabilities {
+            cancellation: true,
+            standing_hooks: true,
+            ..PluginCapabilities::default()
+        },
+        tools: tool_definitions(),
+        commands: vec![goal_command_spec()],
+        hooks: vec![
+            PluginHookSubscription {
+                event: HookEvent::TurnEnd,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            },
+            PluginHookSubscription {
+                event: HookEvent::Stop,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            },
+        ],
+        ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
+    }
+}
+
+fn handle_command_invoke(
+    params: Value,
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+) -> std::result::Result<PluginCommandOutput, RpcError> {
+    let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
+    if invoke.name != GOAL_COMMAND_NAME {
+        return Err(RpcError::invalid_params(format!(
+            "unknown command `{}`",
+            invoke.name
+        )));
+    }
+
+    let (output, effect) = {
+        let guard = lock_unpoisoned(runtime);
+        execute_goal_command(&invoke, &guard.config, &guard.store)
+            .map_err(|err| RpcError::invalid_params(err.to_string()))?
+    };
+
+    apply_lifecycle_effect(runtime, peer, &effect);
+    Ok(output)
+}
+
+fn handle_tool_call(
+    params: Value,
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+) -> std::result::Result<ToolCallResult, RpcError> {
+    let call: ToolCallParams = parse_params("tool/call", params)?;
+    let (result, effect) = {
+        let guard = lock_unpoisoned(runtime);
+        execute_tool_call(&call, &guard.store)
+            .map_err(|err| RpcError::invalid_params(err.to_string()))?
+    };
+
+    apply_lifecycle_effect(runtime, peer, &effect);
+    Ok(result)
+}
+
+async fn handle_hook_invoke(
+    params: Value,
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> std::result::Result<PluginHookResult, RpcError> {
+    if cancel.is_cancelled() {
+        return Err(RpcError::request_cancelled("hook invocation cancelled"));
+    }
+
+    let input: HookInput = parse_params("hook/invoke", params)?;
+    match input.event {
+        HookEvent::TurnEnd => Ok(handle_turn_end(&input, runtime, peer)),
+        HookEvent::Stop => handle_stop(&input, runtime, peer, cancel).await,
+        _ => Ok(PluginHookResult::default()),
+    }
+}
+
+fn handle_turn_end(
+    input: &HookInput,
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+) -> PluginHookResult {
+    let Some(session_id) = trim_non_empty(input.session_id.as_deref()) else {
+        return PluginHookResult::default();
+    };
+    let Some(cost) = input
+        .usage
+        .as_ref()
+        .and_then(|u| u.cost_usd)
+        .filter(|c| c.is_finite() && *c > 0.0)
+    else {
+        return PluginHookResult::default();
+    };
+
+    let guard = lock_unpoisoned(runtime);
+    match guard.store.load(session_id) {
+        Ok(Some(mut state)) if state.status.is_active() => {
+            let next_cost = state.cumulative_cost_usd + cost;
+            state.cumulative_cost_usd = if next_cost.is_finite() {
+                next_cost
+            } else {
+                f64::MAX
+            };
+            if let Err(err) = guard.store.save(session_id, &state) {
+                emit_log(
+                    peer,
+                    HostLogLevel::Warn,
+                    format!("failed to persist TurnEnd cost update for `{session_id}`: {err:#}"),
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(err) => {
+            emit_log(
+                peer,
+                HostLogLevel::Warn,
+                format!("failed to load goal state on TurnEnd for `{session_id}`: {err:#}"),
+            );
+        }
+    }
+
+    PluginHookResult::default()
+}
+
+async fn handle_stop(
+    input: &HookInput,
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> std::result::Result<PluginHookResult, RpcError> {
+    let session_id = trim_non_empty(input.session_id.as_deref());
+    let (config, initial_state) = {
+        let guard = lock_unpoisoned(runtime);
+        let state = match session_id {
+            Some(sid) => match guard.store.load(sid) {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    emit_log(
+                        peer,
+                        HostLogLevel::Warn,
+                        format!("failed to load goal state on Stop for `{sid}`: {err:#}"),
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
+        (guard.config.clone(), state)
+    };
+
+    if let (Some(sid), Some(state)) = (session_id, initial_state)
+        && state.status.is_active()
+    {
+        let ctx = GoalStopContext {
+            session_id: sid,
+            input,
+            config: &config,
+            runtime,
+            peer,
+            cancel,
+        };
+        return evaluate_active_goal(&ctx, state).await;
+    }
+
+    if let Some(gate) = config
+        .completeness_gate
+        .as_ref()
+        .filter(|gate| gate.is_enabled())
+    {
+        return evaluate_completeness_gate(gate, input, peer, cancel).await;
+    }
+
+    Ok(PluginHookResult::default())
+}
+
+async fn evaluate_active_goal(
+    ctx: &GoalStopContext<'_>,
+    initial_state: GoalState,
+) -> std::result::Result<PluginHookResult, RpcError> {
+    let identity = GoalIdentity::from_state(&initial_state);
+
+    if let Some(result) = enforce_budget_caps(ctx, &identity) {
+        return Ok(result);
+    }
+
+    let delay_secs = initial_state.verifier_delay_secs(
+        ctx.config.effective_cooldown_secs(),
+        ctx.config.effective_max_backoff_secs(),
+    );
+    if delay_secs > 0 {
+        tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => {
+                return Err(RpcError::request_cancelled("goal cooldown cancelled"));
+            }
+            () = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
+        }
+    }
+
+    let Some(fresh_state) = load_matching_active_goal(ctx.runtime, ctx.session_id, &identity)
+    else {
+        return Ok(PluginHookResult::default());
+    };
+    if let Some(result) = enforce_budget_caps(ctx, &identity) {
+        return Ok(result);
+    }
+
+    let elapsed_secs = fresh_state.elapsed_secs(now_epoch_ms());
+    let prompt = build_goal_verifier_prompt(
+        &fresh_state,
+        elapsed_secs,
+        ctx.input.last_assistant_message.as_deref(),
+        &ctx.input.recent_messages,
+        ctx.config.verifier_prompt.as_deref(),
+    );
+    let system = ctx
+        .config
+        .verifier_system
+        .clone()
+        .unwrap_or_else(|| GOAL_VERIFIER_SYSTEM_PROMPT.to_owned());
+
+    let complete_params = HostCompleteParams {
+        prompt,
+        system: Some(system),
+        profile: ctx.config.verifier_profile.clone(),
+        model: ctx.config.verifier_model.clone(),
+        reasoning_effort: ctx.config.verifier_reasoning_effort,
+        max_tokens: ctx.config.verifier_max_tokens,
+        session_id: Some(ctx.session_id.to_owned()),
+        timeout_ms: ctx.config.verifier_timeout_ms,
+    };
+
+    let completion = match ctx
+        .peer
+        .call::<_, HostCompleteResult>(HOST_METHOD_COMPLETE, &complete_params, Some(ctx.cancel))
+        .await
+    {
+        Ok(result) => result,
+        Err(err) if err.code == REQUEST_CANCELLED => return Err(err),
+        Err(err) => {
+            return Ok(record_verifier_failure(
+                ctx,
+                &identity,
+                &format!("host/complete failed: {}", err.message),
+            ));
+        }
+    };
+
+    let verdict = match parse_verdict(&completion.content) {
+        Ok(verdict) => verdict,
+        Err(err) => {
+            return Ok(record_verifier_failure(
+                ctx,
+                &identity,
+                &format!("invalid verifier verdict: {err:#}"),
+            ));
+        }
+    };
+
+    Ok(commit_goal_verdict(ctx, &identity, &verdict))
+}
+
+fn load_matching_active_goal(
+    runtime: &Mutex<RuntimeState>,
+    session_id: &str,
+    identity: &GoalIdentity,
+) -> Option<GoalState> {
+    let guard = lock_unpoisoned(runtime);
+    match guard.store.load(session_id) {
+        Ok(Some(state)) if identity.matches_active(&state) => Some(state),
+        _ => None,
+    }
+}
+
+fn enforce_budget_caps(
+    ctx: &GoalStopContext<'_>,
+    identity: &GoalIdentity,
+) -> Option<PluginHookResult> {
+    let (cap_reason, effect) = {
+        let guard = lock_unpoisoned(ctx.runtime);
+        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+            return Some(PluginHookResult::default());
+        };
+        if !identity.matches_active(&state) {
+            return Some(PluginHookResult::default());
+        }
+        let elapsed_secs = state.elapsed_secs(now_epoch_ms());
+        let cap_reason = check_budget_caps(&state, elapsed_secs)?;
+        state.status = GoalStatus::Blocked;
+        state.last_verdict_reason = Some(cap_reason.clone());
+        state.push_note(format!("[budget] {cap_reason}"));
+        if let Err(err) = guard.store.save(ctx.session_id, &state) {
+            emit_log(
+                ctx.peer,
+                HostLogLevel::Warn,
+                format!("failed to persist budget-capped goal state: {err:#}"),
+            );
+        }
+        let effect = GoalLifecycleEffect::Deactivated {
+            session_id: ctx.session_id.to_owned(),
+        };
+        (cap_reason, effect)
+    };
+
+    apply_lifecycle_effect(ctx.runtime, ctx.peer, &effect);
+    Some(PluginHookResult {
+        block: false,
+        reason: None,
+        system_message: Some(format!("Goal stopped: {cap_reason}")),
+        hook_specific_output: None,
+    })
+}
+
+fn commit_goal_verdict(
+    ctx: &GoalStopContext<'_>,
+    identity: &GoalIdentity,
+    verdict: &GoalVerdict,
+) -> PluginHookResult {
+    let (result, effect) = {
+        let guard = lock_unpoisoned(ctx.runtime);
+        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+            return PluginHookResult::default();
+        };
+        if !identity.matches_active(&state) {
+            return PluginHookResult::default();
+        }
+
+        state.consecutive_errors = 0;
+        let reason = verdict.effective_reason();
+        state.last_verdict_reason = Some(reason.clone());
+
+        if let Some(terminal_status) = verdict.verdict.into_terminal_status() {
+            state.status = terminal_status;
+            state.push_note(format!("[{terminal_status}] {reason}"));
+            if let Err(err) = guard.store.save(ctx.session_id, &state) {
+                emit_log(
+                    ctx.peer,
+                    HostLogLevel::Warn,
+                    format!("failed to persist terminal goal state: {err:#}"),
+                );
+            }
+            let result = PluginHookResult {
+                block: false,
+                reason: None,
+                system_message: Some(format!("Goal {terminal_status}: {reason}")),
+                hook_specific_output: None,
+            };
+            let effect = GoalLifecycleEffect::Deactivated {
+                session_id: ctx.session_id.to_owned(),
+            };
+            (result, effect)
+        } else {
+            state.rounds_started = state.rounds_started.saturating_add(1);
+            if let Err(err) = guard.store.save(ctx.session_id, &state) {
+                emit_log(
+                    ctx.peer,
+                    HostLogLevel::Warn,
+                    format!("failed to persist goal progress: {err:#}"),
+                );
+            }
+            let result = PluginHookResult {
+                block: true,
+                reason: Some(verdict.effective_next_step()),
+                system_message: None,
+                hook_specific_output: None,
+            };
+            let effect = GoalLifecycleEffect::Activated {
+                session_id: ctx.session_id.to_owned(),
+                started_at_ms: state.started_at_ms,
+                rounds_started: state.rounds_started,
+                max_rounds: state.max_rounds,
+            };
+            (result, effect)
+        }
+    };
+
+    apply_lifecycle_effect(ctx.runtime, ctx.peer, &effect);
+    result
+}
+
+fn record_verifier_failure(
+    ctx: &GoalStopContext<'_>,
+    identity: &GoalIdentity,
+    detail: &str,
+) -> PluginHookResult {
+    let (result, effect) = {
+        let guard = lock_unpoisoned(ctx.runtime);
+        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+            return PluginHookResult::default();
+        };
+        if !identity.matches_active(&state) {
+            return PluginHookResult::default();
+        }
+
+        state.consecutive_errors = state.consecutive_errors.saturating_add(1);
+        let errors = state.consecutive_errors;
+        let hit_cap = errors >= MAX_CONSECUTIVE_VERIFIER_ERRORS;
+        let effect = if hit_cap {
+            let reason = format!("verifier failed {errors} consecutive times (last: {detail})");
+            state.status = GoalStatus::Blocked;
+            state.last_verdict_reason = Some(reason.clone());
+            state.push_note(format!("[blocked] {reason}"));
+            GoalLifecycleEffect::Deactivated {
+                session_id: ctx.session_id.to_owned(),
+            }
+        } else {
+            GoalLifecycleEffect::None
+        };
+
+        if let Err(err) = guard.store.save(ctx.session_id, &state) {
+            emit_log(
+                ctx.peer,
+                HostLogLevel::Warn,
+                format!("failed to persist verifier error state: {err:#}"),
+            );
+        }
+        emit_log(
+            ctx.peer,
+            HostLogLevel::Warn,
+            format!("goal verifier error for `{}`: {detail}", ctx.session_id),
+        );
+
+        let system_message = if hit_cap {
+            format!("Goal blocked after {errors} consecutive verifier failures (last: {detail}).")
+        } else {
+            format!(
+                "Goal verifier failed ({detail}). Allowing stop with backoff on the next round."
+            )
+        };
+        let result = PluginHookResult {
+            block: false,
+            reason: None,
+            system_message: Some(system_message),
+            hook_specific_output: None,
+        };
+        (result, effect)
+    };
+
+    apply_lifecycle_effect(ctx.runtime, ctx.peer, &effect);
+    result
+}
+
+async fn evaluate_completeness_gate(
+    gate: &CompletenessGateConfig,
+    input: &HookInput,
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> std::result::Result<PluginHookResult, RpcError> {
+    if input.stop_block_count.unwrap_or(0) >= gate.effective_max_stop_blocks() {
+        return Ok(PluginHookResult::default());
+    }
+
+    let prompt = build_completeness_gate_prompt(
+        input.prompt.as_deref(),
+        input.last_assistant_message.as_deref(),
+        &input.recent_messages,
+        gate.prompt.as_deref(),
+    );
+    let system = gate
+        .system
+        .clone()
+        .unwrap_or_else(|| COMPLETENESS_GATE_SYSTEM_PROMPT.to_owned());
+
+    let complete_params = HostCompleteParams {
+        prompt,
+        system: Some(system),
+        profile: gate.profile.clone(),
+        model: gate.model.clone(),
+        reasoning_effort: gate.reasoning_effort,
+        max_tokens: gate.max_tokens,
+        session_id: input.session_id.clone(),
+        timeout_ms: gate.timeout_ms,
+    };
+
+    let completion = match peer
+        .call::<_, HostCompleteResult>(HOST_METHOD_COMPLETE, &complete_params, Some(cancel))
+        .await
+    {
+        Ok(result) => result,
+        Err(err) if err.code == REQUEST_CANCELLED => return Err(err),
+        Err(err) => {
+            emit_log(
+                peer,
+                HostLogLevel::Warn,
+                format!("completeness gate host/complete failed: {}", err.message),
+            );
+            return Ok(PluginHookResult::default());
+        }
+    };
+
+    let verdict = match parse_verdict(&completion.content) {
+        Ok(verdict) => verdict,
+        Err(err) => {
+            emit_log(
+                peer,
+                HostLogLevel::Warn,
+                format!("completeness gate returned invalid verdict: {err:#}"),
+            );
+            return Ok(PluginHookResult::default());
+        }
+    };
+
+    match verdict.verdict {
+        VerdictKind::Continue => Ok(PluginHookResult {
+            block: true,
+            reason: Some(verdict.effective_next_step()),
+            system_message: None,
+            hook_specific_output: None,
+        }),
+        VerdictKind::Completed | VerdictKind::Blocked | VerdictKind::Impossible => {
+            Ok(PluginHookResult::default())
+        }
+    }
+}
+
+fn check_budget_caps(state: &GoalState, elapsed_secs: u64) -> Option<String> {
+    if state.rounds_started >= state.max_rounds {
+        let rounds = state.rounds_started;
+        let max_rounds = state.max_rounds;
+        return Some(format!("round budget reached ({rounds} / {max_rounds})"));
+    }
+    if elapsed_secs >= state.max_duration_secs {
+        let max_duration = state.max_duration_secs;
+        return Some(format!(
+            "duration budget reached ({elapsed_secs}s / {max_duration}s)"
+        ));
+    }
+    if let Some(cap) = state.max_cost_usd
+        && state.cumulative_cost_usd >= cap
+    {
+        return Some(format!(
+            "cost budget reached (${:.4} / ${cap:.4})",
+            state.cumulative_cost_usd
+        ));
+    }
+    None
+}
+
+fn apply_lifecycle_effect(
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+    effect: &GoalLifecycleEffect,
+) {
+    let active_count = match effect {
+        GoalLifecycleEffect::None => return,
+        GoalLifecycleEffect::Activated { session_id, .. } => {
+            let mut guard = lock_unpoisoned(runtime);
+            _ = guard.active_sessions.insert(session_id.clone());
+            guard.active_sessions.len()
+        }
+        GoalLifecycleEffect::Deactivated { session_id } => {
+            let mut guard = lock_unpoisoned(runtime);
+            _ = guard.active_sessions.remove(session_id);
+            guard.active_sessions.len()
+        }
+    };
+
+    match effect {
+        GoalLifecycleEffect::None => {}
+        GoalLifecycleEffect::Activated {
+            session_id,
+            started_at_ms,
+            rounds_started,
+            max_rounds,
+        } => {
+            send_notification(
+                peer,
+                HOST_METHOD_NOTICE,
+                HostNoticeParams {
+                    key: notice_key(session_id),
+                    message: Some(format!("Goal active ({rounds_started}/{max_rounds})")),
+                    started_at_ms: Some(*started_at_ms),
+                    severity: PluginNoticeSeverity::Accent,
+                },
+            );
+        }
+        GoalLifecycleEffect::Deactivated { session_id } => {
+            send_notification(
+                peer,
+                HOST_METHOD_NOTICE,
+                HostNoticeParams {
+                    key: notice_key(session_id),
+                    message: None,
+                    started_at_ms: None,
+                    severity: PluginNoticeSeverity::Accent,
+                },
+            );
+        }
+    }
+
+    send_notification(
+        peer,
+        HOST_METHOD_STANDING_STATE,
+        HostStandingStateParams { active_count },
+    );
+}
+
+fn notice_key(session_id: &str) -> String {
+    format!("goal:{session_id}")
+}
+
+fn send_notification<T: Serialize>(peer: &PeerHandle, method: &str, payload: T) {
+    if let Ok(val) = serde_json::to_value(payload) {
+        _ = peer.send_notification(method, Some(val));
+    }
+}
+
+fn emit_log(peer: &PeerHandle, level: HostLogLevel, message: String) {
+    send_notification(
+        peer,
+        HOST_METHOD_LOG,
+        HostLogParams {
+            level,
+            message,
+            target: Some(PLUGIN_NAME.to_owned()),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests;

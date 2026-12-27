@@ -18,6 +18,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
 - **Compaction prompts**: Project-local `.ox/prompts/compact.md` and relative `[compaction].prompt_file` paths resolved against `cwd` (see [Compaction]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
+- **Goal loop configs**: `.ox/goal.toml` discovered for `ox-plugin-goal` auto-enablement (see [Goal Plugin]).
 - **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
 - **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin]).
 
@@ -57,6 +58,7 @@ trusted_roots = [
 [CLI]: cli.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md#profiles
+[Goal Plugin]: ../../../plugins/ox-plugin-goal/README.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md

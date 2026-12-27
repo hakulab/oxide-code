@@ -1,0 +1,407 @@
+//! Shared JSON extraction helpers for LLM responses wrapped in thinking tags, Markdown fences,
+//! or surrounding prose.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
+use serde::de::DeserializeOwned;
+
+/// Result of stripping `<thinking>` and `<think>` blocks from a model response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrippedThinking<'a> {
+    /// Text remaining after removing thinking blocks.
+    pub text: Cow<'a, str>,
+    /// Whether at least one thinking block was removed.
+    pub stripped: bool,
+    /// Whether every removed thinking block appeared before any non-whitespace output.
+    pub only_leading: bool,
+    /// Whether a thinking open tag lacked a matching closing tag.
+    pub had_unclosed: bool,
+}
+
+/// Strips a leading UTF-8 BOM and trims surrounding whitespace.
+#[must_use]
+pub fn strip_bom_and_trim(raw: &str) -> &str {
+    raw.trim().trim_start_matches('\u{feff}').trim()
+}
+
+/// Attempts to deserialize `slice` as `T`, falling back to normalizing unescaped control
+/// characters inside strings and trailing commas before `}` or `]`.
+pub fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
+    let trimmed = slice.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<T>(trimmed) {
+        return Some(value);
+    }
+    let normalized = normalize_json_candidate(trimmed)?;
+    serde_json::from_str::<T>(&normalized).ok()
+}
+
+/// Removes `<thinking>...</thinking>` and `<think>...</think>` blocks outside JSON string
+/// literals.
+#[must_use]
+pub fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
+    let bytes = input.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copy_from = 0usize;
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut only_leading = true;
+    let mut had_unclosed = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'<'
+            && let Some((open_len, close_tag)) = match_thinking_open_tag(&input[i..])
+        {
+            let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+            buf.push_str(&input[copy_from..i]);
+            if !buf.trim().is_empty() {
+                only_leading = false;
+            }
+            let after_open = i + open_len;
+
+            if let Some(rel_end) = find_ascii_case_insensitive(&input[after_open..], close_tag) {
+                i = after_open + rel_end + close_tag.len();
+                copy_from = i;
+                continue;
+            }
+
+            had_unclosed = true;
+            copy_from = bytes.len();
+            break;
+        }
+
+        match b {
+            b'"' if brace_depth > 0 => in_string = true,
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(mut stripped) = out else {
+        return StrippedThinking {
+            text: Cow::Borrowed(input),
+            stripped: false,
+            only_leading: false,
+            had_unclosed: false,
+        };
+    };
+    stripped.push_str(&input[copy_from..]);
+    StrippedThinking {
+        text: Cow::Owned(stripped),
+        stripped: true,
+        only_leading,
+        had_unclosed,
+    }
+}
+
+/// Extracts the last valid `T` JSON object from Markdown code fences or inline top-level objects.
+pub fn try_extract_payload<T: DeserializeOwned>(cleaned: &str) -> Option<T> {
+    let fenced =
+        extract_fenced_blocks(cleaned)
+            .into_iter()
+            .rev()
+            .find_map(|(block_start, block)| {
+                extract_top_level_objects(block).into_iter().rev().find_map(
+                    |(rel_end, candidate)| {
+                        try_parse_candidate::<T>(candidate)
+                            .map(|value| (block_start + rel_end, value))
+                    },
+                )
+            });
+
+    let inline = extract_top_level_objects(cleaned)
+        .into_iter()
+        .rev()
+        .find_map(|(end, candidate)| try_parse_candidate::<T>(candidate).map(|value| (end, value)));
+
+    match (fenced, inline) {
+        (Some((fenced_end, fenced_val)), Some((inline_end, inline_val))) => {
+            if fenced_end >= inline_end {
+                Some(fenced_val)
+            } else {
+                Some(inline_val)
+            }
+        }
+        (Some((_, value)), None) | (None, Some((_, value))) => Some(value),
+        (None, None) => None,
+    }
+}
+
+fn normalize_json_candidate(input: &str) -> Option<String> {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut changed = false;
+
+    while let Some(ch) = chars.next() {
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    out.push(ch);
+                    escaped = true;
+                }
+                '"' => {
+                    out.push(ch);
+                    in_string = false;
+                }
+                '\n' => {
+                    out.push_str("\\n");
+                    changed = true;
+                }
+                '\r' => {
+                    out.push_str("\\r");
+                    changed = true;
+                }
+                '\t' => {
+                    out.push_str("\\t");
+                    changed = true;
+                }
+                c if c < '\x20' => {
+                    _ = write!(out, "\\u{:04x}", u32::from(c));
+                    changed = true;
+                }
+                _ => out.push(ch),
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            ',' => {
+                let next_non_ws = chars.clone().find(|c| !c.is_whitespace());
+                if matches!(next_non_ws, Some('}' | ']')) {
+                    changed = true;
+                } else {
+                    out.push(ch);
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+
+    if in_string || !changed {
+        return None;
+    }
+    Some(out)
+}
+
+fn match_thinking_open_tag(rest: &str) -> Option<(usize, &'static str)> {
+    const OPEN_TAGS: [(&str, &str); 2] = [("<thinking>", "</thinking>"), ("<think>", "</think>")];
+
+    for (open, close) in OPEN_TAGS {
+        if rest.len() >= open.len()
+            && rest.as_bytes()[..open.len()].eq_ignore_ascii_case(open.as_bytes())
+        {
+            return Some((open.len(), close));
+        }
+    }
+    None
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let needle_bytes = needle.as_bytes();
+    haystack
+        .as_bytes()
+        .windows(needle_bytes.len())
+        .position(|window| window.eq_ignore_ascii_case(needle_bytes))
+}
+
+fn extract_fenced_blocks(text: &str) -> Vec<(usize, &str)> {
+    let mut blocks = Vec::new();
+    let mut offset = 0usize;
+
+    while let Some((open, fence_char)) = find_next_fence(&text[offset..]) {
+        let fence_start = offset + open;
+        let after_start = &text[fence_start..];
+        let open_len = after_start.chars().take_while(|&c| c == fence_char).count();
+        let body_start = fence_start + open_len;
+        let after_open = &text[body_start..];
+
+        let (raw_body, next_offset) = if let Some((close_start, close_end)) =
+            find_closing_fence_line(after_open, fence_char, open_len)
+        {
+            (&after_open[..close_start], body_start + close_end)
+        } else {
+            (after_open, text.len())
+        };
+
+        if !raw_body.trim().is_empty() {
+            blocks.push((body_start, raw_body));
+        }
+        offset = next_offset;
+    }
+
+    blocks
+}
+
+fn find_next_fence(text: &str) -> Option<(usize, char)> {
+    match (text.find("```"), text.find("~~~")) {
+        (Some(a), Some(b)) if a <= b => Some((a, '`')),
+        (_, Some(b)) => Some((b, '~')),
+        (Some(a), None) => Some((a, '`')),
+        (None, None) => None,
+    }
+}
+
+fn find_closing_fence_line(
+    after_open: &str,
+    fence_char: char,
+    open_len: usize,
+) -> Option<(usize, usize)> {
+    let first_nl = after_open.find('\n')?;
+    let mut line_start = first_nl + 1;
+
+    while line_start < after_open.len() {
+        let rest = &after_open[line_start..];
+        let (line, line_end) = match rest.find('\n') {
+            Some(rel_nl) => (&rest[..rel_nl], line_start + rel_nl + 1),
+            None => (rest, after_open.len()),
+        };
+        let trimmed = line.trim();
+        if trimmed.len() >= open_len && trimmed.chars().all(|c| c == fence_char) {
+            return Some((line_start, line_end));
+        }
+        line_start = line_end;
+    }
+
+    None
+}
+
+fn extract_top_level_objects(text: &str) -> Vec<(usize, &str)> {
+    let mut candidates = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (idx, ch) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' if depth > 0 => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = Some(idx);
+                }
+                depth += 1;
+            }
+            '}' => {
+                if depth == 0 {
+                    continue;
+                }
+                depth -= 1;
+                if depth == 0
+                    && let Some(obj_start) = start.take()
+                {
+                    candidates.push((idx + 1, &text[obj_start..=idx]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::indoc;
+    use serde::Deserialize;
+
+    use super::{
+        strip_bom_and_trim, strip_thinking_blocks, try_extract_payload, try_parse_candidate,
+    };
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct Sample {
+        ok: bool,
+        note: Option<String>,
+    }
+
+    #[test]
+    fn strips_bom_thinking_blocks_and_preserves_json_string_tags() {
+        assert_eq!(
+            strip_bom_and_trim("\u{feff}  {\"ok\": true}  "),
+            "{\"ok\": true}"
+        );
+
+        let stripped = strip_thinking_blocks(
+            r#"<think>draft</think>{"ok": true, "note": "<think>literal</think>"}"#,
+        );
+        assert!(stripped.stripped);
+        assert!(stripped.only_leading);
+        assert!(!stripped.had_unclosed);
+        let parsed: Sample = try_parse_candidate(&stripped.text).expect("parse sample");
+        assert_eq!(
+            parsed,
+            Sample {
+                ok: true,
+                note: Some("<think>literal</think>".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn normalizes_trailing_commas_and_extracts_fenced_or_inline_json() {
+        let with_comma: Sample = try_parse_candidate(
+            r#"{"ok": true, "note": "line1
+line2",}"#,
+        )
+        .expect("normalize trailing comma and newline");
+        assert_eq!(
+            with_comma,
+            Sample {
+                ok: true,
+                note: Some("line1\nline2".to_owned()),
+            }
+        );
+
+        let fenced = indoc! {r#"
+            Example: {"ok": false}
+            Final:
+            ```json
+            {"ok": true, "note": "winner"}
+            ```
+        "#};
+        let extracted: Sample = try_extract_payload(fenced).expect("extract fenced");
+        assert_eq!(extracted.note.as_deref(), Some("winner"));
+    }
+}
