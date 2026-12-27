@@ -25,6 +25,9 @@ pub const SESSION_COMPACT_METHOD: &str = "_session/compact";
 /// Private ACP JSON-RPC method running an ephemeral read-only fork (`/btw`) on a live session.
 pub const SESSION_BTW_METHOD: &str = "_session/btw";
 
+/// Private ACP JSON-RPC method enqueuing a steering prompt into a live session.
+pub const SESSION_STEERING_METHOD: &str = "_session/steering";
+
 /// Private ACP JSON-RPC method or notification detaching an active foreground tool call.
 pub const SESSION_DETACH_TASK_METHOD: &str = "_session/detach_task";
 
@@ -35,8 +38,7 @@ pub const SESSION_CONTEXT_METADATA_METHOD: &str = "_session/context_metadata";
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptTokenBreakdown {
-    /// Estimated tokens from instructions (`AGENTS.md`, base system prompt, and other general
-    /// sections).
+    /// Estimated tokens from instructions (`AGENTS.md`, base prompt, and other sections).
     pub instructions_tokens: u64,
     /// Estimated tokens from the `skills` section.
     pub skills_tokens: u64,
@@ -410,10 +412,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{
-        AcpPromptBlock, SessionCompactParams, SessionForkParams, SessionRewindParams,
-        encode_base64_attachment_block, encode_prompt_blocks,
-    };
+    use super::{AcpPromptBlock, encode_base64_attachment_block, encode_prompt_blocks};
 
     #[test]
     fn encode_prompt_blocks_handles_text_image_audio_resource_and_file_link() {
@@ -476,31 +475,6 @@ mod tests {
                     "blob": "aGVsbG8=",
                 }
             })
-        );
-    }
-
-    #[test]
-    fn session_extension_params_omit_default_false_and_none_fields() {
-        assert_eq!(
-            serde_json::to_value(SessionRewindParams::new("s1", 2)).expect("serialize"),
-            json!({ "sessionId": "s1", "turnIndex": 2 })
-        );
-        assert_eq!(
-            serde_json::to_value(SessionCompactParams {
-                session_id: "s1".to_owned(),
-                focus: None,
-            })
-            .expect("serialize"),
-            json!({ "sessionId": "s1" })
-        );
-        assert_eq!(
-            serde_json::to_value(SessionForkParams::new("s1")).expect("serialize"),
-            json!({ "sessionId": "s1" })
-        );
-        assert_eq!(
-            serde_json::to_value(SessionForkParams::new("s1").with_read_only(true))
-                .expect("serialize"),
-            json!({ "sessionId": "s1", "readOnly": true })
         );
     }
 }

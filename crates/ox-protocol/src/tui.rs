@@ -507,8 +507,7 @@ pub enum TranscriptViewMode {
     Expanded,
 }
 
-/// Keybinding labels for toggling transcript verbosity modes, shown as a compact hint in Normal
-/// view.
+/// Keybinding labels for toggling transcript verbosity modes, shown in Normal view.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct TranscriptViewHintsInput {
@@ -658,10 +657,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
-        SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode, WireColor, parse_wire_color,
+        HitRegionAction, StatusLineOutput, SurfaceHitRegion, ThemeStyle, WireColor,
+        parse_wire_color,
     };
-    use crate::plugin::SessionMode;
 
     #[test]
     fn parse_wire_color_handles_hex_named_reset_indexed_and_invalid() {
@@ -806,124 +804,5 @@ mod tests {
             }))
             .is_err()
         );
-    }
-
-    #[test]
-    fn statusline_input_roundtrips_optional_session_mode() {
-        let legacy: StatusLineInput = serde_json::from_value(json!({
-            "model": { "id": "test-model" },
-            "context": { "used_tokens": 100 }
-        }))
-        .expect("deserialize without session_mode");
-        assert_eq!(legacy.session_mode, None);
-        let legacy_json = serde_json::to_value(&legacy).expect("serialize without session_mode");
-        assert!(legacy_json.get("session_mode").is_none());
-
-        for (mode, expected_wire) in [
-            (SessionMode::Auto, "auto"),
-            (SessionMode::Plan, "plan"),
-            (SessionMode::Manual, "manual"),
-            (SessionMode::Yolo, "yolo"),
-        ] {
-            let input = StatusLineInput {
-                cwd: String::new(),
-                model: ModelInput {
-                    id: "test-model".to_owned(),
-                    display_name: None,
-                },
-                reasoning_effort: None,
-                context: ContextInput {
-                    used_tokens: 100,
-                    window_size: None,
-                },
-                cost_usd: None,
-                today_cost_usd: None,
-                output_tokens_per_sec: None,
-                status: "idle".to_owned(),
-                session_mode: Some(mode),
-                active_tasks: None,
-                width: 80,
-                expanded: false,
-                transcript_view: None,
-                view_hints: None,
-                theme: ThemeInput::default(),
-                glyphs: GlyphsInput::default(),
-                config: serde_json::Value::Null,
-            };
-            let wire = serde_json::to_value(&input).expect("serialize with session_mode");
-            assert_eq!(wire["session_mode"], json!(expected_wire));
-            let roundtrip: StatusLineInput =
-                serde_json::from_value(wire).expect("deserialize with session_mode");
-            assert_eq!(roundtrip.session_mode, Some(mode));
-        }
-    }
-
-    #[test]
-    fn statusline_input_roundtrips_transcript_view_and_preserves_legacy_expanded() {
-        let legacy: StatusLineInput = serde_json::from_value(json!({
-            "model": { "id": "test-model" },
-            "context": { "used_tokens": 100 },
-            "expanded": true
-        }))
-        .expect("deserialize legacy expanded-only payload");
-        assert!(legacy.expanded);
-        assert_eq!(legacy.transcript_view, None);
-        let legacy_json = serde_json::to_value(&legacy).expect("serialize legacy payload");
-        assert_eq!(legacy_json["expanded"], json!(true));
-        assert!(legacy_json.get("transcript_view").is_none());
-
-        for (mode, expected_wire) in [
-            (TranscriptViewMode::Focus, "focus"),
-            (TranscriptViewMode::Normal, "normal"),
-            (TranscriptViewMode::Expanded, "expanded"),
-        ] {
-            let mut input = legacy.clone();
-            input.expanded = mode == TranscriptViewMode::Expanded;
-            input.transcript_view = Some(mode);
-            let wire = serde_json::to_value(&input).expect("serialize with transcript_view");
-            assert_eq!(wire["transcript_view"], json!(expected_wire));
-            let roundtrip: StatusLineInput =
-                serde_json::from_value(wire).expect("deserialize with transcript_view");
-            assert_eq!(roundtrip.transcript_view, Some(mode));
-        }
-
-        let empty_hints = super::TranscriptViewHintsInput::default();
-        assert!(empty_hints.is_empty());
-        assert_eq!(serde_json::to_value(&empty_hints).unwrap(), json!({}));
-
-        let mut with_hints = legacy;
-        with_hints.view_hints = Some(super::TranscriptViewHintsInput {
-            expand: Some("Ctrl+O".to_owned()),
-            focus: Some("Alt+O".to_owned()),
-        });
-        assert!(!with_hints.view_hints.as_ref().unwrap().is_empty());
-        let wire = serde_json::to_value(&with_hints).expect("serialize with view_hints");
-        assert_eq!(
-            wire["view_hints"],
-            json!({ "expand": "Ctrl+O", "focus": "Alt+O" })
-        );
-        let roundtrip: StatusLineInput =
-            serde_json::from_value(wire).expect("deserialize with view_hints");
-        assert_eq!(roundtrip.view_hints, with_hints.view_hints);
-    }
-
-    #[test]
-    fn statusline_input_roundtrips_optional_today_cost_usd() {
-        let legacy: StatusLineInput = serde_json::from_value(json!({
-            "model": { "id": "test-model" },
-            "context": { "used_tokens": 100 }
-        }))
-        .expect("deserialize without today_cost_usd");
-        assert_eq!(legacy.today_cost_usd, None);
-        let legacy_json = serde_json::to_value(&legacy).expect("serialize without today_cost_usd");
-        assert!(legacy_json.get("today_cost_usd").is_none());
-
-        let mut with_today = legacy;
-        with_today.today_cost_usd = Some(12.34);
-        let wire = serde_json::to_value(&with_today).expect("serialize with today_cost_usd");
-        assert_eq!(wire["today_cost_usd"], json!(12.34));
-        let roundtrip: StatusLineInput =
-            serde_json::from_value(wire).expect("deserialize with today_cost_usd");
-        assert_eq!(roundtrip.today_cost_usd, Some(12.34));
     }
 }

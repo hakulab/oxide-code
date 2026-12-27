@@ -439,6 +439,7 @@ impl WorkspaceHostCallback {
                     message: None,
                     started_at_ms: None,
                     severity: PluginNoticeSeverity::Info,
+                    session_id: None,
                 },
             });
         }

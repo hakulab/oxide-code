@@ -798,6 +798,7 @@ fn apply_lifecycle_effect(
                     message: Some(format!("Goal active ({rounds_started}/{max_rounds})")),
                     started_at_ms: Some(*started_at_ms),
                     severity: PluginNoticeSeverity::Accent,
+                    session_id: None,
                 },
             );
         }
@@ -810,6 +811,7 @@ fn apply_lifecycle_effect(
                     message: None,
                     started_at_ms: None,
                     severity: PluginNoticeSeverity::Accent,
+                    session_id: None,
                 },
             );
         }

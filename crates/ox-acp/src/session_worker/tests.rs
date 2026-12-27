@@ -2647,6 +2647,7 @@ async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
                 message: Some("Goal loop active".to_owned()),
                 started_at_ms: Some(1_700_000_000_000),
                 severity: PluginNoticeSeverity::Accent,
+                session_id: None,
             },
         }))
         .await;
@@ -2668,6 +2669,7 @@ async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
                 message: None,
                 started_at_ms: None,
                 severity: PluginNoticeSeverity::Accent,
+                session_id: None,
             },
         }))
         .await;
@@ -2690,6 +2692,7 @@ async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
                 message: Some("Hidden".to_owned()),
                 started_at_ms: None,
                 severity: PluginNoticeSeverity::Accent,
+                session_id: None,
             },
         }))
         .await;

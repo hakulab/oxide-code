@@ -1920,27 +1920,38 @@ fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear(
 
 #[test]
 fn plugin_notice_event_updates_clears_and_prunes_on_lifecycle_and_reload() {
+    let notice = |plugin: &str,
+                  key: &str,
+                  message: Option<&str>,
+                  started_at_ms: Option<i64>,
+                  severity: PluginNoticeSeverity| PluginNoticeEvent {
+        plugin_name: plugin.to_owned(),
+        params: HostNoticeParams {
+            key: key.to_owned(),
+            message: message.map(str::to_owned),
+            started_at_ms,
+            severity,
+            session_id: None,
+        },
+    };
+
     let mut app = test_app();
     let wall_now_ms = app.wall_clock_now_ms();
 
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "goal".to_owned(),
-        params: HostNoticeParams {
-            key: "loop".to_owned(),
-            message: Some("Goal loop active".to_owned()),
-            started_at_ms: Some(wall_now_ms - 12_000),
-            severity: PluginNoticeSeverity::Accent,
-        },
-    });
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "schedule".to_owned(),
-        params: HostNoticeParams {
-            key: "timer".to_owned(),
-            message: Some("1 timer armed".to_owned()),
-            started_at_ms: None,
-            severity: PluginNoticeSeverity::Info,
-        },
-    });
+    app.apply_plugin_notice_event(&notice(
+        "goal",
+        "loop",
+        Some("Goal loop active"),
+        Some(wall_now_ms - 12_000),
+        PluginNoticeSeverity::Accent,
+    ));
+    app.apply_plugin_notice_event(&notice(
+        "schedule",
+        "timer",
+        Some("1 timer armed"),
+        None,
+        PluginNoticeSeverity::Info,
+    ));
 
     let goal_notice = app
         .notices()
@@ -1951,55 +1962,47 @@ fn plugin_notice_event_updates_clears_and_prunes_on_lifecycle_and_reload() {
     assert!(goal_notice.started_at.is_some());
 
     // Blank message clears the keyed notice without disturbing sibling plugins.
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "goal".to_owned(),
-        params: HostNoticeParams {
-            key: "loop".to_owned(),
-            message: Some("   ".to_owned()),
-            started_at_ms: None,
-            severity: PluginNoticeSeverity::Accent,
-        },
-    });
+    app.apply_plugin_notice_event(&notice(
+        "goal",
+        "loop",
+        Some("   "),
+        None,
+        PluginNoticeSeverity::Accent,
+    ));
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
     assert!(app.notices().get("plugin.notice.schedule.timer").is_some());
 
     // Re-upsert and clear via None.
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "goal".to_owned(),
-        params: HostNoticeParams {
-            key: "loop".to_owned(),
-            message: Some("Back".to_owned()),
-            started_at_ms: None,
-            severity: PluginNoticeSeverity::Warn,
-        },
-    });
+    app.apply_plugin_notice_event(&notice(
+        "goal",
+        "loop",
+        Some("Back"),
+        None,
+        PluginNoticeSeverity::Warn,
+    ));
     assert_eq!(
         app.notices()
             .get("plugin.notice.goal.loop")
             .map(|n| n.severity),
         Some(NoticeSeverity::Warn)
     );
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "goal".to_owned(),
-        params: HostNoticeParams {
-            key: "loop".to_owned(),
-            message: None,
-            started_at_ms: None,
-            severity: PluginNoticeSeverity::Warn,
-        },
-    });
+    app.apply_plugin_notice_event(&notice(
+        "goal",
+        "loop",
+        None,
+        None,
+        PluginNoticeSeverity::Warn,
+    ));
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
 
     // Restarting and Unavailable clear only the affected plugin's notices.
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "goal".to_owned(),
-        params: HostNoticeParams {
-            key: "loop".to_owned(),
-            message: Some("Active".to_owned()),
-            started_at_ms: None,
-            severity: PluginNoticeSeverity::Error,
-        },
-    });
+    app.apply_plugin_notice_event(&notice(
+        "goal",
+        "loop",
+        Some("Active"),
+        None,
+        PluginNoticeSeverity::Error,
+    ));
     app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Restarting {
         plugin: "goal".to_owned(),
         attempt: 1,
@@ -2008,15 +2011,13 @@ fn plugin_notice_event_updates_clears_and_prunes_on_lifecycle_and_reload() {
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
     assert!(app.notices().get("plugin.notice.schedule.timer").is_some());
 
-    app.apply_plugin_notice_event(&PluginNoticeEvent {
-        plugin_name: "goal".to_owned(),
-        params: HostNoticeParams {
-            key: "loop".to_owned(),
-            message: Some("Active again".to_owned()),
-            started_at_ms: None,
-            severity: PluginNoticeSeverity::Error,
-        },
-    });
+    app.apply_plugin_notice_event(&notice(
+        "goal",
+        "loop",
+        Some("Active again"),
+        None,
+        PluginNoticeSeverity::Error,
+    ));
     app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
         plugin: "goal".to_owned(),
         reason: "crashed".to_owned(),

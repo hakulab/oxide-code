@@ -1,5 +1,4 @@
-//! Wire-neutral protocol DTOs and shared helpers for `ox-core`, `ox-tui`, and out-of-process
-//! plugins.
+//! Wire-neutral protocol DTOs and helpers for `ox-core`, `ox-tui`, and plugins.
 
 pub mod budget;
 pub mod display;
