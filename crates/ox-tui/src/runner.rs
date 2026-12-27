@@ -68,7 +68,7 @@ use self::state::{
 };
 #[cfg(test)]
 use self::statusline::StatuslineRefresher;
-use self::terminal::TerminalGuard;
+pub(crate) use self::terminal::TerminalGuard;
 pub use self::terminal::restore_terminal_on_panic;
 use crate::app::App;
 

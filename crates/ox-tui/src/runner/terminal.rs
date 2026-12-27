@@ -43,13 +43,13 @@ pub fn restore_terminal_on_panic() {
     _ = execute!(&mut stdout, Show);
 }
 
-pub(super) struct TerminalGuard {
+pub(crate) struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
     keyboard_enhancement: bool,
 }
 
 impl TerminalGuard {
-    pub(super) fn enter(mouse_capture: bool) -> Result<Self> {
+    pub(crate) fn enter(mouse_capture: bool) -> Result<Self> {
         enable_raw_mode()?;
         let keyboard_enhancement = supports_keyboard_enhancement().unwrap_or(false);
         let mut stdout = io::stdout();
@@ -89,7 +89,7 @@ impl TerminalGuard {
         self.keyboard_enhancement
     }
 
-    pub(super) fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<io::Stdout>> {
+    pub(crate) fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<io::Stdout>> {
         &mut self.terminal
     }
 }

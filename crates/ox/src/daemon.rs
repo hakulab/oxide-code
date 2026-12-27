@@ -785,7 +785,6 @@ async fn run_daemon_foreground(
         &base_workspace_args,
         resolve_default_config_path(),
         ResolveWorkspaceOptions {
-            interactive: false,
             clear_reasoning_effort: true,
             bundled_package_dirs: None,
         },
@@ -875,7 +874,6 @@ impl SessionFactory for DaemonSessionFactory {
             &ws_args,
             resolve_default_config_path(),
             ResolveWorkspaceOptions {
-                interactive: false,
                 clear_reasoning_effort: true,
                 bundled_package_dirs: None,
             },

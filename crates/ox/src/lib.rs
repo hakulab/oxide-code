@@ -554,7 +554,7 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
     let cwd = std::env::current_dir().ok();
     let project_root = cwd
         .as_deref()
-        .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
+        .filter(|dir| resolve_workspace_trust(dir, false) == TrustDecision::Allowed);
     let mut lookup = common.provider.to_lookup(project_root);
     lookup.default_config_path = resolve_default_config_path();
     let runtime = resolve_provider(lookup).await?;

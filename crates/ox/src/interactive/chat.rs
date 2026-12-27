@@ -1,6 +1,7 @@
 //! Interactive TUI chat entrypoint, wiring, and live plugin reloading.
 
 use std::collections::BTreeMap;
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -23,12 +24,13 @@ use ox_core::trust::TrustDecision;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use ox_tui::{
     App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PluginReloadOutcome,
-    PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
+    PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, Theme, TrustPromptChoice,
+    prompt_workspace_trust_tui,
 };
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
-use super::tui_config::{ParsedTuiConfig, parse_tui_config};
+use super::tui_config::{ParsedTuiConfig, parse_tui_config, resolve_theme};
 use crate::ChatArgs;
 use crate::daemon::{DaemonClientTargetRequest, DaemonOverrideMode, resolve_daemon_client_target};
 use crate::doctor::DoctorArgs;
@@ -40,16 +42,16 @@ use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, 
 use crate::workspace::{
     AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, InitialSessionMode,
     PluginApplyInputs, PluginChannels, PreparedSinglePlugin, PreparedWorkspacePlugins,
-    ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime, discover_skills,
-    flatten_plugin_prompt_sections, resolve_initial_session_mode, shutdown_plugins,
-    start_peer_session_handle, update_plugin_prompt_section_cache,
+    ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime, apply_workspace_trust_choice,
+    discover_skills, flatten_plugin_prompt_sections, prepare_workspace_trust_prompt,
+    resolve_initial_session_mode, shutdown_plugins, start_peer_session_handle,
+    update_plugin_prompt_section_cache,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 
 #[derive(Debug, Clone)]
 pub(super) struct ChatBuildOptions {
-    pub(super) interactive: bool,
     pub(super) bundled_package_dirs: Option<Vec<PathBuf>>,
     pub(super) register_peer_ipc: bool,
 }
@@ -57,7 +59,6 @@ pub(super) struct ChatBuildOptions {
 impl ChatBuildOptions {
     pub(super) const fn interactive() -> Self {
         Self {
-            interactive: true,
             bundled_package_dirs: None,
             register_peer_ipc: true,
         }
@@ -66,7 +67,6 @@ impl ChatBuildOptions {
     #[cfg(test)]
     pub(super) fn isolated_for_test() -> Self {
         Self {
-            interactive: false,
             bundled_package_dirs: Some(Vec::new()),
             register_peer_ipc: false,
         }
@@ -74,15 +74,24 @@ impl ChatBuildOptions {
 }
 
 pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()> {
-    if let Some(target) = resolve_daemon_client_target(DaemonClientTargetRequest {
+    let daemon_target = resolve_daemon_client_target(DaemonClientTargetRequest {
         flags: &chat.daemon,
         detach: false,
         workspace: &chat.workspace,
         storage: &chat.session.storage,
         config_from_cli,
         mode: DaemonOverrideMode::Chat,
-    })? {
-        return Box::pin(run_chat_via_daemon(chat, target.socket_path)).await;
+    })?;
+    let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
+    if !confirm_interactive_workspace_trust(
+        &workdir,
+        chat.workspace.trust,
+        chat.workspace.provider.config.as_deref(),
+    )? {
+        return Ok(());
+    }
+    if let Some(target) = daemon_target {
+        return Box::pin(run_chat_via_daemon(chat, workdir, target.socket_path)).await;
     }
 
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
@@ -98,8 +107,44 @@ pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()
     result
 }
 
-async fn run_chat_via_daemon(chat: ChatArgs, socket_path: PathBuf) -> Result<()> {
-    let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
+fn confirm_interactive_workspace_trust(
+    workdir: &Path,
+    trust_flag: bool,
+    explicit_config: Option<&Path>,
+) -> Result<bool> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(true);
+    }
+
+    let Some(prompt) = prepare_workspace_trust_prompt(workdir, trust_flag) else {
+        return Ok(true);
+    };
+    let theme = resolve_trust_prompt_theme(explicit_config);
+    match prompt_workspace_trust_tui(&prompt, &theme)? {
+        TrustPromptChoice::Trust => {
+            _ = apply_workspace_trust_choice(workdir, TrustPromptChoice::Trust);
+            Ok(true)
+        }
+
+        TrustPromptChoice::Untrusted => Ok(true),
+        TrustPromptChoice::Quit => Ok(false),
+    }
+}
+
+fn resolve_trust_prompt_theme(explicit_config: Option<&Path>) -> Theme {
+    let config_source = resolve_config_source(
+        explicit_config.map(Path::to_path_buf),
+        resolve_default_config_path(),
+    );
+    let source_path = config_source.as_ref().map(|src| src.path().to_path_buf());
+    let Some(Ok(mut loaded)) = config_source.map(|src| src.load()) else {
+        return Theme::default();
+    };
+    let raw_tui = resolve_tui_from_loaded(&mut loaded, source_path.as_deref());
+    resolve_theme(raw_tui.theme.as_deref()).unwrap_or_default()
+}
+
+async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: PathBuf) -> Result<()> {
     let session_mode = chat.session.to_mode()?;
     let startup = match session_mode.as_ref() {
         Some(SessionMode::Resume(id)) => DaemonSessionStartup::Resume(id.clone()),
@@ -313,7 +358,6 @@ async fn resolve_chat_workspace(
         &chat.workspace,
         default_config_path,
         ResolveWorkspaceOptions {
-            interactive: options.interactive,
             clear_reasoning_effort: false,
             bundled_package_dirs: options.bundled_package_dirs.clone(),
         },
