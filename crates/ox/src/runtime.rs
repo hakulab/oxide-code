@@ -1791,6 +1791,17 @@ mod tests {
         );
         assert_eq!(with_auth_cmd.auth_command, Some(vec!["get-token".into()]));
 
+        let mut with_auth_plugin = empty_provider_config(ProviderWire::OpenAi);
+        with_auth_plugin.auth_plugin = Some("test-auth".into());
+        apply_provider_overrides(&mut with_auth_plugin, None, Some("cli-key".into()));
+        assert_eq!(with_auth_plugin.api_key, None);
+        assert_eq!(with_auth_plugin.auth_plugin.as_deref(), Some("test-auth"));
+
+        let mut with_blank_auth_plugin = empty_provider_config(ProviderWire::OpenAi);
+        with_blank_auth_plugin.auth_plugin = Some("   ".into());
+        apply_provider_overrides(&mut with_blank_auth_plugin, None, Some("cli-key".into()));
+        assert_eq!(with_blank_auth_plugin.api_key.as_deref(), Some("cli-key"));
+
         let mut with_blank_key = empty_provider_config(ProviderWire::OpenAi);
         with_blank_key.api_key = Some("   ".into());
         apply_provider_overrides(&mut with_blank_key, None, Some("cli-key".into()));
