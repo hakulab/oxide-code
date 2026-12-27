@@ -21,12 +21,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
-use ox_core::client::{ReasoningEffort, Request, build_wire};
+use ox_core::client::{ReasoningEffort, Request, build_wire_with_auth};
 use ox_core::message::Message;
 use ox_core::session::SessionArchiveFilter;
 use ox_core::trust::TrustDecision;
 
-use crate::auth::{AuthArgs, run_auth_command};
+use crate::auth::{AuthArgs, run_auth_command, spawn_auth_plugin_for_name};
 use crate::daemon::{AttachArgs, DaemonCommand, run_attach, run_daemon_command};
 use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
@@ -330,7 +330,7 @@ enum Command {
     Acp(AcpArgs),
     /// Attach to a live session hosted by `ox daemon`.
     Attach(AttachArgs),
-    /// Manage plugin-backed provider authentication (`login`, `status`, `logout`).
+    /// Manage plugin-backed provider authentication.
     Auth(AuthArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
@@ -560,13 +560,37 @@ async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
 
 async fn run_complete_command(common: PromptArgs) -> Result<()> {
     let cwd = std::env::current_dir().ok();
-    let project_root = cwd
-        .as_deref()
-        .filter(|dir| resolve_workspace_trust(dir, false) == TrustDecision::Allowed);
+    let trust = cwd.as_deref().map_or(TrustDecision::Untrusted, |dir| {
+        resolve_workspace_trust(dir, false)
+    });
+    let project_root = (trust == TrustDecision::Allowed)
+        .then_some(cwd.as_deref())
+        .flatten();
     let mut lookup = common.provider.to_lookup(project_root);
     lookup.default_config_path = resolve_default_config_path();
     let runtime = resolve_provider(lookup).await?;
-    let wire = build_wire(runtime.model.provider)?;
+    let auth_client = if let Some(plugin_name) = runtime.model.provider.configured_auth_plugin() {
+        let workdir = cwd.as_deref().unwrap_or_else(|| Path::new("."));
+        let client = spawn_auth_plugin_for_name(
+            plugin_name,
+            &runtime.extensions.configured_plugins,
+            workdir,
+            trust,
+            std::io::stderr(),
+        )
+        .await?;
+        runtime
+            .auth_registry
+            .sync_from_clients(std::slice::from_ref(&client));
+        Some(client)
+    } else {
+        None
+    };
+    let wire = build_wire_with_auth(
+        runtime.subagent.active_provider.clone(),
+        runtime.model.provider,
+        Some(runtime.auth_registry),
+    )?;
     let system = common.provider.system.or_else(|| {
         runtime
             .active_profile
@@ -582,7 +606,11 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         reasoning_effort: runtime.model.reasoning_effort,
         prompt_cache_key: None,
     };
-    run_complete(&*wire, req, std::io::stdout()).await
+    let result = run_complete(&*wire, req, std::io::stdout()).await;
+    if let Some(client) = auth_client {
+        _ = client.shutdown().await;
+    }
+    result
 }
 
 async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {

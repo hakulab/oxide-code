@@ -98,7 +98,7 @@ pub(crate) fn official_plugin_project_config_files() -> impl Iterator<Item = &'s
     OFFICIAL_PLUGINS
         .iter()
         .flat_map(|spec| match spec.policy {
-            AutoEnablePolicy::Always => &[][..],
+            AutoEnablePolicy::Always | AutoEnablePolicy::WhenProviderReferenced => &[][..],
             AutoEnablePolicy::WhenConfigured(files)
             | AutoEnablePolicy::WhenConfiguredLayered(files) => files,
         })
@@ -153,9 +153,7 @@ pub(crate) fn collect_referenced_auth_plugins(
 ) -> Vec<String> {
     providers
         .values()
-        .filter_map(|provider| provider.auth_plugin.as_deref())
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter_map(ProviderConfig::configured_auth_plugin)
         .map(str::to_owned)
         .collect()
 }

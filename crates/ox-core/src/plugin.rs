@@ -61,6 +61,9 @@ pub use ox_protocol::plugin::{
     negotiate_protocol,
 };
 
+/// Stable `host/notice` key used when forwarding `auth/challenge` notifications.
+pub const AUTH_CHALLENGE_NOTICE_KEY: &str = "auth.challenge";
+
 pub use self::lifecycle::{
     DEFAULT_RESTART_BACKOFFS, MAX_PLUGIN_RESTART_ATTEMPTS, PluginLifecycleEvent,
 };

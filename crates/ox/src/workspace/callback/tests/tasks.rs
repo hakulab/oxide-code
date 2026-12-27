@@ -586,7 +586,6 @@ async fn workspace_host_callback_forwards_auth_challenge_notifications_to_notice
         Some("Sign in to continue | URL: https://auth.example.test/device | Code: ABCD-1234")
     );
 
-    // When message already contains URL and code, do not repeat them.
     let inline_challenge = AuthChallengeParams {
         message: "Open https://auth.example.test/device and enter code CODE-9876".to_owned(),
         verification_url: Some("https://auth.example.test/device".to_owned()),

@@ -607,7 +607,7 @@ Response:
 }
 ```
 
-`wire_hints` (`ProviderWireHints`) carries generic wire-shaping booleans (`omit_max_output_tokens`, `require_instructions`) that merge with static `[providers.<name>.wire_hints]` configuration.
+`wire_hints` carries generic [`ProviderWireHints`][auth-dto] booleans that merge with static `[providers.<name>.wire_hints]` configuration.
 
 ## `auth/login`
 
@@ -677,6 +677,7 @@ Request:
   "id": 15,
   "method": "auth/status",
   "params": {
+    // Optional (omitted when unset)
     "provider": "openai-sub",
     "account": "work"
   }
@@ -691,6 +692,7 @@ Response:
   "id": 15,
   "result": {
     "authenticated": true,
+    // Optional metadata (never secrets)
     "account_id": "acct_123",
     "account_label": "user@example.com",
     "expires_at": 1776038400,
@@ -711,6 +713,7 @@ Request:
   "id": 16,
   "method": "auth/logout",
   "params": {
+    // Optional (omitted when unset)
     "provider": "openai-sub",
     "account": "work"
   }
@@ -725,6 +728,7 @@ Response:
   "id": 16,
   "result": {
     "logged_out": true,
+    // Optional
     "message": "Cleared stored credentials."
   }
 }

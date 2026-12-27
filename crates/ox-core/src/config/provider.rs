@@ -106,6 +106,17 @@ pub struct ProviderConfig {
     pub retry_base_delay_ms: Option<u64>,
 }
 
+impl ProviderConfig {
+    /// Returns the trimmed `auth_plugin` name when configured and non-empty.
+    #[must_use]
+    pub fn configured_auth_plugin(&self) -> Option<&str> {
+        self.auth_plugin
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+}
+
 /// Resolved authentication credential returned by a provider configuration.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedCredential {

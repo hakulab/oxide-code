@@ -10,9 +10,9 @@ use ox_core::permissions::SessionMode;
 use ox_core::session::SessionError;
 
 use crate::app::{
-    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface,
-    EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, OverlayKind,
-    SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
+    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, AUTH_LOGIN_NOTICE_KEY, App, AppAction,
+    BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
+    MODEL_SWITCH_NOTICE_KEY, OverlayKind, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
     CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, LocalEffect, MouseCaptureCmd,
@@ -412,19 +412,6 @@ impl App {
         })
     }
 
-    fn apply_plugin_command(&mut self, cmd: PluginCmd) -> Option<AppAction> {
-        match cmd {
-            PluginCmd::Status => {
-                self.open_plugin_status_overlay();
-                None
-            }
-            PluginCmd::Reload => self.guard_idle(
-                "Cannot reload plugins while the agent is busy.",
-                AppAction::ReloadPlugins,
-            ),
-        }
-    }
-
     fn apply_login_command(
         &mut self,
         provider: Option<String>,
@@ -433,7 +420,7 @@ impl App {
     ) -> Option<AppAction> {
         if self.is_auth_logging_in() {
             self.push_notice(
-                "auth.login",
+                AUTH_LOGIN_NOTICE_KEY,
                 NoticeSeverity::Warn,
                 "Provider login is already in progress. Press Esc to cancel.",
             );
@@ -444,6 +431,19 @@ impl App {
                 device,
                 no_browser,
             })
+        }
+    }
+
+    fn apply_plugin_command(&mut self, cmd: PluginCmd) -> Option<AppAction> {
+        match cmd {
+            PluginCmd::Status => {
+                self.open_plugin_status_overlay();
+                None
+            }
+            PluginCmd::Reload => self.guard_idle(
+                "Cannot reload plugins while the agent is busy.",
+                AppAction::ReloadPlugins,
+            ),
         }
     }
 

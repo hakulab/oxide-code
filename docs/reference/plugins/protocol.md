@@ -113,9 +113,9 @@ Response:
       "task_detach": false,
       "service_restart": false,
       "permission_classifier": false,
-      "provider_auth": false,
       "stats_summary": false,
-      "standing_hooks": false
+      "standing_hooks": false,
+      "provider_auth": false
     },
     "tools": [
       {
@@ -217,9 +217,9 @@ On version mismatch, `ox` terminates the child process and reports an incompatib
 | `task_detach`             | Handles `task/detach` requests to promote foreground `tool/call` runs to background tasks |
 | `service_restart`         | Supports restarting individual sub-services via `service/restart`                         |
 | `permission_classifier`   | Acts as a permission classifier and unlocks [`Auto` session mode][Permissions]            |
-| `provider_auth`           | Resolves dynamic provider credentials and handles interactive login via `auth/*` RPCs     |
 | `stats_summary`           | Supports querying aggregated usage and spend via `stats/summary`                          |
 | `standing_hooks`          | Maintains standing hooks and reports liveness via `host/standing_state`                   |
+| `provider_auth`           | Resolves dynamic provider credentials and handles interactive login via `auth/*` RPCs     |
 
 ### `shutdown`
 

@@ -926,13 +926,13 @@ fn login_builtin_parses_provider_device_and_no_browser_flags() {
     assert_eq!(
         registry.dispatch_stateless("/login --unknown"),
         Some(CommandEffect::system_message(
-            "Unknown option for /login: --unknown (usage: /login [provider] [--device])"
+            "Unknown option for /login: --unknown (usage: /login [provider] [--device] [--no-browser])"
         ))
     );
     assert_eq!(
         registry.dispatch_stateless("/login one two"),
         Some(CommandEffect::system_message(
-            "Usage: /login [provider] [--device]"
+            "Usage: /login [provider] [--device] [--no-browser]"
         ))
     );
 }

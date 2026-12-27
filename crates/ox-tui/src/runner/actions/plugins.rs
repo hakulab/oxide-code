@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use ox_core::client::resolve_auth_provider;
+use ox_core::client::{format_auth_login_summary, resolve_auth_provider};
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
@@ -12,7 +12,7 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::turns::start_agent_turn;
-use crate::app::{App, BUSY_COMMAND_NOTICE_KEY, PluginLoadKind};
+use crate::app::{AUTH_LOGIN_NOTICE_KEY, App, BUSY_COMMAND_NOTICE_KEY, PluginLoadKind};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
@@ -652,17 +652,15 @@ pub(in crate::runner) fn apply_service_restart_outcome<B, H>(
     }
 }
 
-const AUTH_LOGIN_NOTICE_KEY: &str = "auth.login";
-
-pub(super) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     provider: Option<&str>,
     device: bool,
     no_browser: bool,
 ) {
     let Some(resolver) = ctx.app.model_resolver() else {
-        let msg = if ctx.host.is_daemon_mode() {
-            "Interactive /login is not yet supported in daemon mode; run `ox auth login` in another terminal."
+        let msg = if ctx.host.is_daemon_mode() || ctx.app.is_daemon_mode() {
+            "Interactive /login is not yet supported in daemon mode. Run `ox auth login` in another terminal."
         } else {
             "Provider authentication requires a configured config.toml with `[providers.<name>]`."
         };
@@ -679,28 +677,32 @@ pub(super) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
         }
     };
 
+    let plugin_name = &target.plugin_name;
+    let provider_name = &target.provider_name;
     let auth_registry = resolver.auth_registry().cloned();
     let client = auth_registry
         .as_ref()
-        .and_then(|registry| registry.get(&target.plugin_name))
-        .or_else(|| ctx.app.plugin_by_name(&target.plugin_name));
+        .and_then(|registry| registry.get(plugin_name))
+        .or_else(|| ctx.app.plugin_by_name(plugin_name));
     let Some(client) = client else {
         ctx.app.push_system_message(format!(
-            "Auth plugin `{}` is not running; check `/plugin` or run `ox auth login {}`.",
-            target.plugin_name, target.provider_name
+            "Auth plugin `{plugin_name}` is not running. Check `/plugin` or run `ox auth login {provider_name}`."
         ));
         return;
     };
+    if !client.negotiated_protocol().capabilities.provider_auth {
+        ctx.app.push_system_message(format!(
+            "Plugin `{plugin_name}` does not advertise `provider_auth` capability."
+        ));
+        return;
+    }
 
     let (generation, cancel) = ctx.state.active_auth_login.start();
     ctx.app.begin_auth_login(target.plugin_name.clone());
     ctx.app.upsert_notice(Notice::new(
         AUTH_LOGIN_NOTICE_KEY,
         NoticeSeverity::Accent,
-        format!(
-            "Authenticating `{}`... Press Esc to cancel.",
-            target.provider_name
-        ),
+        format!("Authenticating `{provider_name}`... Press Esc to cancel."),
     ));
 
     let params = AuthLoginParams {
@@ -721,7 +723,7 @@ pub(super) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
     });
 }
 
-pub(super) fn handle_cancel_auth_login<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) fn handle_cancel_auth_login<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) {
     ctx.state.active_auth_login.cancel_and_clear();
@@ -742,36 +744,13 @@ pub(in crate::runner) fn apply_auth_login_outcome(
         return;
     }
     app.finish_auth_login();
+    let provider_name = &outcome.provider_name;
     match outcome.result {
         Ok(res) if res.authenticated => {
             if let Some(registry) = outcome.auth_registry {
                 registry.invalidate();
             }
-            let message = res
-                .message
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map_or_else(
-                    || {
-                        let account = res
-                            .account_label
-                            .as_deref()
-                            .or(res.account_id.as_deref())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        match account {
-                            Some(account) => {
-                                format!(
-                                    "Authenticated provider `{}` ({account}).",
-                                    outcome.provider_name
-                                )
-                            }
-                            None => format!("Authenticated provider `{}`.", outcome.provider_name),
-                        }
-                    },
-                    str::to_owned,
-                );
+            let message = format_auth_login_summary(provider_name, &res, None);
             app.push_notice(AUTH_LOGIN_NOTICE_KEY, NoticeSeverity::Info, message.clone());
             app.push_system_message(message);
         }
@@ -783,16 +762,13 @@ pub(in crate::runner) fn apply_auth_login_outcome(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("authentication did not complete");
-            let message = format!(
-                "Provider `{}` login did not complete: {detail}",
-                outcome.provider_name
-            );
+            let message = format!("Provider `{provider_name}` login did not complete: {detail}");
             app.push_notice(AUTH_LOGIN_NOTICE_KEY, NoticeSeverity::Warn, message.clone());
             app.push_system_message(message);
         }
 
         Err(err) => {
-            let message = format!("Provider `{}` login failed: {err}", outcome.provider_name);
+            let message = format!("Provider `{provider_name}` login failed: {err}");
             app.push_notice(
                 AUTH_LOGIN_NOTICE_KEY,
                 NoticeSeverity::Error,

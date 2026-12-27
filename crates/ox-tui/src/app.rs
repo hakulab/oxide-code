@@ -111,6 +111,7 @@ use crate::style::theme::Theme;
 
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
+pub(crate) const AUTH_LOGIN_NOTICE_KEY: &str = "auth.login";
 pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
@@ -249,9 +250,12 @@ impl App {
     }
 
     pub(crate) fn finish_auth_login(&mut self) {
-        self.remove_notice("auth.login");
+        self.remove_notice(AUTH_LOGIN_NOTICE_KEY);
         if let Some(plugin_name) = self.auth_login_plugin.take() {
-            let challenge_key = format!("plugin.notice.{plugin_name}.auth.challenge");
+            let challenge_key = plugins::plugin_notice_key(
+                &plugin_name,
+                ox_core::plugin::AUTH_CHALLENGE_NOTICE_KEY,
+            );
             self.remove_notice(&challenge_key);
         }
     }

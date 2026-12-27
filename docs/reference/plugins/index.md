@@ -5,11 +5,11 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` ships with official plugins for core file and shell tools, [conversation compaction][Compaction], configurable goal loops and completeness gates, declarative [guard hooks][Hooks], MCP server bridging, scheduled timers and cron wakeups, usage statistics, and [TUI statuslines][Statusline], alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
+`oxide-code` ships with official plugins for provider authentication, core file and shell tools, [conversation compaction][Compaction], configurable goal loops and completeness gates, declarative [guard hooks][Hooks], MCP server bridging, scheduled timers and cron wakeups, usage statistics, and [TUI statuslines][Statusline], alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
 
 | Plugin                                           | Capabilities                                                                                                   |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | Authenticates OpenAI ChatGPT/Codex subscriptions via OAuth 2.0 + PKCE and headless device-code login           |
+| [`ox-plugin-auth-openai`][ox-plugin-auth-openai] | Authenticates OpenAI ChatGPT / Codex subscriptions via OAuth 2.0 + PKCE and headless device-code login         |
 | [`ox-plugin-compaction`][ox-plugin-compaction]   | Summarizes long conversations initially and incrementally during compaction                                    |
 | [`ox-plugin-goal`][ox-plugin-goal]               | Runs configurable per-session goal loops and single-turn completeness gates over `Stop` hooks                  |
 | [`ox-plugin-guard`][ox-plugin-guard]             | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                         |

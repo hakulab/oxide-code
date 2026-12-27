@@ -7,11 +7,11 @@ use std::time::Instant;
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID, peer_name_from_agent_id};
 use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
-    AuthChallengeParams, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE,
-    HostLogParams, HostNoticeParams, HostStandingStateParams, METHOD_AUTH_CHALLENGE,
-    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, PluginClient,
-    PluginNoticeSeverity, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskStartedParams,
+    AUTH_CHALLENGE_NOTICE_KEY, AuthChallengeParams, HOST_METHOD_LOG, HOST_METHOD_NOTICE,
+    HOST_METHOD_STANDING_STATE, HostLogParams, HostNoticeParams, HostStandingStateParams,
+    METHOD_AUTH_CHALLENGE, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
+    PluginClient, PluginNoticeSeverity, PluginTaskEvent, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskStartedParams,
 };
 use serde_json::Value;
 
@@ -122,7 +122,7 @@ impl WorkspaceHostCallback {
                         instance_id,
                         plugin_name,
                         HostNoticeParams {
-                            key: "auth.challenge".to_owned(),
+                            key: AUTH_CHALLENGE_NOTICE_KEY.to_owned(),
                             message: Some(message),
                             started_at_ms: None,
                             severity: PluginNoticeSeverity::Accent,
@@ -286,6 +286,37 @@ impl WorkspaceHostCallback {
     }
 }
 
+pub(crate) fn format_auth_challenge_notice(challenge: &AuthChallengeParams) -> String {
+    let mut parts = Vec::with_capacity(3);
+    let msg = challenge.message.trim();
+    if !msg.is_empty() {
+        parts.push(msg.to_owned());
+    }
+    if let Some(url) = challenge
+        .verification_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        && !msg.contains(url)
+    {
+        parts.push(format!("URL: {url}"));
+    }
+    if let Some(code) = challenge
+        .user_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        && !msg.contains(code)
+    {
+        parts.push(format!("Code: {code}"));
+    }
+    if parts.is_empty() {
+        "Provider authentication requires action.".to_owned()
+    } else {
+        parts.join(" | ")
+    }
+}
+
 fn deliver_task_completion(
     mailbox: &AgentMailbox,
     plugin_name: &str,
@@ -346,37 +377,6 @@ fn build_task_notification(
         output_path: task
             .and_then(|entry| entry.output_path.as_deref())
             .map(|path| path.display().to_string()),
-    }
-}
-
-pub(crate) fn format_auth_challenge_notice(challenge: &AuthChallengeParams) -> String {
-    let mut parts = Vec::with_capacity(3);
-    let msg = challenge.message.trim();
-    if !msg.is_empty() {
-        parts.push(msg.to_owned());
-    }
-    if let Some(url) = challenge
-        .verification_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        && !msg.contains(url)
-    {
-        parts.push(format!("URL: {url}"));
-    }
-    if let Some(code) = challenge
-        .user_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|code| !code.is_empty())
-        && !msg.contains(code)
-    {
-        parts.push(format!("Code: {code}"));
-    }
-    if parts.is_empty() {
-        "Provider authentication requires action.".to_owned()
-    } else {
-        parts.join(" | ")
     }
 }
 

@@ -24,8 +24,8 @@ use self::model::{handle_set_reasoning_effort, handle_switch_model};
 pub(super) use self::model::{set_agent_reasoning_effort, switch_agent_model};
 pub(super) use self::plugins::{
     apply_auth_login_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
-    apply_service_restart_outcome, apply_single_plugin_task_outcome, spawn_plugin_load,
-    spawn_plugin_view_resize_refresh,
+    apply_service_restart_outcome, apply_single_plugin_task_outcome, handle_auth_login,
+    handle_cancel_auth_login, spawn_plugin_load, spawn_plugin_view_resize_refresh,
 };
 #[cfg(test)]
 pub(super) use self::plugins::{
@@ -33,8 +33,8 @@ pub(super) use self::plugins::{
     spawn_service_restart, spawn_single_plugin_reload,
 };
 use self::plugins::{
-    handle_auth_login, handle_cancel_auth_login, handle_invoke_plugin_action, handle_reload_plugin,
-    handle_reload_plugins, handle_restart_plugin_service,
+    handle_invoke_plugin_action, handle_reload_plugin, handle_reload_plugins,
+    handle_restart_plugin_service,
 };
 pub(super) use self::session::{ensure_agent_session, rewind_agent_session, switch_agent_session};
 #[cfg(test)]
@@ -113,7 +113,7 @@ where
             prefill,
         } => handle_fork_action(ctx, turn_index, prefill).await,
         AppAction::OpenSideChat { topic, session_id } => {
-            handle_open_side_chat_action(ctx, topic.as_deref(), session_id.as_deref()).await;
+            handle_open_side_chat(ctx, topic.as_deref(), session_id.as_deref()).await;
         }
         AppAction::SubmitSideChat { prompt } => {
             start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host);
@@ -178,29 +178,6 @@ where
     Ok(LoopControl::Continue)
 }
 
-async fn handle_open_side_chat_action<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    topic: Option<&str>,
-    session_id: Option<&str>,
-) {
-    handle_open_side_chat(
-        ctx.app,
-        topic,
-        session_id,
-        &mut ctx.state.active_side,
-        ctx.host,
-    )
-    .await;
-}
-
-fn handle_set_session_mode<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    mode: ox_core::permissions::SessionMode,
-) {
-    ctx.host.set_session_mode(mode);
-    ctx.host.sync_context_metadata(ctx.app);
-}
-
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
     match ctx.host.open_editor(ctx.terminal, ctx.app.input())? {
         EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
@@ -209,6 +186,14 @@ fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B,
         }
     }
     Ok(())
+}
+
+fn handle_set_session_mode<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    mode: ox_core::permissions::SessionMode,
+) {
+    ctx.host.set_session_mode(mode);
+    ctx.host.sync_context_metadata(ctx.app);
 }
 
 fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(

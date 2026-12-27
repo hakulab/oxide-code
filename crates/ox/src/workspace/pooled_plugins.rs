@@ -57,12 +57,17 @@ impl PooledWorkspacePlugins {
         base_ws: &WorkspaceRuntime,
         lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
     ) -> Result<Self> {
+        let referenced_auth = &base_ws.runtime.extensions.referenced_auth_plugins;
         let global_plugin_configs: Vec<_> = base_ws
             .runtime
             .extensions
             .plugins
             .iter()
-            .filter(|p| is_daemon_global_plugin(&p.name) && p.is_enabled())
+            .filter(|p| {
+                p.is_enabled()
+                    && (is_daemon_global_plugin(&p.name)
+                        || referenced_auth.iter().any(|name| name == &p.name))
+            })
             .cloned()
             .collect();
         let (global_cb, _global_hooks, global_clients) =
@@ -166,9 +171,7 @@ impl PooledWorkspacePlugins {
             Vec::with_capacity(shared_globals.len() + lease.get().workspace_clients.len());
         combined_clients.extend(shared_globals.iter().cloned());
         combined_clients.extend(lease.get().workspace_clients.iter().cloned());
-        ws.runtime
-            .auth_registry
-            .sync_from_clients(&combined_clients);
+        ws.runtime.auth_registry.sync_if_changed(&combined_clients);
         let hook_runner = HookRunner::new(ws.runtime.extensions.hooks.clone())
             .with_plugins(combined_clients.clone());
         let host_callbacks = if shared_globals.is_empty() {
@@ -358,9 +361,7 @@ pub(crate) fn partition_session_plugins<C: Clone>(
         if !cfg.is_enabled() {
             continue;
         }
-        if is_daemon_global_plugin(&cfg.name)
-            && let Some((_, client)) = base_globals.iter().find(|(base_cfg, _)| base_cfg == cfg)
-        {
+        if let Some((_, client)) = base_globals.iter().find(|(base_cfg, _)| base_cfg == cfg) {
             shared_globals.push(client.clone());
             continue;
         }
