@@ -95,7 +95,7 @@ provider = "openai"
 model = "gpt-6.3-astra"
 ```
 
-Or using a ChatGPT / Codex subscription via [`ox-plugin-auth-openai`][OpenAI Auth Plugin] (authenticate once with `ox auth login openai-sub` or TUI `/login`):
+Or using a ChatGPT / Codex subscription via [`ox-plugin-auth-openai`][OpenAI Auth Plugin]:
 
 ```toml title="config.toml"
 default_model = "gpt"
