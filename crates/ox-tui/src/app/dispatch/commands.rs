@@ -48,6 +48,10 @@ impl App {
         &mut self,
         effect: CommandEffect,
     ) -> Option<AppAction> {
+        if self.is_focused_on_subagent() && !is_subagent_allowed_command_effect(&effect) {
+            self.notify_root_only_action();
+            return None;
+        }
         match effect {
             CommandEffect::Local(local) => {
                 self.apply_local_command_effect(local);
@@ -595,6 +599,45 @@ impl App {
     pub(in crate::app) fn apply_session_mode(&mut self, mode: SessionMode) {
         self.set_session_mode(mode);
         self.push_system_message(format!("Session mode: {}", mode.display_name()));
+    }
+}
+
+fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
+    match effect {
+        CommandEffect::Local(local) => matches!(
+            local,
+            LocalEffect::OpenHelp(_)
+                | LocalEffect::OpenContext
+                | LocalEffect::OpenCodeBlockPicker(_)
+                | LocalEffect::OpenPalette
+                | LocalEffect::History(_)
+                | LocalEffect::OpenOverlay(_)
+                | LocalEffect::SystemMessage(_)
+        ),
+        CommandEffect::Quit
+        | CommandEffect::ClearScreen(_)
+        | CommandEffect::ListPeers
+        | CommandEffect::MouseCapture(_)
+        | CommandEffect::Theme(_)
+        | CommandEffect::CopyToClipboard(_)
+        | CommandEffect::WriteFile { .. } => true,
+        CommandEffect::Detach
+        | CommandEffect::ArchiveSession
+        | CommandEffect::ClearTranscript
+        | CommandEffect::OpenResume(_)
+        | CommandEffect::SubmitPrompt { .. }
+        | CommandEffect::AskSideQuestion(_)
+        | CommandEffect::Fork(_)
+        | CommandEffect::SideChat(_)
+        | CommandEffect::DiffPane(_)
+        | CommandEffect::OpenDoctor
+        | CommandEffect::Plugin(_)
+        | CommandEffect::Compact(_)
+        | CommandEffect::Recap
+        | CommandEffect::Model(_)
+        | CommandEffect::Effort(_)
+        | CommandEffect::SetSessionMode(_)
+        | CommandEffect::InvokePluginCommand { .. } => false,
     }
 }
 

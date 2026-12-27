@@ -237,6 +237,11 @@ pub(super) trait RunnerHost<B: Backend> {
         false
     }
 
+    /// Sends a user message to subagent `to`.
+    fn send_subagent_message(&mut self, app: &mut App, to: &str, body: &str) {
+        super::actions::handle_send_subagent_message(app, to, body);
+    }
+
     /// Detaches cleanly from an `ox daemon` session without cancelling running turns or tasks.
     /// Returns `true` when running in daemon mode and `false` in standalone mode.
     fn detach_from_daemon(&mut self) -> bool {

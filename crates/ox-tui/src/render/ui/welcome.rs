@@ -491,15 +491,21 @@ fn build_entry_points_items(
 
     let mut items = vec![
         vec![
-            WelcomeSpan::interactive(Span::styled(format!("{cmd}help"), accent), help_hit),
+            WelcomeSpan::interactive(Span::styled(format!("{cmd}help"), accent), help_hit.clone()),
             WelcomeSpan::interactive(Span::styled(" commands", muted), help_hit),
         ],
         vec![
-            WelcomeSpan::interactive(Span::styled(format!("{cmd}resume"), accent), resume_hit),
+            WelcomeSpan::interactive(
+                Span::styled(format!("{cmd}resume"), accent),
+                resume_hit.clone(),
+            ),
             WelcomeSpan::interactive(Span::styled(" sessions", muted), resume_hit),
         ],
         vec![
-            WelcomeSpan::interactive(Span::styled(format!("{cmd}model"), accent), model_hit),
+            WelcomeSpan::interactive(
+                Span::styled(format!("{cmd}model"), accent),
+                model_hit.clone(),
+            ),
             WelcomeSpan::interactive(Span::styled(" switch", muted), model_hit),
         ],
     ];
@@ -510,13 +516,19 @@ fn build_entry_points_items(
         .first()
     {
         items.push(vec![
-            WelcomeSpan::interactive(Span::styled(seq.to_string(), accent), session_mode_hit),
+            WelcomeSpan::interactive(
+                Span::styled(seq.to_string(), accent),
+                session_mode_hit.clone(),
+            ),
             WelcomeSpan::interactive(Span::styled(" mode", muted), session_mode_hit),
         ]);
     }
 
     items.push(vec![
-        WelcomeSpan::interactive(Span::styled(format!("{shell}cmd"), accent), shell_hit),
+        WelcomeSpan::interactive(
+            Span::styled(format!("{shell}cmd"), accent),
+            shell_hit.clone(),
+        ),
         WelcomeSpan::interactive(Span::styled(" shell", muted), shell_hit),
     ]);
 

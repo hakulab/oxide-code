@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
@@ -11,7 +12,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator, nav_vertical_key};
 use super::primitives::{disclosure_chevron, list_item_prefix, visible_window};
 use crate::app::{
-    App, BackgroundTaskRecord, FinishedTaskCounts, TaskState, TaskStripItem, format_elapsed_compact,
+    App, BackgroundTaskRecord, FinishedTaskCounts, SessionTarget, TaskId, TaskState, TaskStripItem,
+    format_elapsed_compact,
 };
 use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -118,54 +120,25 @@ pub(super) fn render_background_task_strip(
 
     for item_idx in plan.range.clone() {
         let selected = selected_idx == Some(item_idx);
-        let prefix = list_item_prefix(selected, 2, ascii);
-        let ellipsis_style = if selected {
-            ctx.theme.overlay.selected
-        } else {
-            ctx.theme.chrome.muted
-        };
         let row_focus_cue = (item_idx == plan.range.start)
             .then_some(focus_cue)
             .flatten();
-        let (mut row_spans, hit_target) = match items[item_idx] {
-            TaskStripItem::Task(record_idx) => {
-                let task = &tasks[record_idx];
-                let spans = build_task_row_spans(TaskRowView {
-                    task,
-                    ctx,
-                    config,
-                    prefix: &prefix,
-                    running_glyph,
-                    now,
-                    row_width: width,
-                    ellipsis_style,
-                    focus_cue: row_focus_cue,
-                    ascii,
-                });
-                (spans, HitTarget::TaskChip(record_idx))
-            }
-            TaskStripItem::FinishedGroup { expanded, counts } => {
-                let mut spans = build_finished_group_spans(
-                    &prefix,
-                    &config.glyphs,
-                    expanded,
-                    counts,
-                    ctx,
-                    ascii,
-                );
-                if let Some(cue) = row_focus_cue {
-                    append_right_aligned_if_fits(&mut spans, cue, width, ctx.theme.chrome.muted);
-                }
-                (spans, HitTarget::TaskFinishedToggle)
-            }
-        };
-        if selected {
-            for span in &mut row_spans {
-                span.style = ctx.theme.overlay.selected;
-            }
-        }
-        let rendered_spans = truncate_spans_to_width(row_spans, width, ascii, ellipsis_style);
-        lines.push(Line::from(rendered_spans));
+        let (line, hit_target) = build_task_strip_item_line(
+            app,
+            items[item_idx],
+            tasks,
+            TaskStripItemStyle {
+                ctx,
+                config,
+                running_glyph,
+                now,
+                width,
+                selected,
+                focus_cue: row_focus_cue,
+                ascii,
+            },
+        );
+        lines.push(line);
         if row_y < height {
             hits.push_row_span(area, row_y, 0, width, hit_target);
         }
@@ -188,6 +161,94 @@ pub(super) fn render_background_task_strip(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+#[derive(Clone, Copy)]
+struct TaskStripItemStyle<'a> {
+    ctx: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    running_glyph: &'a str,
+    now: std::time::Instant,
+    width: usize,
+    selected: bool,
+    focus_cue: Option<&'static str>,
+    ascii: bool,
+}
+
+fn build_task_strip_item_line(
+    app: &App,
+    item: TaskStripItem,
+    tasks: &[BackgroundTaskRecord],
+    style: TaskStripItemStyle<'_>,
+) -> (Line<'static>, HitTarget) {
+    let prefix = list_item_prefix(style.selected, 2, style.ascii);
+    let ellipsis_style = if style.selected {
+        style.ctx.theme.overlay.selected
+    } else {
+        style.ctx.theme.chrome.muted
+    };
+    let (mut row_spans, hit_target) = match item {
+        TaskStripItem::Task(record_idx) => {
+            let task = &tasks[record_idx];
+            let (is_focused_subagent, has_pending_perm) = match &task.id {
+                TaskId::Subagent(name) => {
+                    let target = SessionTarget::Subagent(name.clone());
+                    (
+                        *app.focused_target() == target,
+                        app.pending_permission_for(&target).is_some(),
+                    )
+                }
+                TaskId::Plugin { .. } => (false, false),
+            };
+            let effective_prefix = if is_focused_subagent && !style.selected {
+                if style.ascii { "> " } else { "▸ " }
+            } else {
+                prefix.as_str()
+            };
+            let spans = build_task_row_spans(TaskRowView {
+                task,
+                ctx: style.ctx,
+                config: style.config,
+                prefix: effective_prefix,
+                running_glyph: style.running_glyph,
+                now: style.now,
+                row_width: style.width,
+                ellipsis_style,
+                focus_cue: style.focus_cue,
+                is_focused_subagent,
+                has_pending_perm,
+                ascii: style.ascii,
+            });
+            (spans, HitTarget::TaskChip(record_idx))
+        }
+        TaskStripItem::FinishedGroup { expanded, counts } => {
+            let mut spans = build_finished_group_spans(
+                &prefix,
+                &style.config.glyphs,
+                expanded,
+                counts,
+                style.ctx,
+                style.ascii,
+            );
+            if let Some(cue) = style.focus_cue {
+                append_right_aligned_if_fits(
+                    &mut spans,
+                    cue,
+                    style.width,
+                    style.ctx.theme.chrome.muted,
+                );
+            }
+            (spans, HitTarget::TaskFinishedToggle)
+        }
+    };
+    if style.selected {
+        for span in &mut row_spans {
+            span.style = style.ctx.theme.overlay.selected;
+        }
+    }
+    let rendered_spans =
+        truncate_spans_to_width(row_spans, style.width, style.ascii, ellipsis_style);
+    (Line::from(rendered_spans), hit_target)
+}
+
 const ELAPSED_MIN_GAP: usize = 2;
 const MIN_LEFT_COLS_WITH_ELAPSED: usize = 6;
 
@@ -202,6 +263,8 @@ struct TaskRowView<'a> {
     row_width: usize,
     ellipsis_style: ratatui::style::Style,
     focus_cue: Option<&'static str>,
+    is_focused_subagent: bool,
+    has_pending_perm: bool,
     ascii: bool,
 }
 
@@ -212,36 +275,34 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
         config,
         prefix,
         row_width,
+        is_focused_subagent,
+        has_pending_perm,
         ascii,
         ..
     } = view;
-    let ok_glyph = &config.glyphs.tool_ok;
-    let error_glyph = &config.glyphs.tool_error;
     let sep = config.glyphs.status_separator.as_str();
     let sep_w = sep.width();
     let muted = ctx.theme.chrome.muted;
-    let mut spans = vec![Span::styled(prefix.to_owned(), muted)];
+    let prefix_style = if is_focused_subagent {
+        ctx.theme.overlay.title
+    } else {
+        muted
+    };
+    let mut spans = vec![Span::styled(prefix.to_owned(), prefix_style)];
 
     let name = crate::sanitize_body_line(&task.name).into_owned();
-    let (icon, icon_style, name_style) = match task.state {
-        TaskState::Running(_) => (
-            view.running_glyph,
-            ctx.theme.tool.running,
-            ctx.theme.overlay.title,
-        ),
-        TaskState::Waiting => ("", muted, muted),
-        TaskState::Completed => (ok_glyph.as_str(), ctx.theme.tool.ok, muted),
-        TaskState::Cancelled => (error_glyph.as_str(), muted, muted),
-        TaskState::Failed(_) => (
-            error_glyph.as_str(),
-            ctx.theme.tool.error,
-            ctx.theme.tool.error,
-        ),
-    };
+    let (icon, icon_style, name_style) =
+        resolve_task_row_title_styles(task, ctx, config, view.running_glyph, is_focused_subagent);
     if !icon.is_empty() {
         spans.push(Span::styled(format!("{icon} "), icon_style));
     }
     spans.push(Span::styled(name, name_style));
+    if has_pending_perm {
+        spans.push(Span::styled(
+            " [! perm]",
+            ctx.theme.tool.running.add_modifier(Modifier::BOLD),
+        ));
+    }
 
     let model_style = if matches!(task.state, TaskState::Running(_)) {
         ctx.theme.tool.body
@@ -305,6 +366,35 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
     append_elapsed_and_cue(&mut spans, elapsed, view);
 
     spans
+}
+
+fn resolve_task_row_title_styles<'a>(
+    task: &BackgroundTaskRecord,
+    ctx: RenderCtx<'_>,
+    config: &'a TuiConfig,
+    running_glyph: &'a str,
+    is_focused_subagent: bool,
+) -> (&'a str, ratatui::style::Style, ratatui::style::Style) {
+    let muted = ctx.theme.chrome.muted;
+    let (icon, icon_style, mut name_style) = match task.state {
+        TaskState::Running(_) => (
+            running_glyph,
+            ctx.theme.tool.running,
+            ctx.theme.overlay.title,
+        ),
+        TaskState::Waiting => ("", muted, muted),
+        TaskState::Completed => (config.glyphs.tool_ok.as_str(), ctx.theme.tool.ok, muted),
+        TaskState::Cancelled => (config.glyphs.tool_error.as_str(), muted, muted),
+        TaskState::Failed(_) => (
+            config.glyphs.tool_error.as_str(),
+            ctx.theme.tool.error,
+            ctx.theme.tool.error,
+        ),
+    };
+    if is_focused_subagent {
+        name_style = name_style.add_modifier(Modifier::BOLD);
+    }
+    (icon, icon_style, name_style)
 }
 
 fn append_right_aligned_if_fits(

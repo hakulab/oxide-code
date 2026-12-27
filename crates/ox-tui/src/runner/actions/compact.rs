@@ -69,11 +69,11 @@ pub(in crate::runner) fn apply_compact_result(
         }
 
         Err(CompactionError::NothingToCompact) => {
-            app.push_system_message(format_nothing_to_compact(keep_recent_tokens));
+            app.push_root_system_message(format_nothing_to_compact(keep_recent_tokens));
         }
 
         Err(err) => {
-            app.push_system_message(format!("compaction failed: {err}"));
+            app.push_root_system_message(format!("compaction failed: {err}"));
         }
     }
 }
@@ -104,7 +104,7 @@ fn spawn_detached_compact<B: Backend, H: RunnerHost<B>>(
     focus: Option<String>,
 ) -> bool {
     let (generation, cancel) = active_op.start();
-    let Some(fut) = host.start_compact(app.messages().to_vec(), trigger, focus, cancel) else {
+    let Some(fut) = host.start_compact(app.root_messages().to_vec(), trigger, focus, cancel) else {
         active_op.cancel_and_clear();
         return false;
     };
@@ -137,8 +137,8 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
         }
         let pending_submit = match outcome.result {
             Ok(prepared) => {
-                if prepared.matches_history(app.messages()) {
-                    let mut messages = app.messages().to_vec();
+                if prepared.matches_history(app.root_messages()) {
+                    let mut messages = app.root_messages().to_vec();
                     let committed = host
                         .commit_compact(prepared, &mut messages)
                         .map(|compaction| (messages, compaction));
@@ -146,8 +146,8 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                     apply_compact_result(app, committed, host.compaction_keep_recent_tokens());
                     let pending = app.finish_manual_compaction();
                     if compacted {
-                        if app.session_store().is_none() || app.session_id().is_some() {
-                            state.turn_persistence.reset(app.messages().len());
+                        if app.session_store().is_none() || app.root_session_id().is_some() {
+                            state.turn_persistence.reset(app.root_messages().len());
                         }
                         host.sync_context_metadata(app);
                     }
@@ -163,7 +163,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
         };
         _ = flush_pending_injected_shells(app, state, host);
         if let Some(pending) = pending_submit
-            && !app.is_busy()
+            && !app.root_is_busy()
         {
             let messages = app.submit_user_blocks_with_display(
                 pending.content,
@@ -178,7 +178,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
     if !state
         .active_idle_compact
         .take_if_matching(outcome.generation)
-        || app.is_busy()
+        || app.root_is_busy()
         || app
             .fullscreen()
             .is_some_and(FullscreenMode::is_rewind_active)
@@ -187,10 +187,10 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
     }
     match outcome.result {
         Ok(prepared) => {
-            if !prepared.matches_history(app.messages()) {
+            if !prepared.matches_history(app.root_messages()) {
                 return;
             }
-            let mut messages = app.messages().to_vec();
+            let mut messages = app.root_messages().to_vec();
             match host.commit_compact(prepared, &mut messages) {
                 Ok(compaction) => {
                     apply_compact_result(
@@ -198,8 +198,8 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                         Ok((messages, compaction)),
                         host.compaction_keep_recent_tokens(),
                     );
-                    if app.session_store().is_none() || app.session_id().is_some() {
-                        state.turn_persistence.reset(app.messages().len());
+                    if app.session_store().is_none() || app.root_session_id().is_some() {
+                        state.turn_persistence.reset(app.root_messages().len());
                     }
                     host.sync_context_metadata(app);
                 }
@@ -235,21 +235,25 @@ pub(in crate::runner) fn spawn_recap<B: Backend, H: RunnerHost<B>>(
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
     manual: bool,
 ) {
-    if !manual && app.is_busy() {
+    if !manual && app.root_is_busy() {
         return;
     }
-    if app.messages().is_empty() {
+    if app.root_messages().is_empty() {
         if manual {
-            app.push_system_message("Nothing to recap yet.");
+            app.push_root_system_message("Nothing to recap yet.");
         }
         return;
     }
-    let params = build_recap_params(app.messages(), app.session_id(), &app.tui_config().recap);
+    let params = build_recap_params(
+        app.root_messages(),
+        app.root_session_id(),
+        &app.tui_config().recap,
+    );
     let (generation, cancel) = active_recap.start();
     let Some(fut) = host.start_complete(params, cancel) else {
         cancel_active_recap(app, active_recap);
         if manual {
-            app.push_system_message("Recap is unavailable for this host.");
+            app.push_root_system_message("Recap is unavailable for this host.");
         }
         return;
     };
@@ -286,7 +290,7 @@ pub(in crate::runner) fn apply_recap_outcome(
         return;
     }
     app.remove_notice(RECAP_NOTICE_KEY);
-    if !outcome.manual && app.is_busy() {
+    if !outcome.manual && app.root_is_busy() {
         return;
     }
     match outcome.result {
@@ -294,7 +298,7 @@ pub(in crate::runner) fn apply_recap_outcome(
             let trimmed = res.content.trim();
             if trimmed.is_empty() {
                 if outcome.manual {
-                    app.push_system_message("Recap returned an empty response.");
+                    app.push_root_system_message("Recap returned an empty response.");
                 }
             } else {
                 app.push_recap_card(trimmed);
@@ -302,7 +306,7 @@ pub(in crate::runner) fn apply_recap_outcome(
         }
         Err(err) => {
             if outcome.manual {
-                app.push_system_message(format!("recap failed: {err}"));
+                app.push_root_system_message(format!("recap failed: {err}"));
             } else {
                 tracing::warn!(error = %err, "automatic on-return recap failed");
             }

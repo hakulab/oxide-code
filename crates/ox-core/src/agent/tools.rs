@@ -511,6 +511,7 @@ async fn execute_exit_plan_mode(
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)
         .with_read_only(Some(true))
+        .with_agent_id(ctx.runtime.tool_ctx.agent_id.as_deref())
         .with_reason(Some(&prompt_reason));
 
     match handler.check(&request).await {
@@ -545,7 +546,8 @@ async fn check_tool_permission(
     let request = PermissionRequest::new(tool_name, arguments)
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)
-        .with_read_only(read_only);
+        .with_read_only(read_only)
+        .with_agent_id(ctx.runtime.tool_ctx.agent_id.as_deref());
     let outcome = evaluate_tool_permission(&gate_ctx, &request).await;
     match outcome.decision {
         PermissionDecision::Allow => None,

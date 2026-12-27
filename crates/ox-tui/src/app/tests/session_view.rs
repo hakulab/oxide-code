@@ -1,7 +1,12 @@
-use crossterm::event::KeyCode;
-use ox_core::agent::{AgentEvent, AgentStopReason};
-use ox_core::client::{StopReason, Usage};
+use std::sync::{Arc, Mutex};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode, SteeringOrigin};
+use ox_core::client::{ReasoningEffort, StopReason, Usage};
 use ox_core::hooks::PermissionDecision;
+use ox_core::message::Message;
+use ox_core::session::SessionStore;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -9,11 +14,17 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::super::{App, AppAction, AppStatus, SessionTarget, SessionViewState, TranscriptEntry};
-use super::{key, test_app, type_text};
+use super::super::{
+    App, AppAction, AppStatus, FullscreenMode, SessionTarget, SessionViewState, TaskId,
+    TranscriptEntry,
+};
+use super::{ctrl, key, test_app, type_text};
 use crate::input::overlay::Overlay;
+use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
-use crate::test_support::buffer_text;
+use crate::render::hit_map::HitTarget;
+use crate::style::config::{LayoutSlot, load_builtin_tui_preset, resolve_tui_config};
+use crate::test_support::{buffer_text, plugin_task_started};
 
 #[test]
 fn root_session_is_always_present_and_cannot_be_removed() {
@@ -93,17 +104,23 @@ fn focusing_secondary_session_isolates_transcript_composer_usage_and_activity() 
     assert!(!app.active_session().is_read_only());
 
     type_text(&mut app, "worker draft");
-    app.apply_agent_event(AgentEvent::TextDelta("worker output".to_owned()));
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 30,
-        output_tokens: 10,
-        ..Usage::default()
-    }));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
+    app.apply_agent_event_for(&worker, AgentEvent::TextDelta("worker output".to_owned()));
+    app.apply_agent_event_for(
+        &worker,
+        AgentEvent::TurnUsage(Usage {
+            input_tokens: 30,
+            output_tokens: 10,
+            ..Usage::default()
+        }),
+    );
+    app.apply_agent_event_for(
+        &worker,
+        AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        },
+    );
 
     assert_eq!(app.input(), "worker draft");
     assert_eq!(app.usage().input_tokens, 30);
@@ -400,6 +417,637 @@ fn focus_switch_behind_non_permission_overlay_and_cancelled_receiver_filtering()
     );
     _ = app.handle_key(key('y'));
     assert_eq!(live_rx.try_recv(), Ok(PermissionDecision::Allow));
+}
+
+#[test]
+fn apply_agent_event_for_isolates_root_and_subagent_streams() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "worker",
+        TeammateState::Running,
+        None,
+    )));
+    assert!(app.focus_subagent("worker"));
+
+    app.apply_agent_event(AgentEvent::TextDelta("root chunk".to_owned()));
+    assert_eq!(app.entries(), &[]);
+    assert_eq!(
+        app.session(&SessionTarget::Root).expect("root").entries(),
+        &[TranscriptEntry::Assistant("root chunk".to_owned())]
+    );
+
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".to_owned(),
+        event: AgentEvent::TextDelta("worker chunk".to_owned()),
+    });
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::Assistant("worker chunk".to_owned())]
+    );
+    assert_eq!(
+        app.session(&SessionTarget::Root).expect("root").entries(),
+        &[TranscriptEntry::Assistant("root chunk".to_owned())]
+    );
+
+    app.apply_team_event(TeamEvent::TurnCost {
+        name: "worker".to_owned(),
+        cost_micros: 500,
+    });
+    assert_eq!(
+        app.session(&SessionTarget::Root)
+            .expect("root")
+            .usage
+            .session_cost_micros,
+        Some(500)
+    );
+    assert_eq!(app.active_session().usage.session_cost_micros, Some(500));
+
+    app.apply_agent_event_for(
+        &SessionTarget::Subagent("missing".to_owned()),
+        AgentEvent::TextDelta("ignored".to_owned()),
+    );
+    assert_eq!(app.entries().len(), 1);
+}
+
+#[test]
+fn focus_subagent_hydrates_idle_running_and_fresh_sessions_without_duplicates() {
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+    let (s_idle, s_run, s_fresh) = {
+        let s = store.lock().expect("lock store");
+        let idle = s
+            .create_session("s-idle", "idle", TEST_MODEL_ALT, "/work")
+            .expect("create s-idle");
+        s.append_message(&idle.id, &Message::user("persisted q1"))
+            .expect("append q1");
+        s.append_message(&idle.id, &Message::assistant("persisted a1"))
+            .expect("append a1");
+
+        let run = s
+            .create_session("s-run", "run", TEST_MODEL_ALT, "/work")
+            .expect("create s-run");
+        s.append_message(&run.id, &Message::user("turn 1 q"))
+            .expect("append t1 q");
+        s.append_message(&run.id, &Message::assistant("turn 1 a"))
+            .expect("append t1 a");
+
+        let fresh = s
+            .create_session("s-fresh", "fresh", TEST_MODEL_ALT, "/work")
+            .expect("create s-fresh");
+        (idle.id, run.id, fresh.id)
+    };
+
+    let mut app = test_app().with_session_store(Arc::clone(&store));
+
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "idle-worker",
+        TeammateState::Waiting,
+        Some(&s_idle),
+    )));
+    assert!(app.focus_subagent("idle-worker"));
+    assert_eq!(app.entries().len(), 2);
+    assert!(matches!(app.entries()[0], TranscriptEntry::User(_)));
+    assert_eq!(
+        app.entries()[1],
+        TranscriptEntry::Assistant("persisted a1".to_owned())
+    );
+
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "run-worker",
+        TeammateState::Running,
+        Some(&s_run),
+    )));
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "run-worker".to_owned(),
+        event: AgentEvent::TextDelta("turn 1 a".to_owned()),
+    });
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "run-worker".to_owned(),
+        event: AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        },
+    });
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "run-worker".to_owned(),
+        event: AgentEvent::ThinkingDelta("turn 2 thinking".to_owned()),
+    });
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "run-worker".to_owned(),
+        event: AgentEvent::TextDelta("turn 2 live".to_owned()),
+    });
+    assert!(app.focus_subagent("run-worker"));
+    assert_eq!(app.entries().len(), 4);
+    assert_eq!(
+        app.entries()[1],
+        TranscriptEntry::Assistant("turn 1 a".to_owned())
+    );
+    assert_eq!(
+        app.entries()[2],
+        TranscriptEntry::Thinking("turn 2 thinking".to_owned())
+    );
+    assert_eq!(
+        app.entries()[3],
+        TranscriptEntry::Assistant("turn 2 live".to_owned())
+    );
+
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "fresh-worker",
+        TeammateState::Running,
+        Some(&s_fresh),
+    )));
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "fresh-worker".to_owned(),
+        event: AgentEvent::TextDelta("first live token".to_owned()),
+    });
+    assert!(app.focus_subagent("fresh-worker"));
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::Assistant("first live token".to_owned())]
+    );
+}
+
+#[test]
+fn hydrating_failed_subagent_preserves_trailing_failure_entry() {
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+    let s_failed = {
+        let s = store.lock().expect("lock store");
+        let failed = s
+            .create_session("s-failed", "failed", TEST_MODEL_ALT, "/work")
+            .expect("create s-failed");
+        s.append_message(&failed.id, &Message::user("before crash"))
+            .expect("append failed q");
+        s.append_message(&failed.id, &Message::assistant("partial reply"))
+            .expect("append failed a");
+        failed.id
+    };
+
+    let mut app = test_app().with_session_store(store);
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "failed-worker",
+        TeammateState::Running,
+        Some(&s_failed),
+    )));
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "failed-worker".to_owned(),
+        model: TEST_MODEL_ALT.to_owned(),
+        state: TeammateState::Failed("crash".to_owned()),
+        turns: 1,
+        session_id: Some(s_failed),
+    });
+    assert!(app.focus_subagent("failed-worker"));
+    assert_eq!(app.entries().len(), 3);
+    assert_eq!(
+        app.entries()[1],
+        TranscriptEntry::Assistant("partial reply".to_owned())
+    );
+    assert_eq!(
+        app.entries()[2],
+        TranscriptEntry::System("error: crash".to_owned())
+    );
+}
+
+#[test]
+fn task_strip_enter_focuses_subagent_and_opens_preview_only_for_plugin_tasks() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "worker",
+        TeammateState::Running,
+        None,
+    )));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-1", "shell", "build", None,
+    ));
+
+    assert!(!app.open_task_preview(0));
+    assert!(app.fullscreen().is_none());
+
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.fullscreen().is_none());
+    assert_eq!(
+        app.focused_target(),
+        &SessionTarget::Subagent("worker".to_owned())
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(state)) if state.task_id == TaskId::Plugin {
+            plugin_name: "tools".into(),
+            task_id: "job-1".into(),
+        }
+    ));
+}
+
+#[test]
+fn subagent_composer_submit_steering_and_attachments() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "worker",
+        TeammateState::Waiting,
+        None,
+    )));
+    assert!(app.focus_subagent("worker"));
+
+    let waiting_frame = render_frame_text(&app, 90, 14);
+    assert!(waiting_frame.contains("← Root › subagent: worker (waiting)"));
+    assert!(waiting_frame.contains("[Esc back]"));
+    assert!(waiting_frame.contains("Message worker..."));
+
+    type_text(&mut app, "hello waiting");
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(
+        app.focused_target(),
+        &SessionTarget::Subagent("worker".to_owned())
+    );
+    assert_eq!(app.input(), "hello waiting");
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SendSubagentMessage {
+            to: "worker".to_owned(),
+            body: "hello waiting".to_owned(),
+        })
+    );
+    assert_eq!(app.entries(), []);
+    app.record_sent_subagent_message("worker", "hello waiting");
+    assert_eq!(app.entries().len(), 1);
+    assert!(matches!(app.entries()[0], TranscriptEntry::User(_)));
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.focused_target(), &SessionTarget::Root);
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker".to_owned(),
+        model: TEST_MODEL_ALT.to_owned(),
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: None,
+    });
+    assert!(app.focus_subagent("worker"));
+    let running_frame = render_frame_text(&app, 90, 14);
+    assert!(running_frame.contains("Steer worker..."));
+
+    type_text(&mut app, "steer now");
+    assert_eq!(
+        app.handle_key(ctrl(KeyCode::Enter)),
+        Some(AppAction::SendSubagentMessage {
+            to: "worker".to_owned(),
+            body: "steer now".to_owned(),
+        })
+    );
+    app.record_sent_subagent_message("worker", "steer now");
+    assert_eq!(app.entries().len(), 1);
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".to_owned(),
+        event: AgentEvent::SteeringInjected {
+            message: Message::user("steer now"),
+            mode: SteeringMode::Queue,
+            origin: SteeringOrigin::User,
+        },
+    });
+    assert_eq!(app.entries().len(), 2);
+
+    app.attach_bytes(b"\x89PNG", "image/png", Some("shot.png".to_owned()));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.notices().primary().map(|n| n.severity),
+        Some(NoticeSeverity::Warn)
+    );
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    assert_eq!(app.input(), "");
+}
+
+#[test]
+fn subagent_ctrl_c_esc_and_slash_commands() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "worker",
+        TeammateState::Running,
+        None,
+    )));
+    assert!(app.focus_subagent("worker"));
+
+    assert_eq!(
+        app.handle_key(ctrl('c')),
+        Some(AppAction::CancelTask(TaskId::Subagent("worker".to_owned())))
+    );
+
+    for blocked in [
+        "/clear", "/compact", "/rewind", "/model", "/diff", "!echo hi",
+    ] {
+        app.remove_notice("session.root_only");
+        app.set_input(blocked.to_owned());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            None,
+            "expected `{blocked}` to be blocked on subagent"
+        );
+        assert!(app.fullscreen().is_none());
+        assert!(app.overlay().is_none());
+        assert_eq!(
+            app.notices().primary().map(|n| n.severity),
+            Some(NoticeSeverity::Info),
+            "expected info notice for `{blocked}`"
+        );
+    }
+    app.set_input("!!echo local".to_owned());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::RunShell {
+            command: "echo local".to_owned(),
+            inject: false,
+        })
+    );
+    app.set_input("/help".to_owned());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+    _ = app.handle_key(key(KeyCode::Esc));
+
+    app.set_input("!".to_owned());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(
+        app.focused_target(),
+        &SessionTarget::Subagent("worker".to_owned())
+    );
+
+    let (perm_tx, mut perm_rx) = oneshot::channel();
+    app.enqueue_permission_request(
+        PendingPermissionRequest::new("bash", json!({ "command": "rm -rf /tmp/x" }), None, perm_tx)
+            .with_target(SessionTarget::Subagent("worker".to_owned())),
+    );
+    assert!(app.has_active_permission_overlay());
+
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker".to_owned(),
+        event: AgentEvent::Error("boom".to_owned()),
+    });
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker".to_owned(),
+        model: TEST_MODEL_ALT.to_owned(),
+        state: TeammateState::Failed("boom".to_owned()),
+        turns: 2,
+        session_id: None,
+    });
+    assert!(app.active_session().is_read_only());
+    assert_eq!(perm_rx.try_recv(), Ok(PermissionDecision::Deny));
+    let error_count = app
+        .entries()
+        .iter()
+        .filter(|e| matches!(e, TranscriptEntry::System(msg) if msg == "error: boom"))
+        .count();
+    assert_eq!(error_count, 1);
+
+    type_text(&mut app, "blocked after fail");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    app.set_input(String::new());
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    assert_eq!(app.handle_key(ctrl('c')), Some(AppAction::Quit));
+}
+
+#[test]
+fn root_only_keybindings_and_mouse_actions_are_blocked_on_focused_subagent() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "worker",
+        TeammateState::Waiting,
+        None,
+    )));
+    assert!(app.focus_subagent("worker"));
+
+    let frame = render_frame_text(&app, 90, 14);
+    assert!(!frame.contains("Recent sessions"));
+
+    let blocked_sequences: &[(&str, &[KeyEvent])] = &[
+        (
+            "Shift+Tab",
+            &[KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)],
+        ),
+        (
+            "Alt+M",
+            &[KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT)],
+        ),
+        (
+            "Alt+T",
+            &[KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT)],
+        ),
+        (
+            "Alt+S",
+            &[KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT)],
+        ),
+        ("Ctrl+B Ctrl+B", &[ctrl('b'), ctrl('b')]),
+        ("Ctrl+X Ctrl+D", &[ctrl('x'), ctrl('d')]),
+    ];
+    for &(label, events) in blocked_sequences {
+        app.remove_notice("session.root_only");
+        for &event in events {
+            assert_eq!(
+                app.handle_key(event),
+                None,
+                "{label} must not emit an action on subagent"
+            );
+        }
+        assert!(app.overlay().is_none(), "{label} must not open overlay");
+        assert!(
+            app.fullscreen().is_none(),
+            "{label} must not open fullscreen"
+        );
+        assert_eq!(
+            app.notices().primary().map(|n| n.severity),
+            Some(NoticeSeverity::Info),
+            "{label} must show root-only info notice"
+        );
+    }
+
+    app.remove_notice("session.root_only");
+    assert_eq!(app.cycle_session_mode(), None);
+    assert_eq!(
+        app.notices().primary().map(|n| n.severity),
+        Some(NoticeSeverity::Info)
+    );
+}
+
+#[test]
+fn unknown_subagent_permission_routes_to_root_and_uses_root_cache() {
+    let mut app = test_app();
+    let (tx, mut rx) = oneshot::channel();
+    app.enqueue_permission_request(
+        PendingPermissionRequest::new("bash", json!({ "command": "ls" }), None, tx)
+            .with_target(SessionTarget::Subagent("foreground-worker".to_owned())),
+    );
+    assert!(app.has_active_permission_overlay());
+    assert_eq!(
+        app.active_permission_prompt().map(|(_, tool, ..)| tool),
+        Some("bash")
+    );
+    _ = app.handle_key(key('a'));
+    assert_eq!(rx.try_recv(), Ok(PermissionDecision::Allow));
+
+    let (tx2, mut rx2) = oneshot::channel();
+    app.enqueue_permission_request(
+        PendingPermissionRequest::new("bash", json!({ "command": "ls" }), None, tx2)
+            .with_target(SessionTarget::Subagent("foreground-worker".to_owned())),
+    );
+    assert!(!app.has_active_permission_overlay());
+    assert_eq!(rx2.try_recv(), Ok(PermissionDecision::Allow));
+}
+
+#[test]
+fn clicking_unfocused_permission_badge_hydrates_subagent_and_focuses_composer() {
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+    let child_id = {
+        let s = store.lock().expect("lock store");
+        let child = s
+            .create_session("s-badge", "badge", TEST_MODEL_ALT, "/work")
+            .expect("create s-badge");
+        s.append_message(&child.id, &Message::user("persisted prompt"))
+            .expect("append user");
+        s.append_message(&child.id, &Message::assistant("persisted reply"))
+            .expect("append assistant");
+        child.id
+    };
+
+    let mut app = test_app().with_session_store(store);
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "worker",
+        TeammateState::Running,
+        Some(&child_id),
+    )));
+    let (tx, mut rx) = oneshot::channel();
+    app.enqueue_permission_request(
+        PendingPermissionRequest::new("bash", json!({ "command": "pwd" }), None, tx)
+            .with_target(SessionTarget::Subagent("worker".to_owned())),
+    );
+
+    _ = render_frame_text(&app, 90, 14);
+    let expected_hit = HitTarget::FocusPendingPermission(SessionTarget::Subagent("worker".into()));
+    let (col, row) = (0u16..14)
+        .find_map(|r| {
+            (0u16..90).find_map(|c| {
+                (app.hit_map().borrow().hit_test(c, r).as_ref() == Some(&expected_hit))
+                    .then_some((c, r))
+            })
+        })
+        .expect("unfocused permission badge hit cell");
+    let click_down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let click_up = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        ..click_down
+    };
+    _ = app.handle_mouse(click_down);
+    _ = app.handle_mouse(click_up);
+
+    assert_eq!(
+        app.focused_target(),
+        &SessionTarget::Subagent("worker".to_owned())
+    );
+    assert_eq!(app.entries().len(), 2);
+    assert!(app.has_active_permission_overlay());
+    _ = app.handle_key(key('y'));
+    assert_eq!(rx.try_recv(), Ok(PermissionDecision::Allow));
+}
+
+#[test]
+fn daemon_subagent_is_read_only_and_ascii_breadcrumb_and_badges_render() {
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let mut ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii preset");
+    ascii_cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = test_app().with_tui_config(ascii_cfg).with_daemon_mode(true);
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "daemon-w",
+        TeammateState::Running,
+        None,
+    )));
+
+    let (tx, _rx) = oneshot::channel();
+    app.enqueue_permission_request(
+        PendingPermissionRequest::new("bash", json!({ "command": "ls" }), None, tx)
+            .with_target(SessionTarget::Subagent("daemon-w".to_owned())),
+    );
+    assert_eq!(app.unfocused_pending_permission_count(), 1);
+    assert_eq!(
+        app.unfocused_pending_permission_targets(),
+        vec![SessionTarget::Subagent("daemon-w".to_owned())]
+    );
+    let root_frame = render_frame_text(&app, 90, 14);
+    assert!(root_frame.contains("! daemon-w needs permission"));
+    assert!(root_frame.contains("[! perm]"));
+
+    assert!(app.focus_subagent("daemon-w"));
+    assert!(app.active_session().is_read_only());
+    _ = app.handle_key(key('y'));
+
+    let sub_frame = render_frame_text(&app, 90, 14);
+    assert!(sub_frame.contains("<- Root > subagent: daemon-w"));
+    assert!(sub_frame.contains("Read-only (daemon subagent, Esc to return to Root)"));
+}
+
+#[test]
+fn deferred_eviction_keeps_focused_subagent_until_focus_switches_away() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+        "first",
+        TeammateState::Completed,
+        None,
+    )));
+    assert!(app.focus_subagent("first"));
+
+    for idx in 1..=7 {
+        app.apply_team_event(TeamEvent::Spawned(subagent_snapshot(
+            &format!("later-{idx}"),
+            TeammateState::Completed,
+            None,
+        )));
+    }
+    assert_eq!(
+        app.focused_target(),
+        &SessionTarget::Subagent("first".to_owned())
+    );
+    assert!(
+        app.session(&SessionTarget::Subagent("first".to_owned()))
+            .is_some()
+    );
+
+    assert!(app.focus_session(SessionTarget::Root));
+    assert!(
+        app.session(&SessionTarget::Subagent("first".to_owned()))
+            .is_none()
+    );
+}
+
+fn subagent_snapshot(
+    name: &str,
+    state: TeammateState,
+    session_id: Option<&str>,
+) -> TeammateSnapshot {
+    TeammateSnapshot {
+        name: name.to_owned(),
+        description: format!("work for {name}"),
+        profile: Some("worker".to_owned()),
+        model: TEST_MODEL_ALT.to_owned(),
+        reasoning_effort: Some(ReasoningEffort::Medium),
+        context_window: Some(64_000),
+        usage: Usage::default(),
+        lifecycle: SpawnLifecycle::Persistent,
+        state,
+        turns: 1,
+        session_id: session_id.map(str::to_owned),
+    }
 }
 
 fn render_frame_text(app: &App, width: u16, height: u16) -> String {

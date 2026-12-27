@@ -10,7 +10,7 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::primitives::{bordered_block, format_session_mode_badge};
-use crate::app::{App, FocusTarget, NormalFocus};
+use crate::app::{App, FocusTarget, NormalFocus, SessionTarget, TaskState};
 use crate::input::tokens::InlineTokenSpan;
 use crate::input::trigger::{ShellPrefix, parse_shell_prefix};
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -196,7 +196,7 @@ struct InputPromptBody<'a> {
 
 struct ComposerChrome<'a> {
     input: InputPromptBody<'a>,
-    placeholder: &'a str,
+    placeholder: Cow<'a, str>,
     border_style: Style,
     prompt_style: Style,
     shell_badge: Option<(&'static str, Style)>,
@@ -290,7 +290,7 @@ pub(super) fn render_input(
             input: chrome.input.body,
             raw_cursor: app.cursor().saturating_sub(body_offset),
             prompt: &chrome.input.prompt,
-            placeholder: chrome.placeholder,
+            placeholder: &chrome.placeholder,
             inline_tokens: &inline_tokens,
             prompt_style: chrome.prompt_style,
             focused: composer_focused,
@@ -347,7 +347,7 @@ fn resolve_composer_chrome<'a>(
         };
         return ComposerChrome {
             input,
-            placeholder,
+            placeholder: Cow::Borrowed(placeholder),
             border_style,
             prompt_style,
             shell_badge: Some((badge_label, badge_style)),
@@ -364,10 +364,15 @@ fn resolve_composer_chrome<'a>(
     } else {
         ctx.theme.chrome.muted
     };
-    let placeholder = if app.is_busy() {
-        "Working..."
-    } else {
-        cfg.placeholder.as_str()
+    let placeholder = match app.focused_target() {
+        SessionTarget::Subagent(name) => resolve_subagent_placeholder(app, name),
+        SessionTarget::Root | SessionTarget::Attached(_) => {
+            if app.is_busy() {
+                Cow::Borrowed("Working...")
+            } else {
+                Cow::Borrowed(cfg.placeholder.as_str())
+            }
+        }
     };
     ComposerChrome {
         input,
@@ -375,6 +380,37 @@ fn resolve_composer_chrome<'a>(
         border_style,
         prompt_style,
         shell_badge: None,
+    }
+}
+
+fn resolve_subagent_placeholder(app: &App, name: &str) -> Cow<'static, str> {
+    match app.subagent_task(name).map(|r| &r.state) {
+        Some(TaskState::Completed) => Cow::Borrowed("Subagent completed (Esc to return to Root)"),
+        Some(TaskState::Cancelled) => Cow::Borrowed("Subagent cancelled (Esc to return to Root)"),
+        Some(TaskState::Failed(_)) => Cow::Borrowed("Subagent failed (Esc to return to Root)"),
+        Some(TaskState::Waiting) => {
+            if app.active_session().is_read_only() {
+                Cow::Borrowed("Read-only (daemon subagent, Esc to return to Root)")
+            } else {
+                Cow::Owned(format!("Message {name}..."))
+            }
+        }
+        Some(TaskState::Running(_)) => {
+            if app.active_session().is_read_only() {
+                Cow::Borrowed("Read-only (daemon subagent, Esc to return to Root)")
+            } else {
+                Cow::Owned(format!("Steer {name}..."))
+            }
+        }
+        None => {
+            if app.active_session().is_read_only() {
+                Cow::Borrowed("Subagent completed (Esc to return to Root)")
+            } else if app.is_busy() {
+                Cow::Owned(format!("Steer {name}..."))
+            } else {
+                Cow::Owned(format!("Message {name}..."))
+            }
+        }
     }
 }
 

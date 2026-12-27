@@ -84,7 +84,7 @@ fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
     _ = render_buffer(&app, 120, 14);
     assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
 
-    let (file_col, file_row) = find_hit(&app, 120, 14, HitTarget::DiffFileRow(1));
+    let (file_col, file_row) = find_hit(&app, 120, 14, &HitTarget::DiffFileRow(1));
     assert_eq!(
         app.handle_mouse(mouse_event(
             MouseEventKind::Down(MouseButton::Left),
@@ -115,7 +115,7 @@ fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
     assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
     assert_eq!(app.diff_pane().expect("diff").scroll.offset(), 0);
 
-    let (scope_col, scope_row) = find_hit(&app, 120, 14, HitTarget::DiffScopeToggle);
+    let (scope_col, scope_row) = find_hit(&app, 120, 14, &HitTarget::DiffScopeToggle);
     assert_eq!(
         app.handle_mouse(mouse_event(
             MouseEventKind::Down(MouseButton::Left),
@@ -584,11 +584,11 @@ fn sample_snapshot(scope: DiffScope) -> DiffSnapshot {
     DiffSnapshot::from_files("feat/diff-pane".into(), base, scope, files, false)
 }
 
-fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {
+fn find_hit(app: &App, width: u16, height: u16, target: &HitTarget) -> (u16, u16) {
     let hits = app.hit_map().borrow();
     for y in 0..height {
         for x in 0..width {
-            if hits.hit_test(x, y) == Some(target) {
+            if hits.hit_test(x, y).as_ref() == Some(target) {
                 return (x, y);
             }
         }

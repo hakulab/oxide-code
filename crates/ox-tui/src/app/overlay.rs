@@ -432,9 +432,12 @@ impl App {
 
     /// Opens the permission overlay immediately if `request` targets the focused session and no
     /// overlay or prompt is active, or queues `request` otherwise.
-    pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
+    pub fn enqueue_permission_request(&mut self, mut request: PendingPermissionRequest) {
         if request.is_cancelled() {
             return;
+        }
+        if !self.sessions.contains(&request.target) {
+            request.target = SessionTarget::Root;
         }
         if request.cache_target.is_cacheable()
             && let Some(decision) = self
@@ -487,11 +490,50 @@ impl App {
     /// currently focused one.
     #[must_use]
     pub fn has_unfocused_pending_permission(&self) -> bool {
+        self.unfocused_pending_permission_count() > 0
+    }
+
+    /// Returns deduplicated session targets (in queue order) with at least one non-cancelled
+    /// pending permission other than the currently focused session.
+    #[must_use]
+    pub fn unfocused_pending_permission_targets(&self) -> Vec<SessionTarget> {
         let focused = self.sessions.focused();
-        self.permissions
-            .queued
-            .iter()
-            .any(|req| req.target != *focused && !req.is_cancelled())
+        let mut targets = Vec::new();
+        for req in &self.permissions.queued {
+            if req.is_cancelled() || req.target == *focused {
+                continue;
+            }
+            if !targets.contains(&req.target) {
+                targets.push(req.target.clone());
+            }
+        }
+        targets
+    }
+
+    /// Returns the number of non-cancelled queued permissions targeting sessions other than the
+    /// currently focused session.
+    #[must_use]
+    pub fn unfocused_pending_permission_count(&self) -> usize {
+        self.unfocused_pending_permission_summary().0
+    }
+
+    /// Returns `(count, first_target)` for non-cancelled queued permissions targeting sessions
+    /// other than the currently focused session in a single pass.
+    #[must_use]
+    pub fn unfocused_pending_permission_summary(&self) -> (usize, Option<&SessionTarget>) {
+        let focused = self.sessions.focused();
+        let mut count = 0;
+        let mut first = None;
+        for req in &self.permissions.queued {
+            if req.is_cancelled() || req.target == *focused {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(&req.target);
+            }
+            count += 1;
+        }
+        (count, first)
     }
 
     /// Denies and clears all active and queued permission requests across all sessions.

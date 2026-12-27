@@ -1,6 +1,6 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
-expression: "render_snapshot_matrix([(\"strip_with_model\", strip_frame),\n(\"preview\", preview_frame), (\"inline_message\", message_frame),])"
+expression: "render_snapshot_matrix([(\"strip_with_model\", strip_frame),\n(\"focused_subagent\", focused_frame), (\"subagent_draft\", draft_frame),])"
 ---
 === strip_with_model ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -16,10 +16,8 @@ Type a prompt below and press Enter to begin (/help for commands).
   ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
   ▸ 1 completed
 
-=== preview ===
-reviewer · explorer · Test Display Model · running · 2 turns · 0s          [1/2]
-────────────────────────────────────────────────────────────────────────────────
-Check diff for race conditions
+=== focused_subagent ===
+← Root › subagent: reviewer (⣾ running)                               [Esc back]
 ▸ ✓ read src/lib.rs  1 line
 
 Found no race conditions.
@@ -27,15 +25,15 @@ Found no race conditions.
 
 
 
-
-
+  ⣾ Thinking... (0s)
+──────────────────────────────────────────────────────────────────────── MANUAL
+❯ Steer reviewer...
 ────────────────────────────────────────────────────────────────────────────────
-←/→ switch · ↑/↓ scroll · Ctrl+O expand · m message · k cancel · Esc/q close
+▸ ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
+  ▸ 1 completed
 
-=== inline_message ===
-reviewer · explorer · Test Display Model · running · 2 turns · 0s          [1/2]
-────────────────────────────────────────────────────────────────────────────────
-Check diff for race conditions
+=== subagent_draft ===
+← Root › subagent: reviewer (⣾ running)                               [Esc back]
 ▸ ✓ read src/lib.rs  1 line
 
 Found no race conditions.
@@ -43,7 +41,9 @@ Found no race conditions.
 
 
 
-
-
+  ⣾ Thinking... (0s)
+──────────────────────────────────────────────────────────────────────── MANUAL
+❯ Also check error paths
 ────────────────────────────────────────────────────────────────────────────────
-Message reviewer: Also check error paths_  (Enter send · Esc cancel)
+▸ ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
+  ▸ 1 completed

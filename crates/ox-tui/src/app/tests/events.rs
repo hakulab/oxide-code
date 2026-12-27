@@ -2,14 +2,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode, SteeringOrigin};
+use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{
-    AttachmentSource, BackgroundNotification, BackgroundTaskNotification, ContentBlock, Message,
-    MessageDisplay,
-};
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::plugin::{
     HostNoticeParams, PluginLifecycleEvent, PluginNoticeEvent, PluginNoticeSeverity,
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
@@ -263,7 +260,7 @@ fn team_events_enforce_preview_bounds() {
     assert_eq!(app.statusline_input(80).active_tasks, Some(1));
     assert!(app.needs_spinner());
 
-    for idx in 0..=(MAX_TASK_PREVIEW_ENTRIES + 20) {
+    for idx in 0..5 {
         let name = if idx == 0 { "read_file" } else { "grep" };
         app.apply_team_event(TeamEvent::AgentEvent {
             name: "agent-1".into(),
@@ -281,47 +278,46 @@ fn team_events_enforce_preview_bounds() {
             );
         }
     }
+    assert!(app.background_tasks()[0].entries.is_empty());
     assert_eq!(
-        app.background_tasks()[0].entries.len(),
-        MAX_TASK_PREVIEW_ENTRIES
+        app.session(&crate::app::SessionTarget::Subagent("agent-1".into()))
+            .expect("agent-1 session")
+            .entries()
+            .len(),
+        5
     );
 
-    let huge = "é".repeat(MAX_TASK_PREVIEW_BYTES);
     app.apply_team_event(TeamEvent::AgentEvent {
         name: "agent-1".into(),
-        event: AgentEvent::TextDelta(huge),
+        event: AgentEvent::TextDelta("streaming update".into()),
     });
-    assert!(app.background_tasks()[0].preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
     assert_eq!(
         app.background_tasks()[0].state,
         TaskState::Running(String::new())
     );
+    assert_eq!(
+        app.background_tasks()[0].live_summary().as_deref(),
+        Some("streaming update")
+    );
 
-    let task = BackgroundTaskNotification {
-        task_id: "bg-1".into(),
-        kind: "bash".into(),
-        label: "x".repeat(MAX_TASK_PREVIEW_BYTES),
-        status: TaskFinalState::Completed,
-        exit_code: Some(0),
-        duration_ms: None,
-        detail: "done".into(),
-        output_path: Some("/tmp/bg-1.log".into()),
-    };
-    let evicted = app.background_tasks()[0].evicted_entries();
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "agent-1".into(),
-        event: AgentEvent::SteeringInjected {
-            message: Message::user("done").with_display(MessageDisplay::BackgroundNotifications {
-                notifications: vec![BackgroundNotification::Task(task)],
-            }),
-            mode: SteeringMode::Queue,
-            origin: SteeringOrigin::PeerMail,
+    app.apply_plugin_task_event(plugin_task_started("runner", "p1", "shell", "build", None));
+    let huge = "é".repeat(MAX_TASK_PREVIEW_BYTES);
+    app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "runner".into(),
+        params: TaskOutputParams {
+            task_id: "p1".into(),
+            chunk: huge,
+            stream: TaskOutputStream::Stdout,
+            session_id: None,
         },
     });
-    let preview = &app.background_tasks()[0];
-    assert!(preview.entries.is_empty());
-    assert_eq!(preview.preview_bytes(), 0);
-    assert_eq!(preview.evicted_entries(), evicted + 2);
+    let plugin_record = app
+        .background_tasks()
+        .iter()
+        .find(|r| r.name == "build")
+        .expect("plugin task record");
+    assert!(plugin_record.preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
+    assert!(plugin_record.entries.len() <= MAX_TASK_PREVIEW_ENTRIES);
 }
 
 #[test]
@@ -731,13 +727,49 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     )));
     assert_eq!(app.background_tasks()[0].model(), Some(TEST_MODEL));
 
-    app.handle_key(key(KeyCode::Down));
-    assert!(app.is_task_strip_focused());
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-1",
+        "shell",
+        "build-1",
+        Some("first build"),
+    ));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-2",
+        "shell",
+        "build-2",
+        Some("second build"),
+    ));
+    app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskFinishedParams {
+            task_id: "job-2".into(),
+            state: ox_core::plugin::TaskFinalState::Completed,
+            exit_code: Some(0),
+            summary: Some("done".into()),
+            session_id: None,
+        },
+    });
+
+    let job1_id = TaskId::Plugin {
+        plugin_name: "tools".into(),
+        task_id: "job-1".into(),
+    };
+    let job2_id = TaskId::Plugin {
+        plugin_name: "tools".into(),
+        task_id: "job-2".into(),
+    };
+    let job1_idx = app
+        .background_tasks()
+        .iter()
+        .position(|r| r.id == job1_id)
+        .expect("job-1 present");
+    assert!(app.open_task_preview(job1_idx));
     assert!(!app.is_task_strip_focused());
     let state = expect_task_preview(&app);
-    assert_eq!(state.task_id, TaskId::Subagent("worker-1".into()));
-    assert!(!state.expand.default_expanded());
+    assert_eq!(state.task_id, job1_id);
+    assert!(state.expand.default_expanded());
     assert_eq!(state.scroll.offset(), 0);
 
     state.scroll.set_viewport_height(10);
@@ -751,55 +783,25 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     assert_eq!(expect_task_preview(&app).scroll.offset(), 0);
 
     app.handle_key(ctrl('o'));
-    assert!(expect_task_preview(&app).expand.default_expanded());
+    assert!(!expect_task_preview(&app).expand.default_expanded());
 
     assert_eq!(app.handle_key(super_key('k')), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
-        Some(AppAction::CancelTask(TaskId::Subagent("worker-1".into())))
-    );
-
-    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    type_text(&mut app, "draft");
-    app.handle_key(key(KeyCode::Esc));
-    assert_eq!(expect_task_preview(&app).message_draft, None);
-
-    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    type_text(&mut app, "check ");
-    app.handle_paste("line1\r\nline2\nline3!".into());
-    app.handle_key(key(KeyCode::Backspace));
-    assert_eq!(app.handle_key(super_key(KeyCode::Esc)), None);
-    assert_eq!(app.handle_key(super_key(KeyCode::Enter)), None);
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::SendSubagentMessage {
-            to: "worker-1".into(),
-            body: "check line1 line2 line3".into(),
-        })
+        Some(AppAction::CancelTask(job1_id))
     );
 
     app.handle_key(key(KeyCode::Right));
-    assert_eq!(
-        expect_task_preview(&app).task_id,
-        TaskId::Subagent("worker-2".into())
-    );
+    assert_eq!(expect_task_preview(&app).task_id, job2_id);
     assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
-    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    assert_eq!(expect_task_preview(&app).message_draft, None);
-    app.handle_key(key(KeyCode::Left));
-    assert_eq!(
-        expect_task_preview(&app).task_id,
-        TaskId::Subagent("worker-1".into())
-    );
-
     app.handle_key(key(KeyCode::Char('q')));
     assert!(app.fullscreen().is_none());
 
-    assert!(app.open_task_preview(0));
+    assert!(app.open_task_preview(job1_idx));
     app.handle_key(key(KeyCode::Esc));
     assert!(app.fullscreen().is_none());
 
-    assert!(app.open_task_preview(0));
+    assert!(app.open_task_preview(job1_idx));
     let (tx, _rx) = tokio::sync::oneshot::channel();
     app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
         "bash",
@@ -812,66 +814,54 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
 }
 
 #[test]
-fn task_preview_message_draft_persists_cursor_across_edits_and_paste() {
-    let mut app = test_app();
-    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
-        "worker-1",
-        "inspect",
-        TeammateState::Running,
-    )));
-    assert!(app.open_task_preview(0));
-
-    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    type_text(&mut app, "ac");
-    app.handle_key(key(KeyCode::Left));
-    app.handle_key(key(KeyCode::Char('b')));
-    assert_eq!(
-        expect_task_preview(&app).message_draft.as_deref(),
-        Some("abc")
-    );
-    assert_eq!(expect_task_preview(&app).message_cursor, 2);
-
-    app.handle_key(key(KeyCode::Delete));
-    assert_eq!(
-        expect_task_preview(&app).message_draft.as_deref(),
-        Some("ab")
-    );
-
-    app.handle_key(key(KeyCode::Left));
-    app.handle_paste("X".into());
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::SendSubagentMessage {
-            to: "worker-1".into(),
-            body: "aXb".into(),
-        })
-    );
-    assert_eq!(expect_task_preview(&app).message_cursor, 0);
-}
-
-#[test]
 fn task_preview_syncs_target_on_eviction() {
     let mut app = test_app();
-    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
-        "worker-1",
-        "first",
-        TeammateState::Completed,
-    )));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-1", "shell", "first", None,
+    ));
+    app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskFinishedParams {
+            task_id: "job-1".into(),
+            state: ox_core::plugin::TaskFinalState::Completed,
+            exit_code: Some(0),
+            summary: None,
+            session_id: None,
+        },
+    });
     assert!(app.open_task_preview(0));
     expect_task_preview(&app).scroll.set_offset(5);
     app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "temporary notice");
 
     for idx in 2..=(MAX_FINISHED_TASKS + 1) {
-        app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
-            &format!("worker-{idx}"),
-            "other",
-            TeammateState::Completed,
-        )));
+        let task_id = format!("job-{idx}");
+        app.apply_plugin_task_event(plugin_task_started(
+            "tools",
+            &task_id,
+            "shell",
+            &format!("job-{idx}"),
+            None,
+        ));
+        app.apply_plugin_task_event(PluginTaskEvent::Finished {
+            plugin_name: "tools".into(),
+            params: ox_core::plugin::TaskFinishedParams {
+                task_id,
+                state: ox_core::plugin::TaskFinalState::Completed,
+                exit_code: Some(0),
+                summary: None,
+                session_id: None,
+            },
+        });
     }
     let state = expect_task_preview(&app);
-    assert_ne!(state.task_id, TaskId::Subagent("worker-1".into()));
+    assert_ne!(
+        state.task_id,
+        TaskId::Plugin {
+            plugin_name: "tools".into(),
+            task_id: "job-1".into(),
+        }
+    );
     assert_eq!(state.scroll.offset(), 0);
-    assert_eq!(state.message_draft, None);
     assert_eq!(state.notice, None);
 }
 
@@ -947,7 +937,6 @@ fn plugin_task_events_track_elapsed_live_summary_shell_preview_and_disable_messa
     assert!(app.open_task_preview(0));
     assert!(expect_task_preview(&app).expand.default_expanded());
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    assert_eq!(expect_task_preview(&app).message_draft, None);
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
         Some(AppAction::CancelTask(TaskId::Plugin {
@@ -1002,6 +991,9 @@ fn spawn_snapshot(name: &str, description: &str, state: TeammateState) -> Teamma
         description: description.to_owned(),
         profile: Some("reviewer".to_owned()),
         model: TEST_MODEL.to_owned(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: Usage::default(),
         lifecycle: SpawnLifecycle::OneShot,
         state,
         turns: 0,
@@ -1485,11 +1477,9 @@ fn report_task_cancel_error_surfaces_in_notice_center_or_task_preview() {
     assert_eq!(primary.severity, NoticeSeverity::Error);
     assert_eq!(primary.message, "team unavailable");
 
-    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
-        "worker-1",
-        "working",
-        TeammateState::Running,
-    )));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-1", "shell", "working", None,
+    ));
     assert!(app.open_task_preview(0));
     app.report_task_cancel_error("cancel failed");
     assert_eq!(
@@ -1879,6 +1869,9 @@ fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear(
             description: "Inspect code".into(),
             profile: None,
             model: "other-model".into(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: Usage::default(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 0,

@@ -44,7 +44,7 @@ where
         request_today_cost_refresh(app, state);
     }
     let flushed_shells = flush_pending_injected_shells(app, state, host);
-    if !app.is_busy()
+    if !app.root_is_busy()
         && state.active_turn.stream.is_none()
         && let Some(pending) = app.take_pending_compact()
     {
@@ -139,7 +139,7 @@ pub(in crate::runner) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
         finish_turn(app, active_turn);
         host.sync_context_metadata(app);
         reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
-        if app.is_busy() {
+        if app.root_is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
         return (true, Vec::new());
@@ -189,7 +189,8 @@ pub(in crate::runner) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
         AgentEvent::Compacted { messages, .. } => {
             active_turn.compacted = true;
             sync_context = true;
-            if !messages.is_empty() && (app.session_store().is_none() || app.session_id().is_some())
+            if !messages.is_empty()
+                && (app.session_store().is_none() || app.root_session_id().is_some())
             {
                 turn_persistence.reset(messages.len());
             }
@@ -246,7 +247,7 @@ fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     active_turn.detach = None;
     active_turn.clear_turn_metrics();
     app.set_active_detach(None);
-    app.restore_pending_steering();
+    app.restore_root_pending_steering();
     app.record_activity(Instant::now().into_std());
 }
 
@@ -265,18 +266,18 @@ pub(in crate::runner) fn reconcile_persisted_history_after_incomplete_turn(
 ) {
     let (Some(store), Some(session_id)) = (
         app.session_store().cloned(),
-        app.session_id().map(str::to_owned),
+        app.root_session_id().map(str::to_owned),
     ) else {
         return;
     };
     match with_session_store(&store, |s| s.load_hydrated_active_messages(&session_id)) {
         Ok(persisted) if persisted.len() > turn_persistence.prefix_len() => {
             turn_persistence.reset(persisted.len());
-            app.replace_messages(persisted);
+            app.replace_root_messages(persisted);
         }
         Ok(_) => {}
         Err(err) => {
-            app.push_system_message(format!("failed to reload session history: {err}"));
+            app.push_root_system_message(format!("failed to reload session history: {err}"));
         }
     }
 }
@@ -285,7 +286,7 @@ fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> O
     if let Some(started) = model_turn_started_at {
         return Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
     }
-    app.turn_started_at()
+    app.root_turn_started_at()
         .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
 }
 
@@ -296,19 +297,19 @@ pub(super) fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
     compacted: bool,
 ) {
     let persist_compacted = turn_persistence.unsaved_compacted().unwrap_or(false) || compacted;
-    if app.session_store().is_some() && app.session_id().is_none() {
+    if app.session_store().is_some() && app.root_session_id().is_none() {
         turn_persistence.mark_unsaved(persist_compacted);
         return;
     }
     match host.persist_turn_messages(
-        app.messages(),
+        app.root_messages(),
         turn_persistence.prefix_len(),
         persist_compacted,
     ) {
-        Ok(()) => turn_persistence.reset(app.messages().len()),
+        Ok(()) => turn_persistence.reset(app.root_messages().len()),
         Err(err) => {
             turn_persistence.mark_unsaved(compacted);
-            app.push_system_message(format!("failed to persist session: {err}"));
+            app.push_root_system_message(format!("failed to persist session: {err}"));
         }
     }
 }

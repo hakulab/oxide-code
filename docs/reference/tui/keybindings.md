@@ -9,30 +9,30 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Global and Session
 
-| Key                           | Action Name            | Description                                                                                                                                                             |
-| ----------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Shift+Up`                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                                          |
-| `Shift+Down`                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                                        |
-| `PageUp`                      | `page-up`              | Scroll transcript up by one page                                                                                                                                        |
-| `PageDown`                    | `page-down`            | Scroll transcript down by one page                                                                                                                                      |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`         | Open searchable command palette                                                                                                                                         |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                   |
-| `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                  |
-| `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                       |
-| `Ctrl+O`                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool call details, shell output, and compaction summary cards, and reset per-entry click overrides                              |
-| `Ctrl+Shift+O`, `Alt+O`       | `toggle-focus`         | Toggle focus transcript view, collapsing contiguous completed tool calls and thinking blocks into clickable summary rows                                                |
-| `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                                                  |
-| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                                                |
-| _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also available via `/mouse`, command palette, or custom `[keybindings]`)                                       |
-| `Alt+M`                       | `select-model`         | Open the filterable model picker to switch the active model for the current session                                                                                     |
-| `Alt+T`                       | `cycle-effort`         | Cycle through the active model's supported reasoning effort levels for the current session                                                                              |
-| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                               |
-| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                            |
-| `Esc`                         | `dismiss-overlay`      | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)                                                     |
-| `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                           |
-| `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit (warns when unfinished work is active) |
-| `Ctrl+D`                      | `delete-or-eof`        | Delete character or inline token at cursor, or press twice within 2s to exit when idle with an empty composer (warns when unfinished work is active)                    |
-| _(unbound)_                   | `quit`                 | Exit the TUI, asking for confirmation when unfinished work is active (also available via `/quit`, command palette, or custom `[keybindings]`)                           |
+| Key                           | Action Name            | Description                                                                                                                                                                                 |
+| ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Shift+Up`                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                                                              |
+| `Shift+Down`                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                                                            |
+| `PageUp`                      | `page-up`              | Scroll transcript up by one page                                                                                                                                                            |
+| `PageDown`                    | `page-down`            | Scroll transcript down by one page                                                                                                                                                          |
+| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`         | Open searchable command palette                                                                                                                                                             |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                                       |
+| `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                                      |
+| `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                                           |
+| `Ctrl+O`                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool call details, shell output, and compaction summary cards, and reset per-entry click overrides                                                  |
+| `Ctrl+Shift+O`, `Alt+O`       | `toggle-focus`         | Toggle focus transcript view, collapsing contiguous completed tool calls and thinking blocks into clickable summary rows                                                                    |
+| `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                                                                      |
+| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                                                                    |
+| _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also available via `/mouse`, command palette, or custom `[keybindings]`)                                                           |
+| `Alt+M`                       | `select-model`         | Open the filterable model picker to switch the active model for the current session                                                                                                         |
+| `Alt+T`                       | `cycle-effort`         | Cycle through the active model's supported reasoning effort levels for the current session                                                                                                  |
+| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                                                   |
+| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                                                |
+| `Esc`                         | `dismiss-overlay`      | Dismiss active overlay, popup, or hint, return from an empty focused subagent composer to `Root`, or return focus to main (hiding narrow drawer without cancelling side chat)               |
+| `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                                               |
+| `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, cancel an active focused subagent when the composer is empty, hide pane, or interrupt main turn / double-press exit |
+| `Ctrl+D`                      | `delete-or-eof`        | Delete character or inline token at cursor, or press twice within 2s to exit when idle with an empty composer (warns when unfinished work is active)                                        |
+| _(unbound)_                   | `quit`                 | Exit the TUI, asking for confirmation when unfinished work is active (also available via `/quit`, command palette, or custom `[keybindings]`)                                               |
 
 ## Composer
 
@@ -176,16 +176,16 @@ When a permission prompt opens while you are actively typing in the composer, si
 
 When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
 
-| Key        | Description                                                                                               |
-| ---------- | --------------------------------------------------------------------------------------------------------- |
-| `Up`       | Move to the previous background task row (or return to composer on the first row)                         |
-| `Down`     | Move to the next background task row                                                                      |
-| `Right`    | Expand the selected collapsed finished-tasks summary row                                                  |
-| `Left`     | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)      |
-| `Enter`    | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row          |
-| `k`        | Cancel the selected active background task                                                                |
-| `x`        | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row |
-| `Esc`, `q` | Return keyboard focus to the composer                                                                     |
+| Key        | Description                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `Up`       | Move to the previous background task row (or return to composer on the first row)                                       |
+| `Down`     | Move to the next background task row                                                                                    |
+| `Right`    | Expand the selected collapsed finished-tasks summary row                                                                |
+| `Left`     | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)                    |
+| `Enter`    | Focus a subagent in place, open the fullscreen live preview for a plugin task, or toggle the finished-tasks summary row |
+| `k`        | Cancel the selected active background task                                                                              |
+| `x`        | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row               |
+| `Esc`, `q` | Return keyboard focus to the composer                                                                                   |
 
 ## Diff Side Pane
 
@@ -246,14 +246,14 @@ Opened with `/resume`.
 
 ### Task Preview
 
-Open this overlay by clicking a background task row or pressing `Enter` on a focused row to inspect live streamed output alongside task state, elapsed duration, and metadata.
+Open this overlay by clicking a background plugin task row or pressing `Enter` on a focused plugin task row to inspect live streamed output alongside task state, elapsed duration, and metadata. Background subagents and teammates focus in place inside the main transcript and composer, with a breadcrumb bar above the transcript (`Esc` on an empty composer returns to Root).
 
 Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
 | Key        | Description                                                                                                      |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| `Left`     | Switch to the previous background task                                                                           |
-| `Right`    | Switch to the next background task                                                                               |
+| `Left`     | Switch to the previous plugin task                                                                               |
+| `Right`    | Switch to the next plugin task                                                                                   |
 | `Up`       | Scroll the preview output up by 1 line                                                                           |
 | `Down`     | Scroll the preview output down by 1 line                                                                         |
 | `PageUp`   | Scroll the preview output up by one page                                                                         |
@@ -261,8 +261,7 @@ Incoming permission confirmation prompts close the preview automatically so appr
 | `Home`     | Jump to the top of the preview output                                                                            |
 | `End`      | Jump to the bottom (live tail) of the preview output                                                             |
 | `Ctrl+O`   | Expand or collapse all thinking blocks, tool call details, and shell output, and reset per-entry click overrides |
-| `m`        | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels)            |
-| `k`        | Cancel the viewed active background task                                                                         |
+| `k`        | Cancel the viewed active plugin task                                                                             |
 | `Esc`, `q` | Close the fullscreen preview                                                                                     |
 
 ### Plugin View
@@ -322,7 +321,9 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | `/resume`                                      | Click scope or archive badge                                                    | Toggle between the current working directory and all projects, or cycle `Active` / `Archived` / `All`                                                               |
 | Side Chat pane                                 | Click pane or scroll wheel                                                      | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently                                                               |
 | Diff side pane                                 | Click file, scope badge, or wheel                                               | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff                                                                |
-| Background task strip                          | Click task or summary row                                                       | Open the fullscreen live preview for a task row, or toggle the finished-tasks summary row                                                                           |
+| Session breadcrumb bar                         | Click `← Root` or `[Esc back]`                                                  | Return focus from an in-place subagent session back to `Root`                                                                                                       |
+| Header, breadcrumb, or permission banner       | Click unfocused permission badge                                                | Focus the session with a pending permission prompt and display its approval overlay                                                                                 |
+| Background task strip                          | Click task or summary row                                                       | Focus a subagent in place, open the fullscreen live preview for a plugin task, or toggle the finished-tasks summary row                                             |
 | Notice bar                                     | Click notice pill                                                               | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                                                                             |
 | [Statusline]                                   | Click `dir`, `git`, `model`, `effort`, `context`, or `cost` segment             | Dispatch `/resume`, `/diff`, `/model`, `/effort`, `/context`, or `/stats`                                                                                           |
 | Task preview                                   | Scroll wheel or click controls                                                  | Scroll the preview output, expand or collapse all entries, or trigger footer actions                                                                                |

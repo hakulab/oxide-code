@@ -1127,7 +1127,7 @@ fn assert_guarded_permission_overlay_render(
 
     let positions: Vec<(u16, u16)> = buttons
         .iter()
-        .map(|&(label, expected_target, _)| {
+        .map(|(label, expected_target, _)| {
             let (x, y) = find_text(&guarded_buf, label);
             assert_eq!(
                 guarded_buf[(x, y)].style().fg,
@@ -1136,7 +1136,7 @@ fn assert_guarded_permission_overlay_render(
             );
             assert_eq!(
                 app.hit_map().borrow().hit_test(x, y),
-                Some(expected_target),
+                Some(expected_target.clone()),
                 "guarded button {label:?} mouse hit target must stay registered"
             );
             (x, y)

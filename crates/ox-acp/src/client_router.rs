@@ -1509,6 +1509,7 @@ mod tests {
                     summary: Some("bash"),
                     reason: Some("test"),
                     read_only: Some(false),
+                    agent_id: None,
                     bypass_session_cache: false,
                 })
                 .await
@@ -1643,6 +1644,7 @@ mod tests {
                     summary: Some("bash"),
                     reason: Some("test"),
                     read_only: Some(false),
+                    agent_id: None,
                     bypass_session_cache: false,
                 })
                 .await

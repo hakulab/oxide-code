@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 
-use crate::app::{App, FocusTarget, FullscreenMode, NormalFocus};
+use crate::app::{App, FocusTarget, NormalFocus};
 use crate::clipboard::is_remote_session;
 use crate::input::paste::{
     normalize_pasted_text, parse_missing_local_media_paths, parse_pasted_data_uri,
@@ -36,27 +36,14 @@ impl App {
         self.cancel_mouse_gesture();
         _ = self.clear_pending_quit_at(now);
         match self.focus_target() {
-            FocusTarget::Fullscreen => {
-                if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
-                    && let Some(draft) = state.message_draft.as_mut()
-                {
-                    let flattened = normalize_pasted_text(text).replace('\n', " ");
-                    let cursor = draft.floor_char_boundary(state.message_cursor.min(draft.len()));
-                    draft.insert_str(cursor, &flattened);
-                    state.message_cursor = cursor + flattened.len();
-                    if !flattened.is_empty() {
-                        self.sessions.active_mut().activity.record_typing(now);
-                    }
-                }
-                return;
-            }
             FocusTarget::Overlay => {
                 if !text.is_empty() {
                     self.extend_permission_guard(now);
                 }
                 return;
             }
-            FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
+            FocusTarget::Fullscreen
+            | FocusTarget::Normal(NormalFocus::TaskStrip | NormalFocus::DiffPane) => return,
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.handle_side_chat_paste(text, now);
                 return;

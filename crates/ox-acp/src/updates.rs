@@ -203,6 +203,12 @@ fn build_structured_team_update(event: &TeamEvent) -> Option<Value> {
             if let Some(profile) = &snapshot.profile {
                 update["profile"] = json!(profile);
             }
+            if let Some(reasoning_effort) = snapshot.reasoning_effort {
+                update["reasoningEffort"] = json!(reasoning_effort);
+            }
+            if let Some(context_window) = snapshot.context_window {
+                update["contextWindow"] = json!(context_window);
+            }
             if let Some(session_id) = &snapshot.session_id {
                 update["sessionId"] = json!(session_id);
             }
@@ -718,6 +724,9 @@ mod tests {
             description: "audit crate".to_owned(),
             profile: Some("reviewer".to_owned()),
             model: TEST_MODEL.to_owned(),
+            reasoning_effort: Some(ox_core::client::ReasoningEffort::High),
+            context_window: Some(200_000),
+            usage: Usage::default(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 0,
@@ -732,6 +741,8 @@ mod tests {
                 "description": "audit crate",
                 "profile": "reviewer",
                 "model": TEST_MODEL,
+                "reasoningEffort": "high",
+                "contextWindow": 200_000,
                 "lifecycle": "one_shot",
                 "state": "running",
                 "turns": 0,
@@ -889,6 +900,9 @@ mod tests {
             description: "check tests".to_owned(),
             profile: None,
             model: TEST_MODEL.to_owned(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: Usage::default(),
             lifecycle: SpawnLifecycle::Persistent,
             state: TeammateState::Running,
             turns: 0,

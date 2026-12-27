@@ -21,7 +21,7 @@ use super::{
 use crate::agent::{
     Agent, AgentEvent, AgentStopReason, RunOptions, SteeringOrigin, steering_channel,
 };
-use crate::client::Usage;
+use crate::client::{ReasoningEffort, Usage};
 use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
     ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME, SESSION_PEER_PREFIX, SendMessageTool,
@@ -60,6 +60,12 @@ pub struct TeammateSnapshot {
     pub profile: Option<String>,
     /// Resolved human-friendly model display name (falling back to wire model identifier).
     pub model: String,
+    /// Optional reasoning effort configured for the agent.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Context window size in tokens when known.
+    pub context_window: Option<u64>,
+    /// Cumulative token usage across completed turns.
+    pub usage: Usage,
     /// Whether the teammate exits after one task or stays alive for follow-up messages.
     pub lifecycle: SpawnLifecycle,
     /// Current lifecycle state of the agent.
@@ -597,6 +603,8 @@ impl TeamHandle {
                     .clone_from(&initial_run.session_id);
             }
             entry.snapshot.model.clone_from(&initial_run.model);
+            entry.snapshot.reasoning_effort = agent.config().reasoning_effort;
+            entry.snapshot.context_window = agent.config().context_window;
             if !is_foreground {
                 emit_event(
                     self.event_tx.as_ref(),
@@ -683,6 +691,9 @@ impl TeamHandle {
                 description,
                 profile,
                 model: String::new(),
+                reasoning_effort: None,
+                context_window: None,
+                usage: Usage::default(),
                 lifecycle: spec.lifecycle,
                 state: TeammateState::Running,
                 turns: 0,
@@ -1195,6 +1206,11 @@ async fn drive_turn_stream(
             match event {
                 AgentEvent::TextDelta(delta) => partial_turn_text.push_str(delta),
                 AgentEvent::TurnUsage(turn_usage) => {
+                    ctx.agents.mutate(|agents| {
+                        if let Some(entry) = agents.get_mut(&ctx.name) {
+                            entry.snapshot.usage += *turn_usage;
+                        }
+                    });
                     emit_turn_cost(ctx, pricing, turn_usage);
                     partial_turn_text.clear();
                 }

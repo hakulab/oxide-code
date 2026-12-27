@@ -30,7 +30,7 @@ use crate::style::theme::Theme;
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
 const MAX_STATUSLINE_OUTPUT_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatuslineHitRegion {
     pub(crate) local_area: Rect,
     pub(crate) target: HitTarget,
@@ -258,7 +258,7 @@ fn render_statusline_inner(app: &App, frame: &mut Frame, area: Rect, hits: Optio
             u16::try_from(count).unwrap_or(area.height),
         );
         for region in app.statusline_regions() {
-            hits.push_local(rendered_area, region.local_area, region.target);
+            hits.push_local(rendered_area, region.local_area, region.target.clone());
         }
     }
 }

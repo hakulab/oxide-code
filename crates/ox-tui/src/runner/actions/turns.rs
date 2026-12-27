@@ -103,20 +103,24 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
         })
         .flatten();
 
-    if app.session_id().is_none() && app.session_store().is_some() {
+    if app.root_session_id().is_none() && app.session_store().is_some() {
         let initial_title = derived_title.as_deref().unwrap_or(DEFAULT_SESSION_TITLE);
-        match host.ensure_session(initial_title, app.model(), app.cwd().unwrap_or(".")) {
+        match host.ensure_session(
+            initial_title,
+            app.root_model(),
+            app.root_cwd().unwrap_or("."),
+        ) {
             Ok(Some(new_id)) => {
                 app.set_session_id(new_id.clone());
                 sync_peer_session_metadata(app, &new_id, Some(initial_title.to_owned()));
             }
             Ok(None) => {}
             Err(err) => {
-                app.push_system_message(format!("failed to create session: {err}"));
+                app.push_root_system_message(format!("failed to create session: {err}"));
             }
         }
     } else if let (Some(session_id), Some(title), Some(store)) = (
-        app.session_id().map(str::to_owned),
+        app.root_session_id().map(str::to_owned),
         derived_title,
         app.session_store().cloned(),
     ) {
@@ -386,22 +390,28 @@ pub(super) fn handle_cancel_task(
     }
 }
 
-pub(super) fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
+pub(in crate::runner) fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
     let mailbox = app
         .mailbox()
         .cloned()
         .or_else(|| app.team().map(|team| std::sync::Arc::clone(team.mailbox())));
     let Some(mailbox) = mailbox else {
-        app.set_task_preview_notice(NoticeSeverity::Error, "mailbox unavailable");
+        app.push_notice(
+            "subagent.message",
+            NoticeSeverity::Error,
+            "Mailbox unavailable.",
+        );
         return;
     };
-    match mailbox.send(ROOT_PEER_ID, to, body) {
-        Ok(_) => app.set_task_preview_notice(NoticeSeverity::Info, format!("Sent message to {to}")),
-        Err(err) => app.set_task_preview_notice(
+    if let Err(err) = mailbox.send(ROOT_PEER_ID, to, body) {
+        app.push_notice(
+            "subagent.message",
             NoticeSeverity::Error,
             format!("Failed to send message: {err}"),
-        ),
+        );
+        return;
     }
+    app.record_sent_subagent_message(to, body);
 }
 
 pub(super) fn handle_side_list(app: &mut App) {

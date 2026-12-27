@@ -182,7 +182,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 Controls contextual, rate-limited tips shown in the `hints` slot (taking 0 rows when no tip is active) or a transient row above the input box when `hints` is omitted from `layout.slots`, including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
 
-Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, queued submission or compaction, or empty shell prefix handles it (including while the agent is busy). Built-in tips also retire automatically once you use the underlying feature. Display counts, dismissals, and demonstrated-feature retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
+Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, queued submission or compaction, empty focused subagent composer, or empty shell prefix handles it (including while the agent is busy). Built-in tips also retire automatically once you use the underlying feature. Display counts, dismissals, and demonstrated-feature retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
 | Field                | Type      | Default | Description                                                                                                    |
 | -------------------- | --------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -195,7 +195,7 @@ Press `Esc` to dismiss the current tip permanently whenever no higher-priority o
 
 Controls the background task strip below the composer. The model and summary follow the task name in the configured order. When enabled, elapsed time stays at the right edge if space permits.
 
-![Vertical background task strip scrolling with overflow hints and opening fullscreen task preview](../../assets/tui/task-strip.webp)
+![Vertical background task strip scrolling with overflow hints and focusing a subagent in place](../../assets/tui/task-strip.webp)
 
 ```toml title="config.toml"
 [tui.tasks]

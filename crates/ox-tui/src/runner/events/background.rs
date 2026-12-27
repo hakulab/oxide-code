@@ -100,7 +100,7 @@ pub(in crate::runner) fn flush_pending_injected_shells<B: Backend, H: RunnerHost
     host: &mut H,
 ) -> bool {
     if state.pending_injected_shells.is_empty()
-        || app.is_busy()
+        || app.root_is_busy()
         || state.active_turn.stream.is_some()
         || state.active_manual_compact.is_active()
     {
@@ -129,7 +129,7 @@ fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
     outcome: ShellCommandOutcome,
 ) {
     app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, true);
-    if app.session_id().is_some() {
+    if app.root_session_id().is_some() {
         persist_completed_turn(app, turn_persistence, host, false);
     } else if app.session_store().is_some() {
         turn_persistence.mark_unsaved(false);

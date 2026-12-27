@@ -1,7 +1,7 @@
 //! Pure ACP notification and permission request translation for [`super::DaemonRunnerHost`].
 
 use ox_core::agent::{AgentEvent, SteeringMode, SteeringOrigin};
-use ox_core::client::ReasoningEffort;
+use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::Message;
@@ -622,6 +622,10 @@ fn translate_team_update(update: &Value) -> Option<TeamEvent> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
+            let reasoning_effort = update
+                .get("reasoningEffort")
+                .and_then(|val| serde_json::from_value(val.clone()).ok());
+            let context_window = update.get("contextWindow").and_then(Value::as_u64);
             let lifecycle = match update.get("lifecycle").and_then(Value::as_str) {
                 Some("persistent") => SpawnLifecycle::Persistent,
                 _ => SpawnLifecycle::OneShot,
@@ -647,6 +651,9 @@ fn translate_team_update(update: &Value) -> Option<TeamEvent> {
                 description,
                 profile,
                 model,
+                reasoning_effort,
+                context_window,
+                usage: Usage::default(),
                 lifecycle,
                 state,
                 turns,
