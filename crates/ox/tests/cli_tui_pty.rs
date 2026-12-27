@@ -17,7 +17,7 @@ use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native
 use tempfile::TempDir;
 
 use crate::common::{
-    ISOLATED_ENV_REMOVALS, isolated_path, ox_bin, prepare_xdg_sandbox, write_mock_config,
+    isolated_env_removals, isolated_path, ox_bin, prepare_xdg_sandbox, write_mock_config,
 };
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,7 +44,7 @@ fn chat_tui_real_pty_smoke() {
     if let Some(path) = isolated_path() {
         cmd.env("PATH", path);
     }
-    for key in ISOLATED_ENV_REMOVALS {
+    for key in isolated_env_removals() {
         cmd.env_remove(key);
     }
     cmd.env("TERM", "xterm-256color");

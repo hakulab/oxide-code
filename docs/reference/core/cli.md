@@ -59,13 +59,13 @@ On `ox run`, `-r` / `--resume <id>` requires a session identifier. Passing `--fo
 
 Launches the interactive terminal UI. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags. See [Commands] and [Keybindings] for interactive slash commands and keyboard shortcuts.
 
-| Flag              | Description                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------ |
-| `--daemon`        | Host the session in the local `ox daemon` (auto-starting if needed)                  |
-| `--no-daemon`     | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true` |
-| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
+| Flag              | Description                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------- |
+| `--daemon`        | Host the session in the local `ox daemon` (auto-starting if needed)                   |
+| `--no-daemon`     | Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`) |
+| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)  |
 
-In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox chat` rejects `--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
+By default (`[daemon].enabled = "auto"`), `ox chat` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags are passed (see [`[daemon]`][configuration-daemon]). When daemon mode is forced (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
 
 ### `ox acp`
 
@@ -74,10 +74,10 @@ Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 o
 | Flag              | Description                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------ |
 | `--daemon`        | Bridge stdio to the local `ox daemon` Unix socket (auto-starting if needed)          |
-| `--no-daemon`     | Run a standalone in-process ACP server even when `[daemon].enabled = true`           |
+| `--no-daemon`     | Run a standalone in-process ACP server (also settable via `OX_NO_DAEMON=1`)          |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
 
-The daemon bridge forwards ACP requests unchanged. In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox acp` rejects all standalone [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] CLI flags. `OX_CONFIG` loads `[daemon]` settings and is inherited when auto-starting the daemon. To set an initial mode, use `ox acp --no-daemon --mode <mode>` or let the ACP client send `session/set_mode` after it opens a daemon session.
+Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match a 1:1 editor stdio lifecycle. Pass `--daemon` (or set `[daemon].enabled = true`) to bridge stdio to the shared daemon socket. In daemon bridge mode, `ox acp` forwards ACP requests unchanged and rejects all standalone [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] CLI flags. `OX_CONFIG` loads `[daemon]` settings and is inherited when auto-starting the daemon. To set an initial mode, use `ox acp --no-daemon --mode <mode>` or let the ACP client send `session/set_mode` after it opens a daemon session.
 
 ### `ox attach`
 
@@ -100,20 +100,22 @@ Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (al
 - `ox daemon status [--json]`: Show daemon liveness, PID, socket path, uptime, attached client count, and live sessions (or pretty-printed JSON with `--json`).
 - `ox daemon restart [--session-db <path>] [--no-session] [--trust]`: Stop any running daemon and start a fresh background instance.
 
+For persistent user service supervision, example templates are provided for [systemd][daemon-systemd] and [launchd][daemon-launchd].
+
 ### `ox run`
 
 Runs the multi-turn agent loop non-interactively and streams output to stdout. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags.
 
-| Flag                    | Description                                                                                                                               |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                                                                               |
-| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                                                                       |
-| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                                                                       |
-| `--no-daemon`           | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`                                                      |
-| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background (requires `--daemon` or `[daemon].enabled = true`) |
-| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)                                                      |
+| Flag                    | Description                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                            |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                    |
+| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                    |
+| `--no-daemon`           | Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`)  |
+| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background |
+| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)   |
 
-In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox run` rejects `--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` to run standalone. `OX_CONFIG` loads `[daemon]` and `[attachments]` settings and is inherited when auto-starting the daemon.
+By default (`[daemon].enabled = "auto"`), `ox run` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags are passed (see [`[daemon]`][configuration-daemon]). When daemon mode is forced (`--daemon`, `--detach`, or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and `[attachments]` settings and is inherited when auto-starting the daemon.
 
 ### `ox complete`
 
@@ -125,7 +127,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across [configuration][Configuration], [model catalogs][Models], [instruction files][System Prompt], [skills][Skills], prompt overrides, [plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], [OS sandbox][configuration-sandbox] backend and policy, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across [configuration][Configuration], [model catalogs][Models], [instruction files][System Prompt], [skills][Skills], prompt overrides, [plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], [OS sandbox][configuration-sandbox] backend and policy, `[daemon]` settings and socket status, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                  | Description                                                         |
 | --------------------- | ------------------------------------------------------------------- |
@@ -208,7 +210,10 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md
+[configuration-daemon]: configuration.md#daemon
 [configuration-sandbox]: configuration.md#sandbox
+[daemon-launchd]: ../../../contrib/daemon/com.oxide-code.ox-daemon.plist
+[daemon-systemd]: ../../../contrib/daemon/ox-daemon.service
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../extensions/hooks.md
 [Keybindings]: ../tui/keybindings.md

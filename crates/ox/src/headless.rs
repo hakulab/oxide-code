@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
@@ -30,9 +30,8 @@ use crate::workspace::{
 pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result<()> {
     if let Some(target) =
         crate::daemon::resolve_daemon_client_target(crate::daemon::DaemonClientTargetRequest {
-            daemon_flag: args.daemon,
-            no_daemon_flag: args.no_daemon,
-            socket: args.socket.as_deref(),
+            flags: &args.daemon,
+            detach: args.detach,
             workspace: &args.workspace,
             storage: &args.session.storage,
             config_from_cli,
@@ -47,9 +46,6 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
             std::io::stderr(),
         )
         .await;
-    }
-    if args.detach {
-        bail!("--detach requires --daemon or [daemon].enabled = true");
     }
 
     let ws = WorkspaceRuntime::resolve(

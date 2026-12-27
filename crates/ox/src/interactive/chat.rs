@@ -75,9 +75,8 @@ impl ChatBuildOptions {
 
 pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()> {
     if let Some(target) = resolve_daemon_client_target(DaemonClientTargetRequest {
-        daemon_flag: chat.daemon,
-        no_daemon_flag: chat.no_daemon,
-        socket: chat.socket.as_deref(),
+        flags: &chat.daemon,
+        detach: false,
         workspace: &chat.workspace,
         storage: &chat.session.storage,
         config_from_cli,

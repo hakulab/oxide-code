@@ -404,17 +404,20 @@ Optional frontend settings for `ox acp` (cannot be set by `package_roots`). See 
 
 Optional settings for the local session host daemon (`ox daemon`, cannot be set by `package_roots`).
 
-| Field                              | Type      | Default  | Description                                                                                                              |
-| ---------------------------------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`                          | `boolean` | `false`  | Automatically route `ox` / `ox chat`, `ox run`, and `ox acp` through the local daemon unless `--no-daemon` is passed     |
-| `socket_path`                      | `path`    | None     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`) |
-| `idle_timeout_secs`                | `integer` | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks       |
-| `detached_permission_policy`       | `string`  | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                     |
-| `detached_permission_timeout_secs` | `integer` | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                             |
+| Field                              | Type                | Default  | Description                                                                                                                   |
+| ---------------------------------- | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                          | `"auto" \| boolean` | `"auto"` | Route local `ox` / `ox chat` and `ox run` via daemon (`"auto"`), always route including `ox acp` (`true`), or never (`false`) |
+| `socket_path`                      | `path`              | None     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`)      |
+| `idle_timeout_secs`                | `integer`           | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks            |
+| `detached_permission_policy`       | `string`            | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                          |
+| `detached_permission_timeout_secs` | `integer`           | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                                  |
+
+Under `enabled = "auto"`, normal local `ox` / `ox chat` and `ox run` invocations auto-start and reuse the local daemon, which exits automatically after `idle_timeout_secs` of inactivity. Invocations stay standalone automatically when a standard CI variable from [`CI_ENV_VARS`][ci-env-vars] is set, for `ox acp`, when `--no-daemon` or `OX_NO_DAEMON=1` is set, or when a standalone-only per-invocation CLI override is passed. Standalone-only overrides are CLI `--config`, `--trust`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Setting `enabled = true` routes `ox` / `ox chat`, `ox run`, and `ox acp` through the daemon strictly and rejects those overrides, matching explicit `--daemon` or `ox run --detach`.
 
 [ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
+[ci-env-vars]: ../../../crates/ox-sys/src/env.rs
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings

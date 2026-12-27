@@ -257,6 +257,20 @@ pub(crate) struct WorkspaceArgs {
     pub(crate) mode: Option<ox_core::permissions::SessionMode>,
 }
 
+/// Shared daemon routing flags for `ox` / `ox chat`, `ox run`, and `ox acp`.
+#[derive(Debug, Default, Clone, Args)]
+pub(crate) struct DaemonFlags {
+    /// Route the session through the local `ox daemon` (auto-starting if needed).
+    #[arg(long, conflicts_with = "no_daemon")]
+    pub(crate) daemon: bool,
+    /// Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`).
+    #[arg(long, conflicts_with = "daemon")]
+    pub(crate) no_daemon: bool,
+    /// Path to the `ox daemon` Unix domain socket.
+    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
+    pub(crate) socket: Option<PathBuf>,
+}
+
 /// Agent Client Protocol (ACP) stdio server flags.
 #[derive(Debug, Args)]
 pub(crate) struct AcpArgs {
@@ -266,15 +280,9 @@ pub(crate) struct AcpArgs {
     /// Session storage flags.
     #[command(flatten)]
     pub(crate) session: SessionStorageArgs,
-    /// Bridge stdio to the local `ox daemon` Unix socket (auto-starting if needed).
-    #[arg(long, conflicts_with = "no_daemon")]
-    pub(crate) daemon: bool,
-    /// Run a standalone in-process ACP server even when `[daemon].enabled = true`.
-    #[arg(long, conflicts_with = "daemon")]
-    pub(crate) no_daemon: bool,
-    /// Path to the `ox daemon` Unix domain socket.
-    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
-    pub(crate) socket: Option<PathBuf>,
+    /// Daemon routing flags.
+    #[command(flatten)]
+    pub(crate) daemon: DaemonFlags,
 }
 
 /// Interactive chat TUI flags.
@@ -286,15 +294,9 @@ pub(crate) struct ChatArgs {
     /// Session persistence flags.
     #[command(flatten)]
     pub(crate) session: ChatSessionArgs,
-    /// Host the session in the local `ox daemon` (auto-starting if needed).
-    #[arg(long, conflicts_with = "no_daemon")]
-    pub(crate) daemon: bool,
-    /// Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`.
-    #[arg(long, conflicts_with = "daemon")]
-    pub(crate) no_daemon: bool,
-    /// Path to the `ox daemon` Unix domain socket.
-    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
-    pub(crate) socket: Option<PathBuf>,
+    /// Daemon routing flags.
+    #[command(flatten)]
+    pub(crate) daemon: DaemonFlags,
 }
 
 /// Headless agent execution flags.
@@ -312,19 +314,12 @@ pub(crate) struct RunArgs {
     /// Session persistence flags.
     #[command(flatten)]
     pub(crate) session: RunSessionArgs,
-    /// Host the session in the local `ox daemon` (auto-starting if needed).
-    #[arg(long, conflicts_with = "no_daemon")]
-    pub(crate) daemon: bool,
-    /// Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`.
-    #[arg(long, conflicts_with = "daemon")]
-    pub(crate) no_daemon: bool,
-    /// Submit the prompt to the daemon and detach immediately while the turn runs in background
-    /// (requires `--daemon` or `[daemon].enabled = true`).
+    /// Daemon routing flags.
+    #[command(flatten)]
+    pub(crate) daemon: DaemonFlags,
+    /// Submit the prompt to the daemon and detach immediately while the turn runs in background.
     #[arg(long, conflicts_with = "no_daemon")]
     pub(crate) detach: bool,
-    /// Path to the `ox daemon` Unix domain socket.
-    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
-    pub(crate) socket: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -665,15 +660,18 @@ mod tests {
         let chat_daemon = Cli::try_parse_from(["ox", "--daemon", "--socket", "/tmp/d.sock"])
             .expect("chat --daemon");
         assert!(chat_daemon.command.is_none());
-        assert!(chat_daemon.chat.daemon);
-        assert!(!chat_daemon.chat.no_daemon);
-        assert_eq!(chat_daemon.chat.socket, Some(PathBuf::from("/tmp/d.sock")));
+        assert!(chat_daemon.chat.daemon.daemon);
+        assert!(!chat_daemon.chat.daemon.no_daemon);
+        assert_eq!(
+            chat_daemon.chat.daemon.socket,
+            Some(PathBuf::from("/tmp/d.sock"))
+        );
 
         let chat_no_daemon =
             Cli::try_parse_from(["ox", "chat", "--no-daemon"]).expect("chat --no-daemon");
         assert!(matches!(
             chat_no_daemon.command,
-            Some(Command::Chat(ref chat)) if !chat.daemon && chat.no_daemon
+            Some(Command::Chat(ref chat)) if !chat.daemon.daemon && chat.daemon.no_daemon
         ));
 
         assert!(

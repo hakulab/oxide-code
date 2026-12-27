@@ -239,7 +239,7 @@ fn handle_detach_session<B: Backend, H: RunnerHost<B>>(
         return LoopControl::Break;
     }
     ctx.app.push_system_message(
-        "Cannot detach in standalone mode (start with --daemon or [daemon].enabled = true).",
+        "Cannot detach in standalone mode (run without --no-daemon / OX_NO_DAEMON, or start with --daemon).",
     );
     LoopControl::Continue
 }

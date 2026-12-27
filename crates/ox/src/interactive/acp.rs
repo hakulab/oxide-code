@@ -49,9 +49,8 @@ use crate::workspace::{
 pub(crate) async fn run_acp(acp: AcpArgs, config_from_cli: bool) -> Result<()> {
     if let Some(target) =
         crate::daemon::resolve_daemon_client_target(crate::daemon::DaemonClientTargetRequest {
-            daemon_flag: acp.daemon,
-            no_daemon_flag: acp.no_daemon,
-            socket: acp.socket.as_deref(),
+            flags: &acp.daemon,
+            detach: false,
             workspace: &acp.workspace,
             storage: &acp.session,
             config_from_cli,

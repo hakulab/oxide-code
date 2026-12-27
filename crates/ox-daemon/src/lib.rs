@@ -18,7 +18,7 @@ pub use client::{
     wait_for_daemon_stream,
 };
 pub use config::{
-    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
+    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig, DaemonMode,
     DetachedPermissionPolicyConfig,
 };
 pub use protocol::{
@@ -37,8 +37,8 @@ pub use protocol::{
 #[cfg(feature = "server")]
 pub use server::{DaemonServer, DaemonServerConfig};
 pub use socket::{
-    MAX_SUN_PATH_BYTES, OX_DAEMON_SOCKET_ENV, default_log_path, resolve_socket_path,
-    resolve_socket_path_from,
+    MAX_SUN_PATH_BYTES, OX_DAEMON_SOCKET_ENV, OX_NO_DAEMON_ENV, default_log_path,
+    default_log_path_from, resolve_socket_path, resolve_socket_path_from,
 };
 #[cfg(feature = "server")]
 pub use workspace_pool::{

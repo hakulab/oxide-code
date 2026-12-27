@@ -314,6 +314,114 @@ async fn ox_run_daemon_honors_ox_config_env_var_while_rejecting_cli_config_flag(
     );
 }
 
+#[tokio::test]
+async fn auto_mode_routes_local_run_through_daemon_and_stays_standalone_in_ci_env_and_overrides() {
+    let dir = TempDir::new().expect("tempdir");
+    let server = MockServer::start().await;
+    _ = write_xdg_mock_config(dir.path(), "anthropic", &server.uri(), "");
+    let socket_path = dir.path().join("auto-mode.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("auto mode ok")))
+        .mount(&server)
+        .await;
+
+    // Under default `Auto` mode, `CI=true`, `OX_NO_DAEMON=1`, and standalone-only overrides
+    // (`--no-session`, `--trust`) stay standalone without auto-starting the daemon.
+    for (label, extra_env, extra_args) in [
+        ("CI=true", Some(("CI", "true")), &[][..]),
+        ("OX_NO_DAEMON=1", Some(("OX_NO_DAEMON", "1")), &[][..]),
+        ("standalone --no-session", None, &["--no-session"][..]),
+        ("standalone --trust", None, &["--trust"][..]),
+    ] {
+        let mut cmd = isolated_ox_cmd(dir.path());
+        if let Some((key, val)) = extra_env {
+            cmd.env(key, val);
+        }
+        cmd.args([
+            "run",
+            "--socket",
+            &socket_path.display().to_string(),
+            "-p",
+            "standalone check",
+        ])
+        .args(extra_args);
+        let out = run_blocking_output(cmd, "ox run standalone under auto").await;
+        assert!(
+            out.status.success(),
+            "{label} failed: stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("auto mode ok"),
+            "{label} stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let status = fetch_daemon_status(dir.path(), &socket_path).await;
+        assert_eq!(
+            status["running"],
+            json!(false),
+            "{label} must not start daemon"
+        );
+    }
+
+    // `OX_NO_DAEMON=1` with `--detach` errors cleanly.
+    let mut detach_blocked = isolated_ox_cmd(dir.path());
+    detach_blocked.env("OX_NO_DAEMON", "1").args([
+        "run",
+        "--detach",
+        "--socket",
+        &socket_path.display().to_string(),
+        "-p",
+        "blocked detach",
+    ]);
+    let detach_out = run_blocking_output(detach_blocked, "ox run --detach with OX_NO_DAEMON").await;
+    assert!(!detach_out.status.success());
+    let detach_stderr = String::from_utf8_lossy(&detach_out.stderr);
+    assert!(
+        detach_stderr.contains("--detach") && detach_stderr.contains("OX_NO_DAEMON"),
+        "stderr={detach_stderr}"
+    );
+
+    // `ox acp` stays standalone under default `Auto` mode without starting the daemon.
+    exercise_standalone_acp_shutdown(dir.path(), &socket_path).await;
+    let status_after_acp = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(
+        status_after_acp["running"],
+        json!(false),
+        "ox acp must stay standalone under auto mode"
+    );
+
+    // Normal local `ox run` (without `--daemon`) auto-starts the daemon under default `Auto` mode.
+    let mut auto_run = isolated_ox_cmd(dir.path());
+    auto_run.args([
+        "run",
+        "--socket",
+        &socket_path.display().to_string(),
+        "-p",
+        "auto daemon run",
+    ]);
+    let out = run_blocking_output(auto_run, "ox run default auto mode").await;
+    assert!(
+        out.status.success(),
+        "auto run failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("auto mode ok"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let status_after_auto = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(status_after_auto["running"], json!(true));
+    assert_eq!(status_after_auto["status"]["autoStarted"], json!(true));
+}
+
 fn write_xdg_mock_config(root: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
     let ox_config_dir = root.join("xdg_config").join("ox");
     std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
@@ -525,4 +633,36 @@ async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path) {
     })
     .await
     .expect("acp bridge task ok");
+}
+
+async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
+    let mut acp_cmd = isolated_ox_cmd(workdir);
+    acp_cmd
+        .args(["acp", "--socket", &socket_path.display().to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    tokio::task::spawn_blocking(move || {
+        let mut child = acp_cmd.spawn().expect("spawn standalone ox acp");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut reader = BufReader::new(stdout);
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })
+        )
+        .expect("write shutdown");
+        stdin.flush().expect("flush shutdown");
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read shutdown resp");
+        let resp: Value = serde_json::from_str(&line).expect("parse shutdown resp");
+        assert_eq!(resp["id"], json!(1));
+        assert!(resp.get("error").is_none(), "unexpected error: {resp}");
+        drop(stdin);
+        let status = child.wait().expect("wait acp");
+        assert!(status.success(), "acp exited with {status}");
+    })
+    .await
+    .expect("acp task ok");
 }

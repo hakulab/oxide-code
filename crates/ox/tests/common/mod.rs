@@ -24,6 +24,7 @@ pub const ISOLATED_ENV_REMOVALS: &[&str] = &[
     "OX_LOG",
     "OX_LOG_STDERR",
     "OX_MCP_SOCK",
+    "OX_NO_DAEMON",
     "OX_SCHEDULE_STORE",
     "OX_STATS_DB",
     "OX_STATS_REPORT_DIR",
@@ -31,6 +32,15 @@ pub const ISOLATED_ENV_REMOVALS: &[&str] = &[
     "RUST_LOG",
     "XDG_DATA_DIRS",
 ];
+
+/// Returns all environment variables cleared when isolating an `ox` child process, including
+/// standard CI detection variables from [`ox_sys::env::CI_ENV_VARS`].
+pub fn isolated_env_removals() -> impl Iterator<Item = &'static str> {
+    ISOLATED_ENV_REMOVALS
+        .iter()
+        .chain(ox_sys::env::CI_ENV_VARS.iter())
+        .copied()
+}
 
 /// Builds an `ox` command isolated to `HOME` and XDG subdirectories under `root`.
 pub fn isolated_ox_cmd(root: &Path) -> Command {
@@ -55,7 +65,7 @@ pub fn isolate_xdg_env(cmd: &mut Command, root: &Path) {
     if let Some(path) = isolated_path() {
         cmd.env("PATH", path);
     }
-    for key in ISOLATED_ENV_REMOVALS {
+    for key in isolated_env_removals() {
         cmd.env_remove(key);
     }
 }

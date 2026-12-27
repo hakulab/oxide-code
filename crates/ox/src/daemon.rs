@@ -17,10 +17,12 @@ use ox_core::agent::CancellationToken;
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::session::SessionStore;
 use ox_daemon::{
-    DaemonAttachMode, DaemonClient, DaemonConfig, DaemonFrame, DaemonServer, DaemonServerConfig,
-    resolve_socket_path, spawn_detached_daemon, wait_for_daemon_connect,
+    DaemonAttachMode, DaemonClient, DaemonConfig, DaemonFrame, DaemonMode, DaemonServer,
+    DaemonServerConfig, OX_NO_DAEMON_ENV, resolve_socket_path, spawn_detached_daemon,
+    wait_for_daemon_connect,
 };
 use ox_jsonrpc::LineReader;
+use ox_sys::env::{env_flag_enabled_from, is_ci_from};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
@@ -35,7 +37,7 @@ use crate::workspace::{
     PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionPluginLease, WorkspaceRuntime,
     start_peer_session_handle,
 };
-use crate::{ProviderArgs, RunArgs, SessionStorageArgs, WorkspaceArgs};
+use crate::{DaemonFlags, ProviderArgs, RunArgs, SessionStorageArgs, WorkspaceArgs};
 
 const DAEMON_START_WAIT: Duration = Duration::from_secs(10);
 const DAEMON_STOP_WAIT: Duration = Duration::from_secs(5);
@@ -412,6 +414,7 @@ pub(crate) enum DaemonOverrideMode {
     AcpBridge,
 }
 
+#[derive(Debug)]
 pub(crate) struct DaemonClientTarget {
     pub(crate) socket_path: PathBuf,
     pub(crate) attachment_max_bytes: usize,
@@ -419,9 +422,8 @@ pub(crate) struct DaemonClientTarget {
 
 #[derive(Clone, Copy)]
 pub(crate) struct DaemonClientTargetRequest<'a> {
-    pub(crate) daemon_flag: bool,
-    pub(crate) no_daemon_flag: bool,
-    pub(crate) socket: Option<&'a Path>,
+    pub(crate) flags: &'a DaemonFlags,
+    pub(crate) detach: bool,
     pub(crate) workspace: &'a WorkspaceArgs,
     pub(crate) storage: &'a SessionStorageArgs,
     pub(crate) config_from_cli: bool,
@@ -431,21 +433,29 @@ pub(crate) struct DaemonClientTargetRequest<'a> {
 pub(crate) fn resolve_daemon_client_target(
     req: DaemonClientTargetRequest<'_>,
 ) -> Result<Option<DaemonClientTarget>> {
-    if req.daemon_flag {
-        validate_daemon_client_overrides(
-            req.workspace,
-            req.storage,
-            req.config_from_cli,
-            req.mode,
-        )?;
-    }
-    let (daemon_cfg, attachment_max_bytes) =
-        load_daemon_and_attachment_config(req.workspace.provider.config.as_deref())?;
-    let use_daemon = req.daemon_flag || (!req.no_daemon_flag && daemon_cfg.enabled);
-    if !use_daemon {
+    resolve_daemon_client_target_with(req, resolve_default_config_path(), |var| {
+        std::env::var(var).ok()
+    })
+}
+
+fn resolve_daemon_client_target_with(
+    req: DaemonClientTargetRequest<'_>,
+    default_config_path: Option<PathBuf>,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<DaemonClientTarget>> {
+    let no_daemon = req.flags.no_daemon || env_flag_enabled_from(OX_NO_DAEMON_ENV, &env_lookup);
+    if !req.flags.daemon && no_daemon {
+        if req.detach {
+            bail!(
+                "--detach requires `ox daemon`, which is disabled by {OX_NO_DAEMON_ENV} \
+                 (pass --daemon to override)"
+            );
+        }
         return Ok(None);
     }
-    if !req.daemon_flag {
+
+    let force_daemon = req.flags.daemon || req.detach;
+    if force_daemon {
         validate_daemon_client_overrides(
             req.workspace,
             req.storage,
@@ -453,7 +463,44 @@ pub(crate) fn resolve_daemon_client_target(
             req.mode,
         )?;
     }
-    let socket_path = resolve_socket_path(req.socket, daemon_cfg.socket_path.as_deref())?;
+
+    let (daemon_cfg, attachment_max_bytes) = load_daemon_and_attachment_config_from(
+        req.workspace.provider.config.as_deref(),
+        default_config_path,
+    )?;
+
+    if !force_daemon {
+        match daemon_cfg.enabled {
+            DaemonMode::Disabled => return Ok(None),
+            DaemonMode::Enabled => {
+                validate_daemon_client_overrides(
+                    req.workspace,
+                    req.storage,
+                    req.config_from_cli,
+                    req.mode,
+                )?;
+            }
+            DaemonMode::Auto => {
+                if is_ci_from(&env_lookup)
+                    || req.mode == DaemonOverrideMode::AcpBridge
+                    || validate_daemon_client_overrides(
+                        req.workspace,
+                        req.storage,
+                        req.config_from_cli,
+                        req.mode,
+                    )
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    let socket_path = resolve_socket_path(
+        req.flags.socket.as_deref(),
+        daemon_cfg.socket_path.as_deref(),
+    )?;
     Ok(Some(DaemonClientTarget {
         socket_path,
         attachment_max_bytes,
@@ -1170,6 +1217,7 @@ mod tests {
 
     use indoc::indoc;
     use ox_core::permissions::SessionMode as PermissionMode;
+    use ox_daemon::DaemonMode;
     use ox_jsonrpc::unix::bind_private_unix_listener;
     use ox_jsonrpc::{LineReader, Response, write_message};
     use serde_json::json;
@@ -1178,10 +1226,11 @@ mod tests {
     use tokio::net::UnixStream;
 
     use super::{
-        DaemonOverrideMode, bridge_stdio_to_unix, load_daemon_and_attachment_config_from,
+        DaemonClientTargetRequest, DaemonOverrideMode, bridge_stdio_to_unix,
+        load_daemon_and_attachment_config_from, resolve_daemon_client_target_with,
         stop_daemon_with_timeout, validate_daemon_client_overrides,
     };
-    use crate::{ProviderArgs, SessionStorageArgs, WorkspaceArgs};
+    use crate::{DaemonFlags, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
 
     #[test]
     fn load_daemon_and_attachment_config_reads_config_d_without_config_toml() {
@@ -1205,12 +1254,269 @@ mod tests {
         let (daemon_cfg, max_bytes) =
             load_daemon_and_attachment_config_from(None, Some(missing_config_toml))
                 .expect("load config.d drop-in");
-        assert!(daemon_cfg.enabled);
+        assert_eq!(daemon_cfg.enabled, DaemonMode::Enabled);
         assert_eq!(
             daemon_cfg.socket_path,
             Some(PathBuf::from("/tmp/custom-ox.sock"))
         );
         assert_eq!(max_bytes, 2048);
+    }
+
+    #[test]
+    fn resolve_daemon_client_target_auto_mode_handles_local_ci_env_acp_and_overrides() {
+        let dir = TempDir::new().expect("tempdir");
+        let sock = dir.path().join("d.sock");
+        let flags = DaemonFlags {
+            socket: Some(sock.clone()),
+            ..DaemonFlags::default()
+        };
+        let ws = WorkspaceArgs::default();
+        let storage = SessionStorageArgs::default();
+
+        let resolve = |mode, workspace: &WorkspaceArgs, env_pair: Option<(&str, &str)>| {
+            resolve_daemon_client_target_with(
+                DaemonClientTargetRequest {
+                    flags: &flags,
+                    detach: false,
+                    workspace,
+                    storage: &storage,
+                    config_from_cli: false,
+                    mode,
+                },
+                None,
+                |var| env_pair.and_then(|(k, v)| (k == var).then(|| v.to_owned())),
+            )
+            .expect("auto mode resolves")
+        };
+
+        assert_eq!(
+            resolve(DaemonOverrideMode::Chat, &ws, None)
+                .expect("chat auto enables daemon")
+                .socket_path,
+            sock
+        );
+        assert_eq!(
+            resolve(DaemonOverrideMode::Run, &ws, None)
+                .expect("run auto enables daemon")
+                .socket_path,
+            sock
+        );
+        assert!(resolve(DaemonOverrideMode::AcpBridge, &ws, None).is_none());
+        assert!(resolve(DaemonOverrideMode::Run, &ws, Some(("CI", "true"))).is_none());
+        assert!(resolve(DaemonOverrideMode::Run, &ws, Some(("OX_NO_DAEMON", "1"))).is_none());
+        assert!(resolve(DaemonOverrideMode::Run, &ws, Some(("OX_NO_DAEMON", "0"))).is_some());
+
+        let standalone_ws = WorkspaceArgs {
+            trust: true,
+            ..WorkspaceArgs::default()
+        };
+        assert!(resolve(DaemonOverrideMode::Run, &standalone_ws, None).is_none());
+    }
+
+    #[test]
+    fn resolve_daemon_client_target_enforces_explicit_flags_and_disabled_config_precedence() {
+        let dir = TempDir::new().expect("tempdir");
+        let sock = dir.path().join("d.sock");
+        let base_flags = DaemonFlags {
+            socket: Some(sock.clone()),
+            ..DaemonFlags::default()
+        };
+        let force_flags = DaemonFlags {
+            daemon: true,
+            no_daemon: false,
+            socket: Some(sock),
+        };
+        let ws = WorkspaceArgs::default();
+        let standalone_ws = WorkspaceArgs {
+            trust: true,
+            ..WorkspaceArgs::default()
+        };
+        let storage = SessionStorageArgs::default();
+
+        // Explicit `--daemon` overrides `OX_NO_DAEMON=1` and errors strictly on incompatible
+        // overrides.
+        let forced = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &force_flags,
+                detach: false,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::AcpBridge,
+            },
+            None,
+            |var| (var == "OX_NO_DAEMON").then(|| "1".to_owned()),
+        )
+        .expect("explicit --daemon overrides OX_NO_DAEMON");
+        assert!(forced.is_some());
+
+        assert!(
+            resolve_daemon_client_target_with(
+                DaemonClientTargetRequest {
+                    flags: &force_flags,
+                    detach: false,
+                    workspace: &standalone_ws,
+                    storage: &storage,
+                    config_from_cli: false,
+                    mode: DaemonOverrideMode::Run,
+                },
+                None,
+                |_| None,
+            )
+            .is_err()
+        );
+
+        // Explicit `[daemon].enabled = false` stays standalone, while `--detach` still forces the
+        // daemon unless `OX_NO_DAEMON` is set.
+        let disabled_cfg = dir.path().join("disabled.toml");
+        std::fs::write(
+            &disabled_cfg,
+            indoc! {"
+                [daemon]
+                enabled = false
+            "},
+        )
+        .expect("write disabled cfg");
+        let disabled_res = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &base_flags,
+                detach: false,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            Some(disabled_cfg.clone()),
+            |_| None,
+        )
+        .expect("disabled cfg resolves");
+        assert!(disabled_res.is_none());
+
+        let detach_forced = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &base_flags,
+                detach: true,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            Some(disabled_cfg),
+            |_| None,
+        )
+        .expect("--detach forces daemon");
+        assert!(detach_forced.is_some());
+
+        let detach_err = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &base_flags,
+                detach: true,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            None,
+            |var| (var == "OX_NO_DAEMON").then(|| "1".to_owned()),
+        )
+        .expect_err("--detach with OX_NO_DAEMON must error");
+        assert!(detach_err.to_string().contains("OX_NO_DAEMON"));
+    }
+
+    #[test]
+    fn resolve_daemon_client_target_enabled_mode_and_no_daemon_flag_precedence() {
+        let dir = TempDir::new().expect("tempdir");
+        let sock = dir.path().join("d.sock");
+        let enabled_cfg = dir.path().join("enabled.toml");
+        std::fs::write(
+            &enabled_cfg,
+            indoc! {"
+                [daemon]
+                enabled = true
+            "},
+        )
+        .expect("write enabled cfg");
+        let base_flags = DaemonFlags {
+            socket: Some(sock.clone()),
+            ..DaemonFlags::default()
+        };
+        let no_daemon_flags = DaemonFlags {
+            no_daemon: true,
+            socket: Some(sock),
+            ..DaemonFlags::default()
+        };
+        let ws = WorkspaceArgs::default();
+        let standalone_ws = WorkspaceArgs {
+            trust: true,
+            ..WorkspaceArgs::default()
+        };
+        let storage = SessionStorageArgs::default();
+
+        // Explicit `[daemon].enabled = true` keeps daemon enabled in CI and ACP bridge mode, and
+        // rejects incompatible overrides strictly.
+        let ci_enabled = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &base_flags,
+                detach: false,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            Some(enabled_cfg.clone()),
+            |var| (var == "CI").then(|| "true".to_owned()),
+        )
+        .expect("enabled mode in CI resolves");
+        assert!(ci_enabled.is_some());
+
+        let acp_enabled = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &base_flags,
+                detach: false,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::AcpBridge,
+            },
+            Some(enabled_cfg.clone()),
+            |_| None,
+        )
+        .expect("enabled mode for ACP resolves");
+        assert!(acp_enabled.is_some());
+
+        assert!(
+            resolve_daemon_client_target_with(
+                DaemonClientTargetRequest {
+                    flags: &base_flags,
+                    detach: false,
+                    workspace: &standalone_ws,
+                    storage: &storage,
+                    config_from_cli: false,
+                    mode: DaemonOverrideMode::Run,
+                },
+                Some(enabled_cfg.clone()),
+                |_| None,
+            )
+            .is_err()
+        );
+
+        // Explicit `--no-daemon` disables daemon under both Auto and Enabled.
+        for cfg in [None, Some(enabled_cfg)] {
+            let opted_out = resolve_daemon_client_target_with(
+                DaemonClientTargetRequest {
+                    flags: &no_daemon_flags,
+                    detach: false,
+                    workspace: &ws,
+                    storage: &storage,
+                    config_from_cli: false,
+                    mode: DaemonOverrideMode::Run,
+                },
+                cfg,
+                |_| None,
+            )
+            .expect("--no-daemon resolves");
+            assert!(opted_out.is_none());
+        }
     }
 
     #[test]
