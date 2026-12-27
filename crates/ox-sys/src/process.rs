@@ -360,19 +360,6 @@ pub async fn open_in_browser(target: impl AsRef<OsStr>) -> io::Result<()> {
     .await
 }
 
-/// Spawns the platform browser / default-viewer launcher for `target` without waiting for exit,
-/// reaping the child process in a background Tokio task so it never becomes a zombie.
-///
-/// Returns an [`io::Error`] if called outside an active Tokio runtime.
-pub fn spawn_detached_opener(target: impl AsRef<OsStr>) -> io::Result<()> {
-    let handle = tokio::runtime::Handle::try_current().map_err(|err| {
-        io::Error::other(format!("detached opener requires a Tokio runtime: {err}"))
-    })?;
-    let child = spawn_detached(platform_open_program(), target.as_ref())?;
-    reap_in_background(&handle, child);
-    Ok(())
-}
-
 async fn open_with_program(
     program: &str,
     target: &OsStr,
@@ -422,7 +409,7 @@ mod tests {
     use super::{
         DEFAULT_LAUNCHER_WAIT_TIMEOUT, ProcessGroupChild, ProcessGroupGuard, ProcessOutput,
         TERM_GRACE_PERIOD, assert_process_exits, fixture_script, grandchild_script, is_pid_alive,
-        open_with_program, spawn_detached_opener, wait_for_pid_file,
+        open_with_program, wait_for_pid_file,
     };
 
     #[tokio::test]
@@ -748,12 +735,5 @@ mod tests {
             started.elapsed() < Duration::from_millis(250),
             "timeout detach should return promptly without waiting for child exit"
         );
-    }
-
-    #[test]
-    fn spawn_detached_opener_returns_error_outside_tokio_runtime() {
-        let err = spawn_detached_opener("https://example.com")
-            .expect_err("calling outside Tokio runtime should return error without panicking");
-        assert!(err.to_string().contains("Tokio runtime"));
     }
 }

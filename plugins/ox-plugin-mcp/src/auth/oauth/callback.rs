@@ -1,12 +1,11 @@
 //! Loopback HTTP callback server for interactive OAuth 2.1 authorization.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
 use super::{OAuthError, constant_time_eq};
-
-const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 enum CallbackOutcome {
     Ignore,
@@ -19,14 +18,28 @@ pub(super) async fn wait_for_callback(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, OAuthError> {
-    let expected_state = expected_state.to_owned();
-    let cancel = cancel.clone();
+    if cancel.is_cancelled() {
+        return Err(OAuthError::Cancelled);
+    }
 
-    tokio::task::spawn_blocking(move || {
-        wait_for_callback_blocking(&server, &expected_state, timeout, &cancel)
+    let server = Arc::new(server);
+    let cancel_server = Arc::clone(&server);
+    let cancel_watch = cancel.clone();
+    let cancel_guard = tokio::spawn(async move {
+        cancel_watch.cancelled().await;
+        cancel_server.unblock();
+    });
+
+    let expected_state = expected_state.to_owned();
+    let cancel_blocking = cancel.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        wait_for_callback_blocking(&server, &expected_state, timeout, &cancel_blocking)
     })
     .await
-    .map_err(|err| OAuthError::Callback(format!("callback server task failed: {err}")))?
+    .map_err(|err| OAuthError::Callback(format!("callback server task failed: {err}")))?;
+
+    cancel_guard.abort();
+    result
 }
 
 fn wait_for_callback_blocking(
@@ -48,8 +61,7 @@ fn wait_for_callback_blocking(
             });
         }
 
-        let poll = remaining.min(CALLBACK_POLL_INTERVAL);
-        let request = match server.recv_timeout(poll) {
+        let request = match server.recv_timeout(remaining) {
             Ok(Some(req)) => req,
             Ok(None) => continue,
             Err(err) => {
@@ -143,11 +155,13 @@ fn respond_html(request: tiny_http::Request, status_code: u16, body_text: &str) 
         r#"<!doctype html><html><head><meta charset="utf-8"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"#
     );
     let mut response = tiny_http::Response::from_string(html).with_status_code(status_code);
-    if let Ok(header) = tiny_http::Header::from_bytes(
-        b"Content-Type".as_slice(),
-        b"text/html; charset=utf-8".as_slice(),
-    ) {
-        response.add_header(header);
+    for (name, value) in [
+        ("Content-Type", "text/html; charset=utf-8"),
+        ("Connection", "close"),
+    ] {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
     }
     _ = request.respond(response);
 }

@@ -2,6 +2,7 @@
 
 use std::io::ErrorKind;
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -24,7 +25,6 @@ pub(crate) const OAUTH_SCOPE: &str = "openid profile email offline_access";
 /// Default timeout while waiting for the loopback OAuth callback (5 minutes).
 pub(crate) const DEFAULT_CALLBACK_TIMEOUT: Duration = Duration::from_mins(5);
 
-const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const NOTICE_KEY: &str = "auth-openai";
 
 /// Errors returned during OAuth authorization, device-code polling, or token refresh.
@@ -181,7 +181,7 @@ pub(crate) async fn run_pkce_login<F>(
     open_browser: F,
 ) -> Result<TokenResponse, OAuthError>
 where
-    F: FnOnce(&str) -> Result<(), String>,
+    F: FnOnce(&str) -> Result<(), String> + Send + 'static,
 {
     if cancel.is_cancelled() {
         return Err(OAuthError::Cancelled);
@@ -221,9 +221,16 @@ where
         &state,
     )?;
 
-    if !no_browser && let Err(err) = open_browser(auth_url.as_str()) {
-        drop(server);
-        return Err(OAuthError::BrowserLaunchFailed(err));
+    if !no_browser {
+        let launch_url = auth_url.to_string();
+        let launch = tokio::task::spawn_blocking(move || open_browser(&launch_url))
+            .await
+            .map_err(|err| {
+                OAuthError::BrowserLaunchFailed(format!("browser launch task failed: {err}"))
+            })?;
+        if let Err(err) = launch {
+            return Err(OAuthError::BrowserLaunchFailed(err));
+        }
     }
 
     emitter.emit(&AuthChallengeParams {
@@ -411,6 +418,14 @@ pub(crate) fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Opens `url` in the system default web browser with stdout and stderr suppressed.
+pub(crate) fn open_browser_url(url: &str) -> Result<(), String> {
+    let mut options = webbrowser::BrowserOptions::new();
+    _ = options.with_suppress_output(true);
+    webbrowser::open_browser_with_options(webbrowser::Browser::Default, url, &options)
+        .map_err(|err| err.to_string())
+}
+
 async fn parse_token_response(
     resp: reqwest::Response,
     cancel: &CancellationToken,
@@ -508,15 +523,35 @@ async fn wait_for_callback(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, OAuthError> {
+    if cancel.is_cancelled() {
+        return Err(OAuthError::Cancelled);
+    }
+
+    let server = Arc::new(server);
+    let cancel_server = Arc::clone(&server);
+    let cancel_watch = cancel.clone();
+    let cancel_guard = tokio::spawn(async move {
+        cancel_watch.cancelled().await;
+        cancel_server.unblock();
+    });
+
     let callback_path = callback_path.to_owned();
     let expected_state = expected_state.to_owned();
-    let cancel = cancel.clone();
-
-    tokio::task::spawn_blocking(move || {
-        wait_for_callback_blocking(&server, &callback_path, &expected_state, timeout, &cancel)
+    let cancel_blocking = cancel.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        wait_for_callback_blocking(
+            &server,
+            &callback_path,
+            &expected_state,
+            timeout,
+            &cancel_blocking,
+        )
     })
     .await
-    .map_err(|err| OAuthError::Callback(format!("callback server task failed: {err}")))?
+    .map_err(|err| OAuthError::Callback(format!("callback server task failed: {err}")))?;
+
+    cancel_guard.abort();
+    result
 }
 
 fn wait_for_callback_blocking(
@@ -539,8 +574,7 @@ fn wait_for_callback_blocking(
             });
         }
 
-        let poll = remaining.min(CALLBACK_POLL_INTERVAL);
-        let request = match server.recv_timeout(poll) {
+        let request = match server.recv_timeout(remaining) {
             Ok(Some(req)) => req,
             Ok(None) => continue,
             Err(err) => {
@@ -637,11 +671,13 @@ fn respond_html(request: tiny_http::Request, status_code: u16, body_text: &str) 
         r#"<!doctype html><html><head><meta charset="utf-8"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"#
     );
     let mut response = tiny_http::Response::from_string(html).with_status_code(status_code);
-    if let Ok(header) = tiny_http::Header::from_bytes(
-        b"Content-Type".as_slice(),
-        b"text/html; charset=utf-8".as_slice(),
-    ) {
-        response.add_header(header);
+    for (name, value) in [
+        ("Content-Type", "text/html; charset=utf-8"),
+        ("Connection", "close"),
+    ] {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
     }
     _ = request.respond(response);
 }
@@ -666,15 +702,11 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
-pub(crate) fn open_browser_url(url: &str) -> Result<(), String> {
-    webbrowser::open(url).map_err(|err| err.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex as StdMutex};
     use std::time::Duration;
 
     use base64::Engine as _;
@@ -691,7 +723,7 @@ mod tests {
         wait_for_callback,
     };
     use crate::config::PluginConfig;
-    use crate::test_support::dummy_emitter;
+    use crate::test_support::{dummy_emitter, recording_emitter};
 
     fn bind_test_server() -> (tiny_http::Server, u16) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
@@ -984,52 +1016,9 @@ mod tests {
         };
         let http_client = reqwest::Client::new();
 
-        // With `no_browser = true`, the browser hook must not run.
-        let emitter = dummy_emitter().await;
-        let opened = Arc::new(AtomicBool::new(false));
-        let opened_flag = Arc::clone(&opened);
-        let err = run_pkce_login(
-            &config,
-            &http_client,
-            true,
-            Duration::from_millis(80),
-            &emitter,
-            &CancellationToken::new(),
-            move |_| {
-                opened_flag.store(true, Ordering::SeqCst);
-                Ok(())
-            },
-        )
-        .await
-        .expect_err("no callback sent, should time out");
-        assert!(matches!(err, OAuthError::Timeout { .. }));
-        assert!(
-            !opened.load(Ordering::SeqCst),
-            "no_browser must skip browser launch"
-        );
-
-        // When browser launch fails, `run_pkce_login` returns `BrowserLaunchFailed` immediately
-        // without hanging on the callback listener.
-        let err = run_pkce_login(
-            &config,
-            &http_client,
-            false,
-            Duration::from_secs(5),
-            &emitter,
-            &CancellationToken::new(),
-            |_| Err("no browser available".to_owned()),
-        )
-        .await
-        .expect_err("browser launch failure must return immediately");
-        assert!(matches!(
-            err,
-            OAuthError::BrowserLaunchFailed(ref msg) if msg.contains("no browser available")
-        ));
-
         // With `no_browser = false`, the browser hook receives the authorize URL with
         // `http://localhost:<port>/auth/callback` and `originator=oxide-code`.
-        let captured_url: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
-        let url_slot = Arc::clone(&captured_url);
+        let emitter = dummy_emitter().await;
         let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
 
         let cb_client = http_client.clone();
@@ -1062,7 +1051,6 @@ mod tests {
             &emitter,
             &CancellationToken::new(),
             move |url| {
-                *url_slot.lock().expect("lock url") = Some(url.to_owned());
                 _ = url_tx.send(url.to_owned());
                 Ok(())
             },
@@ -1071,6 +1059,52 @@ mod tests {
         .expect("PKCE login with hook should succeed");
         driver.await.expect("driver");
         assert_eq!(token.access_token, "hook-access");
-        assert!(captured_url.lock().expect("lock url").is_some());
+
+        // With `no_browser = true`, the browser hook must not run.
+        let opened = Arc::new(AtomicBool::new(false));
+        let opened_flag = Arc::clone(&opened);
+        let err = run_pkce_login(
+            &config,
+            &http_client,
+            true,
+            Duration::from_millis(80),
+            &emitter,
+            &CancellationToken::new(),
+            move |_| {
+                opened_flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .expect_err("no callback sent, should time out");
+        assert!(matches!(err, OAuthError::Timeout { .. }));
+        assert!(
+            !opened.load(Ordering::SeqCst),
+            "no_browser must skip browser launch"
+        );
+
+        // When browser launch fails, `run_pkce_login` returns `BrowserLaunchFailed` immediately
+        // without emitting a stale PKCE challenge or hanging on the callback listener.
+        let (rec_emitter, mut challenges) = recording_emitter().await;
+        let err = run_pkce_login(
+            &config,
+            &http_client,
+            false,
+            Duration::from_secs(5),
+            &rec_emitter,
+            &CancellationToken::new(),
+            |_| Err("no browser available".to_owned()),
+        )
+        .await
+        .expect_err("browser launch failure must return immediately");
+        assert!(matches!(
+            err,
+            OAuthError::BrowserLaunchFailed(ref msg) if msg.contains("no browser available")
+        ));
+        tokio::task::yield_now().await;
+        assert!(
+            challenges.try_recv().is_err(),
+            "browser launch failure must not emit a PKCE challenge"
+        );
     }
 }

@@ -259,7 +259,7 @@ impl AuthProvider {
         open_browser: F,
     ) -> Result<AuthLoginResult, ProviderError>
     where
-        F: FnOnce(&str) -> Result<(), String>,
+        F: FnOnce(&str) -> Result<(), String> + Send + 'static,
     {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -341,7 +341,7 @@ impl AuthProvider {
         open_browser: F,
     ) -> Result<TokenResponse, ProviderError>
     where
-        F: FnOnce(&str) -> Result<(), String>,
+        F: FnOnce(&str) -> Result<(), String> + Send + 'static,
     {
         if !no_browser && headless {
             return run_device_login(
@@ -455,15 +455,16 @@ impl AuthProvider {
             .account_id
             .clone()
             .unwrap_or_else(|| token.account_id.clone());
-        let mut headers = BTreeMap::new();
-        _ = headers.insert("Accept".to_owned(), "text/event-stream".to_owned());
-        _ = headers.insert("ChatGPT-Account-Id".to_owned(), account_id);
-        _ = headers.insert(
-            "OpenAI-Beta".to_owned(),
-            "responses=experimental".to_owned(),
-        );
-        _ = headers.insert("User-Agent".to_owned(), plugin_user_agent());
-        _ = headers.insert("originator".to_owned(), ORIGINATOR.to_owned());
+        let headers = BTreeMap::from([
+            ("Accept".to_owned(), "text/event-stream".to_owned()),
+            ("ChatGPT-Account-Id".to_owned(), account_id),
+            (
+                "OpenAI-Beta".to_owned(),
+                "responses=experimental".to_owned(),
+            ),
+            ("User-Agent".to_owned(), plugin_user_agent()),
+            ("originator".to_owned(), ORIGINATOR.to_owned()),
+        ]);
 
         AuthResolveResult {
             token: Some(token.access_token.clone()),
@@ -620,7 +621,7 @@ mod tests {
     use crate::config::PluginConfig;
     use crate::oauth::{OAuthError, unix_now_secs};
     use crate::store::{StoredToken, TokenStore};
-    use crate::test_support::{dummy_emitter, make_jwt};
+    use crate::test_support::{make_jwt, recording_emitter};
 
     fn resolve_params(force_refresh: bool, account: Option<&str>) -> AuthResolveParams {
         AuthResolveParams {
@@ -1103,38 +1104,42 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn login_auto_falls_back_to_device_on_browser_launch_failure_while_browser_reports_error()
-    {
-        let server = MockServer::start().await;
-        let id_token = make_jwt("acct_browser_fallback", "fallback@example.com", "plus");
+    async fn mount_device_and_token_mocks(server: &MockServer, account_id: &str, user_code: &str) {
+        let id_token = make_jwt(account_id, "user@example.com", "plus");
         Mock::given(method("POST"))
             .and(path("/api/accounts/deviceauth/usercode"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "device_auth_id": "dev_browser_fallback",
-                "user_code": "OPEN-FALL",
+                "device_auth_id": format!("dev_{account_id}"),
+                "user_code": user_code,
                 "interval": 0
             })))
-            .mount(&server)
+            .mount(server)
             .await;
         Mock::given(method("POST"))
             .and(path("/api/accounts/deviceauth/token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "authorization_code": "fallback-code",
-                "code_verifier": "fallback-verifier"
+                "authorization_code": "device-code",
+                "code_verifier": "device-verifier"
             })))
-            .mount(&server)
+            .mount(server)
             .await;
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "device-fallback-access",
-                "refresh_token": "device-fallback-refresh",
+                "access_token": "mock-access",
+                "refresh_token": "mock-refresh",
                 "id_token": id_token,
                 "expires_in": 3600
             })))
-            .mount(&server)
+            .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    async fn login_auto_falls_back_to_device_on_browser_launch_failure_while_browser_reports_error()
+    {
+        let server = MockServer::start().await;
+        mount_device_and_token_mocks(&server, "acct_browser_fallback", "OPEN-FALL").await;
 
         let dir = TempDir::new().expect("tempdir");
         let provider = AuthProvider::new(PluginConfig {
@@ -1146,8 +1151,8 @@ mod tests {
         })
         .expect("provider");
 
-        // Explicit `browser` mode reports the launch error instead of falling back.
-        let emitter = dummy_emitter().await;
+        // Explicit `browser` mode reports the launch error without emitting a PKCE challenge.
+        let (emitter, mut challenges) = recording_emitter().await;
         let browser_err = provider
             .login_with_hooks(
                 &AuthLoginParams {
@@ -1168,8 +1173,14 @@ mod tests {
             ProviderError::OAuth(OAuthError::BrowserLaunchFailed(ref msg))
                 if msg.contains("xdg-open missing") && msg.contains("--device")
         ));
+        tokio::task::yield_now().await;
+        assert!(
+            challenges.try_recv().is_err(),
+            "failed browser launch must not emit a PKCE challenge"
+        );
 
-        // `auto` mode falls back immediately to device-code flow on browser launch failure.
+        // `auto` mode falls back immediately to device-code flow and emits only the device
+        // challenge.
         let res = provider
             .login_with_hooks(
                 &AuthLoginParams {
@@ -1187,6 +1198,104 @@ mod tests {
             .expect("auto mode should fall back to device login");
         assert!(res.authenticated);
         assert_eq!(res.account_id.as_deref(), Some("acct_browser_fallback"));
+
+        let challenge = tokio::time::timeout(Duration::from_secs(2), challenges.recv())
+            .await
+            .expect("receive challenge timeout")
+            .expect("device challenge");
+        assert_eq!(challenge.user_code.as_deref(), Some("OPEN-FALL"));
+        assert!(
+            challenges.try_recv().is_err(),
+            "auto fallback must emit only the device-code challenge"
+        );
+    }
+
+    #[tokio::test]
+    async fn login_auto_headless_selects_device_and_no_browser_keeps_pkce() {
+        let server = MockServer::start().await;
+        mount_device_and_token_mocks(&server, "acct_headless", "HEAD-LESS").await;
+
+        let dir = TempDir::new().expect("tempdir");
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: server.uri(),
+            client_id: "app_test".to_owned(),
+            callback_port: 0,
+            store_path: Some(dir.path().join("openai-auth.json")),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
+
+        // Headless `auto` with `no_browser = false` goes straight to device login without
+        // invoking the browser hook.
+        let (emitter, mut challenges) = recording_emitter().await;
+        let device_res = provider
+            .login_with_hooks(
+                &AuthLoginParams {
+                    provider: None,
+                    method: Some("auto".to_owned()),
+                    account: None,
+                    no_browser: false,
+                },
+                &emitter,
+                &CancellationToken::new(),
+                true,
+                |_| panic!("headless auto mode must not open browser"),
+            )
+            .await
+            .expect("headless auto mode should complete via device login");
+        assert!(device_res.authenticated);
+        let device_challenge = tokio::time::timeout(Duration::from_secs(2), challenges.recv())
+            .await
+            .expect("receive device challenge")
+            .expect("challenge");
+        assert_eq!(device_challenge.user_code.as_deref(), Some("HEAD-LESS"));
+
+        // Headless `auto` with `no_browser = true` preserves PKCE loopback login (escape hatch
+        // for SSH port forwarding) without invoking the browser hook.
+        let (pkce_emitter, mut pkce_challenges) = recording_emitter().await;
+        let driver = tokio::spawn(async move {
+            let challenge = tokio::time::timeout(Duration::from_secs(2), pkce_challenges.recv())
+                .await
+                .expect("receive pkce challenge")
+                .expect("pkce challenge");
+            assert_eq!(challenge.user_code, None);
+            let auth_url = reqwest::Url::parse(
+                challenge
+                    .verification_url
+                    .as_deref()
+                    .expect("verification_url"),
+            )
+            .expect("parse auth url");
+            let query: std::collections::BTreeMap<_, _> =
+                auth_url.query_pairs().into_owned().collect();
+            let redirect_uri = query.get("redirect_uri").expect("redirect_uri");
+            let state = query.get("state").expect("state");
+            let resp = reqwest::Client::new()
+                .get(format!("{redirect_uri}?code=pkce-ssh-code&state={state}"))
+                .send()
+                .await
+                .expect("send pkce callback");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        });
+
+        let pkce_res = provider
+            .login_with_hooks(
+                &AuthLoginParams {
+                    provider: None,
+                    method: Some("auto".to_owned()),
+                    account: None,
+                    no_browser: true,
+                },
+                &pkce_emitter,
+                &CancellationToken::new(),
+                true,
+                |_| panic!("no_browser must not open browser"),
+            )
+            .await
+            .expect("headless auto with no_browser should complete via PKCE");
+        driver.await.expect("driver");
+        assert!(pkce_res.authenticated);
+        assert_eq!(pkce_res.account_id.as_deref(), Some("acct_headless"));
     }
 
     #[tokio::test]

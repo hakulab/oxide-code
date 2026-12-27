@@ -299,12 +299,19 @@ fn build_authorization_url(
 }
 
 fn open_browser_best_effort(url: &str) {
-    if let Err(err) = webbrowser::open(url) {
-        tracing::debug!(
-            error = %err,
-            "failed to open browser for OAuth authorization"
-        );
-    }
+    let url = url.to_owned();
+    _ = tokio::task::spawn_blocking(move || {
+        let mut options = webbrowser::BrowserOptions::new();
+        _ = options.with_suppress_output(true);
+        if let Err(err) =
+            webbrowser::open_browser_with_options(webbrowser::Browser::Default, &url, &options)
+        {
+            tracing::debug!(
+                error = %err,
+                "failed to open browser for OAuth authorization"
+            );
+        }
+    });
 }
 
 async fn resolve_configured_client_secret(

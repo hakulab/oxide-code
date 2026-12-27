@@ -4,8 +4,13 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ox_jsonrpc::{ConcurrentAction, Response, serve_ndjson_concurrent};
+use ox_jsonrpc::{
+    ConcurrentAction, ParsedFrame, Response, parse_frame, read_line, serve_ndjson_concurrent,
+};
+use ox_protocol::plugin::{AuthChallengeParams, METHOD_AUTH_CHALLENGE};
 use serde_json::json;
+use tokio::io::BufReader;
+use tokio::sync::mpsc;
 
 use crate::oauth::ChallengeEmitter;
 
@@ -28,8 +33,18 @@ pub(crate) fn make_jwt(account_id: &str, email: &str, plan: &str) -> String {
 
 /// Constructs a live [`ChallengeEmitter`] backed by an in-memory JSON-RPC duplex stream.
 pub(crate) async fn dummy_emitter() -> ChallengeEmitter {
+    recording_emitter().await.0
+}
+
+/// Constructs a live [`ChallengeEmitter`] and a channel receiving every emitted `auth/challenge`
+/// payload in order.
+pub(crate) async fn recording_emitter() -> (
+    ChallengeEmitter,
+    mpsc::UnboundedReceiver<AuthChallengeParams>,
+) {
     let (tx_ready, rx_ready) = tokio::sync::oneshot::channel();
-    let (client_io, server_io) = tokio::io::duplex(1024);
+    let (tx_challenges, rx_challenges) = mpsc::unbounded_channel();
+    let (client_io, server_io) = tokio::io::duplex(4096);
     let (server_read, server_write) = tokio::io::split(server_io);
     let mut tx_slot = Some(tx_ready);
     _ = tokio::spawn(serve_ndjson_concurrent(
@@ -44,12 +59,25 @@ pub(crate) async fn dummy_emitter() -> ChallengeEmitter {
             ConcurrentAction::Reply(Response::ok(id, json!({})))
         },
     ));
-    let (_client_read, mut client_write) = tokio::io::split(client_io);
+    let (client_read, mut client_write) = tokio::io::split(client_io);
+    _ = tokio::spawn(async move {
+        let mut reader = BufReader::new(client_read);
+        while let Ok(Some(line)) = read_line(&mut reader).await {
+            if let Ok(ParsedFrame::Request(notification)) = parse_frame(&line)
+                && notification.method == METHOD_AUTH_CHALLENGE
+                && let Some(params) = notification.params
+                && let Ok(challenge) = serde_json::from_value::<AuthChallengeParams>(params)
+            {
+                _ = tx_challenges.send(challenge);
+            }
+        }
+    });
     ox_jsonrpc::write_message(
         &mut client_write,
         &ox_jsonrpc::Request::new(1, "ping", json!({})),
     )
     .await
     .expect("send ping");
-    rx_ready.await.expect("receive emitter")
+    let emitter = rx_ready.await.expect("receive emitter");
+    (emitter, rx_challenges)
 }

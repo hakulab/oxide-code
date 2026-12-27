@@ -606,9 +606,7 @@ mod tests {
 
     #[tokio::test]
     async fn addr_in_use_fallback_and_invalid_method_return_expected_results() {
-        let occupied = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("bind occupied port");
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind occupied port");
         let occupied_port = occupied.local_addr().expect("local_addr").port();
 
         let mock_server = MockServer::start().await;
