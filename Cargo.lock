@@ -2108,6 +2108,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-auth-openai"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "getrandom 0.4.4",
+ "ox-jsonrpc",
+ "ox-protocol",
+ "ox-sys",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "ox-plugin-compaction"
 version = "0.3.0"
 dependencies = [

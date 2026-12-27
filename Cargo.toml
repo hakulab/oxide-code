@@ -11,6 +11,7 @@ members = [
   "crates/ox-tui",
   "crates/ox-tui-previews",
   "crates/ox",
+  "plugins/ox-plugin-auth-openai",
   "plugins/ox-plugin-compaction",
   "plugins/ox-plugin-goal",
   "plugins/ox-plugin-guard",
