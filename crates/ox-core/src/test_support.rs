@@ -16,9 +16,9 @@ use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf
 use crate::agent::{Agent, AgentConfig};
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
-#[cfg(test)]
-use crate::config::ProviderConfig;
 use crate::config::ProviderWire;
+#[cfg(test)]
+use crate::config::{ProviderConfig, ProviderWireHints};
 #[cfg(test)]
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use crate::message::{ContentBlock, Message, ToolSpec};
@@ -922,8 +922,11 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
         base_url: None,
         api_key: None,
         api_key_file: None,
+        auth_plugin: None,
+        auth_account: None,
         auth_command: None,
         extra_headers: BTreeMap::new(),
+        wire_hints: ProviderWireHints::default(),
         extra_ca_certs: Vec::new(),
         no_proxy: false,
         timeout_ms: None,

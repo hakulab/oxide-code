@@ -371,8 +371,11 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
                 base_url: lookup.base_url,
                 api_key: lookup.api_key,
                 api_key_file: None,
+                auth_plugin: None,
+                auth_account: None,
                 auth_command: None,
                 extra_headers: BTreeMap::new(),
+                wire_hints: ox_core::config::ProviderWireHints::default(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: None,
@@ -625,6 +628,10 @@ fn apply_provider_overrides(
         .as_deref()
         .is_some_and(|key| !key.trim().is_empty())
         || provider_cfg.api_key_file.is_some()
+        || provider_cfg
+            .auth_plugin
+            .as_deref()
+            .is_some_and(|plugin| !plugin.trim().is_empty())
         || provider_cfg.auth_command.is_some();
     if !has_config_credentials && let Some(key) = api_key {
         provider_cfg.api_key = Some(key);
@@ -1784,6 +1791,17 @@ mod tests {
         );
         assert_eq!(with_auth_cmd.auth_command, Some(vec!["get-token".into()]));
 
+        let mut with_auth_plugin = empty_provider_config(ProviderWire::OpenAi);
+        with_auth_plugin.auth_plugin = Some("test-auth".into());
+        apply_provider_overrides(&mut with_auth_plugin, None, Some("cli-key".into()));
+        assert_eq!(with_auth_plugin.api_key, None);
+        assert_eq!(with_auth_plugin.auth_plugin.as_deref(), Some("test-auth"));
+
+        let mut with_blank_auth_plugin = empty_provider_config(ProviderWire::OpenAi);
+        with_blank_auth_plugin.auth_plugin = Some("   ".into());
+        apply_provider_overrides(&mut with_blank_auth_plugin, None, Some("cli-key".into()));
+        assert_eq!(with_blank_auth_plugin.api_key.as_deref(), Some("cli-key"));
+
         let mut with_blank_key = empty_provider_config(ProviderWire::OpenAi);
         with_blank_key.api_key = Some("   ".into());
         apply_provider_overrides(&mut with_blank_key, None, Some("cli-key".into()));
@@ -1897,8 +1915,11 @@ mod tests {
             base_url: None,
             api_key: None,
             api_key_file: None,
+            auth_plugin: None,
+            auth_account: None,
             auth_command: None,
             extra_headers: BTreeMap::new(),
+            wire_hints: ox_core::config::ProviderWireHints::default(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,

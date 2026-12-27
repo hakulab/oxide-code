@@ -746,6 +746,10 @@ fn check_config_warns_on_missing_provider_credentials_outside_tls_proxy() {
             wire = "openai"
             api_key_file = "{key_file_display}"
 
+            [providers.plugin_based]
+            wire = "openai"
+            auth_plugin = "test-auth"
+
             [providers.cmd_based]
             wire = "anthropic"
             auth_command = ["echo", "token"]

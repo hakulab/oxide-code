@@ -16,19 +16,22 @@ use crate::hooks::HookConfig;
 use crate::permissions::SessionMode;
 use crate::plugin::PluginConfig;
 
-pub use compaction::{
+pub use ox_protocol::plugin::ProviderWireHints;
+
+pub use self::compaction::{
     CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_MAX_ATTEMPTS,
     DEFAULT_RESERVE_TOKENS, DEFAULT_THRESHOLD_TOKENS,
 };
-pub use loader::{
+pub use self::loader::{
     LoadedConfig, PACKAGE_MANIFEST_FILENAME, PackageManifest, PackageOrigin, PackageRoot,
     VersionCompatibility, default_bundled_package_dirs, discover_bundled_package_dirs,
 };
-pub use profile::{
+pub use self::profile::{
     AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
 };
-pub use provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
-pub use sandbox::{LinuxSandboxBackend, SandboxConfig};
+pub(crate) use self::provider::unix_secs_to_system_time;
+pub use self::provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
+pub use self::sandbox::{LinuxSandboxBackend, SandboxConfig};
 
 /// User-facing message emitted when runtime model switching is unavailable in the active session.
 pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =

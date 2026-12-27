@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
+use ox_protocol::plugin::ProviderWireHints;
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::error::Category;
@@ -42,7 +43,8 @@ impl ProviderWire {
         }
     }
 
-    /// Returns the environment variable checked when no static or command credential resolves.
+    /// Returns the environment variable checked when no static or dynamic (`auth_plugin` or
+    /// `auth_command`) credential resolves.
     pub const fn fallback_env_var(self) -> &'static str {
         match self {
             Self::Google => "GEMINI_API_KEY",
@@ -52,7 +54,7 @@ impl ProviderWire {
     }
 
     /// Returns lowercase HTTP header names that satisfy authentication when present in
-    /// `extra_headers` or `auth_command` JSON headers.
+    /// `extra_headers` or dynamic authentication (`auth_plugin` or `auth_command`) headers.
     pub const fn auth_header_names(self) -> &'static [&'static str] {
         match self {
             Self::Google => &["authorization", "x-goog-api-key"],
@@ -73,6 +75,12 @@ pub struct ProviderConfig {
     pub api_key: Option<String>,
     /// Path to a file containing the API key.
     pub api_key_file: Option<PathBuf>,
+    /// Name of a plugin advertising `provider_auth` used to resolve credentials.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_plugin: Option<String>,
+    /// Optional account selector forwarded to `auth_plugin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_account: Option<String>,
     /// Command whose stdout prints a bearer token, API key, or JSON credential object (args
     /// redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
@@ -80,6 +88,9 @@ pub struct ProviderConfig {
     /// Higher-priority credentials suppress conflicting static authentication headers.
     #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
+    /// Optional wire-shaping hints applied to outbound model requests for this provider.
+    #[serde(default, skip_serializing_if = "is_default_wire_hints")]
+    pub wire_hints: ProviderWireHints,
     /// PEM CA certificate files. When non-empty, TLS verifies directly against these roots via
     /// rustls / webpki.
     #[serde(default)]
@@ -100,20 +111,27 @@ pub struct ProviderConfig {
 pub struct ResolvedCredential {
     /// Optional bearer token or API key (redacted in [`fmt::Debug`]).
     pub token: Option<String>,
-    /// Additional HTTP headers supplied by `auth_command` (values redacted in [`fmt::Debug`]).
+    /// Additional HTTP headers supplied by dynamic authentication (values redacted in
+    /// [`fmt::Debug`]).
     pub headers: BTreeMap<String, String>,
+    /// Optional provider API base URL override supplied by dynamic authentication.
+    pub base_url: Option<String>,
     /// Optional expiration timestamp after which cached credentials should be refreshed.
     pub expires_at: Option<SystemTime>,
+    /// Optional wire-shaping hints supplied by dynamic authentication.
+    pub wire_hints: ProviderWireHints,
 }
 
 impl ResolvedCredential {
-    /// Creates a token-only credential with no extra headers or expiration.
+    /// Creates a token-only credential with no extra headers, base URL, expiration, or wire hints.
     #[must_use]
     pub fn from_token(token: impl Into<String>) -> Self {
         Self {
             token: Some(token.into()),
             headers: BTreeMap::new(),
+            base_url: None,
             expires_at: None,
+            wire_hints: ProviderWireHints::default(),
         }
     }
 
@@ -141,20 +159,22 @@ impl fmt::Debug for ResolvedCredential {
         f.debug_struct("ResolvedCredential")
             .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
             .field("headers", &redacted_headers)
+            .field("base_url", &self.base_url)
             .field("expires_at", &self.expires_at)
+            .field("wire_hints", &self.wire_hints)
             .finish()
     }
 }
 
 impl ProviderConfig {
-    /// Resolves the provider's credential along with whether it was produced by `auth_command`.
-    pub(crate) async fn resolve_credential_with_source(
+    /// Resolves static credentials (`api_key` > `api_key_file`).
+    pub(crate) async fn resolve_static_credential(
         &self,
-    ) -> Result<Option<(ResolvedCredential, bool)>, ConfigError> {
+    ) -> Result<Option<ResolvedCredential>, ConfigError> {
         if let Some(key) = &self.api_key {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
-                return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
+                return Ok(Some(ResolvedCredential::from_token(trimmed)));
             }
         }
 
@@ -168,74 +188,112 @@ impl ProviderConfig {
                     })?;
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
-            }
-        }
-
-        if let Some(cmd) = &self.auth_command {
-            let (program, args) = cmd.split_first().ok_or(ConfigError::EmptyAuthCommand)?;
-            let timeout_ms = self.timeout_ms.unwrap_or(DEFAULT_AUTH_COMMAND_TIMEOUT_MS);
-            let mut command = Command::new(program);
-            command
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-
-            let mut child = ProcessGroupChild::spawn(&mut command).map_err(|source| {
-                ConfigError::AuthCommandSpawn {
-                    program: program.clone(),
-                    source,
-                }
-            })?;
-
-            let output = match child
-                .wait_with_bounded_output(
-                    None,
-                    Some(Duration::from_millis(timeout_ms)),
-                    None,
-                    MAX_AUTH_COMMAND_OUTPUT_BYTES + 1,
-                )
-                .await
-                .map_err(|source| ConfigError::AuthCommandSpawn {
-                    program: program.clone(),
-                    source,
-                })? {
-                ProcessOutput::Completed(output) => output,
-                ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
-                    return Err(ConfigError::AuthCommandTimeout {
-                        program: program.clone(),
-                        timeout_ms,
-                    });
-                }
-            };
-
-            if !output.status.success() {
-                return Err(ConfigError::AuthCommandFailed {
-                    program: program.clone(),
-                    status: output.status.to_string(),
-                });
-            }
-
-            if output.stdout.len() > MAX_AUTH_COMMAND_OUTPUT_BYTES {
-                return Err(auth_output_error(
-                    program,
-                    format!("stdout exceeded {MAX_AUTH_COMMAND_OUTPUT_BYTES} byte limit"),
-                ));
-            }
-
-            let stdout = String::from_utf8(output.stdout).map_err(|source| {
-                ConfigError::AuthCommandUtf8 {
-                    program: program.clone(),
-                    source,
-                }
-            })?;
-            if let Some(credential) = parse_auth_command_output(program, &stdout)? {
-                return Ok(Some((credential, true)));
+                return Ok(Some(ResolvedCredential::from_token(trimmed)));
             }
         }
 
         Ok(None)
+    }
+
+    /// Resolves credentials by executing `auth_command`, if configured.
+    pub(crate) async fn resolve_auth_command_credential(
+        &self,
+    ) -> Result<Option<ResolvedCredential>, ConfigError> {
+        let Some(cmd) = &self.auth_command else {
+            return Ok(None);
+        };
+        let (program, args) = cmd.split_first().ok_or(ConfigError::EmptyAuthCommand)?;
+        let timeout_ms = self.timeout_ms.unwrap_or(DEFAULT_AUTH_COMMAND_TIMEOUT_MS);
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = ProcessGroupChild::spawn(&mut command).map_err(|source| {
+            ConfigError::AuthCommandSpawn {
+                program: program.clone(),
+                source,
+            }
+        })?;
+
+        let output = match child
+            .wait_with_bounded_output(
+                None,
+                Some(Duration::from_millis(timeout_ms)),
+                None,
+                MAX_AUTH_COMMAND_OUTPUT_BYTES + 1,
+            )
+            .await
+            .map_err(|source| ConfigError::AuthCommandSpawn {
+                program: program.clone(),
+                source,
+            })? {
+            ProcessOutput::Completed(output) => output,
+            ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+                return Err(ConfigError::AuthCommandTimeout {
+                    program: program.clone(),
+                    timeout_ms,
+                });
+            }
+        };
+
+        if !output.status.success() {
+            return Err(ConfigError::AuthCommandFailed {
+                program: program.clone(),
+                status: output.status.to_string(),
+            });
+        }
+
+        if output.stdout.len() > MAX_AUTH_COMMAND_OUTPUT_BYTES {
+            return Err(auth_output_error(
+                program,
+                format!("stdout exceeded {MAX_AUTH_COMMAND_OUTPUT_BYTES} byte limit"),
+            ));
+        }
+
+        let stdout =
+            String::from_utf8(output.stdout).map_err(|source| ConfigError::AuthCommandUtf8 {
+                program: program.clone(),
+                source,
+            })?;
+        parse_auth_command_output(program, &stdout)
+    }
+
+    /// Resolves the provider's credential along with whether it was produced by `auth_command`.
+    #[cfg(test)]
+    pub(crate) async fn resolve_credential_with_source(
+        &self,
+    ) -> Result<Option<(ResolvedCredential, bool)>, ConfigError> {
+        if let Some(credential) = self.resolve_static_credential().await? {
+            return Ok(Some((credential, false)));
+        }
+
+        if let Some(credential) = self.resolve_auth_command_credential().await? {
+            return Ok(Some((credential, true)));
+        }
+
+        Ok(None)
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference"
+)]
+fn is_default_wire_hints(hints: &ProviderWireHints) -> bool {
+    *hints == ProviderWireHints::default()
+}
+
+/// Converts a Unix epoch timestamp in seconds to a [`SystemTime`], returning `None` if it falls
+/// outside the representable range.
+pub(crate) fn unix_secs_to_system_time(secs: i64) -> Option<SystemTime> {
+    let duration = Duration::from_secs(secs.unsigned_abs());
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(duration)
+    } else {
+        UNIX_EPOCH.checked_sub(duration)
     }
 }
 
@@ -265,11 +323,7 @@ fn parse_auth_command_output(
     }
 
     if !trimmed.starts_with('{') {
-        return Ok(Some(ResolvedCredential {
-            token: Some(trimmed.to_owned()),
-            headers: BTreeMap::new(),
-            expires_at: None,
-        }));
+        return Ok(Some(ResolvedCredential::from_token(trimmed)));
     }
 
     let parsed: AuthCommandJson = serde_json::from_str(trimmed).map_err(|err| {
@@ -315,21 +369,16 @@ fn parse_auth_command_output(
     Ok(Some(ResolvedCredential {
         token,
         headers: parsed.headers,
+        base_url: None,
         expires_at,
+        wire_hints: ProviderWireHints::default(),
     }))
 }
 
 fn parse_expires_at(program: &str, value: ExpiresAtValue) -> Result<SystemTime, ConfigError> {
     match value {
-        ExpiresAtValue::Int(secs) => {
-            let duration = Duration::from_secs(secs.unsigned_abs());
-            let time = if secs >= 0 {
-                UNIX_EPOCH.checked_add(duration)
-            } else {
-                UNIX_EPOCH.checked_sub(duration)
-            };
-            time.ok_or_else(|| auth_output_error(program, "expires_at timestamp is out of range"))
-        }
+        ExpiresAtValue::Int(secs) => unix_secs_to_system_time(secs)
+            .ok_or_else(|| auth_output_error(program, "expires_at timestamp is out of range")),
 
         ExpiresAtValue::Float(secs) => {
             if !secs.is_finite() {
@@ -389,8 +438,11 @@ impl fmt::Debug for ProviderConfig {
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("api_key_file", &self.api_key_file)
+            .field("auth_plugin", &self.auth_plugin)
+            .field("auth_account", &self.auth_account)
             .field("auth_command", &redacted_auth_command)
             .field("extra_headers", &redacted_headers)
+            .field("wire_hints", &self.wire_hints)
             .field("extra_ca_certs", &self.extra_ca_certs)
             .field("no_proxy", &self.no_proxy)
             .field("timeout_ms", &self.timeout_ms)
@@ -648,20 +700,12 @@ mod tests {
             (
                 "legacy plain-text",
                 "  plain-secret-token \n",
-                Some(ResolvedCredential {
-                    token: Some("plain-secret-token".into()),
-                    headers: BTreeMap::new(),
-                    expires_at: None,
-                }),
+                Some(ResolvedCredential::from_token("plain-secret-token")),
             ),
             (
                 "json token only",
                 r#"{"token":"  json-tok  "}"#,
-                Some(ResolvedCredential {
-                    token: Some("json-tok".into()),
-                    headers: BTreeMap::new(),
-                    expires_at: None,
-                }),
+                Some(ResolvedCredential::from_token("json-tok")),
             ),
             (
                 "json headers only",
@@ -669,7 +713,9 @@ mod tests {
                 Some(ResolvedCredential {
                     token: None,
                     headers: headers(&[("x-tenant", "acme"), ("x-key", "hdr-secret")]),
+                    base_url: None,
                     expires_at: None,
+                    wire_hints: ProviderWireHints::default(),
                 }),
             ),
             (
@@ -678,7 +724,9 @@ mod tests {
                 Some(ResolvedCredential {
                     token: Some("tok".into()),
                     headers: headers(&[("x-tenant", "acme")]),
+                    base_url: None,
                     expires_at: None,
+                    wire_hints: ProviderWireHints::default(),
                 }),
             ),
             (
@@ -687,7 +735,9 @@ mod tests {
                 Some(ResolvedCredential {
                     token: Some("tok".into()),
                     headers: BTreeMap::new(),
+                    base_url: None,
                     expires_at: Some(epoch_1700m),
+                    wire_hints: ProviderWireHints::default(),
                 }),
             ),
             (
@@ -696,7 +746,9 @@ mod tests {
                 Some(ResolvedCredential {
                     token: Some("tok".into()),
                     headers: BTreeMap::new(),
+                    base_url: None,
                     expires_at: Some(epoch_1700m_half),
+                    wire_hints: ProviderWireHints::default(),
                 }),
             ),
             (
@@ -705,7 +757,9 @@ mod tests {
                 Some(ResolvedCredential {
                     token: Some("tok".into()),
                     headers: BTreeMap::new(),
+                    base_url: None,
                     expires_at: Some(epoch_1700m),
+                    wire_hints: ProviderWireHints::default(),
                 }),
             ),
             (
@@ -714,7 +768,9 @@ mod tests {
                 Some(ResolvedCredential {
                     token: Some("tok".into()),
                     headers: BTreeMap::new(),
+                    base_url: None,
                     expires_at: Some(epoch_1700m),
+                    wire_hints: ProviderWireHints::default(),
                 }),
             ),
         ];
@@ -802,7 +858,9 @@ mod tests {
         let cred = ResolvedCredential {
             token: Some("secret-bearer-token".into()),
             headers,
+            base_url: Some("https://example.invalid/api".into()),
             expires_at: Some(expires_at),
+            wire_hints: ProviderWireHints::default(),
         };
 
         let rendered = format!("{cred:?}");

@@ -7,7 +7,7 @@ use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
 use super::SpawnError;
 use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing};
-use crate::client::{ReasoningEffort, Wire, build_wire};
+use crate::client::{AuthPluginRegistry, ReasoningEffort, Wire, build_wire_with_auth};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 
 const MAX_MATCHING_CONFIGURED_KEYS: usize = 5;
@@ -131,6 +131,7 @@ pub struct ConfigModelResolver {
     models: BTreeMap<String, ModelConfig>,
     profiles: BTreeMap<String, AgentProfile>,
     catalog: ModelCatalog,
+    auth_registry: Option<AuthPluginRegistry>,
     wire_cache: Mutex<BTreeMap<String, Arc<dyn Wire>>>,
 }
 
@@ -157,8 +158,16 @@ impl ConfigModelResolver {
             models,
             profiles,
             catalog,
+            auth_registry: None,
             wire_cache: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Attaches an [`AuthPluginRegistry`] used when building wires for configured providers.
+    #[must_use]
+    pub fn with_auth_registry(mut self, registry: AuthPluginRegistry) -> Self {
+        self.auth_registry = Some(registry);
+        self
     }
 
     /// Associates the initial inherited default target with its `[models.<key>]` config key.
@@ -348,8 +357,12 @@ impl ConfigModelResolver {
             return Ok(Arc::clone(cached));
         }
 
-        let built = build_wire(provider_cfg.clone())
-            .map_err(|err| SpawnError::WireError(err.to_string()))?;
+        let built = build_wire_with_auth(
+            Some(provider_name.to_owned()),
+            provider_cfg.clone(),
+            self.auth_registry.clone(),
+        )
+        .map_err(|err| SpawnError::WireError(err.to_string()))?;
         let mut cache = lock_unpoisoned(&self.wire_cache);
         let entry = cache
             .entry(provider_name.to_owned())

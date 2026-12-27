@@ -1,6 +1,6 @@
 //! Host-side [`PluginError`].
 
-use ox_protocol::plugin::ProtocolVersionMismatch;
+use ox_protocol::plugin::{AUTH_REQUIRED_ERROR_CODE, ProtocolVersionMismatch};
 use thiserror::Error;
 
 /// Errors produced while spawning or communicating with a plugin process.
@@ -59,4 +59,18 @@ pub enum PluginError {
         /// Error message from the most recent restart attempt.
         last_error: String,
     },
+}
+
+impl PluginError {
+    /// Returns `true` when the plugin rejected the request with `AUTH_REQUIRED` (`-32010`).
+    #[must_use]
+    pub const fn is_auth_required(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc {
+                code: AUTH_REQUIRED_ERROR_CODE,
+                ..
+            }
+        )
+    }
 }

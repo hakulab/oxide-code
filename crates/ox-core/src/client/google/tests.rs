@@ -363,7 +363,10 @@ async fn multi_turn_omitted_tool_call_ids_and_legacy_duplicate_id_replay() {
     );
 
     let replay_req = two_tool_turn_request("Inspect workspace", &id1, &id2);
-    let encoded = serde_json::to_value(GeminiRequest::from_request(&replay_req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        GeminiRequest::from_request(&replay_req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         encoded["contents"][2]["parts"][0]["functionResponse"]["id"],
         id1
@@ -384,8 +387,10 @@ async fn multi_turn_omitted_tool_call_ids_and_legacy_duplicate_id_replay() {
     // Legacy persisted history with duplicate synthetic IDs still pairs each ToolResult with its
     // preceding ToolCall.
     let legacy_req = two_tool_turn_request("Legacy session", "call_1", "call_1");
-    let legacy_encoded =
-        serde_json::to_value(GeminiRequest::from_request(&legacy_req).unwrap()).unwrap();
+    let legacy_encoded = serde_json::to_value(
+        GeminiRequest::from_request(&legacy_req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         legacy_encoded["contents"][2]["parts"][0]["functionResponse"]["name"],
         "read"
@@ -601,7 +606,10 @@ fn tool_result_resolves_originating_tool_name() {
         prompt_cache_key: None,
     };
 
-    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        GeminiRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     insta::assert_json_snapshot!(encoded, @r#"
     {
       "contents": [
@@ -677,7 +685,10 @@ fn serializes_reasoning_block_with_thought_flag_and_signature() {
         prompt_cache_key: None,
     };
 
-    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        GeminiRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     let parts = &encoded["contents"][0]["parts"];
     assert_eq!(
         parts[0],
@@ -732,7 +743,10 @@ fn maps_reasoning_effort_levels() {
             reasoning_effort: Some(effort),
             prompt_cache_key: None,
         };
-        let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+        let encoded = serde_json::to_value(
+            GeminiRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             encoded["generationConfig"]["thinkingConfig"], expected_thinking,
             "effort={effort:?}"
@@ -784,7 +798,10 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         prompt_cache_key: None,
     };
 
-    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        GeminiRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     let parts = &encoded["contents"][0]["parts"];
     assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
     assert_eq!(parts[0]["inlineData"]["data"], "aGVsbG8=");
@@ -828,7 +845,8 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
             )],
             ..req.clone()
         };
-        let err = GeminiRequest::from_request(&invalid_req).expect_err(media_type);
+        let err = GeminiRequest::from_request(&invalid_req, ProviderWireHints::default())
+            .expect_err(media_type);
         assert!(
             matches!(err, ClientError::UnsupportedContent(_)),
             "media_type={media_type}"
@@ -872,7 +890,7 @@ fn endpoint_validates_model_identifier_and_rejects_url_injection() {
     .expect("create wire");
 
     for valid in ["gemini-helium", "model_v1.2@20260101", "a.b-c_d"] {
-        let url = wire.endpoint(valid).expect("valid model id");
+        let url = wire.endpoint(valid, None).expect("valid model id");
         assert_eq!(
             url,
             format!("https://example.test/v1beta/models/{valid}:streamGenerateContent?alt=sse"),
@@ -890,7 +908,7 @@ fn endpoint_validates_model_identifier_and_rejects_url_injection() {
         "a#frag",
         "model name",
     ] {
-        let err = wire.endpoint(invalid).expect_err("invalid model id");
+        let err = wire.endpoint(invalid, None).expect_err("invalid model id");
         assert!(
             matches!(err, ClientError::InvalidModel(ref got) if got == invalid),
             "expected InvalidModel for `{invalid}`, got {err:?}"
