@@ -1148,6 +1148,83 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
 }
 
 #[test]
+fn pending_submit_operates_on_root_when_subagent_focused() {
+    let mut app = test_app();
+    app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "worker-1".into(),
+            description: "audit".into(),
+            profile: None,
+            model: TEST_MODEL.into(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: Usage::default(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+            state: ox_core::subagent::TeammateState::Waiting,
+            turns: 0,
+            session_id: Some("sub-1".into()),
+        },
+    ));
+    app.begin_plugin_load(crate::app::PluginLoadKind::Startup);
+    app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "queued for root".into(),
+        }],
+        Vec::new(),
+        None,
+    );
+
+    assert!(app.focus_subagent("worker-1"));
+    assert!(app.pending_submit().is_some());
+    assert!(
+        app.unfinished_work_summary()
+            .is_some_and(|summary| summary.contains("1 queued message"))
+    );
+    assert!(
+        app.notices()
+            .get("plugins.loading")
+            .is_some_and(|n| n.message.contains("message queued"))
+    );
+
+    // Cancelling while focused on a subagent restores the draft into root's composer.
+    assert!(app.cancel_pending_submit());
+    assert!(app.pending_submit().is_none());
+    assert_eq!(app.input(), "");
+    assert_eq!(
+        app.root_session().composer.input.as_str(),
+        "queued for root"
+    );
+
+    // Re-queue and verify finish_plugin_load gates on root_is_busy() even when subagent is focused.
+    app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "second queued".into(),
+        }],
+        Vec::new(),
+        None,
+    );
+    app.apply_agent_event(AgentEvent::TextDelta("working".into()));
+    assert!(app.root_is_busy());
+    assert!(app.finish_plugin_load().is_none());
+    assert!(app.pending_submit().is_some());
+
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    let drained = app
+        .finish_plugin_load()
+        .expect("idle root should drain pending_submit");
+    assert_eq!(
+        drained.content,
+        vec![ContentBlock::Text {
+            text: "second queued".into(),
+        }]
+    );
+}
+
+#[test]
 fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_tokens() {
     let img = ContentBlock::Attachment {
         media_type: "image/png".into(),

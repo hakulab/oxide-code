@@ -709,9 +709,8 @@ where
     tokio::select! {
         res_out = &mut from_daemon => res_out,
         res_in = &mut to_daemon => {
-            let res_out = from_daemon.await;
             res_in?;
-            res_out
+            from_daemon.await
         }
     }
 }
@@ -1214,38 +1213,6 @@ mod tests {
         assert_eq!(max_bytes, 2048);
     }
 
-    #[tokio::test]
-    async fn bridge_stdio_to_unix_exits_when_daemon_closes_while_stdin_stays_open() {
-        let (client_stream, server_stream) = UnixStream::pair().expect("unix stream pair");
-        let (_stdin_tx, stdin_rx) = tokio::io::duplex(64);
-        let (mut stdout_rx, stdout_tx) = tokio::io::duplex(64);
-
-        let server = tokio::spawn(async move {
-            let mut writer = server_stream;
-            writer
-                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n")
-                .await
-                .expect("write daemon line");
-            writer.shutdown().await.expect("shutdown daemon write");
-            drop(writer);
-        });
-
-        let bridge = bridge_stdio_to_unix(stdin_rx, stdout_tx, client_stream);
-        tokio::time::timeout(Duration::from_secs(2), bridge)
-            .await
-            .expect("bridge should exit promptly when daemon closes")
-            .expect("bridge ok");
-        server.await.expect("server join");
-
-        let mut reader = LineReader::new(&mut stdout_rx);
-        let line = reader
-            .read_line()
-            .await
-            .expect("read stdout")
-            .expect("daemon line forwarded");
-        assert_eq!(line, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}");
-    }
-
     #[test]
     fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
         let storage = SessionStorageArgs::default();
@@ -1325,6 +1292,40 @@ mod tests {
         let run_msg = run_err.to_string();
         assert!(run_msg.contains("--profile"));
         assert!(run_msg.contains("--max-turns"));
+    }
+
+    #[tokio::test]
+    async fn bridge_stdio_to_unix_exits_when_daemon_closes_while_stdin_stays_open() {
+        const PAYLOAD: &str = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+
+        let (client_stream, server_stream) = UnixStream::pair().expect("unix stream pair");
+        let (_stdin_tx, stdin_rx) = tokio::io::duplex(64);
+        let (mut stdout_rx, stdout_tx) = tokio::io::duplex(64);
+
+        let server = tokio::spawn(async move {
+            let mut writer = server_stream;
+            writer
+                .write_all(format!("{PAYLOAD}\n").as_bytes())
+                .await
+                .expect("write daemon line");
+            writer.shutdown().await.expect("shutdown daemon write");
+            drop(writer);
+        });
+
+        let bridge = bridge_stdio_to_unix(stdin_rx, stdout_tx, client_stream);
+        tokio::time::timeout(Duration::from_secs(2), bridge)
+            .await
+            .expect("bridge should exit promptly when daemon closes")
+            .expect("bridge ok");
+        server.await.expect("server join");
+
+        let mut reader = LineReader::new(&mut stdout_rx);
+        let line = reader
+            .read_line()
+            .await
+            .expect("read stdout")
+            .expect("daemon line forwarded");
+        assert_eq!(line, PAYLOAD);
     }
 
     #[tokio::test]

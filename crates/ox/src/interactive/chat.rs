@@ -305,18 +305,6 @@ pub(super) async fn build_chat_agent(
     Ok((agent, app, active_plugins))
 }
 
-fn wire_standalone_enqueue_prompt(
-    host_callback: &WorkspaceHostCallback,
-    mailbox: &Arc<AgentMailbox>,
-    app: &App,
-) {
-    host_callback.set_enqueue_prompt_handler(Some(standalone_enqueue_prompt_handler(
-        host_callback.session_id_handle(),
-        Arc::clone(mailbox),
-        app.root_busy_flag(),
-    )));
-}
-
 async fn resolve_chat_workspace(
     chat: &ChatArgs,
     default_config_path: Option<PathBuf>,
@@ -441,6 +429,51 @@ fn has_enabled_plugins(ws: &WorkspaceRuntime) -> bool {
         .any(PluginConfig::is_enabled)
 }
 
+fn wire_standalone_enqueue_prompt(
+    host_callback: &WorkspaceHostCallback,
+    mailbox: &Arc<AgentMailbox>,
+    app: &App,
+) {
+    host_callback.set_enqueue_prompt_handler(Some(standalone_enqueue_prompt_handler(
+        host_callback.session_id_handle(),
+        Arc::clone(mailbox),
+        app.root_busy_flag(),
+    )));
+}
+
+fn standalone_enqueue_prompt_handler(
+    session_id_handle: Arc<RwLock<Option<String>>>,
+    mailbox: Arc<AgentMailbox>,
+    root_busy: Arc<AtomicBool>,
+) -> EnqueuePromptHandler {
+    Arc::new(
+        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
+            let session_id_handle = Arc::clone(&session_id_handle);
+            let mailbox = Arc::clone(&mailbox);
+            let root_busy = Arc::clone(&root_busy);
+            Box::pin(async move {
+                let active_session_id = read_unpoisoned(&session_id_handle).clone();
+                if params.session_id != active_session_id {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                }
+
+                let busy = root_busy.load(Ordering::Acquire);
+                if !busy && !params.wake_if_idle {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                }
+
+                let source = params.source.unwrap_or_else(|| "plugin".to_owned());
+                match mailbox.send(source, ROOT_PEER_ID, params.prompt) {
+                    Ok(_) if busy => Ok(EnqueueDelivery::QueuedSteering),
+                    Ok(_) => Ok(EnqueueDelivery::StartedTurn),
+                    Err(MailboxError::UnknownPeer(_)) => Ok(EnqueueDelivery::SessionNotFound),
+                    Err(err) => Err(err.to_string()),
+                }
+            })
+        },
+    )
+}
+
 fn finalize_chat_app(
     app: App,
     mailbox: &Arc<AgentMailbox>,
@@ -491,39 +524,6 @@ fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
     let notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
     (mailbox, notify)
-}
-
-fn standalone_enqueue_prompt_handler(
-    session_id_handle: Arc<RwLock<Option<String>>>,
-    mailbox: Arc<AgentMailbox>,
-    root_busy: Arc<AtomicBool>,
-) -> EnqueuePromptHandler {
-    Arc::new(
-        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
-            let session_id_handle = Arc::clone(&session_id_handle);
-            let mailbox = Arc::clone(&mailbox);
-            let root_busy = Arc::clone(&root_busy);
-            Box::pin(async move {
-                let active_session_id = read_unpoisoned(&session_id_handle).clone();
-                if params.session_id != active_session_id {
-                    return Ok(EnqueueDelivery::SessionNotFound);
-                }
-
-                let busy = root_busy.load(Ordering::Acquire);
-                if !busy && !params.wake_if_idle {
-                    return Ok(EnqueueDelivery::SessionNotFound);
-                }
-
-                let source = params.source.unwrap_or_else(|| "plugin".to_owned());
-                match mailbox.send(source, ROOT_PEER_ID, params.prompt) {
-                    Ok(_) if busy => Ok(EnqueueDelivery::QueuedSteering),
-                    Ok(_) => Ok(EnqueueDelivery::StartedTurn),
-                    Err(MailboxError::UnknownPeer(_)) => Ok(EnqueueDelivery::SessionNotFound),
-                    Err(err) => Err(err.to_string()),
-                }
-            })
-        },
-    )
 }
 
 fn apply_tui_config(
@@ -735,7 +735,9 @@ impl PluginReloader for WorkspacePluginReloader {
         };
         let old_plugins = std::mem::take(&mut *lock_unpoisoned(&self.active_plugins));
         if !old_plugins.is_empty() {
-            self.host_callback.fail_all_tasks("plugin reloaded");
+            for old in &old_plugins {
+                self.host_callback.fail_client_tasks(old, "plugin reloaded");
+            }
             tokio::spawn(async move {
                 shutdown_plugins(&old_plugins).await;
             });
@@ -790,16 +792,9 @@ impl PluginReloader for WorkspacePluginReloader {
             };
         };
 
-        self.host_callback
-            .fail_plugin_tasks(name, "plugin reloaded");
-
         let (old_client, clients, outcome) = match prepared.client {
             Ok(new_client) => {
                 let new_name = new_client.manifest().name.clone();
-                if new_name != name {
-                    self.host_callback
-                        .fail_plugin_tasks(&new_name, "plugin reloaded");
-                }
                 lock_unpoisoned(&self.manifest_to_config)
                     .insert(new_name.clone(), prepared.config_name);
                 {
@@ -853,6 +848,8 @@ impl PluginReloader for WorkspacePluginReloader {
         };
 
         if let Some(old) = old_client {
+            self.host_callback
+                .fail_client_tasks(&old, "plugin reloaded");
             tokio::spawn(async move {
                 _ = old.shutdown().await;
             });
@@ -928,28 +925,6 @@ mod tests {
             Arc::clone(&root_busy),
         );
 
-        let foreign = handler(HostEnqueuePromptParams {
-            prompt: "wrong session".to_owned(),
-            session_id: Some("session-other".to_owned()),
-            source: Some("schedule".to_owned()),
-            wake_if_idle: true,
-        })
-        .await
-        .expect("foreign call");
-        assert_eq!(foreign, EnqueueDelivery::SessionNotFound);
-        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
-
-        let no_wake = handler(HostEnqueuePromptParams {
-            prompt: "idle no wake".to_owned(),
-            session_id: Some("session-root".to_owned()),
-            source: Some("schedule".to_owned()),
-            wake_if_idle: false,
-        })
-        .await
-        .expect("no-wake call");
-        assert_eq!(no_wake, EnqueueDelivery::SessionNotFound);
-        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
-
         let notified = notify.notified();
         let started = handler(HostEnqueuePromptParams {
             prompt: "run daily check".to_owned(),
@@ -981,5 +956,28 @@ mod tests {
         let steering_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
         assert_eq!(steering_inbox.len(), 1);
         assert_eq!(steering_inbox[0].body, "follow-up check");
+
+        root_busy.store(false, Ordering::Release);
+        let no_wake = handler(HostEnqueuePromptParams {
+            prompt: "idle no wake".to_owned(),
+            session_id: Some("session-root".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: false,
+        })
+        .await
+        .expect("no-wake call");
+        assert_eq!(no_wake, EnqueueDelivery::SessionNotFound);
+        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+
+        let foreign = handler(HostEnqueuePromptParams {
+            prompt: "wrong session".to_owned(),
+            session_id: Some("session-other".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: true,
+        })
+        .await
+        .expect("foreign call");
+        assert_eq!(foreign, EnqueueDelivery::SessionNotFound);
+        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
     }
 }

@@ -263,6 +263,51 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
 
 #[tokio::test]
 async fn reload_disconnect_does_not_clobber_replacement_instance_state() {
+    async fn seed_instance(
+        scoped: &ScopedHostCallback,
+        standing: usize,
+        notice_msg: &str,
+        task_id: &str,
+    ) {
+        scoped
+            .handle_notification(
+                HOST_METHOD_STANDING_STATE,
+                serde_json::to_value(HostStandingStateParams {
+                    active_count: standing,
+                })
+                .expect("serialize"),
+            )
+            .await;
+        scoped
+            .handle_notification(
+                HOST_METHOD_NOTICE,
+                serde_json::to_value(HostNoticeParams {
+                    key: "loop".into(),
+                    message: Some(notice_msg.into()),
+                    started_at_ms: None,
+                    severity: PluginNoticeSeverity::Info,
+                    session_id: None,
+                })
+                .expect("serialize"),
+            )
+            .await;
+        scoped
+            .handle_notification(
+                METHOD_TASK_STARTED,
+                serde_json::to_value(TaskStartedParams {
+                    task_id: task_id.into(),
+                    kind: "job".into(),
+                    label: task_id.into(),
+                    description: None,
+                    output_path: None,
+                    agent_id: None,
+                    session_id: None,
+                })
+                .expect("serialize"),
+            )
+            .await;
+    }
+
     let dir = TempDir::new().expect("create temp dir");
     let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -271,91 +316,36 @@ async fn reload_disconnect_does_not_clobber_replacement_instance_state() {
 
     let old_scoped = ScopedHostCallback::new("goal".into(), Arc::clone(&callback));
     old_scoped.set_manifest_name("goal".into());
-    old_scoped
-        .handle_notification(
-            HOST_METHOD_STANDING_STATE,
-            serde_json::to_value(HostStandingStateParams { active_count: 2 }).expect("serialize"),
-        )
-        .await;
-    old_scoped
-        .handle_notification(
-            HOST_METHOD_NOTICE,
-            serde_json::to_value(HostNoticeParams {
-                key: "loop".into(),
-                message: Some("Old loop".into()),
-                started_at_ms: None,
-                severity: PluginNoticeSeverity::Info,
-                session_id: None,
-            })
-            .expect("serialize"),
-        )
-        .await;
-    old_scoped
-        .handle_notification(
-            METHOD_TASK_STARTED,
-            serde_json::to_value(TaskStartedParams {
-                task_id: "old-task".into(),
-                kind: "job".into(),
-                label: "old".into(),
-                description: None,
-                output_path: None,
-                agent_id: None,
-                session_id: None,
-            })
-            .expect("serialize"),
-        )
-        .await;
+    seed_instance(&old_scoped, 2, "Old loop", "old-task").await;
 
     let new_scoped = ScopedHostCallback::new("goal".into(), Arc::clone(&callback));
     new_scoped.set_manifest_name("goal".into());
-    new_scoped
-        .handle_notification(
-            HOST_METHOD_STANDING_STATE,
-            serde_json::to_value(HostStandingStateParams { active_count: 1 }).expect("serialize"),
-        )
-        .await;
-    new_scoped
-        .handle_notification(
-            HOST_METHOD_NOTICE,
-            serde_json::to_value(HostNoticeParams {
-                key: "loop".into(),
-                message: Some("New loop".into()),
-                started_at_ms: None,
-                severity: PluginNoticeSeverity::Info,
-                session_id: None,
-            })
-            .expect("serialize"),
-        )
-        .await;
-    new_scoped
-        .handle_notification(
-            METHOD_TASK_STARTED,
-            serde_json::to_value(TaskStartedParams {
-                task_id: "new-task".into(),
-                kind: "job".into(),
-                label: "new".into(),
-                description: None,
-                output_path: None,
-                agent_id: None,
-                session_id: None,
-            })
-            .expect("serialize"),
-        )
-        .await;
+    seed_instance(&new_scoped, 1, "New loop", "new-task").await;
 
-    // Drain initial notice and task-started events.
     while notice_rx.try_recv().is_ok() {}
     while task_rx.try_recv().is_ok() {}
     _ = mailbox.drain_inbox(ROOT_PEER_ID);
 
-    // Dying old instance disconnects after reload.
+    // Explicit clear notice from old instance while live replacement still holds the key is suppressed.
+    old_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            serde_json::to_value(HostNoticeParams {
+                key: "loop".into(),
+                message: None,
+                started_at_ms: None,
+                severity: PluginNoticeSeverity::Info,
+                session_id: None,
+            })
+            .expect("serialize"),
+        )
+        .await;
+    assert!(notice_rx.try_recv().is_err());
+
     old_scoped.handle_disconnect().await;
 
-    // Standing count drops only by the old instance's contribution (2 -> 1 remaining).
     assert_eq!(callback.active_standing_hooks(), 1);
-    // Shared notice key held by the live replacement must not be cleared.
     assert!(notice_rx.try_recv().is_err());
-    // Only the old instance's task fails while the replacement's task stays active.
     let failed_event = task_rx.try_recv().expect("old task failure event");
     assert!(matches!(
         failed_event,

@@ -88,7 +88,7 @@ pub(crate) use self::types::{
     CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind, ViewerLinesCache,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
-use crate::input::command::CommandRegistry;
+use crate::input::command::{CommandRegistry, DaemonCommandSpec};
 use crate::input::history::HistoryStore;
 use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, Keymap};
@@ -812,10 +812,7 @@ impl App {
         self.root_busy.store(busy, Ordering::Release);
     }
 
-    pub(crate) fn set_daemon_commands(
-        &mut self,
-        commands: Vec<crate::input::command::DaemonCommandSpec>,
-    ) {
+    pub(crate) fn set_daemon_commands(&mut self, commands: Vec<DaemonCommandSpec>) {
         _ = self.commands.replace_daemon_commands(commands);
     }
 

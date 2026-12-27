@@ -56,6 +56,9 @@ impl App {
     }
 
     pub fn open_mode_picker(&mut self) {
+        if self.guard_read_only_command() {
+            return;
+        }
         let meta = &self.active_session().meta;
         let current = meta.session_mode;
         let modes = SessionMode::available(meta.has_permission_classifier).to_vec();

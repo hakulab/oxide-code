@@ -1,7 +1,7 @@
 use std::pin::Pin;
 
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::{PluginCommandOutputMode, PluginLifecycleEvent, PluginTaskEvent};
+use ox_core::plugin::{PluginLifecycleEvent, PluginTaskEvent};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -26,17 +26,13 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
 ) {
     match event {
         BackgroundEvent::PluginCommand(outcome) => {
-            if !app.root_is_busy()
-                && !app.root_session().is_read_only()
-                && matches!(
-                    &outcome.result,
-                    Ok(out) if out.mode == PluginCommandOutputMode::Prompt
-                )
-            {
-                state.active_idle_compact.cancel_and_clear();
-            }
-            let applied_view =
-                apply_plugin_command_outcome(app, *outcome, &mut state.active_turn, host);
+            let applied_view = apply_plugin_command_outcome(
+                app,
+                *outcome,
+                &mut state.active_turn,
+                &mut state.active_idle_compact,
+                host,
+            );
             if applied_view && state.plugin_view_resize_deadline.is_none() {
                 flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
             }

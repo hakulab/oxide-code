@@ -687,6 +687,24 @@ async fn notification_and_permission_handler(req: RpcRequest, w: &mut OwnedWrite
             .await;
             send_update(
                 w,
+                "s-other",
+                json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{ "name": "stale-cmd", "description": "Stale" }]
+                }),
+            )
+            .await;
+            send_update(
+                w,
+                "s-primary",
+                json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{ "name": "primary-cmd", "description": "Primary" }]
+                }),
+            )
+            .await;
+            send_update(
+                w,
                 "s-primary",
                 json!({ "sessionUpdate": "session_rewound", "turnIndex": 1, "filesOnly": false }),
             )
@@ -726,6 +744,8 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
 
     let mut saw_primary_notice = false;
     let mut saw_stale_notice = false;
+    let mut saw_primary_commands = false;
+    let mut saw_stale_commands = false;
     let mut saw_usage = false;
     let mut saw_mode = false;
     let mut saw_rewind = false;
@@ -745,6 +765,14 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
             } if message == "stale" => {
                 saw_stale_notice = true;
             }
+            DaemonHostEvent::AvailableCommands(cmds) => {
+                if cmds.iter().any(|c| c.name == "primary-cmd") {
+                    saw_primary_commands = true;
+                }
+                if cmds.iter().any(|c| c.name == "stale-cmd") {
+                    saw_stale_commands = true;
+                }
+            }
             DaemonHostEvent::UsageUpdate {
                 used_tokens: 42, ..
             } => saw_usage = true,
@@ -762,6 +790,8 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
     }
     assert!(saw_primary_notice);
     assert!(!saw_stale_notice);
+    assert!(saw_primary_commands);
+    assert!(!saw_stale_commands);
     assert!(saw_usage);
     assert!(saw_mode);
     assert!(saw_rewind);

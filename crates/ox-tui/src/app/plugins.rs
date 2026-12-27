@@ -133,7 +133,7 @@ impl App {
 
     #[must_use]
     pub fn pending_submit(&self) -> Option<&PendingSubmit> {
-        self.active_session().pending_submit.as_ref()
+        self.sessions.root().pending_submit.as_ref()
     }
 
     pub(crate) fn begin_plugin_load(&mut self, kind: PluginLoadKind) {
@@ -187,8 +187,12 @@ impl App {
         let Some(queued) = self.sessions.root_mut().pending_submit.take() else {
             return false;
         };
-        if self.active_session().composer.is_empty() {
-            self.load_composer_blocks(queued.display_content.unwrap_or(queued.content));
+        if self.sessions.root().composer.is_empty() {
+            let blocks = queued.display_content.unwrap_or(queued.content);
+            self.sessions
+                .root_mut()
+                .composer
+                .load_blocks(blocks, &self.tui_config.glyphs);
         }
         self.sync_plugin_loading_notice();
         true

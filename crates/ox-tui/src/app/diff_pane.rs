@@ -142,7 +142,7 @@ impl App {
         self.focus_target() == FocusTarget::Normal(NormalFocus::DiffPane)
     }
 
-    pub fn open_diff_pane(&mut self, focus: bool) -> AppAction {
+    pub(crate) fn show_diff_pane(&mut self, focus: bool) {
         if let Some(side) = self.side_chat.as_mut() {
             side.visible = false;
         }
@@ -152,6 +152,10 @@ impl App {
         } else if matches!(self.normal_focus, NormalFocus::SideChat) {
             self.set_normal_focus(NormalFocus::Composer);
         }
+    }
+
+    pub fn open_diff_pane(&mut self, focus: bool) -> AppAction {
+        self.show_diff_pane(focus);
         self.request_diff_refresh(false)
     }
 

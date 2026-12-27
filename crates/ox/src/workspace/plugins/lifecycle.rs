@@ -134,7 +134,9 @@ pub(crate) async fn spawn_single_plugin(
         client = client.with_lifecycle_sender(tx.clone());
     }
     scoped.set_manifest_name(client.manifest().name.clone());
-    Ok(Arc::new(client))
+    let client = Arc::new(client);
+    callback.register_plugin_instance(&client, scoped.instance_id());
+    Ok(client)
 }
 
 pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {

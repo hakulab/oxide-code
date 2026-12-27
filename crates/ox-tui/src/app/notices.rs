@@ -68,7 +68,7 @@ impl App {
             }
         }
         let queued = self.pending_steering().len()
-            + usize::from(self.active_session().pending_submit.is_some());
+            + usize::from(self.sessions.root().pending_submit.is_some());
         if queued > 0 {
             let noun = crate::pluralize(queued, "message", "messages");
             parts.push(format!("{queued} queued {noun}"));

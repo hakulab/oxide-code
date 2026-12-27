@@ -1,6 +1,7 @@
 //! Background plugin task tracking and notification handling.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID, peer_name_from_agent_id};
@@ -8,8 +9,8 @@ use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HostLogParams,
     HostNoticeParams, HostStandingStateParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
-    METHOD_TASK_STARTED, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskStartedParams,
+    METHOD_TASK_STARTED, PluginClient, PluginTaskEvent, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskStartedParams,
 };
 use serde_json::Value;
 
@@ -26,43 +27,45 @@ pub(super) struct ActivePluginTask {
 }
 
 impl WorkspaceHostCallback {
-    pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
-        let orphaned = {
-            let mut state = self.write_state();
-            let keys: Vec<(u64, String, String)> = state
-                .active_tasks
-                .keys()
-                .filter(|(_, plugin, _)| plugin == plugin_name)
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|key| state.active_tasks.remove(&key).map(|task| (key, task)))
-                .collect()
-        };
-        self.fail_orphaned_tasks(orphaned, reason);
+    pub(crate) fn fail_client_tasks(&self, client: &Arc<PluginClient>, reason: &str) {
+        let instance_id = self
+            .write_state()
+            .plugin_instances
+            .remove(&(Arc::as_ptr(client) as usize));
+        if let Some(instance_id) = instance_id {
+            self.fail_instance_tasks(instance_id, reason);
+        }
     }
 
     pub(super) fn fail_instance_tasks(&self, instance_id: u64, reason: &str) {
+        self.fail_tasks_where(reason, |(id, _, _)| *id == instance_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
+        self.fail_tasks_where(reason, |(_, plugin, _)| plugin == plugin_name);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_all_tasks(&self, reason: &str) {
+        self.fail_tasks_where(reason, |_| true);
+    }
+
+    fn fail_tasks_where(
+        &self,
+        reason: &str,
+        mut predicate: impl FnMut(&(u64, String, String)) -> bool,
+    ) {
         let orphaned = {
             let mut state = self.write_state();
             let keys: Vec<(u64, String, String)> = state
                 .active_tasks
                 .keys()
-                .filter(|(id, _, _)| *id == instance_id)
+                .filter(|key| predicate(key))
                 .cloned()
                 .collect();
             keys.into_iter()
                 .filter_map(|key| state.active_tasks.remove(&key).map(|task| (key, task)))
-                .collect()
-        };
-        self.fail_orphaned_tasks(orphaned, reason);
-    }
-
-    pub(crate) fn fail_all_tasks(&self, reason: &str) {
-        let orphaned = {
-            let mut state = self.write_state();
-            std::mem::take(&mut state.active_tasks)
-                .into_iter()
                 .collect()
         };
         self.fail_orphaned_tasks(orphaned, reason);

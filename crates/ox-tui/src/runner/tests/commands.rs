@@ -40,12 +40,12 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::actions::spawn_plugin_view_resize_refresh;
 use super::super::{
-    ActiveTurn, BackgroundEvent, LoopState, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
-    PluginReloadOutcome, TurnPersistence, apply_clipboard_paste_outcome, apply_compact_result,
-    apply_plugin_command_outcome, apply_plugin_reload_outcome, copy_and_report_to,
-    format_shell_output, handle_agent_event, handle_app_action, reload_plugins_in_place,
-    run_local_shell_command, run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
-    spawn_plugin_command, start_mailbox_turn, write_file_and_report,
+    ActiveBackgroundOp, ActiveTurn, BackgroundEvent, LoopState, MAX_SHELL_OUTPUT_BYTES,
+    PluginCommandOutcome, PluginReloadOutcome, TurnPersistence, apply_clipboard_paste_outcome,
+    apply_compact_result, apply_plugin_command_outcome, apply_plugin_reload_outcome,
+    copy_and_report_to, format_shell_output, handle_agent_event, handle_app_action,
+    reload_plugins_in_place, run_local_shell_command, run_local_shell_command_with_cancel,
+    spawn_clipboard_paste_with, spawn_plugin_command, start_mailbox_turn, write_file_and_report,
 };
 use super::{TestHost, test_forked_session};
 use crate::app::{
@@ -636,6 +636,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 result,
             },
             &mut active_turn,
+            &mut ActiveBackgroundOp::default(),
             &mut handlers,
         );
 
@@ -701,6 +702,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
             }),
         },
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut host,
     );
     drop(host);
@@ -726,29 +728,30 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
             manifest: None,
         }),
     };
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let make_host = || {
+        let count = Arc::clone(&started);
+        TestHost::<TestBackend> {
+            start_turn: Box::new(move |_, _, _| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(futures_util::stream::empty()) as AgentEventStream
+            }),
+            ..TestHost::default()
+        }
+    };
 
     let mut busy_app = App::new(TEST_MODEL);
     busy_app.submit_user_message("in flight".into(), Vec::new());
     let mut active_turn = ActiveTurn::default();
     active_turn.stream = Some(Box::pin(futures_util::stream::empty()));
-    let mut busy_started = 0usize;
-    let mut busy_host = TestHost::<TestBackend> {
-        start_turn: Box::new(|_, _, _| {
-            busy_started += 1;
-            Box::pin(futures_util::stream::empty()) as AgentEventStream
-        }),
-        ..TestHost::default()
-    };
-
     apply_plugin_command_outcome(
         &mut busy_app,
         prompt_outcome("Review this PR"),
         &mut active_turn,
-        &mut busy_host,
+        &mut ActiveBackgroundOp::default(),
+        &mut make_host(),
     );
-    drop(busy_host);
-
-    assert_eq!(busy_started, 0);
+    assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(active_turn.stream.is_some());
     assert!(busy_app.pending_submit().is_none());
     let notice = busy_app
@@ -764,24 +767,14 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     let mut loading_app = App::new(TEST_MODEL);
     loading_app.begin_plugin_load(PluginLoadKind::Startup);
     let mut idle_turn = ActiveTurn::default();
-    let mut loading_started = 0usize;
-    let mut loading_host = TestHost::<TestBackend> {
-        start_turn: Box::new(|_, _, _| {
-            loading_started += 1;
-            Box::pin(futures_util::stream::empty()) as AgentEventStream
-        }),
-        ..TestHost::default()
-    };
-
     apply_plugin_command_outcome(
         &mut loading_app,
         prompt_outcome("Queued plugin prompt"),
         &mut idle_turn,
-        &mut loading_host,
+        &mut ActiveBackgroundOp::default(),
+        &mut make_host(),
     );
-    drop(loading_host);
-
-    assert_eq!(loading_started, 0);
+    assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(idle_turn.stream.is_none());
     assert_eq!(
         loading_app.pending_submit().map(|p| p.content.as_slice()),
@@ -792,6 +785,25 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
             .as_slice()
         )
     );
+
+    let mut ro_app = App::new(TEST_MODEL).with_read_only(true);
+    let mut ro_turn = ActiveTurn::default();
+    apply_plugin_command_outcome(
+        &mut ro_app,
+        prompt_outcome("Blocked in observer mode"),
+        &mut ro_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut make_host(),
+    );
+    assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(ro_turn.stream.is_none());
+    assert!(ro_app.pending_submit().is_none());
+    let ro_notice = ro_app
+        .notices()
+        .get(BUSY_COMMAND_NOTICE_KEY)
+        .expect("read-only warning notice");
+    assert_eq!(ro_notice.severity, NoticeSeverity::Warn);
+    assert!(ro_notice.message.contains("read-only"));
 }
 
 #[test]
@@ -831,6 +843,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
             }),
         },
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut handlers,
     );
 
@@ -864,6 +877,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
             }),
         },
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut handlers,
     );
 
@@ -902,6 +916,7 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
             }),
         },
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut handlers,
     );
 
@@ -958,6 +973,7 @@ fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
             }),
         },
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut host,
     );
 
@@ -1097,6 +1113,7 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
         &mut app,
         resize_outcome(current_gen - 1, "stale", (80, 20)),
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut host,
     ));
     assert!(matches!(
@@ -1111,6 +1128,7 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
         &mut app,
         resize_outcome(current_gen, "resized", (120, 30)),
         &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
         &mut host,
     ));
     assert!(matches!(

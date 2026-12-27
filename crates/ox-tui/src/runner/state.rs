@@ -471,7 +471,7 @@ impl LoopState {
             && initial_size.0 >= WIDE_SPLIT_MIN_WIDTH
             && app.active_side_pane().is_none()
         {
-            _ = app.open_diff_pane(false);
+            app.show_diff_pane(false);
             spawn_diff_refresh_if_open(app, false, &background_tx);
         }
 

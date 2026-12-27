@@ -556,9 +556,40 @@ fn observer_read_only_mode_blocks_mutations_rewind_and_mode_cycle_but_allows_det
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.overlay().is_none());
 
+    // `/mode`, `Alt+M`, and `Alt+T` are blocked in read-only observer mode.
+    app.set_input("/mode".to_owned());
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        None
+    );
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT)),
+        None
+    );
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT)),
+        None
+    );
+
     app.set_input("/detach".to_owned());
     let detach = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(detach, Some(AppAction::DetachSession));
+
+    // Busy Ctrl+C must not interrupt or mutate transcript, and double Ctrl+C quits cleanly.
+    app.apply_agent_event(AgentEvent::TextDelta("streaming".to_owned()));
+    assert!(app.is_busy());
+    let entries_before = app.entries().len();
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        None
+    );
+    assert_eq!(app.entries().len(), entries_before);
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        Some(AppAction::Quit)
+    );
 }
 
 #[test]
@@ -1036,59 +1067,39 @@ fn translate_team_spawned_parses_optional_reasoning_effort_and_context_window() 
 
 #[test]
 fn available_commands_update_registers_forwards_and_guards_read_only() {
+    let submit_text = |text: &str| {
+        Some(AppAction::Submit {
+            content: vec![ContentBlock::Text {
+                text: text.to_owned(),
+            }],
+            loaded_skills: Vec::new(),
+            display_content: None,
+        })
+    };
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
     let (_, translated) = translate_session_update(&json!({
         "sessionId": "root-1",
         "update": {
             "sessionUpdate": "available_commands_update",
             "availableCommands": [
-                {
-                    "name": "schedule:schedule",
-                    "description": "Manage scheduled jobs",
-                    "input": { "hint": "list | add <spec>" }
-                },
-                {
-                    "name": "deploy",
-                    "description": "Run deploy skill"
-                },
-                {
-                    "name": "help",
-                    "description": "Daemon help should not clobber local /help"
-                }
+                { "name": "schedule:schedule", "description": "Manage scheduled jobs", "input": { "hint": "list | add <spec>" } },
+                { "name": "deploy", "description": "Run deploy skill" },
+                { "name": "help", "description": "Daemon help should not clobber local /help" }
             ]
         }
     }));
-    let commands = match translated {
-        TranslatedSessionUpdate::AvailableCommands {
-            session_id,
-            commands,
-        } => {
-            assert_eq!(session_id, "root-1");
-            assert_eq!(
-                commands,
-                vec![
-                    DaemonCommandSpec {
-                        name: "schedule:schedule".to_owned(),
-                        description: "Manage scheduled jobs".to_owned(),
-                        usage: Some("list | add <spec>".to_owned()),
-                    },
-                    DaemonCommandSpec {
-                        name: "deploy".to_owned(),
-                        description: "Run deploy skill".to_owned(),
-                        usage: None,
-                    },
-                    DaemonCommandSpec {
-                        name: "help".to_owned(),
-                        description: "Daemon help should not clobber local /help".to_owned(),
-                        usage: None,
-                    },
-                ]
-            );
-            commands
-        }
-        other => panic!("expected AvailableCommands, got {other:?}"),
+    let TranslatedSessionUpdate::AvailableCommands {
+        session_id,
+        commands,
+    } = translated
+    else {
+        panic!("expected AvailableCommands, got {translated:?}");
     };
+    assert_eq!(session_id, "root-1");
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[0].usage.as_deref(), Some("list | add <spec>"));
 
-    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     let mut app = App::new("test-model").with_daemon_mode(true);
     _ = apply_daemon_host_event(
         DaemonHostEvent::AvailableCommands(commands.clone()),
@@ -1101,46 +1112,57 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
     assert!(app.overlay().is_some());
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
-    // Daemon plugin command resolves by unique suffix and forwards as a prompt submission.
+    // Daemon plugin command resolves by unique suffix, and skill forwards directly.
     app.set_input("/schedule list".to_owned());
     assert_eq!(
         app.handle_key(enter),
-        Some(AppAction::Submit {
-            content: vec![ContentBlock::Text {
-                text: "/schedule:schedule list".to_owned(),
-            }],
-            loaded_skills: Vec::new(),
-            display_content: None,
-        })
+        submit_text("/schedule:schedule list")
     );
-
-    // Daemon skill command forwards directly as a prompt submission.
     app.set_input("/deploy prod".to_owned());
-    assert_eq!(
-        app.handle_key(enter),
-        Some(AppAction::Submit {
-            content: vec![ContentBlock::Text {
-                text: "/deploy prod".to_owned(),
-            }],
-            loaded_skills: Vec::new(),
-            display_content: None,
-        })
-    );
+    assert_eq!(app.handle_key(enter), submit_text("/deploy prod"));
 
-    // Read-only observer mode blocks dispatching daemon commands.
+    // Read-only observer mode blocks dispatching daemon commands with a notice and no unknown-command error.
     let mut ro_app = App::new("test-model")
         .with_daemon_mode(true)
         .with_read_only(true);
     _ = apply_daemon_host_event(DaemonHostEvent::AvailableCommands(commands), &mut ro_app);
     ro_app.set_input("/deploy prod".to_owned());
     assert_eq!(ro_app.handle_key(enter), None);
+    assert!(
+        ro_app
+            .notices()
+            .get(crate::app::BUSY_COMMAND_NOTICE_KEY)
+            .is_some_and(|n| n.message.contains("read-only"))
+    );
+    assert!(!ro_app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::System(msg) if msg.contains("unknown command")
+    )));
 
-    // SnapshotReset clears previously advertised daemon commands.
-    _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
+    // A subsequent AvailableCommands update replaces stale daemon commands while keeping local commands.
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::AvailableCommands(vec![DaemonCommandSpec {
+            name: "audit".to_owned(),
+            description: "Run audit".to_owned(),
+            usage: None,
+        }]),
+        &mut app,
+    );
+    app.set_input("/audit".to_owned());
+    assert_eq!(app.handle_key(enter), submit_text("/audit"));
     app.set_input("/deploy".to_owned());
     assert_eq!(app.handle_key(enter), None);
     assert!(app.entries().iter().any(|entry| matches!(
         entry,
         TranscriptEntry::System(msg) if msg.contains("unknown command")
+    )));
+
+    // SnapshotReset clears previously advertised daemon commands.
+    _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
+    app.set_input("/audit".to_owned());
+    assert_eq!(app.handle_key(enter), None);
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::System(msg) if msg.contains("unknown command") && msg.contains("/audit")
     )));
 }

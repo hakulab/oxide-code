@@ -514,9 +514,7 @@ impl App {
             }
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
             CommandId::OpenRewind => {
-                if !self.guard_read_only_command() {
-                    self.open_rewind_picker(true);
-                }
+                self.open_rewind_picker(true);
                 None
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
@@ -525,18 +523,10 @@ impl App {
                 Some(AppAction::SetMouseCapture(!self.mouse_capture()))
             }
             CommandId::SelectModel => {
-                if !self.guard_read_only_command() {
-                    self.open_model_picker();
-                }
+                self.open_model_picker();
                 None
             }
-            CommandId::CycleEffort => {
-                if self.guard_read_only_command() {
-                    None
-                } else {
-                    self.cycle_reasoning_effort()
-                }
-            }
+            CommandId::CycleEffort => self.cycle_reasoning_effort(),
             CommandId::CycleSessionMode => self.cycle_session_mode(),
             other => {
                 self.execute_input_command_at(other, now);

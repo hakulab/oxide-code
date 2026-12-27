@@ -15,9 +15,9 @@ use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::runner::{
-    ActivePluginLoad, ActiveTurn, BackgroundEvent, LoopContext, PluginCommandOutcome,
-    PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RunnerHost,
-    ServiceRestartOutcome, ServiceRestartTaskOutcome, SinglePluginPayload,
+    ActiveBackgroundOp, ActivePluginLoad, ActiveTurn, BackgroundEvent, LoopContext,
+    PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
+    RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome, SinglePluginPayload,
     SinglePluginReloadOutcome, SinglePluginTaskOutcome, reload_plugins_in_place,
 };
 
@@ -141,6 +141,7 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
     app: &mut App,
     outcome: PluginCommandOutcome,
     active_turn: &mut ActiveTurn,
+    active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
 ) -> bool {
     if let Some(expected_generation) = outcome.resize_generation {
@@ -219,6 +220,7 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
                             None,
                         );
                     } else {
+                        active_idle_compact.cancel_and_clear();
                         let messages = app.submit_user_message(output.content, Vec::new());
                         start_agent_turn(app, messages, active_turn, host);
                     }
