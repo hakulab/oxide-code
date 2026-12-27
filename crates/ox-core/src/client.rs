@@ -74,6 +74,9 @@ pub enum ClientError {
     /// Request contained a content block not supported by this provider wire.
     #[error("unsupported content block: {0}")]
     UnsupportedContent(String),
+    /// Request contained an invalid model identifier for the provider endpoint.
+    #[error("invalid model identifier `{0}`")]
+    InvalidModel(String),
 }
 
 fn format_http_error(err: &dyn std::error::Error) -> String {

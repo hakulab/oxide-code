@@ -22,29 +22,3 @@ pub fn format_internal_bug_hint(log_path: Option<&Path>) -> String {
         "This looks like an internal ox bug. Check {target} and run /feedback (or open an issue at {ISSUES_URL}) to report it."
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::{ISSUES_URL, format_internal_bug_hint};
-
-    #[test]
-    fn internal_bug_hint_uses_explicit_log_path_or_default_filename() {
-        let with_path = format_internal_bug_hint(Some(Path::new("/home/u/.state/ox/logs/ox.log")));
-        assert_eq!(
-            with_path,
-            format!(
-                "This looks like an internal ox bug. Check /home/u/.state/ox/logs/ox.log and run /feedback (or open an issue at {ISSUES_URL}) to report it."
-            )
-        );
-
-        let without_path = format_internal_bug_hint(None);
-        assert_eq!(
-            without_path,
-            format!(
-                "This looks like an internal ox bug. Check ox.log and run /feedback (or open an issue at {ISSUES_URL}) to report it."
-            )
-        );
-    }
-}

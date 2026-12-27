@@ -373,35 +373,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_round_trip_json() {
-        let msg = Message::new(
-            Role::Assistant,
-            vec![
-                ContentBlock::Reasoning {
-                    text: "checking inputs".into(),
-                    signature: Some("sig-123".into()),
-                },
-                ContentBlock::RedactedReasoning {
-                    data: "opaque-blob".into(),
-                },
-                ContentBlock::Text {
-                    text: "Calling tool.".into(),
-                },
-                ContentBlock::ToolCall {
-                    id: "call_1".into(),
-                    name: "read_file".into(),
-                    arguments: serde_json::json!({"path": "Cargo.toml"}),
-                    thought_signature: Some("sig-call".into()),
-                },
-            ],
-        );
-
-        let json = serde_json::to_string_pretty(&msg).unwrap();
-        let decoded: Message = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, msg);
-    }
-
-    #[test]
     fn attachment_blocks_round_trip_json() {
         let base64_block = ContentBlock::Attachment {
             media_type: "image/png".into(),

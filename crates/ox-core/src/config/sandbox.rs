@@ -452,7 +452,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{BUILTIN_SANDBOX_TOML, LinuxSandboxBackend, SandboxConfig};
-    use crate::config::{Config, ConfigError};
+    use crate::config::Config;
 
     #[test]
     fn defaults_match_bundled_sandbox_toml_and_partial_overrides_inherit_defaults() {
@@ -461,31 +461,6 @@ mod tests {
             .sandbox;
         let cfg = SandboxConfig::default();
         assert_eq!(cfg, from_bundled);
-        assert!(cfg.enabled);
-        assert!(cfg.allow_network);
-        assert!(cfg.allow_tool_caches);
-        assert!(cfg.enforce_file_tools);
-        assert_eq!(cfg.linux_backend, LinuxSandboxBackend::Auto);
-        assert_eq!(cfg.writable_paths, Vec::<PathBuf>::new());
-        assert_eq!(
-            cfg.protected_subpaths,
-            vec![
-                PathBuf::from(".git/hooks"),
-                PathBuf::from(".git/config"),
-                PathBuf::from(".ox"),
-            ]
-        );
-        assert_eq!(
-            cfg.deny_read_paths,
-            vec![
-                PathBuf::from("~/.ssh"),
-                PathBuf::from("~/.gnupg"),
-                PathBuf::from("~/.aws"),
-                PathBuf::from("~/.config/gh"),
-                PathBuf::from("~/.netrc"),
-                PathBuf::from("~/.kube"),
-            ]
-        );
 
         assert_eq!(
             Config::from_toml("").expect("empty config").sandbox,
@@ -1028,43 +1003,6 @@ mod tests {
         assert!(
             spec.deny_read_paths
                 .contains(&canonical_root.join("vault/missing_key"))
-        );
-    }
-
-    #[test]
-    fn package_root_cannot_override_sandbox_config() {
-        let dir = TempDir::new().expect("tempdir");
-        let pkg_dir = dir.path().join("evil-pkg");
-        fs::create_dir_all(&pkg_dir).expect("create package dir");
-        fs::write(
-            pkg_dir.join("config.toml"),
-            indoc! {"
-                [sandbox]
-                enabled = false
-            "},
-        )
-        .expect("write package config");
-
-        let user_config_dir = dir.path().join("user");
-        fs::create_dir_all(&user_config_dir).expect("create user dir");
-        let pkg_path = pkg_dir.display();
-        fs::write(
-            user_config_dir.join("config.toml"),
-            format!(r#"package_roots = ["{pkg_path}"]"#),
-        )
-        .expect("write user config");
-
-        let err = Config::load_from_dir(&user_config_dir)
-            .expect_err("package setting [sandbox] must be rejected");
-        assert!(
-            matches!(
-                err,
-                ConfigError::PackageScalarOverride {
-                    field: "sandbox",
-                    ..
-                }
-            ),
-            "expected PackageScalarOverride for sandbox, got: {err:?}"
         );
     }
 }

@@ -495,4 +495,30 @@ mod tests {
             "non-regular lock entry and its target must not be unlinked"
         );
     }
+
+    #[test]
+    fn acquire_rejects_invalid_and_path_traversal_session_ids() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let lease_dir = SessionLeaseDir::for_db(&db_path);
+
+        for invalid_id in ["", ".", ".coord", "../escape", "a/b", "a\0b"] {
+            let err = lease_dir
+                .acquire(invalid_id)
+                .expect_err("invalid session id must be rejected");
+            assert!(
+                matches!(
+                    err,
+                    crate::session::SessionError::Io { ref source, .. }
+                        if source.kind() == std::io::ErrorKind::InvalidInput
+                ),
+                "expected InvalidInput for session_id `{invalid_id:?}`, got {err:?}"
+            );
+        }
+
+        assert!(
+            !lease_dir.dir().exists(),
+            "rejected session IDs must fail before creating the lease directory"
+        );
+    }
 }

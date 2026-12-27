@@ -44,21 +44,31 @@ impl GoogleWire {
         })
     }
 
-    fn endpoint(&self, model: &str) -> String {
+    fn endpoint(&self, model: &str) -> Result<String, ClientError> {
+        if model.is_empty()
+            || matches!(model, "." | "..")
+            || !model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+        {
+            return Err(ClientError::InvalidModel(model.to_owned()));
+        }
         let base = self
             .config
             .base_url
             .as_deref()
             .unwrap_or(DEFAULT_BASE_URL)
             .trim_end_matches('/');
-        format!("{base}/models/{model}:streamGenerateContent?alt=sse")
+        Ok(format!(
+            "{base}/models/{model}:streamGenerateContent?alt=sse"
+        ))
     }
 }
 
 #[async_trait]
 impl Wire for GoogleWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        let url = self.endpoint(&req.model);
+        let url = self.endpoint(&req.model)?;
         let body = GeminiRequest::from_request(&req)?;
         post_sse(
             &self.http,

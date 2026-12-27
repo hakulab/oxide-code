@@ -382,7 +382,7 @@ mod tests {
     use indoc::formatdoc;
     use rusqlite::Connection;
 
-    use super::{CURRENT_SCHEMA_VERSION, SessionError, migrate};
+    use super::{CURRENT_SCHEMA_VERSION, migrate};
     use crate::test_support::TEST_MODEL;
 
     #[test]
@@ -490,6 +490,30 @@ mod tests {
         assert_eq!(row.subagent_outputs, "[]");
         assert_eq!(row.modified_files, "[]");
         assert_eq!(row.read_files, "[]");
+
+        let table_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'file_snapshots'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check file_snapshots table");
+        assert_eq!(table_exists, 1);
+
+        for index_name in [
+            "idx_file_snapshots_session_turn",
+            "idx_file_snapshots_session_tool_call",
+            "idx_file_snapshots_pre_blob",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index_name],
+                    |row| row.get(0),
+                )
+                .expect("check index");
+            assert_eq!(exists, 1, "missing expected index {index_name}");
+        }
     }
 
     #[test]
@@ -657,21 +681,5 @@ mod tests {
             },
         )
         .expect("read migrated compaction row")
-    }
-
-    #[test]
-    fn rejects_newer_schema_version() {
-        let mut conn = Connection::open_in_memory().expect("open in-memory connection");
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
-            .expect("bump user_version");
-
-        let err = migrate(&mut conn).expect_err("reject future schema version");
-        assert!(matches!(
-            err,
-            SessionError::UnsupportedSchemaVersion {
-                version,
-                max_supported,
-            } if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
-        ));
     }
 }

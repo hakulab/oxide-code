@@ -608,6 +608,14 @@ fn package_root_rejects_scalar_overrides() {
                 enabled = true
             "},
         ),
+        (
+            "sandbox",
+            "config.toml",
+            indoc! {"
+                [sandbox]
+                enabled = false
+            "},
+        ),
         ("session_mode", "config.toml", r#"session_mode = "yolo""#),
         ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];

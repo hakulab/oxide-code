@@ -3,9 +3,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-use indoc::indoc;
 use ox_protocol::plugin::FileChangeSnapshot;
-use rusqlite::Connection;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -14,89 +12,9 @@ use super::{
     cleanup_staged_file_snapshots,
 };
 use crate::message::{ContentBlock, Message, Role};
-use crate::session::schema::{CURRENT_SCHEMA_VERSION, sha256_hex};
+use crate::session::schema::sha256_hex;
 use crate::session::{ForkPoint, PrunePolicy, RewindTarget, SessionStore};
 use crate::test_support::TEST_MODEL;
-
-#[test]
-fn migrates_v1_database_to_v2_with_file_snapshots_table_and_indexes() {
-    let dir = tempdir().expect("tempdir");
-    let db_path = dir.path().join("sessions.db");
-
-    {
-        let conn = Connection::open(&db_path).expect("open v1 db");
-        conn.execute_batch(indoc! {"
-            PRAGMA foreign_keys = ON;
-            CREATE TABLE sessions (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                model TEXT NOT NULL,
-                working_dir TEXT NOT NULL,
-                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-                forked_from_seq INTEGER,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                archived_at INTEGER
-            );
-            CREATE TABLE messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                seq INTEGER NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                UNIQUE (session_id, seq)
-            );
-            CREATE TABLE blobs (
-                sha256 TEXT PRIMARY KEY,
-                media_type TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                data BLOB NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-            CREATE TABLE compactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                up_to_seq INTEGER NOT NULL,
-                summary TEXT NOT NULL,
-                trigger TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-            VALUES ('s1', 'Legacy', 'test-model', '/tmp', 1, 1);
-            PRAGMA user_version = 1;
-        "})
-            .expect("seed v1 schema");
-    }
-
-    let store = SessionStore::open(&db_path).expect("open and migrate to v2");
-    assert_eq!(
-        store.get_session("s1").expect("get").unwrap().title,
-        "Legacy"
-    );
-    assert_eq!(store.list_file_snapshots("s1").expect("list"), Vec::new());
-
-    let conn = Connection::open(&db_path).expect("reopen raw");
-    let version: u32 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .expect("read user_version");
-    assert_eq!(version, CURRENT_SCHEMA_VERSION);
-
-    for index_name in [
-        "idx_file_snapshots_session_turn",
-        "idx_file_snapshots_session_tool_call",
-        "idx_file_snapshots_pre_blob",
-    ] {
-        let exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
-                [index_name],
-                |row| row.get(0),
-            )
-            .expect("check index");
-        assert_eq!(exists, 1, "missing expected index {index_name}");
-    }
-}
 
 #[test]
 fn mid_turn_ingestion_links_on_append_and_restores_edited_new_binary_and_oversized() {

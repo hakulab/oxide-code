@@ -891,30 +891,6 @@ async fn auto_compact_cancel_during_retry_backoff_aborts_immediately() {
     assert_eq!(wire.recorded_requests().len(), 1);
 }
 
-#[test]
-fn auto_compaction_guard_trips_on_high_water_and_resets_below_threshold() {
-    let mut guard = AutoCompactionGuard::default();
-    assert!(guard.can_attempt());
-
-    guard.record_compacted();
-    assert!(!guard.observe_turn_usage(4_000, 8_000));
-    assert!(guard.can_attempt());
-
-    guard.record_compacted();
-    assert!(guard.observe_turn_usage(8_500, 8_000));
-    assert!(!guard.can_attempt());
-    assert!(!guard.observe_turn_usage(9_000, 8_000));
-    assert!(!guard.can_attempt());
-
-    assert!(!guard.observe_turn_usage(5_000, 8_000));
-    assert!(guard.can_attempt());
-
-    guard.trip_high_water();
-    assert!(!guard.can_attempt());
-    assert!(!guard.observe_turn_usage(5_000, 8_000));
-    assert!(guard.can_attempt());
-}
-
 #[tokio::test]
 async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compaction() {
     let dir = tempdir().expect("create tempdir");

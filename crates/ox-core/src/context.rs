@@ -185,14 +185,6 @@ pub fn accumulate_messages_into_snapshot(
     }
 }
 
-/// Returns the effective context-window usage in tokens for `snapshot`, preferring
-/// [`SessionContextSnapshot::latest_context_tokens`] when reported and falling back to the summed
-/// local token estimates.
-#[must_use]
-pub fn effective_context_tokens(snapshot: &SessionContextSnapshot) -> u64 {
-    snapshot.reconcile().used
-}
-
 /// Formats `snapshot` as a Markdown context-window breakdown shared by `/context` in TUI and ACP.
 #[must_use]
 pub fn format_context_breakdown_markdown(snapshot: &SessionContextSnapshot) -> String {
@@ -468,8 +460,7 @@ mod tests {
 
     use super::{
         PromptTokenBreakdown, SessionContextSnapshot, build_session_context_snapshot,
-        compute_agent_context_metadata, effective_context_tokens,
-        format_context_breakdown_markdown,
+        compute_agent_context_metadata, format_context_breakdown_markdown,
     };
     use crate::agent::{AgentConfig, AgentEvent, RunOptions};
     use crate::client::{Usage, Wire};
@@ -677,7 +668,7 @@ mod tests {
         ];
 
         for (label, snapshot, expected_effective, context_line, free_space, rows) in cases {
-            let effective = effective_context_tokens(&snapshot);
+            let effective = snapshot.reconcile().used;
             let out = format_context_breakdown_markdown(&snapshot);
             let expected =
                 expected_breakdown_markdown(context_line, "% of window", rows, free_space);
@@ -811,7 +802,7 @@ mod tests {
                 ..base_snapshot()
             };
 
-            let effective = effective_context_tokens(&snapshot);
+            let effective = snapshot.reconcile().used;
             let out = format_context_breakdown_markdown(&snapshot);
             let expected =
                 expected_breakdown_markdown(context_line, "% of window", rows, free_space);
@@ -834,8 +825,8 @@ mod tests {
             ..without_attachments.clone()
         };
 
-        let effective_without = effective_context_tokens(&without_attachments);
-        let effective_with = effective_context_tokens(&with_attachments);
+        let effective_without = without_attachments.reconcile().used;
+        let effective_with = with_attachments.reconcile().used;
         let out_without = format_context_breakdown_markdown(&without_attachments);
         let out_with = format_context_breakdown_markdown(&with_attachments);
 
@@ -970,7 +961,7 @@ mod tests {
                     ..base_snapshot()
                 };
 
-                let effective = effective_context_tokens(&snapshot);
+                let effective = snapshot.reconcile().used;
                 let out = format_context_breakdown_markdown(&snapshot);
                 let expected = expected_breakdown_markdown(
                     context_line,
@@ -1097,16 +1088,16 @@ mod tests {
         let pos_out = format_context_breakdown_markdown(&extreme_positive_delta);
         let neg_out = format_context_breakdown_markdown(&extreme_negative_delta);
 
-        assert_eq!(effective_context_tokens(&saturated_local), u64::MAX);
+        assert_eq!(saturated_local.reconcile().used, u64::MAX);
         assert!(local_out.contains("| **Total used** | **18446744073.71B** | **100.0%** |"));
         assert!(local_out.contains("**Free space**: 0 (0.0%)"));
         assert!(local_out.contains("**Session prompt cache**: 100.0% hit ("));
 
-        assert_eq!(effective_context_tokens(&extreme_positive_delta), u64::MAX);
+        assert_eq!(extreme_positive_delta.reconcile().used, u64::MAX);
         assert!(pos_out.contains("| Estimate reconciliation | +18446744073.71B |"));
         assert!(pos_out.contains("**Free space**: 0 (0.0%, 18446744073.71B over window)"));
 
-        assert_eq!(effective_context_tokens(&extreme_negative_delta), 1_000);
+        assert_eq!(extreme_negative_delta.reconcile().used, 1_000);
         assert!(neg_out.contains("| Estimate reconciliation | -18446744073.71B |"));
         assert!(neg_out.contains("**Free space**: -- (window unknown)"));
     }

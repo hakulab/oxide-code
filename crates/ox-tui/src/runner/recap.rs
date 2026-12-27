@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use indoc::indoc;
 use ox_core::message::{ContentBlock, Message, Role};
+use ox_protocol::budget::truncate_chars_with_marker;
 use ox_protocol::plugin::{HostCompleteParams, ReasoningEffort};
 
 use crate::style::config::TuiRecapConfig;
@@ -82,7 +83,11 @@ fn format_message_for_recap(message: &Message) -> Option<String> {
             ContentBlock::Text { text } => {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
-                    parts.push(truncate_chars(trimmed, MAX_RECAP_BLOCK_CHARS));
+                    parts.push(truncate_chars_with_marker(
+                        trimmed,
+                        MAX_RECAP_BLOCK_CHARS,
+                        "...",
+                    ));
                 }
             }
             ContentBlock::ToolCall { name, .. } => {
@@ -102,7 +107,7 @@ fn format_message_for_recap(message: &Message) -> Option<String> {
                 } else {
                     parts.push(format!(
                         "[{tag}: {}]",
-                        truncate_chars(trimmed, MAX_RECAP_BLOCK_CHARS / 2)
+                        truncate_chars_with_marker(trimmed, MAX_RECAP_BLOCK_CHARS / 2, "...")
                     ));
                 }
             }
@@ -119,24 +124,13 @@ fn format_message_for_recap(message: &Message) -> Option<String> {
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut iter = text.char_indices();
-    if let Some((byte_idx, _)) = iter.nth(max_chars) {
-        let mut truncated = text[..byte_idx].to_owned();
-        truncated.push_str("...");
-        truncated
-    } else {
-        text.to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use indoc::indoc;
-    use ox_core::agent::run_host_complete;
+    use ox_core::agent::run_host_complete_cancellable;
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::Wire;
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -234,7 +228,7 @@ mod tests {
         assert!(params.prompt.contains("[tool result]\n"));
         assert!(params.prompt.contains("[tool error: permission denied]"));
 
-        let expected_truncated = format!("{}...", "é".repeat(MAX_RECAP_BLOCK_CHARS));
+        let expected_truncated = format!("{}...", "é".repeat(MAX_RECAP_BLOCK_CHARS - 3));
         assert!(
             params.prompt.contains(&expected_truncated),
             "multibyte UTF-8 text should truncate on char boundary"
@@ -315,9 +309,15 @@ mod tests {
             catalog,
         );
 
-        let result = run_host_complete(wire_dyn, "reasoning-only-model", &params, Some(&resolver))
-            .await
-            .expect("recap completion should succeed");
+        let result = run_host_complete_cancellable(
+            wire_dyn,
+            "reasoning-only-model",
+            &params,
+            Some(&resolver),
+            None,
+        )
+        .await
+        .expect("recap completion should succeed");
         assert_eq!(result.content, "- Recap summary");
 
         let requests = wire.recorded_requests();

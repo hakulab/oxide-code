@@ -93,17 +93,6 @@ impl Agent {
     }
 }
 
-/// Resolves and executes a standalone `host/complete` request against `default_wire` /
-/// `default_model` (or `resolver` when `profile`, `model`, or `reasoning_effort` is set).
-pub async fn run_host_complete(
-    default_wire: Arc<dyn Wire>,
-    default_model: &str,
-    params: &HostCompleteParams,
-    resolver: Option<&dyn ModelResolver>,
-) -> Result<HostCompleteResult, HostCompleteError> {
-    run_host_complete_cancellable(default_wire, default_model, params, resolver, None).await
-}
-
 /// Resolves and executes a standalone, cancellable `host/complete` request against
 /// `default_wire` / `default_model` (or `resolver` when `profile`, `model`, or `reasoning_effort`
 /// is set).
