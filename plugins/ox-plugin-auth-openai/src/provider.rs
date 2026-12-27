@@ -1152,7 +1152,7 @@ mod tests {
         .expect("provider");
 
         // Explicit `browser` mode reports the launch error without emitting a PKCE challenge.
-        let (emitter, mut challenges) = recording_emitter().await;
+        let (browser_emitter, mut browser_challenges) = recording_emitter().await;
         let browser_err = provider
             .login_with_hooks(
                 &AuthLoginParams {
@@ -1161,7 +1161,7 @@ mod tests {
                     account: None,
                     no_browser: false,
                 },
-                &emitter,
+                &browser_emitter,
                 &CancellationToken::new(),
                 false,
                 |_| Err("xdg-open missing".to_owned()),
@@ -1173,14 +1173,14 @@ mod tests {
             ProviderError::OAuth(OAuthError::BrowserLaunchFailed(ref msg))
                 if msg.contains("xdg-open missing") && msg.contains("--device")
         ));
-        tokio::task::yield_now().await;
+        drop(browser_emitter);
         assert!(
-            challenges.try_recv().is_err(),
+            browser_challenges.recv().await.is_none(),
             "failed browser launch must not emit a PKCE challenge"
         );
 
-        // `auto` mode falls back immediately to device-code flow and emits only the device
-        // challenge.
+        // `auto` mode falls back to device-code flow and emits only the device challenge.
+        let (auto_emitter, mut auto_challenges) = recording_emitter().await;
         let res = provider
             .login_with_hooks(
                 &AuthLoginParams {
@@ -1189,7 +1189,7 @@ mod tests {
                     account: None,
                     no_browser: false,
                 },
-                &emitter,
+                &auto_emitter,
                 &CancellationToken::new(),
                 false,
                 |_| Err("xdg-open missing".to_owned()),
@@ -1199,13 +1199,14 @@ mod tests {
         assert!(res.authenticated);
         assert_eq!(res.account_id.as_deref(), Some("acct_browser_fallback"));
 
-        let challenge = tokio::time::timeout(Duration::from_secs(2), challenges.recv())
+        drop(auto_emitter);
+        let challenge = tokio::time::timeout(Duration::from_secs(2), auto_challenges.recv())
             .await
             .expect("receive challenge timeout")
             .expect("device challenge");
         assert_eq!(challenge.user_code.as_deref(), Some("OPEN-FALL"));
         assert!(
-            challenges.try_recv().is_err(),
+            auto_challenges.recv().await.is_none(),
             "auto fallback must emit only the device-code challenge"
         );
     }

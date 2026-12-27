@@ -223,11 +223,14 @@ where
 
     if !no_browser {
         let launch_url = auth_url.to_string();
-        let launch = tokio::task::spawn_blocking(move || open_browser(&launch_url))
-            .await
-            .map_err(|err| {
-                OAuthError::BrowserLaunchFailed(format!("browser launch task failed: {err}"))
-            })?;
+        let launch = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(OAuthError::Cancelled),
+            res = tokio::task::spawn_blocking(move || open_browser(&launch_url)) => res
+                .map_err(|err| {
+                    OAuthError::BrowserLaunchFailed(format!("browser launch task failed: {err}"))
+                })?,
+        };
         if let Err(err) = launch {
             return Err(OAuthError::BrowserLaunchFailed(err));
         }
@@ -1101,9 +1104,9 @@ mod tests {
             err,
             OAuthError::BrowserLaunchFailed(ref msg) if msg.contains("no browser available")
         ));
-        tokio::task::yield_now().await;
+        drop(rec_emitter);
         assert!(
-            challenges.try_recv().is_err(),
+            challenges.recv().await.is_none(),
             "browser launch failure must not emit a PKCE challenge"
         );
     }
