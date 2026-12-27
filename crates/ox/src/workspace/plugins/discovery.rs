@@ -43,6 +43,13 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
+        name: "schedule",
+        binary: "ox-plugin-schedule",
+        policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
+        default_startup_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "stats",
         binary: "ox-plugin-stats",
         policy: AutoEnablePolicy::Always,
@@ -88,7 +95,7 @@ pub(crate) struct PluginDiscoveryContext<'a> {
 }
 
 pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
-    matches!(name, "compaction" | "stats" | "memory")
+    matches!(name, "compaction" | "memory" | "schedule" | "stats")
 }
 
 pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {

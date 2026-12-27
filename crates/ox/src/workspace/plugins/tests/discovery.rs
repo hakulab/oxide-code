@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::{
-    PluginDiscoveryContext, inject_tools_sandbox_config, merge_inline_plugin_tables,
-    resolve_effective_plugins_with_ctx,
+    PluginDiscoveryContext, inject_tools_sandbox_config, is_daemon_global_plugin,
+    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
 };
 use super::plugin_entry;
 use crate::test_support::write_executable;
@@ -694,4 +694,28 @@ fn inject_tools_sandbox_config_populates_tools_plugin_and_preserves_existing_key
     )
     .expect("skip when disabled");
     assert_eq!(disabled_plugins[0].config, Value::Null);
+}
+
+#[test]
+fn schedule_plugin_auto_enables_and_is_daemon_global() {
+    let workdir = TempDir::new().expect("workdir");
+    let exe_dir = TempDir::new().expect("exe dir");
+    let schedule_bin = write_executable(exe_dir.path(), "ox-plugin-schedule");
+
+    let ctx = PluginDiscoveryContext {
+        workdir: workdir.path(),
+        trust: TrustDecision::Untrusted,
+        exe_dir: Some(exe_dir.path()),
+        path_env: None,
+        xdg_config_home: None,
+    };
+
+    let resolved = resolve_effective_plugins_with_ctx(&[], &ctx);
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].name, "schedule");
+    assert_eq!(
+        resolved[0].command,
+        vec![schedule_bin.to_string_lossy().into_owned()]
+    );
+    assert!(is_daemon_global_plugin("schedule"));
 }
