@@ -9,22 +9,24 @@ use serde_json::{Value, json};
 use crate::display::{DisplayBlock, DisplayField, ToolDisplay};
 use crate::plugin::{
     AttachmentConvertParams, AttachmentConvertResult, CancelRequestParams, CommandInvokeParams,
-    CommandListResult, CompactionRpcParams, CompactionRpcResult, FileChangeSnapshot,
-    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, HostAskPermissionParams,
-    HostAskPermissionResult, HostCapabilities, HostCompleteParams, HostCompleteResult,
-    HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
-    HostListPeersResult, HostLogLevel, HostLogParams, HostSendMessageParams, HostSendMessageResult,
-    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
-    PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PluginServiceState,
-    PluginServiceStatus, PromptSection, PromptSectionsParams, PromptSectionsResult, PromptWaitKind,
-    ProtocolVersionMismatch, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
-    ServiceRestartResult, SessionContextSnapshot, SessionMode, StatsSummaryParams,
-    StatsSummaryResult, StatsWindow, TaskCancelParams, TaskCancelResult, TaskDetachParams,
-    TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource,
-    WireContentBlock, WireMessage, WireRole, negotiate_protocol,
+    CommandListResult, CompactionRpcParams, CompactionRpcResult, EnqueueDelivery,
+    FileChangeSnapshot, HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage,
+    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
+    HostCompleteResult, HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult,
+    HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams, HostListPeersResult,
+    HostLogLevel, HostLogParams, HostNoticeParams, HostSendMessageParams, HostSendMessageResult,
+    HostStandingStateParams, InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION,
+    PeerSessionInfo, PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand,
+    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
+    PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest,
+    PluginNoticeSeverity, PluginServiceState, PluginServiceStatus, PromptSection,
+    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
+    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
+    TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState,
+    TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
+    ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
+    negotiate_protocol,
 };
 use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
@@ -390,106 +392,122 @@ fn check_schema_compatibility_rejects_unconstrained_narrowing_and_allows_widenin
 fn current_v1_wire_schema() -> Value {
     let mut schemas = BTreeMap::new();
 
-    insert_schema::<AttachmentConvertParams>(&mut schemas, "AttachmentConvertParams");
-    insert_schema::<AttachmentConvertResult>(&mut schemas, "AttachmentConvertResult");
-    insert_schema::<CancelRequestParams>(&mut schemas, "CancelRequestParams");
-    insert_schema::<CommandInvokeParams>(&mut schemas, "CommandInvokeParams");
-    insert_schema::<CommandListResult>(&mut schemas, "CommandListResult");
-    insert_schema::<CompactionRpcParams>(&mut schemas, "CompactionRpcParams");
-    insert_schema::<CompactionRpcResult>(&mut schemas, "CompactionRpcResult");
-    insert_schema::<FileChangeSnapshot>(&mut schemas, "FileChangeSnapshot");
-    insert_schema::<HookErrorPolicy>(&mut schemas, "HookErrorPolicy");
-    insert_schema::<HookEvent>(&mut schemas, "HookEvent");
-    insert_schema::<HookInput>(&mut schemas, "HookInput");
-    insert_schema::<HookSpecificOutput>(&mut schemas, "HookSpecificOutput");
-    insert_schema::<HookUsage>(&mut schemas, "HookUsage");
-    insert_schema::<HostAskPermissionParams>(&mut schemas, "HostAskPermissionParams");
-    insert_schema::<HostAskPermissionResult>(&mut schemas, "HostAskPermissionResult");
-    insert_schema::<HostCapabilities>(&mut schemas, "HostCapabilities");
-    insert_schema::<HostCompleteParams>(&mut schemas, "HostCompleteParams");
-    insert_schema::<HostCompleteResult>(&mut schemas, "HostCompleteResult");
-    insert_schema::<HostEmitHintResult>(&mut schemas, "HostEmitHintResult");
-    insert_schema::<HostInvokeToolParams>(&mut schemas, "HostInvokeToolParams");
-    insert_schema::<HostInvokeToolResult>(&mut schemas, "HostInvokeToolResult");
-    insert_schema::<HostListPeersParams>(&mut schemas, "HostListPeersParams");
-    insert_schema::<HostListPeersResult>(&mut schemas, "HostListPeersResult");
-    insert_schema::<HostLogLevel>(&mut schemas, "HostLogLevel");
-    insert_schema::<HostLogParams>(&mut schemas, "HostLogParams");
-    insert_schema::<HostSendMessageParams>(&mut schemas, "HostSendMessageParams");
-    insert_schema::<HostSendMessageResult>(&mut schemas, "HostSendMessageResult");
-    insert_schema::<InitializeParams>(&mut schemas, "InitializeParams");
-    insert_schema::<InputModality>(&mut schemas, "InputModality");
-    insert_schema::<PeerSessionInfo>(&mut schemas, "PeerSessionInfo");
-    insert_schema::<PermissionDecision>(&mut schemas, "PermissionDecision");
-    insert_schema::<PermissionHookStage>(&mut schemas, "PermissionHookStage");
-    insert_schema::<PluginCapabilities>(&mut schemas, "PluginCapabilities");
-    insert_schema::<PluginCommand>(&mut schemas, "PluginCommand");
-    insert_schema::<PluginCommandArg>(&mut schemas, "PluginCommandArg");
-    insert_schema::<PluginCommandContext>(&mut schemas, "PluginCommandContext");
-    insert_schema::<PluginCommandOutput>(&mut schemas, "PluginCommandOutput");
-    insert_schema::<PluginCommandOutputMode>(&mut schemas, "PluginCommandOutputMode");
-    insert_schema::<PluginConfig>(&mut schemas, "PluginConfig");
-    insert_schema::<PluginHint>(&mut schemas, "PluginHint");
-    insert_schema::<PluginHookResult>(&mut schemas, "PluginHookResult");
-    insert_schema::<PluginHookSubscription>(&mut schemas, "PluginHookSubscription");
-    insert_schema::<PluginManifest>(&mut schemas, "PluginManifest");
-    insert_schema::<PluginServiceState>(&mut schemas, "PluginServiceState");
-    insert_schema::<PluginServiceStatus>(&mut schemas, "PluginServiceStatus");
-    insert_schema::<PromptSection>(&mut schemas, "PromptSection");
-    insert_schema::<PromptSectionsParams>(&mut schemas, "PromptSectionsParams");
-    insert_schema::<PromptSectionsResult>(&mut schemas, "PromptSectionsResult");
-    insert_schema::<PromptWaitKind>(&mut schemas, "PromptWaitKind");
-    insert_schema::<ReasoningEffort>(&mut schemas, "ReasoningEffort");
-    insert_schema::<ServiceRestartParams>(&mut schemas, "ServiceRestartParams");
-    insert_schema::<ServiceRestartResult>(&mut schemas, "ServiceRestartResult");
-    insert_schema::<SessionContextSnapshot>(&mut schemas, "SessionContextSnapshot");
-    insert_schema::<SessionMode>(&mut schemas, "SessionMode");
-    insert_schema::<StatsSummaryParams>(&mut schemas, "StatsSummaryParams");
-    insert_schema::<StatsSummaryResult>(&mut schemas, "StatsSummaryResult");
-    insert_schema::<StatsWindow>(&mut schemas, "StatsWindow");
-    insert_schema::<TaskCancelParams>(&mut schemas, "TaskCancelParams");
-    insert_schema::<TaskCancelResult>(&mut schemas, "TaskCancelResult");
-    insert_schema::<TaskDetachParams>(&mut schemas, "TaskDetachParams");
-    insert_schema::<TaskDetachResult>(&mut schemas, "TaskDetachResult");
-    insert_schema::<TaskFinalState>(&mut schemas, "TaskFinalState");
-    insert_schema::<TaskFinishedParams>(&mut schemas, "TaskFinishedParams");
-    insert_schema::<TaskOutputParams>(&mut schemas, "TaskOutputParams");
-    insert_schema::<TaskOutputStream>(&mut schemas, "TaskOutputStream");
-    insert_schema::<TaskStartedParams>(&mut schemas, "TaskStartedParams");
-    insert_schema::<ToolCallParams>(&mut schemas, "ToolCallParams");
-    insert_schema::<ToolCallResult>(&mut schemas, "ToolCallResult");
-    insert_schema::<ToolDefinition>(&mut schemas, "ToolDefinition");
-    insert_schema::<WireAttachmentSource>(&mut schemas, "WireAttachmentSource");
-    insert_schema::<WireContentBlock>(&mut schemas, "WireContentBlock");
-    insert_schema::<WireMessage>(&mut schemas, "WireMessage");
-    insert_schema::<WireRole>(&mut schemas, "WireRole");
-
-    insert_schema::<DisplayBlock>(&mut schemas, "DisplayBlock");
-    insert_schema::<DisplayField>(&mut schemas, "DisplayField");
-    insert_schema::<ToolDisplay>(&mut schemas, "ToolDisplay");
-
-    insert_schema::<LinuxSandboxBackend>(&mut schemas, "LinuxSandboxBackend");
-    insert_schema::<SandboxSpec>(&mut schemas, "SandboxSpec");
-
-    insert_schema::<AnsiPalette>(&mut schemas, "AnsiPalette");
-    insert_schema::<ContextInput>(&mut schemas, "ContextInput");
-    insert_schema::<GlyphsInput>(&mut schemas, "GlyphsInput");
-    insert_schema::<HitRegionAction>(&mut schemas, "HitRegionAction");
-    insert_schema::<ModelInput>(&mut schemas, "ModelInput");
-    insert_schema::<PluginThemeInput>(&mut schemas, "PluginThemeInput");
-    insert_schema::<PluginViewPayload>(&mut schemas, "PluginViewPayload");
-    insert_schema::<RenderContextInput>(&mut schemas, "RenderContextInput");
-    insert_schema::<StatusLineInput>(&mut schemas, "StatusLineInput");
-    insert_schema::<StatusLineOutput>(&mut schemas, "StatusLineOutput");
-    insert_schema::<SurfaceHitRegion>(&mut schemas, "SurfaceHitRegion");
-    insert_schema::<ThemeInput>(&mut schemas, "ThemeInput");
-    insert_schema::<ThemeStyle>(&mut schemas, "ThemeStyle");
-    insert_schema::<TranscriptViewHintsInput>(&mut schemas, "TranscriptViewHintsInput");
-    insert_schema::<TranscriptViewMode>(&mut schemas, "TranscriptViewMode");
-    insert_schema::<ViewFilter>(&mut schemas, "ViewFilter");
-    insert_schema::<ViewTab>(&mut schemas, "ViewTab");
+    insert_plugin_schemas(&mut schemas);
+    insert_display_and_sandbox_schemas(&mut schemas);
+    insert_tui_schemas(&mut schemas);
 
     serde_json::to_value(schemas).expect("serialize v1 schema map")
+}
+
+fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
+    insert_schema::<AttachmentConvertParams>(schemas, "AttachmentConvertParams");
+    insert_schema::<AttachmentConvertResult>(schemas, "AttachmentConvertResult");
+    insert_schema::<CancelRequestParams>(schemas, "CancelRequestParams");
+    insert_schema::<CommandInvokeParams>(schemas, "CommandInvokeParams");
+    insert_schema::<CommandListResult>(schemas, "CommandListResult");
+    insert_schema::<CompactionRpcParams>(schemas, "CompactionRpcParams");
+    insert_schema::<CompactionRpcResult>(schemas, "CompactionRpcResult");
+    insert_schema::<EnqueueDelivery>(schemas, "EnqueueDelivery");
+    insert_schema::<FileChangeSnapshot>(schemas, "FileChangeSnapshot");
+    insert_schema::<HookErrorPolicy>(schemas, "HookErrorPolicy");
+    insert_schema::<HookEvent>(schemas, "HookEvent");
+    insert_schema::<HookInput>(schemas, "HookInput");
+    insert_schema::<HookSpecificOutput>(schemas, "HookSpecificOutput");
+    insert_schema::<HookUsage>(schemas, "HookUsage");
+    insert_schema::<HostAskPermissionParams>(schemas, "HostAskPermissionParams");
+    insert_schema::<HostAskPermissionResult>(schemas, "HostAskPermissionResult");
+    insert_schema::<HostCapabilities>(schemas, "HostCapabilities");
+    insert_schema::<HostCompleteParams>(schemas, "HostCompleteParams");
+    insert_schema::<HostCompleteResult>(schemas, "HostCompleteResult");
+    insert_schema::<HostEmitHintResult>(schemas, "HostEmitHintResult");
+    insert_schema::<HostEnqueuePromptParams>(schemas, "HostEnqueuePromptParams");
+    insert_schema::<HostEnqueuePromptResult>(schemas, "HostEnqueuePromptResult");
+    insert_schema::<HostInvokeToolParams>(schemas, "HostInvokeToolParams");
+    insert_schema::<HostInvokeToolResult>(schemas, "HostInvokeToolResult");
+    insert_schema::<HostListPeersParams>(schemas, "HostListPeersParams");
+    insert_schema::<HostListPeersResult>(schemas, "HostListPeersResult");
+    insert_schema::<HostLogLevel>(schemas, "HostLogLevel");
+    insert_schema::<HostLogParams>(schemas, "HostLogParams");
+    insert_schema::<HostNoticeParams>(schemas, "HostNoticeParams");
+    insert_schema::<HostSendMessageParams>(schemas, "HostSendMessageParams");
+    insert_schema::<HostSendMessageResult>(schemas, "HostSendMessageResult");
+    insert_schema::<HostStandingStateParams>(schemas, "HostStandingStateParams");
+    insert_schema::<InitializeParams>(schemas, "InitializeParams");
+    insert_schema::<InputModality>(schemas, "InputModality");
+    insert_schema::<PeerSessionInfo>(schemas, "PeerSessionInfo");
+    insert_schema::<PermissionDecision>(schemas, "PermissionDecision");
+    insert_schema::<PermissionHookStage>(schemas, "PermissionHookStage");
+    insert_schema::<PluginCapabilities>(schemas, "PluginCapabilities");
+    insert_schema::<PluginCommand>(schemas, "PluginCommand");
+    insert_schema::<PluginCommandArg>(schemas, "PluginCommandArg");
+    insert_schema::<PluginCommandContext>(schemas, "PluginCommandContext");
+    insert_schema::<PluginCommandOutput>(schemas, "PluginCommandOutput");
+    insert_schema::<PluginCommandOutputMode>(schemas, "PluginCommandOutputMode");
+    insert_schema::<PluginConfig>(schemas, "PluginConfig");
+    insert_schema::<PluginHint>(schemas, "PluginHint");
+    insert_schema::<PluginHookResult>(schemas, "PluginHookResult");
+    insert_schema::<PluginHookSubscription>(schemas, "PluginHookSubscription");
+    insert_schema::<PluginManifest>(schemas, "PluginManifest");
+    insert_schema::<PluginNoticeSeverity>(schemas, "PluginNoticeSeverity");
+    insert_schema::<PluginServiceState>(schemas, "PluginServiceState");
+    insert_schema::<PluginServiceStatus>(schemas, "PluginServiceStatus");
+    insert_schema::<PromptSection>(schemas, "PromptSection");
+    insert_schema::<PromptSectionsParams>(schemas, "PromptSectionsParams");
+    insert_schema::<PromptSectionsResult>(schemas, "PromptSectionsResult");
+    insert_schema::<PromptWaitKind>(schemas, "PromptWaitKind");
+    insert_schema::<ReasoningEffort>(schemas, "ReasoningEffort");
+    insert_schema::<ServiceRestartParams>(schemas, "ServiceRestartParams");
+    insert_schema::<ServiceRestartResult>(schemas, "ServiceRestartResult");
+    insert_schema::<SessionContextSnapshot>(schemas, "SessionContextSnapshot");
+    insert_schema::<SessionMode>(schemas, "SessionMode");
+    insert_schema::<StatsSummaryParams>(schemas, "StatsSummaryParams");
+    insert_schema::<StatsSummaryResult>(schemas, "StatsSummaryResult");
+    insert_schema::<StatsWindow>(schemas, "StatsWindow");
+    insert_schema::<TaskCancelParams>(schemas, "TaskCancelParams");
+    insert_schema::<TaskCancelResult>(schemas, "TaskCancelResult");
+    insert_schema::<TaskDetachParams>(schemas, "TaskDetachParams");
+    insert_schema::<TaskDetachResult>(schemas, "TaskDetachResult");
+    insert_schema::<TaskFinalState>(schemas, "TaskFinalState");
+    insert_schema::<TaskFinishedParams>(schemas, "TaskFinishedParams");
+    insert_schema::<TaskOutputParams>(schemas, "TaskOutputParams");
+    insert_schema::<TaskOutputStream>(schemas, "TaskOutputStream");
+    insert_schema::<TaskStartedParams>(schemas, "TaskStartedParams");
+    insert_schema::<ToolCallParams>(schemas, "ToolCallParams");
+    insert_schema::<ToolCallResult>(schemas, "ToolCallResult");
+    insert_schema::<ToolDefinition>(schemas, "ToolDefinition");
+    insert_schema::<WireAttachmentSource>(schemas, "WireAttachmentSource");
+    insert_schema::<WireContentBlock>(schemas, "WireContentBlock");
+    insert_schema::<WireMessage>(schemas, "WireMessage");
+    insert_schema::<WireRole>(schemas, "WireRole");
+}
+
+fn insert_display_and_sandbox_schemas(schemas: &mut BTreeMap<String, Value>) {
+    insert_schema::<DisplayBlock>(schemas, "DisplayBlock");
+    insert_schema::<DisplayField>(schemas, "DisplayField");
+    insert_schema::<ToolDisplay>(schemas, "ToolDisplay");
+
+    insert_schema::<LinuxSandboxBackend>(schemas, "LinuxSandboxBackend");
+    insert_schema::<SandboxSpec>(schemas, "SandboxSpec");
+}
+
+fn insert_tui_schemas(schemas: &mut BTreeMap<String, Value>) {
+    insert_schema::<AnsiPalette>(schemas, "AnsiPalette");
+    insert_schema::<ContextInput>(schemas, "ContextInput");
+    insert_schema::<GlyphsInput>(schemas, "GlyphsInput");
+    insert_schema::<HitRegionAction>(schemas, "HitRegionAction");
+    insert_schema::<ModelInput>(schemas, "ModelInput");
+    insert_schema::<PluginThemeInput>(schemas, "PluginThemeInput");
+    insert_schema::<PluginViewPayload>(schemas, "PluginViewPayload");
+    insert_schema::<RenderContextInput>(schemas, "RenderContextInput");
+    insert_schema::<StatusLineInput>(schemas, "StatusLineInput");
+    insert_schema::<StatusLineOutput>(schemas, "StatusLineOutput");
+    insert_schema::<SurfaceHitRegion>(schemas, "SurfaceHitRegion");
+    insert_schema::<ThemeInput>(schemas, "ThemeInput");
+    insert_schema::<ThemeStyle>(schemas, "ThemeStyle");
+    insert_schema::<TranscriptViewHintsInput>(schemas, "TranscriptViewHintsInput");
+    insert_schema::<TranscriptViewMode>(schemas, "TranscriptViewMode");
+    insert_schema::<ViewFilter>(schemas, "ViewFilter");
+    insert_schema::<ViewTab>(schemas, "ViewTab");
 }
 
 fn insert_schema<T: JsonSchema>(map: &mut BTreeMap<String, Value>, name: &str) {

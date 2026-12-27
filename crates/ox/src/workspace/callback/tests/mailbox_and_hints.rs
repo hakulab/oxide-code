@@ -1,21 +1,32 @@
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
+use ox_acp::{AcpSession, AcpSessionRequest, SessionFactory, SessionHost, SessionHostConfig};
 use ox_core::agent::{SteeringMode, steering_channel};
 use ox_core::mailbox::{
     AgentMailbox, PeerRegistry, PeerSessionHandle, PeerSessionRecord, ROOT_PEER_ID,
 };
 use ox_core::message::ContentBlock;
 use ox_core::plugin::{
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
-    HostCallback as _, HostListPeersResult, HostSendMessageResult, RPC_INVALID_PARAMS,
-    RPC_METHOD_NOT_FOUND,
+    EnqueueDelivery, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LIST_PEERS,
+    HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
+    HostCallback as _, HostEnqueuePromptParams, HostEnqueuePromptResult, HostListPeersResult,
+    HostSendMessageResult, PluginNoticeSeverity, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
 };
-use ox_core::test_support::{ScriptedWire, TEST_MODEL};
+use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
 use ox_jsonrpc::INTERNAL_ERROR;
+use ox_sys::sync::write_unpoisoned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::{Notify, mpsc};
 
-use super::super::{ScopedHostCallback, WorkspaceHostCallback};
+use super::super::super::pooled_plugins::session_host_enqueue_handler;
+use super::super::{
+    EnqueuePromptFuture, EnqueuePromptHandler, ScopedHostCallback, WorkspaceHostCallback,
+};
 use super::test_callback;
 
 #[tokio::test]
@@ -406,4 +417,331 @@ async fn workspace_host_callback_rejects_unknown_methods() {
         .await
         .expect_err("unknown method should return method not found");
     assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
+}
+
+#[tokio::test]
+async fn workspace_host_callback_standing_state_accumulates_clamps_and_resets_on_disconnect() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let workspace_counter = Arc::new(AtomicUsize::new(0));
+    let daemon_counter = Arc::new(AtomicUsize::new(0));
+    let notify = Arc::new(Notify::new());
+
+    callback.attach_workspace_standing_hooks(Arc::clone(&workspace_counter));
+    callback.attach_shared_standing_hooks(Arc::clone(&daemon_counter), Arc::clone(&notify));
+
+    let goal_cb = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    let schedule_cb = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&callback));
+
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+
+    goal_cb
+        .handle_notification(HOST_METHOD_STANDING_STATE, json!({ "active_count": 2 }))
+        .await;
+    notified.await;
+
+    goal_cb.set_manifest_name("goal-renamed-manifest".to_owned());
+    assert_eq!(callback.active_standing_hooks(), 2);
+    assert_eq!(workspace_counter.load(Ordering::Acquire), 2);
+    assert_eq!(daemon_counter.load(Ordering::Acquire), 2);
+
+    schedule_cb
+        .handle_notification(
+            HOST_METHOD_STANDING_STATE,
+            json!({ "active_count": usize::MAX }),
+        )
+        .await;
+    assert_eq!(callback.active_standing_hooks(), 65_537);
+    assert_eq!(workspace_counter.load(Ordering::Acquire), 65_537);
+    assert_eq!(daemon_counter.load(Ordering::Acquire), 65_537);
+
+    goal_cb.handle_disconnect().await;
+    assert_eq!(callback.active_standing_hooks(), 65_535);
+    assert_eq!(workspace_counter.load(Ordering::Acquire), 65_535);
+    assert_eq!(daemon_counter.load(Ordering::Acquire), 65_535);
+
+    schedule_cb
+        .handle_notification(HOST_METHOD_STANDING_STATE, json!({ "active_count": 0 }))
+        .await;
+    assert_eq!(callback.active_standing_hooks(), 0);
+    assert_eq!(workspace_counter.load(Ordering::Acquire), 0);
+    assert_eq!(daemon_counter.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn workspace_host_callback_standing_state_transfers_on_late_attach_and_decrements_on_drop() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    scoped
+        .handle_notification(HOST_METHOD_STANDING_STATE, json!({ "active_count": 3 }))
+        .await;
+
+    let first_counter = Arc::new(AtomicUsize::new(0));
+    let first_notify = Arc::new(Notify::new());
+    callback.attach_shared_standing_hooks(Arc::clone(&first_counter), Arc::clone(&first_notify));
+    assert_eq!(first_counter.load(Ordering::Acquire), 3);
+
+    let second_counter = Arc::new(AtomicUsize::new(0));
+    let second_notify = Arc::new(Notify::new());
+    callback.attach_shared_standing_hooks(Arc::clone(&second_counter), Arc::clone(&second_notify));
+    assert_eq!(first_counter.load(Ordering::Acquire), 0);
+    assert_eq!(second_counter.load(Ordering::Acquire), 3);
+
+    let drop_wait = second_notify.notified();
+    tokio::pin!(drop_wait);
+    drop_wait.as_mut().enable();
+
+    drop(scoped);
+    drop(callback);
+    drop_wait.await;
+    assert_eq!(second_counter.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn workspace_host_callback_notice_forwards_clears_and_rejects_blank_key() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+
+    scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({ "key": "goal", "message": "Checking..." }),
+        )
+        .await;
+
+    let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+    callback.set_notice_sender(Some(notice_tx));
+    scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({ "key": "   ", "message": "ignored" }),
+        )
+        .await;
+    assert!(notice_rx.try_recv().is_err());
+
+    let blank_key_err = scoped
+        .handle_request(HOST_METHOD_NOTICE, json!({ "key": "  " }))
+        .await
+        .expect_err("blank notice key should fail");
+    assert_eq!(blank_key_err.code, RPC_INVALID_PARAMS);
+
+    scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "goal",
+                "message": "Evaluating criteria",
+                "started_at_ms": 1234,
+                "severity": "accent"
+            }),
+        )
+        .await;
+    let notice = notice_rx.try_recv().expect("notice event");
+    assert_eq!(notice.plugin_name, "goal");
+    assert_eq!(notice.params.key, "goal");
+    assert_eq!(
+        notice.params.message.as_deref(),
+        Some("Evaluating criteria")
+    );
+    assert_eq!(notice.params.started_at_ms, Some(1234));
+    assert_eq!(notice.params.severity, PluginNoticeSeverity::Accent);
+
+    scoped
+        .handle_notification(HOST_METHOD_NOTICE, json!({ "key": "goal" }))
+        .await;
+    let cleared = notice_rx.try_recv().expect("cleared notice event");
+    assert_eq!(cleared.params.key, "goal");
+    assert_eq!(cleared.params.message, None);
+    assert_eq!(cleared.params.severity, PluginNoticeSeverity::Info);
+}
+
+#[tokio::test]
+async fn workspace_host_callback_enqueue_prompt_defaults_fields_and_maps_outcomes() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    *write_unpoisoned(&callback.session_id_handle()) = Some("session-default".to_owned());
+    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+
+    let detached_val = scoped
+        .handle_request(
+            HOST_METHOD_ENQUEUE_PROMPT,
+            json!({ "prompt": "Run checks" }),
+        )
+        .await
+        .expect("detached enqueue_prompt should succeed");
+    let detached: HostEnqueuePromptResult =
+        serde_json::from_value(detached_val).expect("deserialize detached result");
+    assert!(!detached.accepted);
+    assert_eq!(detached.delivery, EnqueueDelivery::SessionNotFound);
+
+    let (params_tx, mut params_rx) = mpsc::unbounded_channel();
+    let handler: EnqueuePromptHandler = Arc::new(
+        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
+            let params_tx = params_tx.clone();
+            Box::pin(async move {
+                let prompt = params.prompt.clone();
+                _ = params_tx.send(params);
+                if prompt == "missing" {
+                    Ok(EnqueueDelivery::SessionNotFound)
+                } else if prompt == "boom" {
+                    Err("enqueue backend failure".to_owned())
+                } else {
+                    Ok(EnqueueDelivery::StartedTurn)
+                }
+            })
+        },
+    );
+    callback.set_enqueue_prompt_handler(Some(handler));
+
+    let queued_val = scoped
+        .handle_request(
+            HOST_METHOD_ENQUEUE_PROMPT,
+            json!({ "prompt": "Run checks" }),
+        )
+        .await
+        .expect("handler enqueue_prompt should succeed");
+    let queued: HostEnqueuePromptResult =
+        serde_json::from_value(queued_val).expect("deserialize handler result");
+    assert!(queued.accepted);
+    assert_eq!(queued.delivery, EnqueueDelivery::StartedTurn);
+    let captured = params_rx.try_recv().expect("captured enqueue params");
+    assert_eq!(captured.prompt, "Run checks");
+    assert_eq!(captured.session_id.as_deref(), Some("session-default"));
+    assert_eq!(captured.source.as_deref(), Some("goal"));
+    assert!(captured.wake_if_idle);
+
+    let not_found_val = scoped
+        .handle_request(HOST_METHOD_ENQUEUE_PROMPT, json!({ "prompt": "missing" }))
+        .await
+        .expect("not found enqueue_prompt should succeed");
+    let not_found: HostEnqueuePromptResult =
+        serde_json::from_value(not_found_val).expect("deserialize not found result");
+    assert!(!not_found.accepted);
+    assert_eq!(not_found.delivery, EnqueueDelivery::SessionNotFound);
+
+    let backend_err = scoped
+        .handle_request(HOST_METHOD_ENQUEUE_PROMPT, json!({ "prompt": "boom" }))
+        .await
+        .expect_err("handler error should map to internal error");
+    assert_eq!(backend_err.code, INTERNAL_ERROR);
+
+    let blank_err = scoped
+        .handle_request(HOST_METHOD_ENQUEUE_PROMPT, json!({ "prompt": "   " }))
+        .await
+        .expect_err("blank prompt should fail");
+    assert_eq!(blank_err.code, RPC_INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn workspace_scoped_enqueue_prompt_rejects_foreign_sessions() {
+    let dir = TempDir::new().expect("create temp dir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(StaticSessionFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut client_in, server_in) = tokio::io::duplex(16 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(16 * 1024);
+    let host_for_task = Arc::clone(&host);
+    let conn_task = tokio::spawn(async move {
+        host_for_task
+            .serve_connection(server_in, server_out, None)
+            .await
+    });
+    let mut reader = BufReader::new(client_out);
+
+    for (id, method, params) in [
+        (1, "initialize", json!({ "protocolVersion": 1 })),
+        (
+            2,
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        ),
+    ] {
+        let mut line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))
+        .expect("serialize request");
+        line.push('\n');
+        client_in.write_all(line.as_bytes()).await.expect("write");
+        client_in.flush().await.expect("flush");
+    }
+
+    let mut session_id = None;
+    while session_id.is_none() {
+        let mut buf = String::new();
+        assert!(reader.read_line(&mut buf).await.expect("read") > 0);
+        let frame: Value = serde_json::from_str(&buf).expect("parse frame");
+        if frame.get("id") == Some(&json!(2)) {
+            session_id = frame["result"]["sessionId"].as_str().map(str::to_owned);
+        }
+    }
+    let session_id = session_id.expect("session id");
+
+    let foreign_cb = Arc::new(test_callback(dir.path()));
+    foreign_cb.set_enqueue_prompt_handler(Some(session_host_enqueue_handler(
+        Arc::downgrade(&host),
+        Some(Arc::downgrade(&foreign_cb)),
+    )));
+    let foreign_res: HostEnqueuePromptResult = serde_json::from_value(
+        foreign_cb
+            .handle_request(
+                HOST_METHOD_ENQUEUE_PROMPT,
+                json!({ "prompt": "injected", "session_id": session_id }),
+            )
+            .await
+            .expect("foreign enqueue_prompt"),
+    )
+    .expect("parse foreign result");
+    assert!(!foreign_res.accepted);
+    assert_eq!(foreign_res.delivery, EnqueueDelivery::SessionNotFound);
+
+    let global_cb = Arc::new(test_callback(dir.path()));
+    global_cb.set_enqueue_prompt_handler(Some(session_host_enqueue_handler(
+        Arc::downgrade(&host),
+        None,
+    )));
+    let global_res: HostEnqueuePromptResult = serde_json::from_value(
+        global_cb
+            .handle_request(
+                HOST_METHOD_ENQUEUE_PROMPT,
+                json!({ "prompt": "scheduled", "session_id": session_id }),
+            )
+            .await
+            .expect("global enqueue_prompt"),
+    )
+    .expect("parse global result");
+    assert!(global_res.accepted);
+    assert_eq!(global_res.delivery, EnqueueDelivery::StartedTurn);
+
+    drop(client_in);
+    drop(reader);
+    host.shutdown_all().await;
+    _ = conn_task.await;
+}
+
+struct StaticSessionFactory {
+    workdir: PathBuf,
+}
+
+#[async_trait]
+impl SessionFactory for StaticSessionFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> anyhow::Result<AcpSession> {
+        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    }
 }

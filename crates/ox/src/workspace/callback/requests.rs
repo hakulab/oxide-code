@@ -12,9 +12,10 @@ use ox_core::permissions::{
     format_permission_denied, format_plan_mode_tool_disabled,
 };
 use ox_core::plugin::{
-    HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostInvokeToolParams,
-    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostSendMessageParams,
-    HostSendMessageResult, RpcError,
+    EnqueueDelivery, HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams,
+    HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams, HostInvokeToolResult,
+    HostListPeersParams, HostListPeersResult, HostSendMessageParams, HostSendMessageResult,
+    RpcError,
 };
 use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, TeamHandle};
 use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
@@ -319,6 +320,40 @@ impl WorkspaceHostCallback {
         };
         serde_json::to_value(HostListPeersResult { peers, sessions }).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize list_peers result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_enqueue_prompt(
+        &self,
+        plugin_name: &str,
+        mut params: HostEnqueuePromptParams,
+    ) -> Result<Value, RpcError> {
+        if params.prompt.trim().is_empty() {
+            return Err(RpcError::invalid_params("`prompt` must not be empty"));
+        }
+        if params.session_id.is_none() {
+            params.session_id = self.current_session_id();
+        }
+        if params.source.is_none() {
+            params.source = Some(plugin_name.to_owned());
+        }
+
+        let handler = self.read_state().enqueue_prompt_handler.clone();
+        let result = match handler {
+            Some(handler) => {
+                let delivery = handler(params).await.map_err(RpcError::internal_error)?;
+                HostEnqueuePromptResult {
+                    accepted: delivery != EnqueueDelivery::SessionNotFound,
+                    delivery,
+                }
+            }
+            None => HostEnqueuePromptResult {
+                accepted: false,
+                delivery: EnqueueDelivery::SessionNotFound,
+            },
+        };
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize enqueue_prompt result: {err}"))
         })
     }
 

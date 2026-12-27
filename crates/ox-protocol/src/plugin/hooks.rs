@@ -7,7 +7,7 @@ use serde_json::Value;
 
 #[cfg(doc)]
 use super::PluginManifest;
-use super::{PermissionDecision, PromptWaitKind, SessionMode};
+use super::{PermissionDecision, PromptWaitKind, SessionMode, WireMessage};
 
 /// Lifecycle event at which a command or plugin hook executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ pub struct HookInput {
     /// Active session execution and approval posture, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_mode: Option<SessionMode>,
-    /// User prompt text, when firing [`HookEvent::UserPromptSubmit`].
+    /// User prompt text, when firing [`HookEvent::UserPromptSubmit`] or [`HookEvent::Stop`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// Tool name, when the event is tool-related.
@@ -195,6 +195,9 @@ pub struct HookInput {
     /// Active agent profile name for the turn, when firing [`HookEvent::TurnEnd`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_profile: Option<String>,
+    /// Bounded recent conversation messages, when firing [`HookEvent::Stop`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_messages: Vec<WireMessage>,
 }
 
 impl HookInput {
@@ -437,6 +440,13 @@ impl HookInput {
         self
     }
 
+    /// Attaches a bounded window of recent conversation messages to this hook payload.
+    #[must_use]
+    pub fn with_recent_messages(mut self, messages: Vec<WireMessage>) -> Self {
+        self.recent_messages = messages;
+        self
+    }
+
     fn bare(event: HookEvent, cwd: impl Into<PathBuf>) -> Self {
         Self {
             event,
@@ -466,6 +476,7 @@ impl HookInput {
             is_error: None,
             is_subagent: None,
             agent_profile: None,
+            recent_messages: Vec::new(),
         }
     }
 }

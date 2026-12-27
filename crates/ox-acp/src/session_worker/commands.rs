@@ -673,6 +673,9 @@ async fn enqueue_plugin_prompt_result(
         Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
             queued,
             cancel: task_cancel.clone(),
+            steer_if_busy: false,
+            wake_if_idle: true,
+            delivery_tx: None,
         }) {
             Ok(()) => None,
             Err(mpsc::error::SendError(SessionCommand::EnqueuePrompt { queued, .. })) => {

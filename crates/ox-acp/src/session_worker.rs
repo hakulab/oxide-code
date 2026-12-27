@@ -27,10 +27,11 @@ use ox_core::session::{SessionLease, SessionStore, derive_session_title_from_mes
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
+use ox_protocol::plugin::EnqueueDelivery;
 use ox_protocol::session::{SessionCompactResult, SessionDetachTaskResult};
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use self::registry::InFlightCommandRegistry;
@@ -153,6 +154,9 @@ pub(crate) enum SessionCommand {
     EnqueuePrompt {
         queued: QueuedPrompt,
         cancel: CancellationToken,
+        steer_if_busy: bool,
+        wake_if_idle: bool,
+        delivery_tx: Option<oneshot::Sender<EnqueueDelivery>>,
     },
     Steer {
         id: Option<Value>,
@@ -425,6 +429,25 @@ impl SessionWorker {
         match cmd {
             SessionCommand::Prompt(queued) => self.handle_prompt_submission_idle(queued).await,
 
+            SessionCommand::EnqueuePrompt {
+                queued,
+                cancel,
+                steer_if_busy,
+                wake_if_idle,
+                delivery_tx,
+            } => {
+                self.handle_enqueue_prompt(
+                    queued,
+                    &cancel,
+                    steer_if_busy,
+                    wake_if_idle,
+                    delivery_tx,
+                    None,
+                )
+                .await
+                    == WriteStatus::Closed
+            }
+
             SessionCommand::Steer { id, reply_to, .. } => {
                 let session_id = &self.session_id;
                 let msg = format!("session `{session_id}` has no active prompt to steer");
@@ -508,10 +531,6 @@ impl SessionWorker {
     /// Processes commands whose behavior is identical whether the worker is idle or in flight.
     async fn handle_shared_command(&mut self, cmd: SessionCommand) -> WriteStatus {
         match cmd {
-            SessionCommand::EnqueuePrompt { queued, cancel } => {
-                self.handle_enqueue_prompt(queued, &cancel).await
-            }
-
             SessionCommand::Compact {
                 client_id,
                 id,
@@ -961,6 +980,25 @@ impl SessionWorker {
                     .then_some(WorkerControl::OutputClosed)
             }
 
+            SessionCommand::EnqueuePrompt {
+                queued,
+                cancel,
+                steer_if_busy,
+                wake_if_idle,
+                delivery_tx,
+            } => (self
+                .handle_enqueue_prompt(
+                    queued,
+                    &cancel,
+                    steer_if_busy,
+                    wake_if_idle,
+                    delivery_tx,
+                    steering_tx,
+                )
+                .await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
             SessionCommand::Steer {
                 id,
                 reply_to,
@@ -1219,8 +1257,15 @@ impl SessionWorker {
         &mut self,
         queued: QueuedPrompt,
         cancel: &CancellationToken,
+        steer_if_busy: bool,
+        wake_if_idle: bool,
+        delivery_tx: Option<oneshot::Sender<EnqueueDelivery>>,
+        steering_tx: Option<&SteeringSender>,
     ) -> WriteStatus {
         if cancel.is_cancelled() {
+            if let Some(tx) = delivery_tx {
+                _ = tx.send(EnqueueDelivery::SessionNotFound);
+            }
             return match queued.id {
                 Some(id) => {
                     self.send_result_to(&queued.reply_to, id, json!({ "stopReason": "cancelled" }))
@@ -1229,7 +1274,30 @@ impl SessionWorker {
                 None => self.write_status(),
             };
         }
+        if steer_if_busy
+            && let Some(tx) = steering_tx
+            && tx
+                .send(
+                    SteeringMessage::blocks(queued.user_message.content.clone()),
+                    SteeringMode::Queue,
+                )
+                .is_ok()
+        {
+            if let Some(reply) = delivery_tx {
+                _ = reply.send(EnqueueDelivery::QueuedSteering);
+            }
+            return self.write_status();
+        }
+        if !wake_if_idle {
+            if let Some(tx) = delivery_tx {
+                _ = tx.send(EnqueueDelivery::SessionNotFound);
+            }
+            return self.write_status();
+        }
         self.prompt_queue.push_back(QueuedWork::Prompt(queued));
+        if let Some(tx) = delivery_tx {
+            _ = tx.send(EnqueueDelivery::StartedTurn);
+        }
         self.write_status()
     }
 

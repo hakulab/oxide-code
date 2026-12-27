@@ -1,20 +1,27 @@
 //! Shared process-global and per-workspace pooled plugin runtime for `ox daemon` and `ox acp`.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
+use ox_acp::SessionHost;
 use ox_core::agent::CancellationToken;
 use ox_core::hooks::HookRunner;
-use ox_core::plugin::{PluginClient, PluginConfig, PluginLifecycleEvent};
+use ox_core::plugin::{
+    EnqueueDelivery, HostEnqueuePromptParams, PluginClient, PluginConfig, PluginLifecycleEvent,
+};
 use ox_core::trust::TrustDecision;
 use ox_daemon::{WorkspaceLease, WorkspacePool, WorkspacePoolKey};
-use tokio::sync::mpsc;
+use ox_sys::sync::{read_unpoisoned, write_unpoisoned};
+use tokio::sync::{Notify, mpsc};
 
+use super::callback::EnqueuePromptFuture;
 use super::{
-    PluginSpawnInputs, SessionCallbackSet, WorkspaceHostCallback, WorkspacePlugins,
-    WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins, spawn_plugins_and_hooks,
+    EnqueuePromptHandler, PluginSpawnInputs, SessionCallbackSet, WorkspaceHostCallback,
+    WorkspacePlugins, WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins,
+    spawn_plugins_and_hooks,
 };
 
 const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
@@ -39,6 +46,8 @@ pub(crate) struct PooledWorkspacePlugins {
     base_global_plugins: Vec<(PluginConfig, Arc<PluginClient>)>,
     workspace_pool: Arc<WorkspacePool<PooledWorkspace>>,
     lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+    standing_state_sink: RwLock<Option<(Arc<AtomicUsize>, Arc<Notify>)>>,
+    session_host: RwLock<Option<Weak<SessionHost>>>,
 }
 
 impl PooledWorkspacePlugins {
@@ -78,7 +87,31 @@ impl PooledWorkspacePlugins {
             base_global_plugins,
             workspace_pool: Arc::new(WorkspacePool::new()),
             lifecycle_tx,
+            standing_state_sink: RwLock::new(None),
+            session_host: RwLock::new(None),
         })
+    }
+
+    /// Attaches a shared standing-hooks liveness counter and activity notifier (such as
+    /// [`ox_daemon::DaemonServer::active_standing_hooks_counter`] /
+    /// [`ox_daemon::DaemonServer::activity_notify`]) to global and subsequently pooled workspace
+    /// plugin callbacks.
+    pub(crate) fn set_standing_state_sink(&self, counter: Arc<AtomicUsize>, notify: Arc<Notify>) {
+        self.global_cb
+            .attach_shared_standing_hooks(Arc::clone(&counter), Arc::clone(&notify));
+        *write_unpoisoned(&self.standing_state_sink) = Some((counter, notify));
+    }
+
+    /// Attaches a [`SessionHost`]-backed `host/enqueue_prompt` handler to global and subsequently
+    /// pooled workspace plugin callbacks.
+    pub(crate) fn attach_session_host_enqueue(&self, host: &Arc<SessionHost>) {
+        let weak_host = Arc::downgrade(host);
+        self.global_cb
+            .set_enqueue_prompt_handler(Some(session_host_enqueue_handler(
+                weak_host.clone(),
+                None,
+            )));
+        *write_unpoisoned(&self.session_host) = Some(weak_host);
     }
 
     /// Spawns a background task that periodically evicts idle workspace plugin pools until
@@ -180,9 +213,11 @@ impl PooledWorkspacePlugins {
         let wire_model_for_pool = ws.runtime.model.wire_model.clone();
         let workdir_for_pool = canonical_workdir.to_path_buf();
         let lifecycle_tx = self.lifecycle_tx.clone();
+        let standing_state_sink = read_unpoisoned(&self.standing_state_sink).clone();
+        let session_host = read_unpoisoned(&self.session_host).clone();
 
         self.workspace_pool
-            .acquire(pool_key, move || async move {
+            .acquire_with_standing_hooks(pool_key, move |workspace_standing_hooks| async move {
                 let (host_callback, _hook_runner, workspace_clients) =
                     spawn_plugins_and_hooks(PluginSpawnInputs {
                         workdir: &workdir_for_pool,
@@ -197,6 +232,17 @@ impl PooledWorkspacePlugins {
                     })
                     .await?;
                 host_callback.set_trusted(Some(trust == TrustDecision::Allowed));
+                host_callback.attach_workspace_standing_hooks(workspace_standing_hooks);
+                if let Some((counter, notify)) = standing_state_sink {
+                    host_callback.attach_shared_standing_hooks(counter, notify);
+                }
+                if let Some(weak_host) = session_host {
+                    let handler = session_host_enqueue_handler(
+                        weak_host,
+                        Some(Arc::downgrade(&host_callback)),
+                    );
+                    host_callback.set_enqueue_prompt_handler(Some(handler));
+                }
                 Ok(PooledWorkspace {
                     workspace_clients,
                     host_callback,
@@ -204,6 +250,42 @@ impl PooledWorkspacePlugins {
             })
             .await
     }
+}
+
+pub(super) fn session_host_enqueue_handler(
+    host: Weak<SessionHost>,
+    workspace_scope: Option<Weak<WorkspaceHostCallback>>,
+) -> EnqueuePromptHandler {
+    Arc::new(
+        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
+            let host = host.clone();
+            let workspace_scope = workspace_scope.clone();
+            Box::pin(async move {
+                let Some(host) = host.upgrade() else {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                };
+                let Some(session_id) = params.session_id.as_deref() else {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                };
+                if let Some(scope) = workspace_scope {
+                    let Some(callback) = scope.upgrade() else {
+                        return Ok(EnqueueDelivery::SessionNotFound);
+                    };
+                    if !callback.has_session(session_id) {
+                        return Ok(EnqueueDelivery::SessionNotFound);
+                    }
+                }
+                Ok(host
+                    .enqueue_prompt(
+                        session_id,
+                        params.prompt,
+                        params.source,
+                        params.wake_if_idle,
+                    )
+                    .await)
+            })
+        },
+    )
 }
 
 /// Splits effective workspace plugins into unchanged process-global singletons and workspace-pooled

@@ -699,6 +699,8 @@ async fn run_daemon_foreground(
     host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
 
     let host = SessionHost::new(host_config, factory);
+    pooled_plugins.attach_session_host_enqueue(&host);
+
     let shutdown = CancellationToken::new();
     let signal_shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -719,6 +721,10 @@ async fn run_daemon_foreground(
             shutdown: shutdown.clone(),
         },
         host,
+    );
+    pooled_plugins.set_standing_state_sink(
+        server.active_standing_hooks_counter(),
+        server.activity_notify(),
     );
 
     let run_res = server.run().await;

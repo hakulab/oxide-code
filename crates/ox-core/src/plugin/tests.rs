@@ -1556,6 +1556,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
         service_restart: false,
         permission_classifier: false,
         stats_summary: false,
+        standing_hooks: false,
     };
     let reply_manifest = manifest.clone();
 
@@ -1589,6 +1590,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
                 service_restart: false,
                 permission_classifier: false,
                 stats_summary: false,
+                standing_hooks: false,
             },
         }
     );

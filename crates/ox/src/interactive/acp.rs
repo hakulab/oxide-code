@@ -5,7 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result, bail};
-use ox_acp::{AcpConfig, AcpMcpServer, AcpServerConfig, AcpSession, AcpSessionRequest};
+use async_trait::async_trait;
+use ox_acp::{
+    AcpConfig, AcpMcpServer, AcpSession, AcpSessionRequest, SessionFactory, SessionHost,
+    SessionHostConfig,
+};
 use ox_core::agent::{Agent, AgentConfig, CancellationToken, PermissionHandler, steering_channel};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::ReasoningEffort;
@@ -113,6 +117,13 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         trust_flag: acp.workspace.trust,
     });
 
+    let mut host_config = SessionHostConfig::stdio(attachment_max_bytes);
+    host_config.proxy_client_capabilities = acp_config.proxy_client_capabilities;
+    host_config.session_store = session_store.clone();
+    host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
+    let host = SessionHost::new(host_config, Arc::clone(&factory) as Arc<dyn SessionFactory>);
+    pooled_plugins.attach_session_host_enqueue(&host);
+
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.
     let startup_lease = match factory
@@ -121,6 +132,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     {
         Ok(lease) => lease,
         Err(err) => {
+            host.shutdown_all().await;
             shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
             return Err(err);
         }
@@ -136,22 +148,15 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         ),
     ) {
         drop(startup_lease);
+        host.shutdown_all().await;
         shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
         return Err(err);
     }
 
-    let mut server_config = AcpServerConfig::new(attachment_max_bytes)
-        .with_proxy_client_capabilities(acp_config.proxy_client_capabilities)
-        .with_plugin_lifecycle_rx(plugin_lifecycle_rx);
-    if let Some(store) = &session_store {
-        server_config = server_config.with_session_store(Arc::clone(store));
-    }
-
-    let result = Box::pin(ox_acp::run_stdio(server_config, move |req| {
-        let factory = Arc::clone(&factory);
-        async move { factory.create_session(req).await }
-    }))
-    .await;
+    let result = host
+        .serve_connection(tokio::io::stdin(), tokio::io::stdout(), None)
+        .await;
+    host.shutdown_all().await;
 
     drop(startup_lease);
     shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
@@ -181,8 +186,15 @@ struct StandaloneAcpSessionFactory {
     trust_flag: bool,
 }
 
-impl StandaloneAcpSessionFactory {
+#[async_trait]
+impl SessionFactory for StandaloneAcpSessionFactory {
     async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        self.create_standalone_session(req).await
+    }
+}
+
+impl StandaloneAcpSessionFactory {
+    async fn create_standalone_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
         let workdir = match req.cwd.as_ref() {
             Some(dir) => resolve_workdir(Some(dir.clone()))?,
             None => self.base_ws.workdir.clone(),

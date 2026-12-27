@@ -7,16 +7,19 @@ use ox_jsonrpc::INVALID_PARAMS;
 use serde_json::{Value, json};
 
 use super::{
-    ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
-    HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
-    HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HookInput, HostAskPermissionParams,
-    HostCompleteParams, HostCompleteResult, HostEmitHintResult, HostInvokeToolParams,
-    HostListPeersParams, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    InitializeParams, METHOD_STATS_SUMMARY, PROTOCOL_VERSION, PluginCapabilities, PluginConfig,
-    PluginHint, PluginServiceState, ReasoningEffort, ReconciledSessionContext,
-    SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
-    TaskCancelParams, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    ToolCallParams, ToolCallResult, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
+    ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, EnqueueDelivery, FileChangeSnapshot,
+    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HookEvent, HookInput,
+    HostAskPermissionParams, HostCapabilities, HostCompleteParams, HostCompleteResult,
+    HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams,
+    HostListPeersParams, HostLogLevel, HostLogParams, HostNoticeParams, HostRequest,
+    HostSendMessageParams, HostStandingStateParams, InitializeParams, METHOD_STATS_SUMMARY,
+    PROTOCOL_VERSION, PluginCapabilities, PluginConfig, PluginHint, PluginNoticeSeverity,
+    PluginServiceState, ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot,
+    SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow, TaskCancelParams,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, ToolCallParams,
+    ToolCallResult, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
 };
 
 #[test]
@@ -245,6 +248,10 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
         },
         PluginCapabilities {
             stats_summary: true,
+            ..PluginCapabilities::default()
+        },
+        PluginCapabilities {
+            standing_hooks: true,
             ..PluginCapabilities::default()
         },
     ] {
@@ -1086,5 +1093,126 @@ fn stats_summary_result_roundtrips_full_and_minimal() {
             "input_tokens": 400,
             "output_tokens": 120
         })
+    );
+}
+
+#[test]
+fn standing_state_notice_and_enqueue_prompt_parse_and_roundtrip() {
+    assert_eq!(
+        HostRequest::parse(HOST_METHOD_STANDING_STATE, json!({ "active_count": 2 }))
+            .expect("parse standing_state"),
+        Some(HostRequest::StandingState(HostStandingStateParams {
+            active_count: 2,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "goal",
+                "message": "Evaluating goal...",
+                "started_at_ms": 1_776_038_400_000i64,
+                "severity": "accent"
+            }),
+        )
+        .expect("parse notice"),
+        Some(HostRequest::Notice(HostNoticeParams {
+            key: "goal".to_owned(),
+            message: Some("Evaluating goal...".to_owned()),
+            started_at_ms: Some(1_776_038_400_000),
+            severity: PluginNoticeSeverity::Accent,
+        }))
+    );
+
+    let cleared_notice: HostNoticeParams =
+        serde_json::from_value(json!({ "key": "goal" })).expect("deserialize cleared notice");
+    assert_eq!(
+        cleared_notice,
+        HostNoticeParams {
+            key: "goal".to_owned(),
+            message: None,
+            started_at_ms: None,
+            severity: PluginNoticeSeverity::Info,
+        }
+    );
+
+    assert_eq!(
+        HostRequest::parse(
+            HOST_METHOD_ENQUEUE_PROMPT,
+            json!({
+                "prompt": "Check build status",
+                "session_id": "session-1",
+                "source": "schedule"
+            }),
+        )
+        .expect("parse enqueue_prompt"),
+        Some(HostRequest::EnqueuePrompt(HostEnqueuePromptParams {
+            prompt: "Check build status".to_owned(),
+            session_id: Some("session-1".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: true,
+        }))
+    );
+
+    let result = HostEnqueuePromptResult {
+        accepted: true,
+        delivery: EnqueueDelivery::QueuedSteering,
+    };
+    let encoded = serde_json::to_value(result).expect("serialize enqueue result");
+    assert_eq!(
+        encoded,
+        json!({
+            "accepted": true,
+            "delivery": "queued_steering"
+        })
+    );
+    let decoded: HostEnqueuePromptResult =
+        serde_json::from_value(encoded).expect("deserialize enqueue result");
+    assert_eq!(decoded, result);
+
+    let caps = HostCapabilities::v1_default();
+    assert!(
+        caps.host_callbacks
+            .iter()
+            .any(|m| m == HOST_METHOD_STANDING_STATE)
+    );
+    assert!(caps.host_callbacks.iter().any(|m| m == HOST_METHOD_NOTICE));
+    assert!(
+        caps.host_callbacks
+            .iter()
+            .any(|m| m == HOST_METHOD_ENQUEUE_PROMPT)
+    );
+}
+
+#[test]
+fn legacy_v1_payloads_deserialize_without_new_optional_fields() {
+    let hook_input: HookInput = serde_json::from_value(json!({
+        "event": "Stop",
+        "cwd": "/workspace",
+        "last_assistant_message": "Done."
+    }))
+    .expect("deserialize legacy Stop HookInput");
+    assert_eq!(hook_input.event, HookEvent::Stop);
+    assert_eq!(hook_input.prompt, None);
+    assert_eq!(hook_input.recent_messages, Vec::new());
+
+    let serialized_hook = serde_json::to_value(&hook_input).expect("serialize legacy HookInput");
+    assert!(serialized_hook.get("recent_messages").is_none());
+
+    let caps: PluginCapabilities =
+        serde_json::from_value(json!({ "cancellation": true })).expect("deserialize legacy caps");
+    assert!(caps.cancellation);
+    assert!(!caps.standing_hooks);
+    assert!(!caps.is_empty());
+
+    let standing_only = PluginCapabilities {
+        standing_hooks: true,
+        ..PluginCapabilities::default()
+    };
+    assert!(!standing_only.is_empty());
+    assert_eq!(
+        serde_json::to_value(&standing_only).expect("serialize standing_hooks cap"),
+        json!({ "standing_hooks": true })
     );
 }

@@ -9,8 +9,9 @@ use serde_json::Value;
 use super::SessionMode;
 use super::{
     HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
-    PluginCommand, PluginHint, PluginHookSubscription, PromptSection, ToolDefinition,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, PluginCommand,
+    PluginHint, PluginHookSubscription, PromptSection, ToolDefinition,
 };
 
 /// Plugin protocol version negotiated during `initialize`.
@@ -49,10 +50,13 @@ impl HostCapabilities {
                 HOST_METHOD_ASK_PERMISSION.to_owned(),
                 HOST_METHOD_COMPLETE.to_owned(),
                 HOST_METHOD_EMIT_HINT.to_owned(),
+                HOST_METHOD_ENQUEUE_PROMPT.to_owned(),
                 HOST_METHOD_INVOKE_TOOL.to_owned(),
                 HOST_METHOD_LIST_PEERS.to_owned(),
                 HOST_METHOD_LOG.to_owned(),
+                HOST_METHOD_NOTICE.to_owned(),
                 HOST_METHOD_SEND_MESSAGE.to_owned(),
+                HOST_METHOD_STANDING_STATE.to_owned(),
             ],
         }
     }
@@ -134,6 +138,9 @@ pub struct PluginCapabilities {
     /// Whether the plugin implements `stats/summary` queries for aggregated usage and spend.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stats_summary: bool,
+    /// Whether the plugin maintains standing hooks that may emit `host/standing_state`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standing_hooks: bool,
 }
 
 impl PluginCapabilities {
@@ -147,6 +154,7 @@ impl PluginCapabilities {
             && !self.service_restart
             && !self.permission_classifier
             && !self.stats_summary
+            && !self.standing_hooks
     }
 }
 

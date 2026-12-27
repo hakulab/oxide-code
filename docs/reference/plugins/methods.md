@@ -223,7 +223,7 @@ When a command modifies managed sub-services, tools, commands, or prompt section
 
 ## `hook/invoke`
 
-Invokes a lifecycle hook subscribed in the manifest's `hooks` array. Parameters match the JSON hook payload delivered on stdin to command hooks (see [Hooks]).
+Invokes a lifecycle hook subscribed in the manifest's `hooks` array. Parameters match the JSON hook payload delivered on stdin to command hooks (see [Hooks]). On `Stop` events, the host populates `prompt` with the latest user text prompt and `recent_messages` with a bounded window of recent [`WireMessage`][wire-messages] entries (omitting inline attachment payloads and truncating large tool outputs).
 
 Request:
 
