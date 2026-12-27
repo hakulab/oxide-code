@@ -1,0 +1,796 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt as _;
+use ox_core::agent::{
+    AgentEvent, CancellationToken, DetachHandle, SteeringMessage, SteeringMode, SteeringOrigin,
+    steering_channel,
+};
+use ox_core::client::ReasoningEffort;
+use ox_core::compaction::{CompactionError, CompactionTrigger};
+use ox_core::hooks::PermissionDecision;
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::permissions::{PermissionDecisionScope, SessionMode};
+use ox_core::session::ForkPoint;
+use ox_daemon::{
+    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
+    DaemonClient, SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
+};
+use ox_jsonrpc::{
+    LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
+    Response as RpcResponse, RpcError, write_message,
+};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::UnixListener;
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::sync::mpsc;
+
+use super::{DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions};
+use crate::app::App;
+use crate::runner::host::RunnerHost;
+use crate::runner::state::BackgroundEvent;
+
+struct MockDaemon {
+    _dir: TempDir,
+    socket_path: PathBuf,
+    recorded: Arc<Mutex<Vec<(String, Value)>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockDaemon {
+    fn spawn(
+        handler: impl Fn(RpcRequest, &mut OwnedWriteHalf) -> futures_util::future::BoxFuture<'_, bool>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let dir = TempDir::new().expect("tempdir");
+        let socket_path = dir.path().join("mock.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind mock unix socket");
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded);
+        let handler = Arc::new(handler);
+
+        let task = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = LineReader::new(read_half);
+            while let Ok(Some(line)) = reader.read_line().await {
+                let Ok(frame) = ox_jsonrpc::parse_frame(&line) else {
+                    continue;
+                };
+                match frame {
+                    ParsedFrame::Request(req) => {
+                        recorded_clone.lock().expect("lock").push((
+                            req.method.clone(),
+                            req.params.clone().unwrap_or(Value::Null),
+                        ));
+                        if !handler(req, &mut write_half).await {
+                            break;
+                        }
+                    }
+                    ParsedFrame::Response(resp) => {
+                        recorded_clone.lock().expect("lock").push((
+                            "__client_response__".to_owned(),
+                            resp.result.unwrap_or(Value::Null),
+                        ));
+                    }
+                }
+            }
+        });
+
+        Self {
+            _dir: dir,
+            socket_path,
+            recorded,
+            task,
+        }
+    }
+
+    async fn connect(&self) -> DaemonClient {
+        DaemonClient::connect(&self.socket_path)
+            .await
+            .expect("connect mock daemon")
+    }
+
+    fn methods(&self) -> Vec<String> {
+        self.recorded
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect()
+    }
+}
+
+impl Drop for MockDaemon {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn send_ok(writer: &mut OwnedWriteHalf, req: &RpcRequest, result: Value) {
+    if let Some(id) = req.id.clone() {
+        _ = write_message(writer, &RpcResponse::ok(id, result)).await;
+    }
+}
+
+async fn send_err(writer: &mut OwnedWriteHalf, req: &RpcRequest, msg: &str) {
+    if let Some(id) = req.id.clone() {
+        _ = write_message(writer, &RpcResponse::err(id, RpcError::new(-32000, msg))).await;
+    }
+}
+
+async fn send_update(writer: &mut OwnedWriteHalf, session_id: &str, update: Value) {
+    let notification = RpcNotification::new(
+        "session/update",
+        json!({ "sessionId": session_id, "update": update }),
+    );
+    _ = write_message(writer, &notification).await;
+}
+
+fn default_session_payload(session_id: &str) -> Value {
+    json!({
+        "sessionId": session_id,
+        "modes": { "currentModeId": "plan" },
+        "configOptions": [
+            { "id": "model", "currentValue": "mock-model" },
+            { "id": "thought_level", "currentValue": "high" }
+        ]
+    })
+}
+
+async fn standard_handler(req: RpcRequest, writer: &mut OwnedWriteHalf) -> bool {
+    match req.method.as_str() {
+        "initialize" => send_ok(writer, &req, json!({ "protocolVersion": 1 })).await,
+        "session/new" => send_ok(writer, &req, default_session_payload("s-new")).await,
+        "session/load" => {
+            let sid = req
+                .params
+                .as_ref()
+                .and_then(|p| p["sessionId"].as_str())
+                .unwrap_or("s-load");
+            send_update(
+                writer,
+                sid,
+                json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "loaded user" } }),
+            )
+            .await;
+            send_ok(writer, &req, default_session_payload(sid)).await;
+        }
+        "session/list" => {
+            send_ok(
+                writer,
+                &req,
+                json!({ "sessions": [{ "sessionId": "s-listed" }] }),
+            )
+            .await;
+        }
+        DAEMON_LIST_SESSIONS_METHOD => {
+            send_ok(
+                writer,
+                &req,
+                json!({
+                    "sessions": [{
+                        "sessionId": "s-live",
+                        "cwd": "/work",
+                        "title": "Live",
+                        "model": "mock-model",
+                        "mode": "manual",
+                        "state": "idle",
+                        "attachedClients": 1,
+                        "latestSeq": 2
+                    }]
+                }),
+            )
+            .await;
+        }
+        DAEMON_ATTACH_METHOD => {
+            let sid = req
+                .params
+                .as_ref()
+                .and_then(|p| p["sessionId"].as_str())
+                .unwrap_or("");
+            if sid == "s-offline" {
+                send_err(writer, &req, "not live").await;
+            } else {
+                send_update(
+                    writer,
+                    sid,
+                    json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "replayed user" } }),
+                )
+                .await;
+                send_ok(
+                    writer,
+                    &req,
+                    json!({
+                        "sessionId": sid,
+                        "mode": "interactive",
+                        "state": "idle",
+                        "latestSeq": 1,
+                        "replayedFrom": "snapshot",
+                        "modes": { "currentModeId": "auto" },
+                        "configOptions": [{ "id": "model", "currentValue": "mock-model" }]
+                    }),
+                )
+                .await;
+            }
+        }
+        SESSION_CONTEXT_METADATA_METHOD => {
+            send_ok(
+                writer,
+                &req,
+                serde_json::to_value(ox_core::context::AgentContextMetadata::default())
+                    .expect("meta"),
+            )
+            .await;
+        }
+        "shutdown" => {
+            send_ok(writer, &req, json!({ "ok": true })).await;
+            return false;
+        }
+        _ => handle_session_mutation_rpc(req, writer).await,
+    }
+    true
+}
+
+async fn handle_session_mutation_rpc(req: RpcRequest, writer: &mut OwnedWriteHalf) {
+    match req.method.as_str() {
+        SESSION_FORK_METHOD => {
+            let ro = req
+                .params
+                .as_ref()
+                .and_then(|p| p["readOnly"].as_bool())
+                .unwrap_or(false);
+            let sid = if ro { "s-side-fork" } else { "s-forked" };
+            send_ok(writer, &req, default_session_payload(sid)).await;
+        }
+        SESSION_REWIND_METHOD => {
+            send_ok(writer, &req, json!({ "turnIndex": 0, "messageCount": 2 })).await;
+        }
+        SESSION_COMPACT_METHOD => {
+            let focus = req.params.as_ref().and_then(|p| p["focus"].as_str());
+            match focus {
+                Some("noop") => send_ok(writer, &req, json!({ "compacted": false })).await,
+                Some("fail") => send_err(writer, &req, "compact failed").await,
+                _ => {
+                    send_ok(
+                        writer,
+                        &req,
+                        json!({ "compacted": true, "beforeMessages": 10, "afterMessages": 3 }),
+                    )
+                    .await;
+                }
+            }
+        }
+        SESSION_BTW_METHOD => {
+            let sid = req
+                .params
+                .as_ref()
+                .and_then(|p| p["sessionId"].as_str())
+                .unwrap_or("s-new");
+            let btw_id = req
+                .params
+                .as_ref()
+                .and_then(|p| p["btwId"].as_str())
+                .unwrap_or("btw-1");
+            let notification = RpcNotification::new(
+                "session/update",
+                json!({
+                    "sessionId": sid,
+                    "_meta": { "btwId": btw_id },
+                    "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "btw-chunk" } }
+                }),
+            );
+            _ = write_message(writer, &notification).await;
+            send_ok(writer, &req, json!({ "stopReason": "end_turn" })).await;
+        }
+        "session/prompt" => {
+            let sid = req
+                .params
+                .as_ref()
+                .and_then(|p| p["sessionId"].as_str())
+                .unwrap_or("s-new");
+            send_update(
+                writer,
+                sid,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "prompt-reply" } }),
+            )
+            .await;
+            send_ok(
+                writer,
+                &req,
+                json!({
+                    "stopReason": "max_tokens",
+                    "usage": { "inputTokens": 12, "outputTokens": 5 }
+                }),
+            )
+            .await;
+        }
+        "session/set_mode" | "session/set_config_option" | DAEMON_DETACH_METHOD => {
+            send_ok(writer, &req, json!({ "ok": true })).await;
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn handshake_startup_variants_and_initial_options() {
+    for (startup, expected_sid) in [
+        (DaemonSessionStartup::New, Some("s-new")),
+        (DaemonSessionStartup::Continue, Some("s-live")),
+        (DaemonSessionStartup::Fork(None), Some("s-forked")),
+        (
+            DaemonSessionStartup::Fork(Some("s-src".to_owned())),
+            Some("s-forked"),
+        ),
+        (
+            DaemonSessionStartup::Resume("s-offline".to_owned()),
+            Some("s-offline"),
+        ),
+        (DaemonSessionStartup::Pick, None),
+    ] {
+        let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+        let client = daemon.connect().await;
+        let opts = DaemonTuiOptions {
+            cwd: PathBuf::from("/work"),
+            startup,
+            initial_model: Some("override-model".to_owned()),
+            initial_effort: Some(ReasoningEffort::Low),
+            initial_mode: Some(SessionMode::Yolo),
+        };
+        let res = DaemonRunnerHost::connect(client, opts, None, false)
+            .await
+            .expect("connect");
+        assert_eq!(res.initial_session_id.as_deref(), expected_sid);
+        if expected_sid.is_some() {
+            assert_eq!(res.initial_model.as_deref(), Some("override-model"));
+            assert_eq!(res.initial_effort, Some(ReasoningEffort::Low));
+            assert_eq!(res.initial_mode, Some(SessionMode::Yolo));
+        }
+        let exit = res.host.finish().await;
+        assert_eq!(exit.detached_session_id.as_deref(), expected_sid);
+    }
+}
+
+#[tokio::test]
+async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::Pick,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    let mut daemon_rx =
+        RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("daemon_rx");
+    let mut app = App::new("mock-model").with_daemon_mode(true);
+
+    // Pick starts unbound; first prompt creates a session via NewSessionForPrompt.
+    let (_stx, srx) = steering_channel();
+    let cancel = CancellationToken::new();
+    let mut stream = RunnerHost::<TestBackend>::start_turn(
+        &mut res.host,
+        vec![Message::user_blocks(vec![
+            ContentBlock::Text {
+                text: "hi".to_owned(),
+            },
+            ContentBlock::Attachment {
+                media_type: "text/plain".to_owned(),
+                filename: Some("a.txt".to_owned()),
+                source: AttachmentSource::Base64 {
+                    data: "QQ==".to_owned(),
+                },
+            },
+        ])],
+        srx,
+        cancel.clone(),
+        DetachHandle::new(),
+        SteeringOrigin::User,
+    );
+    let mut saw_reply = false;
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::TextDelta(ref t) if t == "prompt-reply") {
+            saw_reply = true;
+        }
+    }
+    assert!(saw_reply);
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv()).await,
+        Ok(Some(DaemonHostEvent::SessionBound { ref session_id })) if session_id == "s-new"
+    ));
+
+    // Steering, detach task, mode, model, effort, metadata, list_sessions, terminal hooks.
+    assert!(RunnerHost::<TestBackend>::send_daemon_steering(
+        &mut res.host,
+        SteeringMessage::text("steer"),
+        SteeringMode::Queue,
+    ));
+    assert!(RunnerHost::<TestBackend>::detach_daemon_task(&mut res.host));
+    RunnerHost::<TestBackend>::set_session_mode(&mut res.host, SessionMode::Auto);
+    assert!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "m2")
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(
+        RunnerHost::<TestBackend>::set_reasoning_effort(&mut res.host, ReasoningEffort::High, None),
+        Some(ReasoningEffort::High)
+    );
+    RunnerHost::<TestBackend>::sync_context_metadata(&res.host, &mut app);
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
+    RunnerHost::<TestBackend>::fetch_daemon_sessions(
+        &res.host,
+        Some(PathBuf::from("/work")),
+        &bg_tx,
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), bg_rx.recv()).await,
+        Ok(Some(BackgroundEvent::DaemonSessionsLoaded(ref s))) if s.len() == 1
+    ));
+
+    // Rewind, fork, switch live + switch offline (session/load).
+    RunnerHost::<TestBackend>::on_rewind(&mut res.host, 0)
+        .await
+        .expect("rewind");
+    let forked =
+        RunnerHost::<TestBackend>::fork_session(&mut res.host, None, ForkPoint::Head, None, true)
+            .await
+            .expect("fork")
+            .expect("forked");
+    assert_eq!(forked.record.id, "s-side-fork");
+    _ = RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-live")
+        .await
+        .expect("switch live");
+    _ = RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-offline")
+        .await
+        .expect("switch offline");
+
+    assert!(RunnerHost::<TestBackend>::persist_turn_messages(&mut res.host, &[], 0, false).is_ok());
+    assert!(
+        RunnerHost::<TestBackend>::persist_side_messages(&mut res.host, None, &[], 0, false)
+            .is_ok()
+    );
+    RunnerHost::<TestBackend>::detach_session(&mut res.host);
+
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id, None);
+    let methods = daemon.methods();
+    assert!(methods.contains(&"session/load".to_owned()));
+    assert!(methods.contains(&SESSION_REWIND_METHOD.to_owned()));
+}
+
+#[tokio::test]
+async fn runner_host_compact_btw_and_side_turn_paths() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+
+    for (focus, expect_ok) in [
+        (None, true),
+        (Some("noop".to_owned()), false),
+        (Some("fail".to_owned()), false),
+    ] {
+        let fut = RunnerHost::<TestBackend>::start_compact(
+            &mut res.host,
+            Vec::new(),
+            CompactionTrigger::Manual,
+            focus,
+            CancellationToken::new(),
+        )
+        .expect("compact fut");
+        let outcome = fut.await.expect("compact result");
+        if expect_ok {
+            let prepared = outcome.expect("compacted");
+            let mut msgs = Vec::new();
+            let committed =
+                RunnerHost::<TestBackend>::commit_compact(&mut res.host, prepared, &mut msgs)
+                    .expect("commit");
+            assert_eq!(committed.before_messages, 10);
+        } else {
+            assert!(matches!(
+                outcome,
+                Err(CompactionError::NothingToCompact | CompactionError::Unavailable)
+            ));
+        }
+    }
+
+    let mut btw_stream = RunnerHost::<TestBackend>::start_ephemeral_fork(
+        &mut res.host,
+        Vec::new(),
+        "quick?".to_owned(),
+        CancellationToken::new(),
+    )
+    .expect("btw");
+    assert!(matches!(
+        btw_stream.next().await,
+        Some(AgentEvent::TextDelta(ref s)) if s == "btw-chunk"
+    ));
+
+    let mut side_run = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "side q".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .expect("side fork");
+    assert!(matches!(
+        side_run.stream.next().await,
+        Some(AgentEvent::TextDelta(ref s)) if s == "prompt-reply"
+    ));
+
+    _ = RunnerHost::<TestBackend>::open_editor(&mut res.host, &mut terminal, "draft").expect("ed");
+    RunnerHost::<TestBackend>::set_mouse_capture(&mut res.host, &mut terminal, true).expect("mc");
+    RunnerHost::<TestBackend>::on_suspend(&mut res.host, &mut terminal).expect("suspend");
+    RunnerHost::<TestBackend>::on_resume(&mut res.host, &mut terminal).expect("res");
+
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id.as_deref(), Some("s-new"));
+    assert!(
+        daemon
+            .methods()
+            .contains(&SESSION_COMPACT_METHOD.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn observer_guards_reject_mutations_and_preserve_observer_on_switch() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::Attach {
+            session_id: "s-live".to_owned(),
+            mode: DaemonAttachMode::Observer,
+        },
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect observer");
+    assert!(res.initial_read_only);
+
+    let (_stx, srx) = steering_channel();
+    let mut stream = RunnerHost::<TestBackend>::start_turn(
+        &mut res.host,
+        vec![Message::user("blocked")],
+        srx,
+        CancellationToken::new(),
+        DetachHandle::new(),
+        SteeringOrigin::User,
+    );
+    assert!(matches!(stream.next().await, Some(AgentEvent::Error(_))));
+    assert!(
+        RunnerHost::<TestBackend>::start_ephemeral_fork(
+            &mut res.host,
+            Vec::new(),
+            "q".to_owned(),
+            CancellationToken::new()
+        )
+        .is_err()
+    );
+    assert!(
+        RunnerHost::<TestBackend>::start_side_turn(
+            &mut res.host,
+            Vec::new(),
+            "q".to_owned(),
+            None,
+            CancellationToken::new()
+        )
+        .is_err()
+    );
+    assert!(
+        RunnerHost::<TestBackend>::on_rewind(&mut res.host, 0)
+            .await
+            .is_err()
+    );
+    assert!(
+        RunnerHost::<TestBackend>::fork_session(&mut res.host, None, ForkPoint::Head, None, false)
+            .await
+            .is_err()
+    );
+    assert!(
+        RunnerHost::<TestBackend>::start_compact(
+            &mut res.host,
+            Vec::new(),
+            CompactionTrigger::Manual,
+            None,
+            CancellationToken::new()
+        )
+        .is_none()
+    );
+    assert!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "m")
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        RunnerHost::<TestBackend>::set_reasoning_effort(&mut res.host, ReasoningEffort::High, None),
+        None
+    );
+    RunnerHost::<TestBackend>::set_session_mode(&mut res.host, SessionMode::Yolo);
+    assert!(RunnerHost::<TestBackend>::send_daemon_steering(
+        &mut res.host,
+        SteeringMessage::text("s"),
+        SteeringMode::Interrupt
+    ));
+    assert!(RunnerHost::<TestBackend>::detach_daemon_task(&mut res.host));
+
+    _ = RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-live-2")
+        .await
+        .expect("switch observer");
+    _ = res.host.finish().await;
+
+    let attach_modes: Vec<String> = daemon
+        .recorded
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|(m, _)| m == DAEMON_ATTACH_METHOD)
+        .filter_map(|(_, p)| p["mode"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(attach_modes, vec!["observer", "observer"]);
+}
+
+async fn notification_and_permission_handler(req: RpcRequest, w: &mut OwnedWriteHalf) -> bool {
+    match req.method.as_str() {
+        "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+        "session/new" => send_ok(w, &req, default_session_payload("s-primary")).await,
+        SESSION_CONTEXT_METADATA_METHOD => {
+            send_ok(w, &req, json!({})).await;
+            send_update(
+                w,
+                "s-other",
+                json!({ "sessionUpdate": "notice", "level": "info", "message": "stale" }),
+            )
+            .await;
+            send_update(
+                w,
+                "s-primary",
+                json!({ "sessionUpdate": "notice", "level": "info", "message": "primary" }),
+            )
+            .await;
+            send_update(
+                w,
+                "s-primary",
+                json!({ "sessionUpdate": "usage_update", "used": 42, "size": 1000 }),
+            )
+            .await;
+            send_update(
+                w,
+                "s-primary",
+                json!({ "sessionUpdate": "current_mode_update", "currentModeId": "auto" }),
+            )
+            .await;
+            send_update(
+                w,
+                "s-primary",
+                json!({ "sessionUpdate": "session_rewound", "turnIndex": 1, "filesOnly": false }),
+            )
+            .await;
+            let perm = RpcRequest::new(
+                json!("perm-7"),
+                "session/request_permission",
+                json!({
+                    "sessionId": "s-primary",
+                    "toolCall": { "title": "bash", "rawInput": {} },
+                    "options": [{ "optionId": "allow_always" }]
+                }),
+            );
+            _ = write_message(w, &perm).await;
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[tokio::test]
+async fn pump_filters_non_primary_notifications_handles_permissions_and_disconnect() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(notification_and_permission_handler(req, w)));
+
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
+
+    let mut saw_primary_notice = false;
+    let mut saw_stale_notice = false;
+    let mut saw_usage = false;
+    let mut saw_mode = false;
+    let mut saw_rewind = false;
+    let mut saw_perm = false;
+
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        match ev {
+            DaemonHostEvent::Notice { message, .. } if message == "primary" => {
+                saw_primary_notice = true;
+            }
+            DaemonHostEvent::Notice { message, .. } if message == "stale" => {
+                saw_stale_notice = true;
+            }
+            DaemonHostEvent::UsageUpdate {
+                used_tokens: 42, ..
+            } => saw_usage = true,
+            DaemonHostEvent::ModeUpdated {
+                mode: SessionMode::Auto,
+            } => saw_mode = true,
+            DaemonHostEvent::SessionRewound { turn_index: 1, .. } => saw_rewind = true,
+            DaemonHostEvent::PermissionRequest(req) => {
+                saw_perm = true;
+                req.respond_with_scope(PermissionDecision::Allow, PermissionDecisionScope::Session);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_primary_notice);
+    assert!(!saw_stale_notice);
+    assert!(saw_usage);
+    assert!(saw_mode);
+    assert!(saw_rewind);
+    assert!(saw_perm);
+
+    // Wait briefly for PermissionResponse to hit mock server, then drop mock server to test EOF disconnect.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if daemon
+            .recorded
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(m, p)| m == "__client_response__" && p["outcome"]["optionId"] == "allow_always")
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for permission response"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(daemon);
+
+    let mut saw_disconnect = false;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        if matches!(ev, DaemonHostEvent::Disconnected(_)) {
+            saw_disconnect = true;
+            break;
+        }
+    }
+    assert!(saw_disconnect);
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id, None);
+}

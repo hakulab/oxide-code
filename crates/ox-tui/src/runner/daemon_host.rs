@@ -4,6 +4,8 @@ mod handshake;
 mod pump;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_pump;
 mod translate;
 
 use std::io;

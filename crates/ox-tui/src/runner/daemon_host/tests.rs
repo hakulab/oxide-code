@@ -569,3 +569,323 @@ fn resume_overlay_renders_live_daemon_session_badges() {
         "expected live running badge in rendered resume overlay:\n{rendered}"
     );
 }
+
+#[test]
+fn translate_session_update_handles_progress_diff_and_steering() {
+    let (_, progress) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c2",
+            "title": "bash: cargo build (compiling)",
+            "status": "in_progress"
+        }
+    }));
+    assert_eq!(
+        progress,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::ToolProgress {
+                call_id: "c2".to_owned(),
+                name: "bash".to_owned(),
+                detail: "compiling".to_owned(),
+            },
+        }
+    );
+
+    let (_, failed_diff) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c3",
+            "title": "edit",
+            "status": "failed",
+            "content": [
+                { "type": "content", "content": { "type": "text", "text": "line 1" } },
+                { "type": "diff", "path": "a.rs", "oldText": "old", "newText": "new" }
+            ]
+        }
+    }));
+    match failed_diff {
+        TranslatedSessionUpdate::Agent {
+            event:
+                AgentEvent::ToolResult {
+                    is_error,
+                    content,
+                    display,
+                    ..
+                },
+            ..
+        } => {
+            assert!(is_error);
+            assert_eq!(content, "line 1");
+            assert!(display.is_some());
+        }
+        other => panic!("expected ToolResult, got {other:?}"),
+    }
+
+    let (_, steer) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "steering_injected",
+            "mode": "interrupt",
+            "content": [{ "type": "text", "text": "stop now" }]
+        }
+    }));
+    assert!(matches!(
+        steer,
+        TranslatedSessionUpdate::Agent {
+            event: AgentEvent::SteeringInjected {
+                mode: ox_core::agent::SteeringMode::Interrupt,
+                ..
+            },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn translate_session_update_handles_compaction_btw_thought_and_ignored() {
+    let (_, compacting) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "compaction_update",
+            "status": "in_progress",
+            "attempt": 2,
+            "maxAttempts": 3
+        }
+    }));
+    assert_eq!(
+        compacting,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::Compacting {
+                attempt: 2,
+                max_attempts: 3,
+            },
+        }
+    );
+
+    let (_, failed_compact) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "compaction_update",
+            "status": "failed",
+            "error": "oom",
+            "attempts": 2
+        }
+    }));
+    assert_eq!(
+        failed_compact,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::CompactionFailed {
+                error: "oom".to_owned(),
+                attempts: 2,
+            },
+        }
+    );
+
+    let (_, btw_thought) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "_meta": { "btwId": "btw-2" },
+        "update": {
+            "sessionUpdate": "agent_thought_chunk",
+            "content": "thinking"
+        }
+    }));
+    assert_eq!(
+        btw_thought,
+        TranslatedSessionUpdate::Btw {
+            btw_id: "btw-2".to_owned(),
+            event: AgentEvent::ThinkingDelta("thinking".to_owned()),
+        }
+    );
+
+    assert_eq!(
+        translate_session_update(&json!({ "sessionId": "s1" })).1,
+        TranslatedSessionUpdate::Ignored
+    );
+    assert_eq!(
+        translate_session_update(&json!({
+            "sessionId": "s1",
+            "update": { "sessionUpdate": "unknown_kind" }
+        }))
+        .1,
+        TranslatedSessionUpdate::Ignored
+    );
+    assert_eq!(
+        translate_session_update(&json!({
+            "sessionId": "s1",
+            "update": { "sessionUpdate": "notice", "level": "info", "message": "" }
+        }))
+        .1,
+        TranslatedSessionUpdate::Ignored
+    );
+}
+
+#[test]
+fn translate_team_updates_cover_all_event_and_state_variants() {
+    let (_, changed) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "team_update",
+            "event": "state_changed",
+            "name": "w1",
+            "model": "m",
+            "state": "failed",
+            "error": "boom",
+            "turns": 3,
+            "sessionId": "sub-1"
+        }
+    }));
+    assert!(matches!(
+        changed,
+        TranslatedSessionUpdate::Team(TeamEvent::StateChanged {
+            state: TeammateState::Failed(ref err),
+            turns: 3,
+            ..
+        }) if err == "boom"
+    ));
+
+    for (kind, extra) in [
+        ("text_delta", json!({ "text": "hi" })),
+        ("thinking_delta", json!({ "text": "hmm" })),
+        (
+            "tool_call_start",
+            json!({ "toolCallId": "t1", "toolName": "read", "summary": "a.rs" }),
+        ),
+        (
+            "tool_result",
+            json!({ "toolCallId": "t1", "toolName": "read", "isError": true }),
+        ),
+        ("error", json!({ "message": "err" })),
+        ("prompt_rejected", json!({ "reason": "hook" })),
+    ] {
+        let mut update = json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": "w1",
+            "kind": kind
+        });
+        if let (Some(dst), Some(src)) = (update.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let (_, translated) = translate_session_update(&json!({
+            "sessionId": "s1",
+            "update": update
+        }));
+        assert!(
+            matches!(
+                translated,
+                TranslatedSessionUpdate::Team(TeamEvent::AgentEvent { .. })
+            ),
+            "expected TeamEvent::AgentEvent for {kind}"
+        );
+    }
+
+    let req = RpcRequest::new(
+        json!(99),
+        "session/request_permission",
+        json!({
+            "sessionId": "sub-session",
+            "toolCall": { "title": "bash", "rawInput": {} },
+            "options": [{ "optionId": "allow_always" }]
+        }),
+    );
+    let (pending, allow_always, _, _) =
+        build_permission_request_from_rpc(&req, Some("primary")).expect("permission request");
+    assert_eq!(
+        pending.target,
+        SessionTarget::Attached("sub-session".to_owned())
+    );
+    assert_eq!(pending.request_id.as_deref(), Some("99"));
+    assert!(allow_always);
+}
+
+#[test]
+fn apply_daemon_host_event_covers_all_variants() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    app.append_replayed_user_message(Message::user("first"));
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::UsageUpdate {
+            used_tokens: 500,
+            context_window: Some(100_000),
+            cost_micros: Some(4200),
+        },
+        &mut app,
+    );
+    for level in ["error", "warning", "info"] {
+        _ = apply_daemon_host_event(
+            DaemonHostEvent::Notice {
+                level: level.to_owned(),
+                message: format!("msg-{level}"),
+            },
+            &mut app,
+        );
+    }
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ModeUpdated {
+            mode: SessionMode::Auto,
+        },
+        &mut app,
+    );
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated {
+            model: Some("next-model".to_owned()),
+            effort: Some(ReasoningEffort::Medium),
+            mode: Some(SessionMode::Yolo),
+        },
+        &mut app,
+    );
+    assert_eq!(app.model(), "next-model");
+    assert_eq!(app.session_mode(), SessionMode::Yolo);
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::TeamEvent(TeamEvent::Spawned(ox_core::subagent::TeammateSnapshot {
+            name: "w1".to_owned(),
+            description: "work".to_owned(),
+            profile: None,
+            model: "next-model".to_owned(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        })),
+        &mut app,
+    );
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::SessionRewound {
+            turn_index: 0,
+            files_only: true,
+        },
+        &mut app,
+    );
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::SessionRewound {
+            turn_index: 0,
+            files_only: false,
+        },
+        &mut app,
+    );
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ContextMetadata(ox_core::context::AgentContextMetadata::default()),
+        &mut app,
+    );
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::SessionBound {
+            session_id: "bound-1".to_owned(),
+        },
+        &mut app,
+    );
+    assert_eq!(app.session_id(), Some("bound-1"));
+
+    let control =
+        apply_daemon_host_event(DaemonHostEvent::Disconnected("eof".to_owned()), &mut app);
+    assert!(matches!(control, LoopControl::Break));
+}

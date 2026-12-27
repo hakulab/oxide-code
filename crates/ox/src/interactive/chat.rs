@@ -827,7 +827,9 @@ impl PluginReloader for WorkspacePluginReloader {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_chat_daemon_mode;
+    use tempfile::TempDir;
+
+    use super::{build_daemon_tui_app, resolve_chat_daemon_mode};
 
     #[test]
     fn resolve_chat_daemon_mode_respects_flag_and_config_precedence() {
@@ -837,5 +839,26 @@ mod tests {
         assert!(resolve_chat_daemon_mode(true, false, true));
         assert!(!resolve_chat_daemon_mode(false, true, true));
         assert!(!resolve_chat_daemon_mode(false, true, false));
+    }
+
+    #[test]
+    fn build_daemon_tui_app_loads_config_and_sets_daemon_and_read_only_flags() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_path = dir.path().join("ox.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+default_model = "test-daemon-model"
+theme = "catppuccin-mocha"
+"#,
+        )
+        .expect("write config");
+
+        let app = build_daemon_tui_app(Some(&cfg_path), dir.path(), None, false, true)
+            .expect("build_daemon_tui_app");
+        assert!(app.is_daemon_mode());
+        assert!(app.active_session().is_read_only());
+        assert_eq!(app.model(), "test-daemon-model");
+        assert_eq!(app.cwd(), Some(dir.path().to_string_lossy().as_ref()));
     }
 }
