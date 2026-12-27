@@ -212,8 +212,8 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [Configuration]: configuration.md
 [configuration-daemon]: configuration.md#daemon
 [configuration-sandbox]: configuration.md#sandbox
-[daemon-launchd]: ../../examples/daemon/com.oxide-code.ox-daemon.plist
-[daemon-systemd]: ../../examples/daemon/ox-daemon.service
+[daemon-launchd]: ../../../contrib/daemon/com.oxide-code.ox-daemon.plist
+[daemon-systemd]: ../../../contrib/daemon/ox-daemon.service
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../extensions/hooks.md
 [Keybindings]: ../tui/keybindings.md
