@@ -35,6 +35,9 @@ pub(crate) const STORE_PATH_ENV: &str = "OX_OPENAI_AUTH_STORE";
 /// Relative path under `$XDG_STATE_HOME/ox/` for the token store file.
 pub(crate) const DEFAULT_STORE_RELATIVE: &str = "openai-auth.json";
 
+/// Honest `originator` identifier sent on OAuth authorize URLs and Codex backend requests.
+pub(crate) const ORIGINATOR: &str = "oxide-code";
+
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SAME_ORIGIN_REDIRECTS: usize = 5;
 
@@ -165,7 +168,7 @@ pub(crate) fn validate_endpoint_url(raw: &str, label: &'static str) -> Result<Ur
 
 /// Returns the honest plugin `User-Agent` header value (`oxide-code/<version>`).
 pub(crate) fn plugin_user_agent() -> String {
-    format!("oxide-code/{}", env!("CARGO_PKG_VERSION"))
+    format!("{ORIGINATOR}/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Builds a `reqwest::Client` that blocks cross-origin redirects and enforces request timeouts.

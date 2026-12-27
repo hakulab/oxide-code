@@ -5,14 +5,13 @@ mod discovery;
 mod provider;
 mod token;
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
-use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use self::callback::wait_for_callback;
@@ -145,11 +144,12 @@ where
     }
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
         .map_err(|err| OAuthError::Callback(format!("failed to bind loopback listener: {err}")))?;
     let local_addr = listener
         .local_addr()
         .map_err(|err| OAuthError::Callback(format!("failed to read loopback address: {err}")))?;
+    let server = tiny_http::Server::from_listener(listener, None)
+        .map_err(|err| OAuthError::Callback(format!("failed to start loopback server: {err}")))?;
     let redirect_uri = format!("http://127.0.0.1:{}/callback", local_addr.port());
 
     let (client_id, registered_secret) = if let Some(id) = &oauth_config.client_id {
@@ -200,7 +200,7 @@ where
 
     on_authorize_url(auth_url.as_str());
 
-    let code = wait_for_callback(listener, &state, callback_timeout, cancel).await?;
+    let code = wait_for_callback(server, &state, callback_timeout, cancel).await?;
 
     let token_resp = exchange_authorization_code(
         http_client,
@@ -299,13 +299,19 @@ fn build_authorization_url(
 }
 
 fn open_browser_best_effort(url: &str) {
-    if let Err(err) = ox_sys::process::spawn_detached_opener(url) {
-        tracing::debug!(
-            launcher = ox_sys::process::platform_open_program(),
-            error = %err,
-            "failed to open browser for OAuth authorization"
-        );
-    }
+    let url = url.to_owned();
+    _ = tokio::task::spawn_blocking(move || {
+        let mut options = webbrowser::BrowserOptions::new();
+        _ = options.with_suppress_output(true);
+        if let Err(err) =
+            webbrowser::open_browser_with_options(webbrowser::Browser::Default, &url, &options)
+        {
+            tracing::debug!(
+                error = %err,
+                "failed to open browser for OAuth authorization"
+            );
+        }
+    });
 }
 
 async fn resolve_configured_client_secret(

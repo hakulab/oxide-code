@@ -261,7 +261,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use ox_jsonrpc::{ConcurrentAction, Response, serve_ndjson_concurrent};
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
     use wiremock::matchers::{body_json, method, path};
@@ -269,34 +268,8 @@ mod tests {
 
     use super::{DeviceUserCodeResponse, poll_device_token, run_device_login};
     use crate::config::{PluginConfig, build_http_client};
-    use crate::oauth::{ChallengeEmitter, OAuthError};
-
-    async fn dummy_emitter() -> ChallengeEmitter {
-        let (tx_ready, rx_ready) = tokio::sync::oneshot::channel();
-        let (client_io, server_io) = tokio::io::duplex(1024);
-        let (server_read, server_write) = tokio::io::split(server_io);
-        let mut tx_slot = Some(tx_ready);
-        _ = tokio::spawn(serve_ndjson_concurrent(
-            server_read,
-            server_write,
-            Duration::from_millis(50),
-            move |req, _cancel, notifications| {
-                if let Some(tx) = tx_slot.take() {
-                    _ = tx.send(ChallengeEmitter::new(notifications.clone(), true));
-                }
-                let id = req.id.expect("id");
-                ConcurrentAction::Reply(Response::ok(id, json!({})))
-            },
-        ));
-        let (_client_read, mut client_write) = tokio::io::split(client_io);
-        ox_jsonrpc::write_message(
-            &mut client_write,
-            &ox_jsonrpc::Request::new(1, "ping", json!({})),
-        )
-        .await
-        .expect("send ping");
-        rx_ready.await.expect("receive emitter")
-    }
+    use crate::oauth::OAuthError;
+    use crate::test_support::dummy_emitter;
 
     #[test]
     fn deserializes_string_encoded_interval_and_expires_in() {
