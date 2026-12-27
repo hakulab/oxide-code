@@ -95,7 +95,8 @@ pub fn probe_backend() -> SandboxProbe {
 pub fn probe_backend_for(linux_backend: LinuxSandboxBackend) -> SandboxProbe {
     #[cfg(target_os = "macos")]
     {
-        macos::probe_backend_for(linux_backend)
+        _ = linux_backend;
+        macos::probe_backend()
     }
     #[cfg(target_os = "linux")]
     {

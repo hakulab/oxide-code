@@ -149,8 +149,7 @@ fn resolve_backend(
     }
 }
 
-/// Applies Landlock filesystem rules and optional seccomp network restrictions, then `exec`s
-/// `program`.
+/// Applies Landlock filesystem rules, optional seccomp network rules, and `exec`s `program`.
 pub(super) fn exec_sandboxed(
     spec: &SandboxSpec,
     program: &OsStr,
@@ -264,29 +263,28 @@ fn build_bwrap_argv(
         }
     }
 
-    let existing_ro_paths: Vec<PathBuf> = spec
+    let existing_ro_paths: Vec<&Path> = spec
         .read_only_subpaths
         .iter()
+        .map(PathBuf::as_path)
         .filter(|path| path.exists())
-        .cloned()
         .collect();
-    let existing_deny_paths: Vec<PathBuf> = spec
+    let existing_deny_paths: Vec<&Path> = spec
         .deny_read_paths
         .iter()
+        .map(PathBuf::as_path)
         .filter(|path| path.exists())
-        .cloned()
         .collect();
     let protected_paths: Vec<&Path> = existing_ro_paths
         .iter()
         .chain(&existing_deny_paths)
-        .map(PathBuf::as_path)
+        .copied()
         .collect();
     // Pin ancestor directories between each writable root and its protected subpaths as writable
     // mountpoints so Linux `rename(2)` returns `EBUSY` instead of moving the subtree aside.
-    for ancestor in collect_protected_ancestors(
-        &spec.writable_roots,
-        existing_ro_paths.iter().chain(&existing_deny_paths),
-    ) {
+    for ancestor in
+        collect_protected_ancestors(&spec.writable_roots, protected_paths.iter().copied())
+    {
         if !protected_paths
             .iter()
             .any(|protected| ancestor.starts_with(protected))
@@ -402,16 +400,10 @@ fn build_network_seccomp_filter() -> io::Result<BpfProgram> {
     ])
     .map_err(seccomp_err)?;
 
-    let non_unix_socketpair_rule = SeccompRule::new(vec![
-        SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, AF_UNIX)
-            .map_err(seccomp_err)?,
-    ])
-    .map_err(seccomp_err)?;
-
     let filter = SeccompFilter::new(
         [
-            (SYS_SOCKET, vec![non_unix_socket_rule]),
-            (SYS_SOCKETPAIR, vec![non_unix_socketpair_rule]),
+            (SYS_SOCKET, vec![non_unix_socket_rule.clone()]),
+            (SYS_SOCKETPAIR, vec![non_unix_socket_rule]),
             (SYS_IO_URING_SETUP, Vec::new()),
         ]
         .into_iter()

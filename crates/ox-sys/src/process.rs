@@ -426,6 +426,23 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn is_pid_alive_tracks_current_invalid_and_exited_processes() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
+        assert!(!is_pid_alive(u32::MAX));
+
+        let mut cmd = Command::new("true");
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+        let child_pid = child.id().expect("child pid");
+        let status = child.wait().await.expect("wait child");
+        assert!(status.success());
+        assert!(!is_pid_alive(child_pid));
+    }
+
+    #[tokio::test]
     async fn process_group_guard_kills_on_drop_and_skips_when_disarmed() {
         let dir = tempdir().expect("tempdir");
 
@@ -670,23 +687,6 @@ mod tests {
         trigger.await.expect("trigger task");
         assert!(matches!(outcome, ProcessOutput::Cancelled));
         assert_process_exits(cancel_grandchild, "cancellation should kill grandchild").await;
-    }
-
-    #[tokio::test]
-    async fn is_pid_alive_tracks_current_invalid_and_exited_processes() {
-        assert!(is_pid_alive(std::process::id()));
-        assert!(!is_pid_alive(0));
-        assert!(!is_pid_alive(u32::MAX));
-
-        let mut cmd = Command::new("true");
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
-        let child_pid = child.id().expect("child pid");
-        let status = child.wait().await.expect("wait child");
-        assert!(status.success());
-        assert!(!is_pid_alive(child_pid));
     }
 
     #[tokio::test]

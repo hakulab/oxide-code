@@ -62,6 +62,34 @@ pub fn state_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Path
     resolve_dir(xdg, home, &[".local", "state"])
 }
 
+/// Resolves a state file path under `$XDG_STATE_HOME/ox/<relative>`.
+///
+/// Prefers a non-empty `override_path`, then a non-empty environment variable named by `env_var`,
+/// and finally [`state_home`] joined with `"ox"` and `relative`.
+pub fn resolve_state_path(
+    override_path: Option<&Path>,
+    env_var: Option<&str>,
+    relative: &str,
+) -> Option<PathBuf> {
+    let from_env = env_var.and_then(env::var_os);
+    resolve_state_path_from(override_path, from_env.as_deref(), state_home(), relative)
+}
+
+fn resolve_state_path_from(
+    override_path: Option<&Path>,
+    env_value: Option<&OsStr>,
+    state_home: Option<PathBuf>,
+    relative: &str,
+) -> Option<PathBuf> {
+    if let Some(path) = override_path.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(val) = env_value.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(val));
+    }
+    Some(state_home?.join("ox").join(relative))
+}
+
 /// Returns the XDG cache directory (`$XDG_CACHE_HOME` when absolute, or `$HOME/.cache`).
 pub fn cache_home() -> Option<PathBuf> {
     cache_home_from(
@@ -108,11 +136,11 @@ fn resolve_dir(
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{
-        cache_home_from, config_home_from, data_dirs_from, data_home_from, runtime_dir_from,
-        state_home_from,
+        cache_home_from, config_home_from, data_dirs_from, data_home_from, resolve_state_path_from,
+        runtime_dir_from, state_home_from,
     };
 
     #[test]
@@ -209,5 +237,48 @@ mod tests {
         assert_eq!(runtime_dir_from(Some(OsStr::new("relative/run"))), None);
         assert_eq!(runtime_dir_from(Some(OsStr::new(""))), None);
         assert_eq!(runtime_dir_from(None), None);
+    }
+
+    #[test]
+    fn resolve_state_path_from_prefers_override_then_env_then_state_home() {
+        let state = Some(PathBuf::from("/xdg/state"));
+        let cases = [
+            (
+                "override wins over env and state_home",
+                Some(Path::new("/override/db")),
+                Some(OsStr::new("/env/db")),
+                state.clone(),
+                Some(PathBuf::from("/override/db")),
+            ),
+            (
+                "empty override falls back to env",
+                Some(Path::new("")),
+                Some(OsStr::new("/env/db")),
+                state.clone(),
+                Some(PathBuf::from("/env/db")),
+            ),
+            (
+                "empty env falls back to state_home",
+                None,
+                Some(OsStr::new("")),
+                state,
+                Some(PathBuf::from("/xdg/state/ox/stats.db")),
+            ),
+            (
+                "missing state_home returns None when override and env absent",
+                None,
+                None,
+                None,
+                None,
+            ),
+        ];
+
+        for (label, override_path, env_value, state_home, expected) in cases {
+            assert_eq!(
+                resolve_state_path_from(override_path, env_value, state_home, "stats.db"),
+                expected,
+                "case `{label}`"
+            );
+        }
     }
 }

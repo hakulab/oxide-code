@@ -7,14 +7,12 @@ pub fn lock_unpoisoned<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Acquires a shared read guard on `lock`, recovering the inner value if a previous writer
-/// panicked.
+/// Acquires a shared read guard on `lock`, recovering the inner value on poison.
 pub fn read_unpoisoned<T: ?Sized>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Acquires an exclusive write guard on `lock`, recovering the inner value if a previous writer
-/// panicked.
+/// Acquires an exclusive write guard on `lock`, recovering the inner value on poison.
 pub fn write_unpoisoned<T: ?Sized>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
 }
