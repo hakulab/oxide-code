@@ -16,7 +16,7 @@ use crate::oauth::{
 pub(crate) const DEFAULT_DEVICE_TIMEOUT: Duration = Duration::from_mins(15);
 
 const DEFAULT_POLL_INTERVAL_SECS: u64 = 5;
-const SLOW_DOWN_INCREMENT_SECS: u64 = 5;
+const SLOW_DOWN_INCREMENT: Duration = Duration::from_secs(5);
 const MIN_ZERO_INTERVAL_SLEEP: Duration = Duration::from_millis(10);
 
 #[derive(Serialize)]
@@ -73,18 +73,25 @@ pub(crate) async fn run_device_login(
         .map(Duration::from_secs)
         .map_or(timeout, |server_exp| timeout.min(server_exp));
 
+    let user_code = &init.user_code;
     emitter.emit(&AuthChallengeParams {
         message: format!(
-            "Open {verification_url} and enter code {} to sign in with OpenAI.",
-            init.user_code
+            "Open {verification_url} and enter code {user_code} to sign in with OpenAI."
         ),
         verification_url: Some(verification_url),
         user_code: Some(init.user_code.clone()),
         expires_in_secs: Some(effective_timeout.as_secs()),
     });
 
-    let grant =
-        poll_device_token(http_client, issuer_base, &init, effective_timeout, cancel).await?;
+    let grant = poll_device_token(
+        http_client,
+        issuer_base,
+        &init,
+        effective_timeout,
+        SLOW_DOWN_INCREMENT,
+        cancel,
+    )
+    .await?;
 
     let redirect_uri = format!("{issuer_base}/deviceauth/callback");
     exchange_authorization_code(
@@ -140,21 +147,20 @@ async fn poll_device_token(
     issuer_base: &str,
     init: &DeviceUserCodeResponse,
     effective_timeout: Duration,
+    slow_down_increment: Duration,
     cancel: &CancellationToken,
 ) -> Result<DeviceTokenPollResponse, OAuthError> {
     let poll_url = validate_endpoint_url(
         &format!("{issuer_base}/api/accounts/deviceauth/token"),
         "deviceauth_token",
     )?;
-    let mut interval_secs = init.interval.unwrap_or(DEFAULT_POLL_INTERVAL_SECS);
+    let mut poll_interval = match init.interval.unwrap_or(DEFAULT_POLL_INTERVAL_SECS) {
+        0 => MIN_ZERO_INTERVAL_SLEEP,
+        secs => Duration::from_secs(secs),
+    };
     let deadline = tokio::time::Instant::now() + effective_timeout;
 
     loop {
-        let sleep_dur = if interval_secs == 0 {
-            MIN_ZERO_INTERVAL_SLEEP
-        } else {
-            Duration::from_secs(interval_secs)
-        };
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(OAuthError::Timeout {
@@ -165,7 +171,7 @@ async fn poll_device_token(
         tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(OAuthError::Cancelled),
-            () = tokio::time::sleep(sleep_dur.min(remaining)) => {}
+            () = tokio::time::sleep(poll_interval.min(remaining)) => {}
         }
 
         let poll_resp = send_with_cancel(
@@ -207,7 +213,7 @@ async fn poll_device_token(
             match err_body.error.as_deref() {
                 Some("authorization_pending") => continue,
                 Some("slow_down") => {
-                    interval_secs = interval_secs.saturating_add(SLOW_DOWN_INCREMENT_SECS);
+                    poll_interval = poll_interval.saturating_add(slow_down_increment);
                     continue;
                 }
                 Some(code) => {
@@ -246,5 +252,201 @@ where
             .parse::<u64>()
             .map(Some)
             .map_err(serde::de::Error::custom),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use ox_jsonrpc::{ConcurrentAction, Response, serve_ndjson_concurrent};
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
+
+    use super::{DeviceUserCodeResponse, poll_device_token, run_device_login};
+    use crate::config::{PluginConfig, build_http_client};
+    use crate::oauth::{ChallengeEmitter, OAuthError};
+
+    async fn dummy_emitter() -> ChallengeEmitter {
+        let (tx_ready, rx_ready) = tokio::sync::oneshot::channel();
+        let (client_io, server_io) = tokio::io::duplex(1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let mut tx_slot = Some(tx_ready);
+        _ = tokio::spawn(serve_ndjson_concurrent(
+            server_read,
+            server_write,
+            Duration::from_millis(50),
+            move |req, _cancel, notifications| {
+                if let Some(tx) = tx_slot.take() {
+                    _ = tx.send(ChallengeEmitter::new(notifications.clone(), true));
+                }
+                let id = req.id.expect("id");
+                ConcurrentAction::Reply(Response::ok(id, json!({})))
+            },
+        ));
+        let (_client_read, mut client_write) = tokio::io::split(client_io);
+        ox_jsonrpc::write_message(
+            &mut client_write,
+            &ox_jsonrpc::Request::new(1, "ping", json!({})),
+        )
+        .await
+        .expect("send ping");
+        rx_ready.await.expect("receive emitter")
+    }
+
+    #[test]
+    fn deserializes_string_encoded_interval_and_expires_in() {
+        let parsed: DeviceUserCodeResponse = serde_json::from_value(json!({
+            "device_auth_id": "dev_str",
+            "user_code": "STR-0001",
+            "interval": "3",
+            "expires_in": "600"
+        }))
+        .expect("string numbers should parse");
+        assert_eq!(parsed.interval, Some(3));
+        assert_eq!(parsed.expires_in, Some(600));
+    }
+
+    struct NotFoundThenSlowDownThenOk {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Respond for NotFoundThenSlowDownThenOk {
+        fn respond(&self, _request: &WireRequest) -> ResponseTemplate {
+            match self.calls.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(404),
+                1 => ResponseTemplate::new(400).set_body_json(json!({ "error": "slow_down" })),
+                _ => ResponseTemplate::new(200).set_body_json(json!({
+                    "authorization_code": "code-after-backoff",
+                    "code_verifier": "verifier-after-backoff"
+                })),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn device_login_handles_404_pending_and_slow_down_backoff() {
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/token"))
+            .and(body_json(json!({
+                "device_auth_id": "dev_backoff",
+                "user_code": "BACK-OFF"
+            })))
+            .respond_with(NotFoundThenSlowDownThenOk {
+                calls: Arc::clone(&calls),
+            })
+            .mount(&server)
+            .await;
+
+        let init = DeviceUserCodeResponse {
+            device_auth_id: "dev_backoff".to_owned(),
+            user_code: "BACK-OFF".to_owned(),
+            interval: Some(0),
+            expires_in: Some(30),
+        };
+        let http = build_http_client().expect("http client");
+        let cancel = CancellationToken::new();
+
+        let started = tokio::time::Instant::now();
+        let grant = poll_device_token(
+            &http,
+            &server.uri(),
+            &init,
+            Duration::from_secs(5),
+            Duration::from_millis(25),
+            &cancel,
+        )
+        .await
+        .expect("poll after 404 and slow_down");
+        assert_eq!(grant.authorization_code, "code-after-backoff");
+        assert_eq!(grant.code_verifier, "verifier-after-backoff");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(
+            started.elapsed() >= Duration::from_millis(25),
+            "slow_down should increase poll interval"
+        );
+    }
+
+    #[tokio::test]
+    async fn device_login_returns_denied_and_timeout_errors() {
+        let denied_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/usercode"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "device_auth_id": "dev_denied",
+                "user_code": "DENY-0001",
+                "interval": 0
+            })))
+            .mount(&denied_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": "access_denied",
+                "error_description": "user rejected"
+            })))
+            .mount(&denied_server)
+            .await;
+
+        let http = build_http_client().expect("http client");
+        let emitter = dummy_emitter().await;
+        let cancel = CancellationToken::new();
+
+        let denied_cfg = PluginConfig {
+            issuer: denied_server.uri(),
+            client_id: "app_test".to_owned(),
+            ..PluginConfig::default()
+        };
+        let err = run_device_login(
+            &denied_cfg,
+            &http,
+            Duration::from_secs(5),
+            &emitter,
+            &cancel,
+        )
+        .await
+        .expect_err("access_denied must fail");
+        assert!(
+            matches!(err, OAuthError::AuthorizationDenied(ref msg) if msg.contains("access_denied"))
+        );
+
+        let timeout_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/usercode"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "device_auth_id": "dev_timeout",
+                "user_code": "TIME-OUT1",
+                "interval": 1,
+                "expires_in": 1
+            })))
+            .mount(&timeout_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/token"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&timeout_server)
+            .await;
+
+        let timeout_cfg = PluginConfig {
+            issuer: timeout_server.uri(),
+            client_id: "app_test".to_owned(),
+            ..PluginConfig::default()
+        };
+        let err = run_device_login(
+            &timeout_cfg,
+            &http,
+            Duration::from_millis(50),
+            &emitter,
+            &cancel,
+        )
+        .await
+        .expect_err("expired device flow must time out");
+        assert!(matches!(err, OAuthError::Timeout { .. }));
     }
 }

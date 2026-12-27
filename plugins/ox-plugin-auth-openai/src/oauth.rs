@@ -18,8 +18,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{ConfigError, PluginConfig, validate_endpoint_url};
-use crate::jwt::JwtError;
-use crate::store::TokenStoreError;
 
 /// Default OAuth scopes requested from OpenAI.
 pub(crate) const OAUTH_SCOPE: &str = "openid profile email offline_access";
@@ -73,12 +71,6 @@ pub(crate) enum OAuthError {
     /// Token or device-auth endpoint returned an error or malformed payload.
     #[error("OAuth token exchange failed: {0}")]
     TokenExchange(String),
-    /// JWT payload decoding failed.
-    #[error(transparent)]
-    Jwt(#[from] JwtError),
-    /// Persistent token store operation failed.
-    #[error(transparent)]
-    Store(#[from] TokenStoreError),
 }
 
 /// Emits interactive authentication challenges over `auth/challenge` or falls back to
@@ -146,6 +138,21 @@ pub(crate) struct TokenResponse {
     pub(crate) expires_at: Option<i64>,
 }
 
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
+            .field("ttl_secs", &self.ttl_secs)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 #[derive(Deserialize)]
 struct RawTokenResponse {
     access_token: String,
@@ -176,26 +183,25 @@ pub(crate) async fn run_pkce_login(
     }
 
     let bind_addr = format_host_port(&config.callback_host, config.callback_port);
-    let listener = TcpListener::bind((config.callback_host.as_str(), config.callback_port))
-        .await
-        .map_err(|err| {
-            if err.kind() == ErrorKind::AddrInUse {
-                OAuthError::CallbackBindAddrInUse {
-                    addr: bind_addr.clone(),
-                }
-            } else {
-                OAuthError::Callback(format!(
-                    "failed to bind loopback listener `{bind_addr}`: {err}"
-                ))
+    let listener = TcpListener::bind(bind_addr.as_str()).await.map_err(|err| {
+        if err.kind() == ErrorKind::AddrInUse {
+            OAuthError::CallbackBindAddrInUse {
+                addr: bind_addr.clone(),
             }
-        })?;
+        } else {
+            OAuthError::Callback(format!(
+                "failed to bind loopback listener `{bind_addr}`: {err}"
+            ))
+        }
+    })?;
     let local_port = listener
         .local_addr()
         .map_err(|err| OAuthError::Callback(format!("failed to read loopback address: {err}")))?
         .port();
 
     let redirect_host_port = format_host_port(&config.callback_host, local_port);
-    let redirect_uri = format!("http://{redirect_host_port}{}", config.callback_path);
+    let callback_path = &config.callback_path;
+    let redirect_uri = format!("http://{redirect_host_port}{callback_path}");
 
     let pkce = generate_pkce_pair()?;
     let state = generate_random_token()?;
@@ -403,12 +409,12 @@ async fn parse_token_response(
     let body = read_text_with_cancel(resp, cancel).await?;
 
     if !status.is_success() {
-        if let Some(err_code) = extract_oauth_error_code(&body) {
+        if let Some((err_code, err_desc)) = parse_oauth_error(&body) {
             if is_invalid_grant_code(&err_code) {
                 return Err(OAuthError::InvalidGrant);
             }
-            let detail = extract_oauth_error_description(&body)
-                .map_or_else(|| err_code.clone(), |desc| format!("{err_code}: {desc}"));
+            let detail =
+                err_desc.map_or_else(|| err_code.clone(), |desc| format!("{err_code}: {desc}"));
             return Err(OAuthError::TokenExchange(format!(
                 "HTTP {status}: {detail}"
             )));
@@ -438,40 +444,36 @@ async fn parse_token_response(
     })
 }
 
-fn extract_oauth_error_code(body: &str) -> Option<String> {
+fn parse_oauth_error(body: &str) -> Option<(String, Option<String>)> {
     let parsed: RawOAuthError = serde_json::from_str(body).ok()?;
-    if let Some(code) = parsed.error_code.or(parsed.code)
-        && !code.trim().is_empty()
-    {
-        return Some(code);
-    }
-    match parsed.error {
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s),
-        Some(serde_json::Value::Object(map)) => map
-            .get("code")
-            .or_else(|| map.get("type"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned),
-        _ => None,
-    }
-}
+    let code = parsed
+        .error_code
+        .or(parsed.code)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| match &parsed.error {
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+            Some(serde_json::Value::Object(map)) => map
+                .get("code")
+                .or_else(|| map.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            _ => None,
+        })?;
 
-fn extract_oauth_error_description(body: &str) -> Option<String> {
-    let parsed: RawOAuthError = serde_json::from_str(body).ok()?;
-    if let Some(desc) = parsed.error_description
-        && !desc.trim().is_empty()
-    {
-        return Some(desc);
-    }
-    match parsed.error {
-        Some(serde_json::Value::Object(map)) => map
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned),
-        _ => None,
-    }
+    let description = parsed
+        .error_description
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| match &parsed.error {
+            Some(serde_json::Value::Object(map)) => map
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            _ => None,
+        });
+
+    Some((code, description))
 }
 
 fn is_invalid_grant_code(code: &str) -> bool {
@@ -589,6 +591,11 @@ async fn handle_callback_connection(
         .is_some_and(|received| constant_time_eq(received.as_bytes(), expected_state.as_bytes()));
     if !state_valid {
         write_http_response(stream, "400 Bad Request", "Invalid state parameter.").await;
+        // Ignore forged error probes with an invalid state so a local probe cannot DoS an
+        // in-flight login attempt.
+        if error.is_some() {
+            return Ok(CallbackOutcome::Ignore);
+        }
         return Err(OAuthError::StateMismatch);
     }
 
@@ -669,9 +676,9 @@ async fn write_http_response(stream: &mut TcpStream, status: &str, body_text: &s
     let html = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"#
     );
+    let content_length = html.len();
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-        html.len()
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n{html}"
     );
     _ = stream.write_all(response.as_bytes()).await;
     _ = stream.shutdown().await;
@@ -687,24 +694,23 @@ fn format_host_port(host: &str, port: u16) -> String {
 }
 
 fn open_browser_best_effort(url: &str) {
-    if let Err(err) = ox_sys::process::spawn_detached_opener(url) {
-        tracing::debug!(
-            launcher = ox_sys::process::platform_open_program(),
-            error = %err,
-            "failed to open browser for OAuth authorization"
-        );
-    }
+    _ = ox_sys::process::spawn_detached_opener(url);
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use tokio::net::TcpListener;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest as _, Sha256};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        OAuthError, build_authorize_url, constant_time_eq, generate_pkce_pair, wait_for_callback,
+        OAuthError, build_authorize_url, constant_time_eq, generate_pkce_pair,
+        is_invalid_grant_code, parse_oauth_error, wait_for_callback,
     };
 
     #[test]
@@ -713,6 +719,8 @@ mod tests {
         assert!(pkce.verifier.len() >= 43);
         assert!(pkce.challenge.len() >= 43);
         assert_ne!(pkce.verifier, pkce.challenge);
+        let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
+        assert_eq!(pkce.challenge, expected_challenge);
 
         let url = build_authorize_url(
             "https://auth.openai.com",
@@ -735,6 +743,10 @@ mod tests {
             Some("openid profile email offline_access")
         );
         assert_eq!(
+            query.get("code_challenge").map(String::as_str),
+            Some(pkce.challenge.as_str())
+        );
+        assert_eq!(
             query.get("code_challenge_method").map(String::as_str),
             Some("S256")
         );
@@ -754,6 +766,53 @@ mod tests {
         assert!(constant_time_eq(b"abc123", b"abc123"));
         assert!(!constant_time_eq(b"abc123", b"abc124"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+
+    #[test]
+    fn parse_oauth_error_and_invalid_grant_classification() {
+        let cases = [
+            (
+                r#"{"error":"invalid_grant","error_description":"token expired"}"#,
+                Some(("invalid_grant", Some("token expired"))),
+                true,
+            ),
+            (
+                r#"{"error":{"code":"refresh_token_reused","message":"already rotated"}}"#,
+                Some(("refresh_token_reused", Some("already rotated"))),
+                true,
+            ),
+            (
+                r#"{"error":{"type":"refresh_token_invalidated"}}"#,
+                Some(("refresh_token_invalidated", None)),
+                true,
+            ),
+            (
+                r#"{"error_code":"refresh_token_expired"}"#,
+                Some(("refresh_token_expired", None)),
+                true,
+            ),
+            (
+                r#"{"error":"temporarily_unavailable","error_description":"try later"}"#,
+                Some(("temporarily_unavailable", Some("try later"))),
+                false,
+            ),
+            ("not json", None, false),
+        ];
+
+        for (body, expected, expected_invalid_grant) in cases {
+            let parsed = parse_oauth_error(body);
+            assert_eq!(
+                parsed
+                    .as_ref()
+                    .map(|(code, desc)| (code.as_str(), desc.as_deref())),
+                expected,
+                "body: {body}"
+            );
+            let is_ig = parsed
+                .as_ref()
+                .is_some_and(|(code, _)| is_invalid_grant_code(code));
+            assert_eq!(is_ig, expected_invalid_grant, "body: {body}");
+        }
     }
 
     #[tokio::test]
@@ -786,5 +845,125 @@ mod tests {
 
         let resp = client_task.await.expect("client task");
         assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn wait_for_callback_ignores_favicon_non_get_and_forged_error_before_valid_code() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let port = listener.local_addr().expect("local_addr").port();
+        let cancel = CancellationToken::new();
+
+        let client = reqwest::Client::new();
+        let client_task = tokio::spawn(async move {
+            let favicon = client
+                .get(format!("http://127.0.0.1:{port}/favicon.ico"))
+                .send()
+                .await
+                .expect("favicon");
+            assert_eq!(favicon.status(), reqwest::StatusCode::NOT_FOUND);
+
+            let post_resp = client
+                .post(format!("http://127.0.0.1:{port}/auth/callback"))
+                .send()
+                .await
+                .expect("post");
+            assert_eq!(post_resp.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+
+            let forged = client
+                .get(format!(
+                    "http://127.0.0.1:{port}/auth/callback?error=access_denied&state=wrong"
+                ))
+                .send()
+                .await
+                .expect("forged error");
+            assert_eq!(forged.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            let valid = client
+                .get(format!(
+                    "http://127.0.0.1:{port}/auth/callback?code=real-code&state=expected-state"
+                ))
+                .send()
+                .await
+                .expect("valid callback");
+            assert_eq!(valid.status(), reqwest::StatusCode::OK);
+        });
+
+        let code = wait_for_callback(
+            listener,
+            "/auth/callback",
+            "expected-state",
+            Duration::from_secs(5),
+            &cancel,
+        )
+        .await
+        .expect("valid callback should succeed after ignored probes");
+        assert_eq!(code, "real-code");
+        client_task.await.expect("client task");
+    }
+
+    #[tokio::test]
+    async fn wait_for_callback_returns_authorization_denied_with_valid_state() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let port = listener.local_addr().expect("local_addr").port();
+        let cancel = CancellationToken::new();
+
+        let client = reqwest::Client::new();
+        let client_task = tokio::spawn(async move {
+            client
+                .get(format!(
+                    "http://127.0.0.1:{port}/auth/callback?error=access_denied&error_description=user+cancelled&state=expected-state"
+                ))
+                .send()
+                .await
+                .expect("denied callback")
+        });
+
+        let err = wait_for_callback(
+            listener,
+            "/auth/callback",
+            "expected-state",
+            Duration::from_secs(5),
+            &cancel,
+        )
+        .await
+        .expect_err("denied callback must fail");
+        assert!(
+            matches!(err, OAuthError::AuthorizationDenied(ref msg) if msg.contains("access_denied"))
+        );
+        let resp = client_task.await.expect("client task");
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn wait_for_callback_rejects_oversized_headers_with_431() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let port = listener.local_addr().expect("local_addr").port();
+        let cancel = CancellationToken::new();
+
+        let client_task = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            let big = "a".repeat(9 * 1024);
+            let req = format!("GET /auth/callback HTTP/1.1\r\nX-Big: {big}\r\n\r\n");
+            _ = stream.write_all(req.as_bytes()).await;
+            let mut buf = Vec::new();
+            _ = stream.read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+
+        let err = wait_for_callback(
+            listener,
+            "/auth/callback",
+            "expected-state",
+            Duration::from_secs(5),
+            &cancel,
+        )
+        .await
+        .expect_err("oversized headers must fail");
+        assert!(matches!(err, OAuthError::Callback(ref msg) if msg.contains("8 KiB")));
+
+        let raw_resp = client_task.await.expect("client task");
+        assert!(raw_resp.starts_with("HTTP/1.1 431"));
     }
 }

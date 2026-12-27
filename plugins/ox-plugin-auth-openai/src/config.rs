@@ -114,9 +114,9 @@ impl PluginConfig {
             ));
         }
         if !is_loopback_host(&self.callback_host) {
+            let callback_host = &self.callback_host;
             return Err(ConfigError::InvalidField(format!(
-                "`callback_host` must be a loopback address (`127.0.0.1`, `::1`, or `localhost`), got `{}`",
-                self.callback_host
+                "`callback_host` must be a loopback address (`127.0.0.1`, `::1`, or `localhost`), got `{callback_host}`"
             )));
         }
 
@@ -178,6 +178,8 @@ pub(crate) fn build_http_client() -> Result<reqwest::Client, ConfigError> {
         .map_err(|err| ConfigError::HttpClient(err.to_string()))
 }
 
+// Only 307 / 308 preserve POST method and body for OAuth token endpoints, and cross-origin
+// redirects are blocked so credentials are never forwarded elsewhere.
 fn same_origin_redirect_policy(attempt: Attempt) -> Action {
     if attempt.previous().len() >= MAX_SAME_ORIGIN_REDIRECTS {
         return attempt.error("too many redirects");
@@ -186,6 +188,9 @@ fn same_origin_redirect_policy(attempt: Attempt) -> Action {
         && !same_origin(prev, attempt.url())
     {
         return attempt.error("cross-origin redirects are disabled for OAuth requests");
+    }
+    if !matches!(attempt.status().as_u16(), 307 | 308) {
+        return attempt.error("only 307 and 308 redirects are permitted for OAuth requests");
     }
     attempt.follow()
 }
@@ -218,7 +223,10 @@ fn is_loopback_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PluginConfig, validate_endpoint_url};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::{PluginConfig, build_http_client, validate_endpoint_url};
 
     #[test]
     fn default_config_is_valid() {
@@ -258,5 +266,86 @@ mod tests {
             ..PluginConfig::default()
         };
         assert!(bad_path.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn http_client_allows_same_origin_307_and_308_and_rejects_302_cross_origin_and_loops() {
+        let server = MockServer::start().await;
+        let other_server = MockServer::start().await;
+        let client = build_http_client().expect("build http client");
+
+        Mock::given(method("POST"))
+            .and(path("/dest"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&server)
+            .await;
+
+        for (route, status) in [("/redirect-307", 307), ("/redirect-308", 308)] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .insert_header("Location", format!("{}/dest", server.uri())),
+                )
+                .mount(&server)
+                .await;
+            let resp = client
+                .post(format!("{}{route}", server.uri()))
+                .send()
+                .await
+                .expect("same-origin 307/308 should succeed");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        }
+
+        // 302 redirect is rejected to prevent POST-to-GET downgrade.
+        Mock::given(method("POST"))
+            .and(path("/redirect-302"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/dest", server.uri())),
+            )
+            .mount(&server)
+            .await;
+        assert!(
+            client
+                .post(format!("{}/redirect-302", server.uri()))
+                .send()
+                .await
+                .is_err()
+        );
+
+        // Cross-origin 307 redirect is rejected.
+        Mock::given(method("POST"))
+            .and(path("/redirect-cross"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/dest", other_server.uri())),
+            )
+            .mount(&server)
+            .await;
+        assert!(
+            client
+                .post(format!("{}/redirect-cross", server.uri()))
+                .send()
+                .await
+                .is_err()
+        );
+
+        // >5 same-origin redirects are rejected.
+        Mock::given(method("POST"))
+            .and(path("/redirect-loop"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/redirect-loop", server.uri())),
+            )
+            .mount(&server)
+            .await;
+        assert!(
+            client
+                .post(format!("{}/redirect-loop", server.uri()))
+                .send()
+                .await
+                .is_err()
+        );
     }
 }

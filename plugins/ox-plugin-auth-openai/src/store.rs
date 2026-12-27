@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
-use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -141,74 +140,57 @@ impl TokenStoreGuard {
 #[derive(Debug, Clone)]
 pub(crate) struct TokenStore {
     path: PathBuf,
-    lock_timeout: Duration,
 }
 
 impl TokenStore {
     /// Creates a token store backed by `path`.
     pub(crate) const fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            lock_timeout: DEFAULT_LOCK_TIMEOUT,
-        }
+        Self { path }
     }
 
-    /// Loads the stored token for `key` under an exclusive lock.
-    pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
-        let key = key.to_owned();
-        self.with_exclusive_lock(move |guard| async move { guard.get(&key) })
-            .await
-    }
-
-    /// Persists `token` under `key` with an exclusive lock and atomic `0600` write.
-    pub(crate) async fn save(&self, key: &str, token: StoredToken) -> Result<(), TokenStoreError> {
-        let key = key.to_owned();
-        self.with_exclusive_lock(move |guard| async move { guard.set(key, token) })
-            .await
-    }
-
-    /// Removes any stored token for `key` under an exclusive lock.
-    pub(crate) async fn delete(&self, key: &str) -> Result<bool, TokenStoreError> {
-        let key = key.to_owned();
-        self.with_exclusive_lock(move |guard| async move { guard.remove(&key) })
-            .await
-    }
-
-    /// Runs `f` while holding an exclusive cross-process OS lock on `<path>.lock`.
+    /// Acquires an exclusive cross-process OS lock on `<path>.lock` and returns a lock guard.
     ///
     /// Acquires the blocking OS lock inside `spawn_blocking` so Tokio worker threads are never
     /// blocked on file-lock contention.
-    pub(crate) async fn with_exclusive_lock<T, E, Fut, F>(&self, f: F) -> Result<T, E>
-    where
-        E: From<TokenStoreError>,
-        F: FnOnce(TokenStoreGuard) -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-    {
+    pub(crate) async fn lock(&self) -> Result<TokenStoreGuard, TokenStoreError> {
         let path = self.path.clone();
         let lock_path = lock_path_for(&self.path);
-        let timeout = self.lock_timeout;
 
         let lock_file = tokio::task::spawn_blocking(move || {
             ensure_private_parent_dir(&path).map_err(|source| TokenStoreError::Io {
                 path: path.clone(),
                 source,
             })?;
-            acquire_exclusive_lock(&lock_path, timeout)
+            acquire_exclusive_lock(&lock_path, DEFAULT_LOCK_TIMEOUT)
         })
         .await
-        .map_err(|err| {
-            E::from(TokenStoreError::Io {
-                path: self.path.clone(),
-                source: std::io::Error::other(err.to_string()),
-            })
-        })?
-        .map_err(E::from)?;
+        .map_err(|err| TokenStoreError::Io {
+            path: self.path.clone(),
+            source: std::io::Error::other(err.to_string()),
+        })??;
 
-        let guard = TokenStoreGuard {
+        Ok(TokenStoreGuard {
             path: self.path.clone(),
             _lock_file: lock_file,
-        };
-        f(guard).await
+        })
+    }
+
+    /// Loads the stored token for `key` under an exclusive lock.
+    pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
+        let guard = self.lock().await?;
+        guard.get(key)
+    }
+
+    /// Persists `token` under `key` with an exclusive lock and atomic `0600` write.
+    pub(crate) async fn save(&self, key: &str, token: StoredToken) -> Result<(), TokenStoreError> {
+        let guard = self.lock().await?;
+        guard.set(key.to_owned(), token)
+    }
+
+    /// Removes any stored token for `key` under an exclusive lock.
+    pub(crate) async fn delete(&self, key: &str) -> Result<bool, TokenStoreError> {
+        let guard = self.lock().await?;
+        guard.remove(key)
     }
 }
 
