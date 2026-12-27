@@ -293,7 +293,8 @@ impl GoalStore {
         }
     }
 
-    /// Scans the store root for regular `*.json` files whose persisted goal is [`GoalStatus::Active`].
+    /// Scans the store root for regular `*.json` files whose persisted goal is
+    /// [`GoalStatus::Active`].
     pub fn list_active_sessions(&self) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
