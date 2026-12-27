@@ -27,14 +27,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- _(daemon,ox)_ Default `[daemon].enabled` to `"auto"` while keeping `true` and `false` values compatible, routing local interactive `ox` / `ox chat` and `ox run` invocations through `ox daemon` automatically while keeping CI environments, `ox acp`, standalone-only flags, and `--no-daemon` / `OX_NO_DAEMON=1` standalone ([#2043](https://github.com/hakulab/oxide-code/pull/2043))
+- _(daemon,ox)_ Default `[daemon].enabled` to `"auto"` with backward compatibility for `true` and `false`, routing local interactive `ox` / `ox chat` and `ox run` invocations through `ox daemon` automatically while staying standalone in CI environments, for `ox acp`, with standalone-only flags, or when `--no-daemon` / `OX_NO_DAEMON=1` is set ([#2043](https://github.com/hakulab/oxide-code/pull/2043))
 - _(tui,ox)_ Replace the raw stderr `[y/N]` workspace trust prompt with a themed TUI confirmation modal shared by standalone and daemon-backed `ox chat` sessions, defaulting to `Continue untrusted` and persisting approval only on explicit trust ([#2044](https://github.com/hakulab/oxide-code/pull/2044), [#2047](https://github.com/hakulab/oxide-code/pull/2047))
 - _(docs)_ Extract a dedicated `docs/reference/core/daemon.md` reference and update getting-started, session, and plugin configuration docs for auto daemon mode and OpenAI OAuth ([#2051](https://github.com/hakulab/oxide-code/pull/2051))
 
 ### Fixed
 
-- _(core,acp,daemon)_ Reject invalid path, query, and fragment characters in Gemini model identifiers, replace blocking sequential client writes in `ox-daemon` with non-blocking fanout and full-channel eviction, run session shutdown on all creation and lease failure paths, dynamically advertise late-attaching client capabilities, release session leases after `SessionEnd` hooks before replying to `session/close`, and exit `ox acp --daemon` promptly when the daemon closes while stdin remains open ([#2038](https://github.com/hakulab/oxide-code/pull/2038), [#2040](https://github.com/hakulab/oxide-code/pull/2040))
-- _(tui)_ Skip illegal XML 1.0 control characters in `ox-tui-svg` exports and isolate `ScopedHostCallback` standing-hook, task, and notice state across `/plugins reload` transitions ([#2040](https://github.com/hakulab/oxide-code/pull/2040))
+- _(acp,daemon)_ Replace blocking sequential client writes in `ox-daemon` with non-blocking fanout and full-channel eviction, run session shutdown on all creation and lease failure paths, dynamically advertise late-attaching client capabilities, release session leases after `SessionEnd` hooks before replying to `session/close`, and exit `ox acp --daemon` promptly when the daemon closes while stdin remains open ([#2038](https://github.com/hakulab/oxide-code/pull/2038), [#2040](https://github.com/hakulab/oxide-code/pull/2040))
+- _(core)_ Reject invalid path, query, and fragment characters in Gemini model identifiers ([#2038](https://github.com/hakulab/oxide-code/pull/2038))
+- _(ox)_ Prevent a disconnecting plugin instance from clearing active standing-hook, background task, or notice state owned by its replacement during `/plugins reload` ([#2040](https://github.com/hakulab/oxide-code/pull/2040))
+- _(tui)_ Skip illegal XML 1.0 control characters in `ox-tui-svg` exports ([#2040](https://github.com/hakulab/oxide-code/pull/2040))
 
 [0.4.0-alpha.1]: https://github.com/hakulab/oxide-code/compare/v0.3.0...v0.4.0-alpha.1
 
