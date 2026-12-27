@@ -4,6 +4,17 @@
 
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: measure-pty-idle-rss.sh [OPTIONS] <wait_sec> <command> [args...]
+
+Measure a command's idle resident set size in KiB inside a PTY.
+
+Options:
+  -h, --help  Show this help message and exit.
+EOF
+}
+
 find_child_pid() {
   ps -eo pid=,ppid= \
     | awk -v p="$1" '$2 == p && !found { print $1; found = 1 }'
@@ -37,6 +48,32 @@ cleanup() {
     wait "$script_pid" 2>/dev/null || true
   fi
 }
+
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      printf 'measure-pty-idle-rss.sh: unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [[ "$#" -lt 2 ]]; then
+  usage >&2
+  exit 2
+fi
 
 wait_sec="$1"
 shift

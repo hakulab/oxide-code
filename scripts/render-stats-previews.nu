@@ -57,7 +57,12 @@ def render-screenshots [
   }
   let helper = ($SCRIPT_DIR | path join $PREVIEW_HELPER)
   with-env {FONTCONFIG_FILE: $fonts_conf} {
-    ^python3 $helper $html_path $light_png $dark_png
+    (
+      ^python3 $helper
+        --input $html_path
+        --light-out $light_png
+        --dark-out $dark_png
+    )
   }
 }
 
@@ -106,10 +111,7 @@ def main []: nothing -> nothing {
 
     render-screenshots $html_path $light_png $dark_png $fonts_conf
 
-    let render_path = (
-      resolve-nix-path $repo_root ["nixpkgs#libwebp"]
-    )
-    with-env {PATH: $render_path} {
+    with-env {PATH: (resolve-nix-path $repo_root ["nixpkgs#libwebp"])} {
       encode-webp $light_png $LIGHT_WEBP
       encode-webp $dark_png $DARK_WEBP
     }

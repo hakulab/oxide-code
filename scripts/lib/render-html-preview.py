@@ -1,24 +1,49 @@
 """Render a standalone HTML report in light and dark schemes via headless Chromium."""
 
-import sys
+import argparse
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+
+WAIT_TWO_FRAMES_JS = """\
+() =>
+  new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve)),
+  )
+"""
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        print(
-            'usage: render-html-preview.py <html_path> <light_png> <dark_png>',
-            file=sys.stderr,
-        )
-        return 2
-
-    render_report(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    args = parse_args()
+    render_report(args.input, args.light_out, args.dark_out)
     return 0
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--input',
+        type=Path,
+        required=True,
+        help='Path to the input HTML report.',
+    )
+    parser.add_argument(
+        '--light-out',
+        type=Path,
+        required=True,
+        help='Output PNG path for the light color scheme.',
+    )
+    parser.add_argument(
+        '--dark-out',
+        type=Path,
+        required=True,
+        help='Output PNG path for the dark color scheme.',
+    )
+    return parser.parse_args()
+
+
 def render_report(html_path: Path, light_png: Path, dark_png: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
     uri = html_path.resolve().as_uri()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -32,11 +57,7 @@ def render_report(html_path: Path, light_png: Path, dark_png: Path) -> None:
                 page = context.new_page()
                 page.goto(uri, wait_until='networkidle')
                 page.evaluate('() => document.fonts.ready')
-                page.evaluate(
-                    '() => new Promise('
-                    'r => requestAnimationFrame(() => requestAnimationFrame(r))'
-                    ')'
-                )
+                page.evaluate(WAIT_TWO_FRAMES_JS)
                 page.screenshot(path=str(out_path), full_page=True)
                 context.close()
         finally:
