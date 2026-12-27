@@ -103,5 +103,24 @@ fn find_forbidden_prefix(line: &str) -> Option<&'static str> {
     FORBIDDEN_MODEL_PREFIXES
         .iter()
         .copied()
-        .find(|prefix| lower.contains(prefix))
+        .find(|prefix| contains_prefix_at_boundary(&lower, prefix))
+}
+
+fn contains_prefix_at_boundary(lower: &str, prefix: &str) -> bool {
+    let bytes = lower.as_bytes();
+    lower
+        .match_indices(prefix)
+        .any(|(idx, _)| idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric())
+}
+
+#[test]
+fn find_forbidden_prefix_respects_leading_alphanumeric_boundary() {
+    assert_eq!(find_forbidden_prefix(r#"model = "gpt-5""#), Some("gpt-"));
+    assert_eq!(find_forbidden_prefix("openai/gpt-4o"), Some("gpt-"));
+    assert_eq!(find_forbidden_prefix("claude-sonnet-4"), Some("claude-"));
+    assert_eq!(find_forbidden_prefix("gemini-2.5-pro"), Some("gemini-"));
+    assert_eq!(
+        find_forbidden_prefix(r#"headers.insert("ChatGPT-Account-Id", id);"#),
+        None
+    );
 }
