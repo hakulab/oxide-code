@@ -1,15 +1,17 @@
 //! File-locked, owner-only (`0600`) persistent OAuth token store.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_parent_dir, open_private_lock_file, read_optional,
+    acquire_private_lock, atomic_write_private, ensure_private_parent_dir, lock_path_for,
+    read_optional,
 };
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
@@ -19,7 +21,6 @@ use thiserror::Error;
 pub(crate) const TOKEN_STORE_PATH_ENV: &str = "OX_MCP_TOKEN_STORE";
 
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TOKEN_STORE_VERSION: u32 = 1;
 
 /// Errors returned while reading, writing, or locking the OAuth token store.
@@ -152,8 +153,8 @@ impl TokenStore {
     /// Resolves the default token store path from `OX_MCP_TOKEN_STORE` or
     /// `$XDG_STATE_HOME/ox/mcp-tokens.json`.
     pub(crate) fn default_store() -> Result<Self, TokenStoreError> {
-        let path =
-            resolve_default_store_path(std::env::var_os(TOKEN_STORE_PATH_ENV), xdg::state_home())?;
+        let env_path = std::env::var_os(TOKEN_STORE_PATH_ENV);
+        let path = resolve_default_store_path(env_path.as_deref(), xdg::state_home())?;
         Ok(Self::new(path))
     }
 
@@ -261,49 +262,26 @@ pub(crate) fn normalize_resource_url(raw: &str) -> String {
 }
 
 fn resolve_default_store_path(
-    override_path: Option<OsString>,
+    override_path: Option<&OsStr>,
     state_home: Option<PathBuf>,
 ) -> Result<PathBuf, TokenStoreError> {
-    if let Some(path) = override_path
-        && !path.is_empty()
-    {
-        return Ok(PathBuf::from(path));
-    }
-    let state_home = state_home.ok_or(TokenStoreError::NoStateDir)?;
-    Ok(state_home.join("ox").join("mcp-tokens.json"))
-}
-
-fn lock_path_for(path: &Path) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(".lock");
-    PathBuf::from(os)
+    xdg::resolve_state_path_from(None, override_path, state_home, "mcp-tokens.json")
+        .ok_or(TokenStoreError::NoStateDir)
 }
 
 fn acquire_exclusive_lock(lock_path: &Path, timeout: Duration) -> Result<File, TokenStoreError> {
-    let file = open_private_lock_file(lock_path).map_err(|source| TokenStoreError::Io {
-        path: lock_path.to_path_buf(),
-        source,
-    })?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(TokenStoreError::LockTimeout {
-                        path: lock_path.to_path_buf(),
-                    });
-                }
-                std::thread::sleep(LOCK_POLL_INTERVAL);
+    acquire_private_lock(lock_path, timeout).map_err(|source| {
+        if source.kind() == ErrorKind::TimedOut {
+            TokenStoreError::LockTimeout {
+                path: lock_path.to_path_buf(),
             }
-            Err(TryLockError::Error(source)) => {
-                return Err(TokenStoreError::Io {
-                    path: lock_path.to_path_buf(),
-                    source,
-                });
+        } else {
+            TokenStoreError::Io {
+                path: lock_path.to_path_buf(),
+                source,
             }
         }
-    }
+    })
 }
 
 fn read_store_file(path: &Path) -> Result<TokenStoreFile, TokenStoreError> {
@@ -337,7 +315,7 @@ fn write_store_file(path: &Path, store: &TokenStoreFile) -> Result<(), TokenStor
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -389,14 +367,14 @@ mod tests {
     fn resolve_default_store_path_prefers_override_and_falls_back_to_xdg_state() {
         assert_eq!(
             resolve_default_store_path(
-                Some(OsString::from("/tmp/custom-tokens.json")),
+                Some(OsStr::new("/tmp/custom-tokens.json")),
                 Some(PathBuf::from("/tmp/state")),
             )
             .expect("override path"),
             PathBuf::from("/tmp/custom-tokens.json")
         );
         assert_eq!(
-            resolve_default_store_path(Some(OsString::new()), Some(PathBuf::from("/tmp/state")),)
+            resolve_default_store_path(Some(OsStr::new("")), Some(PathBuf::from("/tmp/state")))
                 .expect("empty override falls back to xdg"),
             PathBuf::from("/tmp/state/ox/mcp-tokens.json")
         );

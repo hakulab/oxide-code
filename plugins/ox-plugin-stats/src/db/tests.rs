@@ -1154,14 +1154,14 @@ fn query_stats_report_in_tz_buckets_non_utc_normalizes_empty_strings_and_breaks_
         .expect("utc dt")
         .timestamp()
         .as_millisecond();
-    // 2026-03-05 02:00 +08:00 (same tokens across 2 turns -> higher turns wins over 01:00).
+    // 2026-03-05 02:00 +08:00 (same tokens across 2 turns → higher turns wins over 01:00).
     let tie_winner = jiff::civil::date(2026, 3, 5)
         .at(2, 0, 0, 0)
         .to_zoned_datetime(tz_plus8.clone())
         .expect("local 02:00")
         .timestamp()
         .as_millisecond();
-    // 2026-03-05 03:00 +08:00 (same tokens and 2 turns -> earlier hour 02:00 wins).
+    // 2026-03-05 03:00 +08:00 (same tokens and 2 turns → earlier hour 02:00 wins).
     let tie_later = jiff::civil::date(2026, 3, 5)
         .at(3, 0, 0, 0)
         .to_zoned_datetime(tz_plus8.clone())

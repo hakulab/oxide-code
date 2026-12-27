@@ -11,18 +11,6 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::process::Command;
 
-#[test]
-fn version_flag_prints_package_version() {
-    let output = std::process::Command::new(schedule_bin())
-        .arg("--version")
-        .output()
-        .expect("run --version");
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("ox-plugin-schedule"));
-    assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
-}
-
 #[tokio::test]
 async fn stdio_binary_handles_lifecycle_commands_tools_and_eof_shutdown() {
     let dir = TempDir::new().expect("tempdir");

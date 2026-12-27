@@ -2,17 +2,19 @@
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
 use tempfile::NamedTempFile;
 
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_SYMLINK_DEPTH: usize = 40;
 
 /// Ensures `dir` exists as a private (`0o700`) directory.
@@ -160,12 +162,42 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
     .map_err(|err| err.error)
 }
 
+/// Returns the sibling lock file path (`<path>.lock`) for `path`.
+#[must_use]
+pub fn lock_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
 /// Opens or creates a private (`0o600`) regular file at `path` without following symlinks
 /// (`O_NOFOLLOW`), tightening permissions on the open file descriptor when needed.
 pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     open_private_regular_file(path, &mut options)
+}
+
+/// Acquires an exclusive advisory lock on a private (`0o600`, `O_NOFOLLOW`) lock file at
+/// `lock_path`, polling until `timeout` elapses and returning [`ErrorKind::TimedOut`] on expiry.
+pub fn acquire_private_lock(lock_path: &Path, timeout: Duration) -> io::Result<File> {
+    let file = open_private_lock_file(lock_path)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        format!("timed out waiting for lock `{}`", lock_path.display()),
+                    ));
+                }
+                std::thread::sleep(LOCK_POLL_INTERVAL);
+            }
+            Err(TryLockError::Error(err)) => return Err(err),
+        }
+    }
 }
 
 /// Opens or creates a private (`0o600`) regular file for appending without following symlinks
@@ -499,16 +531,18 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::time::Duration;
 
     use indoc::indoc;
     use rustix::fs::{OFlags, fcntl_getfl};
     use tempfile::TempDir;
 
     use super::{
-        atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
-        canonicalize_best_effort, collapse_tilde, ensure_private_dir, ensure_private_parent_dir,
-        expand_tilde, list_files_with_extension, normalize_lexical_path, open_private_append,
-        open_private_lock_file, open_regular_nofollow_nonblocking, open_regular_nonblocking,
+        acquire_private_lock, atomic_create, atomic_write, atomic_write_private,
+        atomic_write_with_mode_bits, canonicalize_best_effort, collapse_tilde, ensure_private_dir,
+        ensure_private_parent_dir, expand_tilde, list_files_with_extension, lock_path_for,
+        normalize_lexical_path, open_private_append, open_private_lock_file,
+        open_regular_nofollow_nonblocking, open_regular_nonblocking,
         path_starts_with_case_insensitive, read_optional, set_private_file_mode,
     };
 
@@ -1102,5 +1136,36 @@ mod tests {
             non_utf8_b,
             non_utf8_prefix
         ));
+    }
+
+    #[test]
+    fn acquire_private_lock_waits_times_out_sets_0600_and_rejects_symlinks() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_path = dir.path().join("state.json");
+        let lock_path = lock_path_for(&data_path);
+        assert_eq!(lock_path, dir.path().join("state.json.lock"));
+
+        let held = acquire_private_lock(&lock_path, Duration::from_millis(50))
+            .expect("initial lock acquisition");
+        assert_mode(&lock_path, 0o777, 0o600);
+
+        let err = acquire_private_lock(&lock_path, Duration::from_millis(30))
+            .expect_err("contended lock must time out");
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(held);
+        });
+        let acquired = acquire_private_lock(&lock_path, Duration::from_secs(2))
+            .expect("lock acquisition succeeds once holder drops");
+        releaser.join().expect("join releaser");
+        drop(acquired);
+
+        let target = dir.path().join("target.lock");
+        fs::write(&target, b"").expect("write target");
+        let link = dir.path().join("symlink.lock");
+        symlink(&target, &link).expect("create symlink");
+        assert!(acquire_private_lock(&link, Duration::from_millis(50)).is_err());
     }
 }

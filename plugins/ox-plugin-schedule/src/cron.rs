@@ -420,7 +420,7 @@ mod tests {
         let (ny, name) = resolve_timezone(Some("America/New_York")).expect("resolve NY tz");
         assert_eq!(name.as_deref(), Some("America/New_York"));
 
-        // 2026-03-08 is US spring-forward day (02:00 EST -> 03:00 EDT).
+        // 2026-03-08 is US spring-forward day (02:00 EST → 03:00 EDT).
         let daily_9am = CronExpr::parse("0 9 * * *").expect("parse daily 9am");
         let after_sat = ts_ms("2026-03-07T14:00:00Z");
         assert_eq!(
@@ -436,7 +436,7 @@ mod tests {
             Some(ts_ms("2026-03-08T07:30:00Z"))
         );
 
-        // 2026-11-01 is US fall-back day (02:00 EDT -> 01:00 EST).
+        // 2026-11-01 is US fall-back day (02:00 EDT → 01:00 EST).
         // 01:30 occurs twice: first at 05:30Z (EDT), then at 06:30Z (EST).
         let fold_job = CronExpr::parse("30 1 * * *").expect("parse 1:30");
         let first_130 = fold_job
@@ -467,7 +467,7 @@ mod tests {
         let utc = TimeZone::UTC;
         // 15th of month OR Monday at 10:00.
         let expr = CronExpr::parse("0 10 15 * 1").expect("parse union");
-        // 2026-06-14 is Sunday; next day is Monday 2026-06-15.
+        // 2026-06-14 is Sunday, so the next day is Monday 2026-06-15.
         assert_eq!(
             expr.next_fire_after(ts_ms("2026-06-14T12:00:00Z"), &utc),
             Some(ts_ms("2026-06-15T10:00:00Z"))

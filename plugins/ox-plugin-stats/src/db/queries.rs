@@ -17,6 +17,7 @@ use super::{
     ProjectUsageSummary, ProviderUsageSummary, StatsDbError, StatsRange, StatsReport,
     SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity, sum_tokens,
 };
+use crate::metrics::{i64_to_f64, u64_to_f64};
 
 const EPOCH_DATE: Date = date(1970, 1, 1);
 
@@ -132,10 +133,6 @@ pub fn query_stats_report_in_tz(
 /// Missing or uninitialized (`user_version == 0`) database files return zeroed counts and `$0.00`
 /// without mutating the filesystem. When matching turns exist without recorded pricing, `cost_usd`
 /// is `None`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "display-only USD conversion from accumulated micro-dollars"
-)]
 pub fn query_stats_summary(
     db_path: &Path,
     params: &StatsSummaryParams,
@@ -205,7 +202,7 @@ pub fn query_stats_summary(
     let cost_usd = if turns == 0 {
         Some(0.0)
     } else {
-        cost_micros.map(|micros| (micros as f64) / 1_000_000.0)
+        cost_micros.map(|micros| i64_to_f64(micros) / 1_000_000.0)
     };
 
     Ok(StatsSummaryResult {
@@ -416,14 +413,6 @@ pub(crate) fn compute_share_pct(
 pub(super) fn parse_ymd(ymd: &str) -> Option<i64> {
     let parsed: Date = ymd.parse().ok()?;
     date_to_epoch_day(parsed)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "display percentages, token shares, and throughput rates tolerate f64 precision"
-)]
-pub(crate) fn u64_to_f64(value: u64) -> f64 {
-    value as f64
 }
 
 fn query_usage_summary(

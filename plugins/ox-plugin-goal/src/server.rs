@@ -18,7 +18,6 @@ use ox_protocol::plugin::{
     ToolCallResult,
 };
 use ox_sys::sync::lock_unpoisoned;
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -43,7 +42,13 @@ pub const MAX_CONSECUTIVE_VERIFIER_ERRORS: u32 = 5;
 struct RuntimeState {
     config: GoalConfig,
     store: GoalStore,
+    workspace: Option<String>,
     active_sessions: HashSet<String>,
+}
+
+enum ActiveGoalCheck {
+    Proceed(GoalState),
+    Stopped(PluginHookResult),
 }
 
 struct GoalStopContext<'a> {
@@ -97,11 +102,29 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let workspace = std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    serve_with_overlays_and_workspace(reader, writer, base_config, overlay_configs, workspace).await
+}
+
+pub(crate) async fn serve_with_overlays_and_workspace<R, W>(
+    reader: R,
+    writer: W,
+    base_config: GoalConfig,
+    overlay_configs: Vec<GoalConfig>,
+    workspace: Option<String>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let initial = compose_effective(&base_config, &overlay_configs)?;
     let store = GoalStore::resolve(initial.state_dir.as_deref())?;
     let runtime = Arc::new(Mutex::new(RuntimeState {
         config: initial,
         store,
+        workspace,
         active_sessions: HashSet::new(),
     }));
 
@@ -197,21 +220,20 @@ fn handle_initialize(
         .map_err(|err| RpcError::invalid_params(err.to_string()))?;
     let store = GoalStore::resolve(effective.state_dir.as_deref())
         .map_err(|err| RpcError::internal_error(err.to_string()))?;
-    let recovered = store.list_active_sessions().unwrap_or_default();
 
-    let active_count = {
-        let mut state = lock_unpoisoned(runtime);
-        state.config = effective;
-        state.store = store;
-        state.active_sessions = recovered.into_iter().collect();
-        state.active_sessions.len()
-    };
+    let mut state = lock_unpoisoned(runtime);
+    let recovered = store
+        .list_active_sessions_for_workspace(state.workspace.as_deref())
+        .unwrap_or_default();
+    state.config = effective;
+    state.store = store;
+    state.active_sessions = recovered.into_iter().collect();
+    let active_count = state.active_sessions.len();
 
     if active_count > 0 {
-        send_notification(
-            peer,
+        _ = peer.send_notification_serialize(
             HOST_METHOD_STANDING_STATE,
-            HostStandingStateParams { active_count },
+            &HostStandingStateParams { active_count },
         );
     }
 
@@ -258,13 +280,15 @@ fn handle_command_invoke(
         )));
     }
 
-    let (output, effect) = {
-        let guard = lock_unpoisoned(runtime);
-        execute_goal_command(&invoke, &guard.config, &guard.store)
-            .map_err(|err| RpcError::invalid_params(err.to_string()))?
-    };
-
-    apply_lifecycle_effect(runtime, peer, &effect);
+    let mut guard = lock_unpoisoned(runtime);
+    let (output, effect) = execute_goal_command(
+        &invoke,
+        &guard.config,
+        &guard.store,
+        guard.workspace.as_deref(),
+    )
+    .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+    apply_lifecycle_effect(&mut guard, peer, &effect);
     Ok(output)
 }
 
@@ -274,13 +298,10 @@ fn handle_tool_call(
     peer: &PeerHandle,
 ) -> std::result::Result<ToolCallResult, RpcError> {
     let call: ToolCallParams = parse_params("tool/call", params)?;
-    let (result, effect) = {
-        let guard = lock_unpoisoned(runtime);
-        execute_tool_call(&call, &guard.store)
-            .map_err(|err| RpcError::invalid_params(err.to_string()))?
-    };
-
-    apply_lifecycle_effect(runtime, peer, &effect);
+    let mut guard = lock_unpoisoned(runtime);
+    let (result, effect) = execute_tool_call(&call, &guard.store)
+        .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+    apply_lifecycle_effect(&mut guard, peer, &effect);
     Ok(result)
 }
 
@@ -406,15 +427,16 @@ async fn evaluate_active_goal(
 ) -> std::result::Result<PluginHookResult, RpcError> {
     let identity = GoalIdentity::from_state(&initial_state);
 
-    if let Some(result) = enforce_budget_caps(ctx, &identity) {
-        return Ok(result);
-    }
+    let state = match enforce_budget_caps(ctx, &identity) {
+        ActiveGoalCheck::Proceed(state) => state,
+        ActiveGoalCheck::Stopped(result) => return Ok(result),
+    };
 
-    let delay_secs = initial_state.verifier_delay_secs(
+    let delay_secs = state.verifier_delay_secs(
         ctx.config.effective_cooldown_secs(),
         ctx.config.effective_max_backoff_secs(),
     );
-    if delay_secs > 0 {
+    let fresh_state = if delay_secs > 0 {
         tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => {
@@ -422,15 +444,13 @@ async fn evaluate_active_goal(
             }
             () = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
         }
-    }
-
-    let Some(fresh_state) = load_matching_active_goal(ctx.runtime, ctx.session_id, &identity)
-    else {
-        return Ok(PluginHookResult::default());
+        match enforce_budget_caps(ctx, &identity) {
+            ActiveGoalCheck::Proceed(fresh) => fresh,
+            ActiveGoalCheck::Stopped(result) => return Ok(result),
+        }
+    } else {
+        state
     };
-    if let Some(result) = enforce_budget_caps(ctx, &identity) {
-        return Ok(result);
-    }
 
     let elapsed_secs = fresh_state.elapsed_secs(now_epoch_ms());
     let prompt = build_goal_verifier_prompt(
@@ -487,50 +507,33 @@ async fn evaluate_active_goal(
     Ok(commit_goal_verdict(ctx, &identity, &verdict))
 }
 
-fn load_matching_active_goal(
-    runtime: &Mutex<RuntimeState>,
-    session_id: &str,
-    identity: &GoalIdentity,
-) -> Option<GoalState> {
-    let guard = lock_unpoisoned(runtime);
-    match guard.store.load(session_id) {
-        Ok(Some(state)) if identity.matches_active(&state) => Some(state),
-        _ => None,
-    }
-}
-
-fn enforce_budget_caps(
-    ctx: &GoalStopContext<'_>,
-    identity: &GoalIdentity,
-) -> Option<PluginHookResult> {
-    let (cap_reason, effect) = {
-        let guard = lock_unpoisoned(ctx.runtime);
-        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
-            return Some(PluginHookResult::default());
-        };
-        if !identity.matches_active(&state) {
-            return Some(PluginHookResult::default());
-        }
-        let elapsed_secs = state.elapsed_secs(now_epoch_ms());
-        let cap_reason = check_budget_caps(&state, elapsed_secs)?;
-        state.status = GoalStatus::Blocked;
-        state.last_verdict_reason = Some(cap_reason.clone());
-        state.push_note(format!("[budget] {cap_reason}"));
-        if let Err(err) = guard.store.save(ctx.session_id, &state) {
-            emit_log(
-                ctx.peer,
-                HostLogLevel::Warn,
-                format!("failed to persist budget-capped goal state: {err:#}"),
-            );
-        }
-        let effect = GoalLifecycleEffect::Deactivated {
-            session_id: ctx.session_id.to_owned(),
-        };
-        (cap_reason, effect)
+fn enforce_budget_caps(ctx: &GoalStopContext<'_>, identity: &GoalIdentity) -> ActiveGoalCheck {
+    let mut guard = lock_unpoisoned(ctx.runtime);
+    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+        return ActiveGoalCheck::Stopped(PluginHookResult::default());
     };
-
-    apply_lifecycle_effect(ctx.runtime, ctx.peer, &effect);
-    Some(PluginHookResult {
+    if !identity.matches_active(&state) {
+        return ActiveGoalCheck::Stopped(PluginHookResult::default());
+    }
+    let elapsed_secs = state.elapsed_secs(now_epoch_ms());
+    let Some(cap_reason) = check_budget_caps(&state, elapsed_secs) else {
+        return ActiveGoalCheck::Proceed(state);
+    };
+    state.status = GoalStatus::Blocked;
+    state.last_verdict_reason = Some(cap_reason.clone());
+    state.push_note(format!("[budget] {cap_reason}"));
+    if let Err(err) = guard.store.save(ctx.session_id, &state) {
+        emit_log(
+            ctx.peer,
+            HostLogLevel::Warn,
+            format!("failed to persist budget-capped goal state: {err:#}"),
+        );
+    }
+    let effect = GoalLifecycleEffect::Deactivated {
+        session_id: ctx.session_id.to_owned(),
+    };
+    apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
+    ActiveGoalCheck::Stopped(PluginHookResult {
         block: false,
         reason: None,
         system_message: Some(format!("Goal stopped: {cap_reason}")),
@@ -543,65 +546,63 @@ fn commit_goal_verdict(
     identity: &GoalIdentity,
     verdict: &GoalVerdict,
 ) -> PluginHookResult {
-    let (result, effect) = {
-        let guard = lock_unpoisoned(ctx.runtime);
-        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
-            return PluginHookResult::default();
+    let mut guard = lock_unpoisoned(ctx.runtime);
+    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+        return PluginHookResult::default();
+    };
+    if !identity.matches_active(&state) {
+        return PluginHookResult::default();
+    }
+
+    state.consecutive_errors = 0;
+    let reason = verdict.effective_reason();
+    state.last_verdict_reason = Some(reason.clone());
+
+    let (result, effect) = if let Some(terminal_status) = verdict.verdict.into_terminal_status() {
+        state.status = terminal_status;
+        state.push_note(format!("[{terminal_status}] {reason}"));
+        if let Err(err) = guard.store.save(ctx.session_id, &state) {
+            emit_log(
+                ctx.peer,
+                HostLogLevel::Warn,
+                format!("failed to persist terminal goal state: {err:#}"),
+            );
+        }
+        let result = PluginHookResult {
+            block: false,
+            reason: None,
+            system_message: Some(format!("Goal {terminal_status}: {reason}")),
+            hook_specific_output: None,
         };
-        if !identity.matches_active(&state) {
-            return PluginHookResult::default();
+        let effect = GoalLifecycleEffect::Deactivated {
+            session_id: ctx.session_id.to_owned(),
+        };
+        (result, effect)
+    } else {
+        state.rounds_started = state.rounds_started.saturating_add(1);
+        if let Err(err) = guard.store.save(ctx.session_id, &state) {
+            emit_log(
+                ctx.peer,
+                HostLogLevel::Warn,
+                format!("failed to persist goal progress: {err:#}"),
+            );
         }
-
-        state.consecutive_errors = 0;
-        let reason = verdict.effective_reason();
-        state.last_verdict_reason = Some(reason.clone());
-
-        if let Some(terminal_status) = verdict.verdict.into_terminal_status() {
-            state.status = terminal_status;
-            state.push_note(format!("[{terminal_status}] {reason}"));
-            if let Err(err) = guard.store.save(ctx.session_id, &state) {
-                emit_log(
-                    ctx.peer,
-                    HostLogLevel::Warn,
-                    format!("failed to persist terminal goal state: {err:#}"),
-                );
-            }
-            let result = PluginHookResult {
-                block: false,
-                reason: None,
-                system_message: Some(format!("Goal {terminal_status}: {reason}")),
-                hook_specific_output: None,
-            };
-            let effect = GoalLifecycleEffect::Deactivated {
-                session_id: ctx.session_id.to_owned(),
-            };
-            (result, effect)
-        } else {
-            state.rounds_started = state.rounds_started.saturating_add(1);
-            if let Err(err) = guard.store.save(ctx.session_id, &state) {
-                emit_log(
-                    ctx.peer,
-                    HostLogLevel::Warn,
-                    format!("failed to persist goal progress: {err:#}"),
-                );
-            }
-            let result = PluginHookResult {
-                block: true,
-                reason: Some(verdict.effective_next_step()),
-                system_message: None,
-                hook_specific_output: None,
-            };
-            let effect = GoalLifecycleEffect::Activated {
-                session_id: ctx.session_id.to_owned(),
-                started_at_ms: state.started_at_ms,
-                rounds_started: state.rounds_started,
-                max_rounds: state.max_rounds,
-            };
-            (result, effect)
-        }
+        let result = PluginHookResult {
+            block: true,
+            reason: Some(verdict.effective_next_step()),
+            system_message: None,
+            hook_specific_output: None,
+        };
+        let effect = GoalLifecycleEffect::Activated {
+            session_id: ctx.session_id.to_owned(),
+            started_at_ms: state.started_at_ms,
+            rounds_started: state.rounds_started,
+            max_rounds: state.max_rounds,
+        };
+        (result, effect)
     };
 
-    apply_lifecycle_effect(ctx.runtime, ctx.peer, &effect);
+    apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
     result
 }
 
@@ -610,60 +611,55 @@ fn record_verifier_failure(
     identity: &GoalIdentity,
     detail: &str,
 ) -> PluginHookResult {
-    let (result, effect) = {
-        let guard = lock_unpoisoned(ctx.runtime);
-        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
-            return PluginHookResult::default();
-        };
-        if !identity.matches_active(&state) {
-            return PluginHookResult::default();
-        }
+    let mut guard = lock_unpoisoned(ctx.runtime);
+    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+        return PluginHookResult::default();
+    };
+    if !identity.matches_active(&state) {
+        return PluginHookResult::default();
+    }
 
-        state.consecutive_errors = state.consecutive_errors.saturating_add(1);
-        let errors = state.consecutive_errors;
-        let hit_cap = errors >= MAX_CONSECUTIVE_VERIFIER_ERRORS;
-        let effect = if hit_cap {
-            let reason = format!("verifier failed {errors} consecutive times (last: {detail})");
-            state.status = GoalStatus::Blocked;
-            state.last_verdict_reason = Some(reason.clone());
-            state.push_note(format!("[blocked] {reason}"));
-            GoalLifecycleEffect::Deactivated {
-                session_id: ctx.session_id.to_owned(),
-            }
-        } else {
-            GoalLifecycleEffect::None
-        };
-
-        if let Err(err) = guard.store.save(ctx.session_id, &state) {
-            emit_log(
-                ctx.peer,
-                HostLogLevel::Warn,
-                format!("failed to persist verifier error state: {err:#}"),
-            );
+    state.consecutive_errors = state.consecutive_errors.saturating_add(1);
+    let errors = state.consecutive_errors;
+    let hit_cap = errors >= MAX_CONSECUTIVE_VERIFIER_ERRORS;
+    let effect = if hit_cap {
+        let reason = format!("verifier failed {errors} consecutive times (last: {detail})");
+        state.status = GoalStatus::Blocked;
+        state.last_verdict_reason = Some(reason.clone());
+        state.push_note(format!("[blocked] {reason}"));
+        GoalLifecycleEffect::Deactivated {
+            session_id: ctx.session_id.to_owned(),
         }
+    } else {
+        GoalLifecycleEffect::None
+    };
+
+    if let Err(err) = guard.store.save(ctx.session_id, &state) {
         emit_log(
             ctx.peer,
             HostLogLevel::Warn,
-            format!("goal verifier error for `{}`: {detail}", ctx.session_id),
+            format!("failed to persist verifier error state: {err:#}"),
         );
+    }
+    emit_log(
+        ctx.peer,
+        HostLogLevel::Warn,
+        format!("goal verifier error for `{}`: {detail}", ctx.session_id),
+    );
 
-        let system_message = if hit_cap {
-            format!("Goal blocked after {errors} consecutive verifier failures (last: {detail}).")
-        } else {
-            format!(
-                "Goal verifier failed ({detail}). Allowing stop with backoff on the next round."
-            )
-        };
-        let result = PluginHookResult {
-            block: false,
-            reason: None,
-            system_message: Some(system_message),
-            hook_specific_output: None,
-        };
-        (result, effect)
+    let system_message = if hit_cap {
+        format!("Goal blocked after {errors} consecutive verifier failures (last: {detail}).")
+    } else {
+        format!("Goal verifier failed ({detail}). Allowing stop with backoff on the next round.")
+    };
+    let result = PluginHookResult {
+        block: false,
+        reason: None,
+        system_message: Some(system_message),
+        hook_specific_output: None,
     };
 
-    apply_lifecycle_effect(ctx.runtime, ctx.peer, &effect);
+    apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
     result
 }
 
@@ -764,21 +760,19 @@ fn check_budget_caps(state: &GoalState, elapsed_secs: u64) -> Option<String> {
 }
 
 fn apply_lifecycle_effect(
-    runtime: &Mutex<RuntimeState>,
+    state: &mut RuntimeState,
     peer: &PeerHandle,
     effect: &GoalLifecycleEffect,
 ) {
     let active_count = match effect {
         GoalLifecycleEffect::None => return,
         GoalLifecycleEffect::Activated { session_id, .. } => {
-            let mut guard = lock_unpoisoned(runtime);
-            _ = guard.active_sessions.insert(session_id.clone());
-            guard.active_sessions.len()
+            _ = state.active_sessions.insert(session_id.clone());
+            state.active_sessions.len()
         }
         GoalLifecycleEffect::Deactivated { session_id } => {
-            let mut guard = lock_unpoisoned(runtime);
-            _ = guard.active_sessions.remove(session_id);
-            guard.active_sessions.len()
+            _ = state.active_sessions.remove(session_id);
+            state.active_sessions.len()
         }
     };
 
@@ -790,37 +784,34 @@ fn apply_lifecycle_effect(
             rounds_started,
             max_rounds,
         } => {
-            send_notification(
-                peer,
+            _ = peer.send_notification_serialize(
                 HOST_METHOD_NOTICE,
-                HostNoticeParams {
+                &HostNoticeParams {
                     key: notice_key(session_id),
                     message: Some(format!("Goal active ({rounds_started}/{max_rounds})")),
                     started_at_ms: Some(*started_at_ms),
                     severity: PluginNoticeSeverity::Accent,
-                    session_id: None,
+                    session_id: Some(session_id.clone()),
                 },
             );
         }
         GoalLifecycleEffect::Deactivated { session_id } => {
-            send_notification(
-                peer,
+            _ = peer.send_notification_serialize(
                 HOST_METHOD_NOTICE,
-                HostNoticeParams {
+                &HostNoticeParams {
                     key: notice_key(session_id),
                     message: None,
                     started_at_ms: None,
                     severity: PluginNoticeSeverity::Accent,
-                    session_id: None,
+                    session_id: Some(session_id.clone()),
                 },
             );
         }
     }
 
-    send_notification(
-        peer,
+    _ = peer.send_notification_serialize(
         HOST_METHOD_STANDING_STATE,
-        HostStandingStateParams { active_count },
+        &HostStandingStateParams { active_count },
     );
 }
 
@@ -828,17 +819,10 @@ fn notice_key(session_id: &str) -> String {
     format!("goal:{session_id}")
 }
 
-fn send_notification<T: Serialize>(peer: &PeerHandle, method: &str, payload: T) {
-    if let Ok(val) = serde_json::to_value(payload) {
-        _ = peer.send_notification(method, Some(val));
-    }
-}
-
 fn emit_log(peer: &PeerHandle, level: HostLogLevel, message: String) {
-    send_notification(
-        peer,
+    _ = peer.send_notification_serialize(
         HOST_METHOD_LOG,
-        HostLogParams {
+        &HostLogParams {
             level,
             message,
             target: Some(PLUGIN_NAME.to_owned()),

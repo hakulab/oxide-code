@@ -203,8 +203,7 @@ fn parse_add_args(input: &str, now_ms: i64) -> Result<(Trigger, String)> {
     }
 }
 
-/// Parses a human duration such as `30s`, `10m`, `2h`, `1d`, or compound `1h30m` into positive
-/// seconds.
+/// Parses a positive duration such as `30s`, `2h`, or `1h30m` into seconds.
 pub(crate) fn parse_duration_secs(input: &str) -> Result<u64> {
     let raw = input.trim();
     if raw.is_empty() {
@@ -481,6 +480,7 @@ mod tests {
             id: "schedule-1".into(),
             session_id: None,
             cwd: None,
+            workspace: None,
             prompt: "Run `a | b`\nsecond line".into(),
             trigger: Trigger::Cron {
                 expr: "0 9 * * *".into(),

@@ -11,9 +11,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::table::{TableCol, TableSpec, TableSwatch, render_table_lines};
 use super::theme::{DrawCtx, fg_only};
 use super::{render_notice, rounded_share_cells, section_heading_line};
-use crate::db::u64_to_f64;
 use crate::format::{format_pct, format_tokens};
-use crate::metrics::ratio_pct;
+use crate::metrics::{ratio_pct, u64_to_f64};
 
 const CONTEXT_COLUMNS_WINDOW: &[TableCol] = &[
     ("Category", Alignment::Left, 0),

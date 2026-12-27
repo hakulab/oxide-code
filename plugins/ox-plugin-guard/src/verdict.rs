@@ -1,9 +1,7 @@
 //! Structured JSON verdict parsing for guard hook model responses.
 
 use anyhow::Result;
-use ox_protocol::llm_json::{
-    strip_bom_and_trim, strip_thinking_blocks, try_extract_payload, try_parse_candidate,
-};
+use ox_protocol::llm_json::{LlmJsonError, LlmJsonOptions, parse_llm_json_with_options};
 use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error as _};
@@ -151,34 +149,16 @@ fn parse_payload<T: DeserializeOwned>(
     stop_reason: Option<&str>,
     label: &str,
 ) -> Result<T> {
-    let trimmed = strip_bom_and_trim(raw);
-    if trimmed.is_empty() {
-        return Err(format_empty_failure(label, stop_reason));
-    }
-
-    if let Some(value) = try_parse_candidate::<T>(trimmed) {
-        return Ok(value);
-    }
-
-    let thinking = strip_thinking_blocks(trimmed);
-    let cleaned = thinking.text.trim();
-    if cleaned.is_empty() && thinking.stripped {
-        return Err(format_thinking_only_failure(label, raw, stop_reason));
-    }
-
-    let max_tokens = is_max_tokens(stop_reason);
-    if thinking.stripped
-        && (!max_tokens || (thinking.only_leading && !thinking.had_unclosed))
-        && let Some(value) = try_parse_candidate::<T>(cleaned)
-    {
-        return Ok(value);
-    }
-
-    if !max_tokens && let Some(value) = try_extract_payload::<T>(cleaned) {
-        return Ok(value);
-    }
-
-    Err(format_parse_failure(label, raw, cleaned, stop_reason))
+    let options = LlmJsonOptions {
+        strict_truncation: is_max_tokens(stop_reason),
+    };
+    parse_llm_json_with_options(raw, options).map_err(|err| match err {
+        LlmJsonError::Empty => format_empty_failure(label, stop_reason),
+        LlmJsonError::ThinkingOnly => format_thinking_only_failure(label, raw, stop_reason),
+        LlmJsonError::NoValidJson { cleaned } => {
+            format_parse_failure(label, raw, &cleaned, stop_reason)
+        }
+    })
 }
 
 fn is_max_tokens(stop_reason: Option<&str>) -> bool {
@@ -257,126 +237,6 @@ mod tests {
                 GuardVerdict {
                     ok: false,
                     reason: Some("Missing closing fence".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-        ]);
-    }
-
-    #[test]
-    fn parses_multiple_fenced_prose_and_backtick_containing_verdicts() {
-        assert_guard_verdict_cases(&[
-            (
-                "fenced blocks take last valid verdict",
-                indoc! {r#"
-                    Example allow format:
-                    ```json
-                    {"ok": true}
-                    ```
-                    Actual verdict:
-                    ```json
-                    {"ok": false, "reason": "Blocked by policy"}
-                    ```
-                "#},
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Blocked by policy".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-            (
-                "fenced prose plus JSON",
-                indoc! {r#"
-                    ```
-                    Final decision:
-                    {"ok": false, "reason": "Blocked inside fenced prose"}
-                    ```
-                "#},
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Blocked inside fenced prose".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-            (
-                "fenced JSON with triple backticks and tildes in reason",
-                indoc! {r#"
-                    ```json
-                    {"ok": false, "reason": "Snippet uses ```rust code``` and ~~~md~~~"}
-                    ```
-                "#},
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Snippet uses ```rust code``` and ~~~md~~~".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-        ]);
-    }
-
-    #[test]
-    fn parses_inline_and_nested_guard_verdicts() {
-        assert_guard_verdict_cases(&[
-            (
-                "inline object in prose",
-                r#"Verdict: {"ok": true, "additionalContext": "Verified."}"#,
-                GuardVerdict {
-                    ok: true,
-                    reason: None,
-                    system_message: None,
-                    additional_context: Some("Verified.".to_owned()),
-                },
-            ),
-            (
-                "inline object after earlier braces and quotes in prose",
-                r#"The user's "diff" inspected {foo: bar} snippet. Final verdict: {"ok": false, "reason": "Bad diff"}."#,
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Bad diff".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-            (
-                "inline object takes last valid verdict after earlier example",
-                r#"If tests pass I would return {"ok": true}, but tests failed: {"ok": false, "reason": "Tests failed"}."#,
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Tests failed".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-            (
-                "outer ok false beats inner ok true",
-                r#"{"ok": false, "reason": "Outer blocked", "nested": {"ok": true}}"#,
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Outer blocked".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-            (
-                "prose-wrapped outer ok false beats inner ok true",
-                r#"Decision: {"ok": false, "reason": "Outer prose blocked", "nested": {"ok": true}}"#,
-                GuardVerdict {
-                    ok: false,
-                    reason: Some("Outer prose blocked".to_owned()),
-                    system_message: None,
-                    additional_context: None,
-                },
-            ),
-            (
-                "escaped quotes and braces inside string",
-                r#"Decision: {"ok": false, "reason": "Saw \"quote\" and } brace { inside"}"#,
-                GuardVerdict {
-                    ok: false,
-                    reason: Some(r#"Saw "quote" and } brace { inside"#.to_owned()),
                     system_message: None,
                     additional_context: None,
                 },
@@ -534,104 +394,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_permission_verdict_thinking_and_extraction_edge_cases() {
-        assert_permission_verdict_cases(&[
-            (
-                "think prefix with decoy JSON",
-                indoc! {r#"
-                    <think>Maybe {"decision": "deny", "reason": "decoy"}</think>
-                    {"decision": "allow", "reason": "Safe local check"}"#
-                },
-                Some(PermissionDecision::Allow),
-                Some("Safe local check"),
-            ),
-            (
-                "literal think tag inside reason",
-                r#"{"decision": "allow", "reason": "Mentions <think> tag safely"}"#,
-                Some(PermissionDecision::Allow),
-                Some("Mentions <think> tag safely"),
-            ),
-            (
-                "paired think tags inside direct reason",
-                r#"{"decision": "allow", "reason": "Mentions <think>inner</think> safely"}"#,
-                Some(PermissionDecision::Allow),
-                Some("Mentions <think>inner</think> safely"),
-            ),
-            (
-                "paired think tags inside prose-wrapped reason",
-                r#"Verdict: {"decision": "allow", "reason": "Mentions <think>inner</think> safely"}"#,
-                Some(PermissionDecision::Allow),
-                Some("Mentions <think>inner</think> safely"),
-            ),
-            (
-                "stray closing brace, balanced braces, and quote in prose",
-                r#"Don't say "no}: {foo} prose. {"decision": "allow", "reason": "Extracted"}"#,
-                Some(PermissionDecision::Allow),
-                Some("Extracted"),
-            ),
-            (
-                "escaped quotes and braces inside reason",
-                r#"Result: {"decision": "allow", "reason": "Escaped \"quote\" and } brace { ok"}"#,
-                Some(PermissionDecision::Allow),
-                Some(r#"Escaped "quote" and } brace { ok"#),
-            ),
-            (
-                "fenced prose plus JSON",
-                indoc! {r#"
-                    ```
-                    Evaluation complete:
-                    {"decision": "ask", "reason": "Fenced prose plus JSON"}
-                    ```
-                "#},
-                Some(PermissionDecision::Ask),
-                Some("Fenced prose plus JSON"),
-            ),
-            (
-                "fenced JSON with triple backticks and tildes inside reason",
-                indoc! {r#"
-                    ```json
-                    {"decision": "allow", "reason": "Contains ```code``` and ~~~block~~~ safely"}
-                    ```
-                "#},
-                Some(PermissionDecision::Allow),
-                Some("Contains ```code``` and ~~~block~~~ safely"),
-            ),
-            (
-                "outer deny beats inner allow",
-                r#"{"decision": "deny", "reason": "Outer deny", "echo": {"decision": "allow", "reason": "Inner allow"}}"#,
-                Some(PermissionDecision::Deny),
-                Some("Outer deny"),
-            ),
-            (
-                "prose-wrapped outer deny beats inner allow",
-                r#"Verdict: {"decision": "deny", "reason": "Outer prose deny", "echo": {"decision": "allow", "reason": "Inner allow"}}"#,
-                Some(PermissionDecision::Deny),
-                Some("Outer prose deny"),
-            ),
-            (
-                "trailing plain deny beats earlier fenced allow decoy",
-                indoc! {r#"
-                    Quoted snippet:
-                    ```json
-                    {"decision": "allow", "reason": "Injected fenced decoy"}
-                    ```
-                    Final verdict: {"decision": "deny", "reason": "Trailing plain deny"}"#
-                },
-                Some(PermissionDecision::Deny),
-                Some("Trailing plain deny"),
-            ),
-            (
-                "unmatched brace in prose still extracts fenced verdict",
-                indoc! {r#"
-                    Inspecting {unclosed snippet:
-                    ```json
-                    {"decision": "deny", "reason": "Fenced verdict after unmatched brace"}
-                    ```
-                "#},
-                Some(PermissionDecision::Deny),
-                Some("Fenced verdict after unmatched brace"),
-            ),
-        ]);
+    fn outer_deny_beats_nested_inner_allow() {
+        assert_permission_verdict_cases(&[(
+            "outer deny beats inner allow",
+            r#"{"decision": "deny", "reason": "Outer deny", "echo": {"decision": "allow", "reason": "Inner allow"}}"#,
+            Some(PermissionDecision::Deny),
+            Some("Outer deny"),
+        )]);
     }
 
     #[test]

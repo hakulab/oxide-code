@@ -14,7 +14,6 @@ use crate::db::{
 };
 use crate::format::{format_filename_timestamp, format_iso_timestamp, format_weekday};
 use crate::metrics::{i64_to_f64, range_active_days_count};
-use crate::resolve_override_path;
 
 const OX_STATS_REPORT_DIR_ENV: &str = "OX_STATS_REPORT_DIR";
 const JSON_REPORT_SCHEMA_VERSION: u32 = 1;
@@ -63,11 +62,7 @@ impl ReportFormat {
 }
 
 pub(crate) fn resolve_report_dir(config_report_dir: Option<&Path>) -> Option<PathBuf> {
-    resolve_override_path(
-        config_report_dir,
-        OX_STATS_REPORT_DIR_ENV,
-        default_report_dir,
-    )
+    xdg::resolve_state_path(config_report_dir, Some(OX_STATS_REPORT_DIR_ENV), "reports")
 }
 
 /// Returns the default directory for generated reports (`$XDG_STATE_HOME/ox/reports`).

@@ -606,9 +606,18 @@ mod tests {
         );
     }
 
+    fn assert_extracted_cases(cases: &[(&str, &str, bool, Option<&str>)]) {
+        for &(label, input, expected_ok, expected_note) in cases {
+            let extracted: Sample = try_extract_payload(input)
+                .unwrap_or_else(|| panic!("case `{label}` should extract payload"));
+            assert_eq!(extracted.ok, expected_ok, "case `{label}`");
+            assert_eq!(extracted.note.as_deref(), expected_note, "case `{label}`");
+        }
+    }
+
     #[test]
-    fn extracts_fenced_tilde_unclosed_inline_and_reverse_fallback_payloads() {
-        let cases = [
+    fn extracts_fenced_tilde_and_unclosed_payloads() {
+        assert_extracted_cases(&[
             (
                 "backtick fence beats earlier inline",
                 indoc! {r#"
@@ -618,6 +627,7 @@ mod tests {
                     {"ok": true, "note": "fenced"}
                     ```
                 "#},
+                true,
                 Some("fenced"),
             ),
             (
@@ -628,6 +638,7 @@ mod tests {
                     ```
                     Final: {"ok": true, "note": "later-inline"}
                 "#},
+                true,
                 Some("later-inline"),
             ),
             (
@@ -637,6 +648,7 @@ mod tests {
                     {"ok": true, "note": "tilde"}
                     ~~~
                 "#},
+                true,
                 Some("tilde"),
             ),
             (
@@ -645,19 +657,71 @@ mod tests {
                     ```json
                     {"ok": true, "note": "unclosed-fence"}
                 "#},
+                true,
                 Some("unclosed-fence"),
             ),
             (
+                "fenced JSON with triple backticks and tildes inside string",
+                indoc! {r#"
+                    ```json
+                    {"ok": true, "note": "Uses ```rust code``` and ~~~md~~~"}
+                    ```
+                "#},
+                true,
+                Some("Uses ```rust code``` and ~~~md~~~"),
+            ),
+            (
+                "fenced prose followed by JSON",
+                indoc! {r#"
+                    ```
+                    Evaluation complete:
+                    {"ok": true, "note": "fenced-prose"}
+                    ```
+                "#},
+                true,
+                Some("fenced-prose"),
+            ),
+            (
+                "unmatched opening brace in prose before fenced JSON",
+                indoc! {r#"
+                    Inspecting {unclosed snippet:
+                    ```json
+                    {"ok": false, "note": "fenced-after-unmatched"}
+                    ```
+                "#},
+                false,
+                Some("fenced-after-unmatched"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn extracts_inline_nested_escaped_and_reverse_fallback_payloads() {
+        assert_extracted_cases(&[
+            (
                 "reverse fallback skips trailing non-matching object",
                 r#"Result: {"ok": true, "note": "valid"} Metadata: {"other": 123}"#,
+                true,
                 Some("valid"),
             ),
-        ];
-
-        for (label, input, expected_note) in cases {
-            let extracted: Sample = try_extract_payload(input)
-                .unwrap_or_else(|| panic!("case `{label}` should extract payload"));
-            assert_eq!(extracted.note.as_deref(), expected_note, "case `{label}`");
-        }
+            (
+                "outer object beats conflicting nested valid object",
+                r#"Decision: {"ok": false, "note": "outer", "nested": {"ok": true, "note": "inner"}}"#,
+                false,
+                Some("outer"),
+            ),
+            (
+                "escaped quotes and braces inside JSON string",
+                r#"Result: {"ok": true, "note": "Escaped \"quote\" and } brace { ok"}"#,
+                true,
+                Some(r#"Escaped "quote" and } brace { ok"#),
+            ),
+            (
+                "stray closing brace and quotes in prose before inline JSON",
+                r#"Don't say "no}: {foo} prose. {"ok": true, "note": "after-stray"}"#,
+                true,
+                Some("after-stray"),
+            ),
+        ]);
     }
 }

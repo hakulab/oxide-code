@@ -1,6 +1,6 @@
 //! Shared derived metrics and tool aggregates for TUI and HTML reports.
 
-use crate::db::{DailyActivity, DailyTrendPoint, ToolUsageSummary, u64_to_f64};
+use crate::db::{DailyActivity, DailyTrendPoint, ToolUsageSummary};
 
 pub(crate) fn ratio_pct(part: u64, total: u64) -> f64 {
     optional_ratio_pct(part, total).unwrap_or(0.0)
@@ -29,9 +29,25 @@ pub(crate) fn weighted_mean<T>(
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "display durations tolerate f64 precision"
+    reason = "display percentages, token shares, and throughput rates tolerate f64 precision"
+)]
+pub(crate) fn u64_to_f64(value: u64) -> f64 {
+    value as f64
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display durations and USD conversions tolerate f64 precision"
 )]
 pub(crate) fn i64_to_f64(value: i64) -> f64 {
+    value as f64
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "chart series lengths fit comfortably within f64 exact integer range"
+)]
+pub(crate) fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }
 

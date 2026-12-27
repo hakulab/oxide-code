@@ -1,11 +1,14 @@
 //! Atomic `0600` JSON persistence for scheduled timers and cron jobs.
 
+use std::fs::File;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_parent_dir, open_regular_nofollow_nonblocking,
+    acquire_private_lock, atomic_write_private, ensure_private_parent_dir, lock_path_for,
+    open_regular_nofollow_nonblocking,
 };
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
@@ -44,6 +47,10 @@ pub(crate) struct Schedule {
     /// Optional working directory recorded when the schedule was created.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cwd: Option<PathBuf>,
+    /// Optional workspace scope recorded by the creating host so concurrent workspaces do not
+    /// fire each other's schedules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace: Option<String>,
     /// Prompt text enqueued when the schedule fires.
     pub(crate) prompt: String,
     /// Trigger timing definition.
@@ -81,28 +88,23 @@ impl Default for ScheduleFile {
     }
 }
 
-/// Returns the default schedule store path (`$XDG_STATE_HOME/ox/schedules.json`).
-pub(crate) fn default_store_path() -> Option<PathBuf> {
-    xdg::state_home().map(|dir| dir.join("ox").join("schedules.json"))
-}
-
 /// Resolves the schedule store path in precedence order:
 /// 1. explicit `config_path`
 /// 2. `OX_SCHEDULE_STORE` environment variable
 /// 3. `$XDG_STATE_HOME/ox/schedules.json`
 pub(crate) fn resolve_store_path(config_path: Option<&Path>) -> Result<PathBuf> {
-    if let Some(path) = config_path
-        && !path.as_os_str().is_empty()
-    {
-        return Ok(path.to_path_buf());
-    }
-    if let Some(env_path) = std::env::var_os(ENV_SCHEDULE_STORE)
-        && !env_path.is_empty()
-    {
-        return Ok(PathBuf::from(env_path));
-    }
-    default_store_path()
+    xdg::resolve_state_path(config_path, Some(ENV_SCHEDULE_STORE), "schedules.json")
         .context("could not resolve schedule store path: neither XDG_STATE_HOME nor HOME is set")
+}
+
+/// Acquires an exclusive cross-process lock on the sibling `<store_path>.lock` file, waiting up
+/// to `timeout` before failing.
+pub(crate) fn acquire_store_lock(store_path: &Path, timeout: Duration) -> Result<File> {
+    ensure_private_parent_dir(store_path)
+        .with_context(|| format!("failed to prepare directory for `{}`", store_path.display()))?;
+    let lock_path = lock_path_for(store_path);
+    acquire_private_lock(&lock_path, timeout)
+        .with_context(|| format!("failed to lock schedule store `{}`", lock_path.display()))
 }
 
 /// Loads `ScheduleFile` from `path`, rejecting symlinks and non-regular files, and returning an
@@ -217,6 +219,7 @@ mod tests {
                     id: "schedule-1".into(),
                     session_id: Some("session-a".into()),
                     cwd: Some(PathBuf::from("/workspace")),
+                    workspace: Some("/workspace".into()),
                     prompt: "Check CI".into(),
                     trigger: Trigger::OneShot {
                         fire_at_ms: 1_800_000_000_000,
@@ -231,6 +234,7 @@ mod tests {
                     id: "schedule-2".into(),
                     session_id: None,
                     cwd: None,
+                    workspace: None,
                     prompt: "Daily digest".into(),
                     trigger: Trigger::Cron {
                         expr: "0 9 * * 1-5".into(),
@@ -298,6 +302,7 @@ mod tests {
             id: format!("schedule-{}", u64::MAX),
             session_id: None,
             cwd: None,
+            workspace: None,
             prompt: "max".into(),
             trigger: Trigger::Interval { every_secs: 60 },
             enabled: true,

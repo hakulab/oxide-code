@@ -2,11 +2,10 @@
 
 use maud::{Html, html};
 
-use super::charts::{
-    DisclosureHeader, PlotBounds, render_axis_baseline, render_data_disclosure, usize_to_f64,
-};
-use crate::db::{ActivityRhythm, HourlyActivity, WeekdayActivity, u64_to_f64};
+use super::charts::{DisclosureHeader, PlotBounds, render_axis_baseline, render_data_disclosure};
+use crate::db::{ActivityRhythm, HourlyActivity, WeekdayActivity};
 use crate::format::{format_hour_range, format_int, format_tokens, format_turns, format_weekday};
+use crate::metrics::{u64_to_f64, usize_to_f64};
 
 const WIDTH: f64 = 380.0;
 const HEIGHT: f64 = 176.0;

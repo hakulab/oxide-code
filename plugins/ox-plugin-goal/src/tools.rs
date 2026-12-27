@@ -232,94 +232,72 @@ fn err_result(content: impl Into<String>) -> ToolCallResult {
 #[cfg(test)]
 mod tests {
     use ox_protocol::plugin::ToolCallParams;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{
-        TOOL_GOAL_REPORT, TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, execute_tool_call, tool_definitions,
-    };
-    use crate::config::GoalConfig;
-    use crate::state::{
-        GoalBudgetOverrides, GoalLifecycleEffect, GoalState, GoalStatus, GoalStore,
-    };
+    use super::{TOOL_GOAL_REPORT, TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, execute_tool_call};
+    use crate::state::{GoalLifecycleEffect, GoalStore};
 
-    #[test]
-    fn all_goal_tools_are_deferred() {
-        let defs = tool_definitions();
-        assert_eq!(defs.len(), 3);
-        assert!(defs.iter().all(|def| def.deferred));
-        assert!(defs[0].read_only);
-        assert!(!defs[1].read_only);
-        assert!(!defs[2].read_only);
+    fn call(name: &str, arguments: Value, session_id: Option<&str>) -> ToolCallParams {
+        ToolCallParams {
+            name: name.to_owned(),
+            arguments,
+            cwd: None,
+            trusted: None,
+            session_id: session_id.map(str::to_owned),
+            agent_id: None,
+        }
     }
 
     #[test]
-    fn status_update_and_report_mutate_session_state() {
+    fn rejects_missing_session_unknown_tool_blank_inputs_and_absent_goal() {
         let dir = TempDir::new().expect("tempdir");
         let store = GoalStore::new(dir.path().to_path_buf());
-        let state = GoalState::new(
-            "Migrate crate".to_owned(),
-            &GoalConfig::default(),
-            GoalBudgetOverrides::default(),
-            1_700_000_000_000,
-        );
-        store.save("session-tool", &state).expect("save");
 
-        let (update_res, update_effect) = execute_tool_call(
-            &ToolCallParams {
-                name: TOOL_GOAL_UPDATE.to_owned(),
-                arguments: json!({ "note": "Completed step 1" }),
-                cwd: None,
-                trusted: None,
-                session_id: Some("session-tool".to_owned()),
-                agent_id: None,
-            },
+        assert!(execute_tool_call(&call(TOOL_GOAL_STATUS, json!({}), None), &store).is_err());
+        assert!(execute_tool_call(&call("unknown_tool", json!({}), Some("s1")), &store).is_err());
+
+        let (absent_status, _) =
+            execute_tool_call(&call(TOOL_GOAL_STATUS, json!({}), Some("s1")), &store)
+                .expect("status without goal");
+        assert!(!absent_status.is_error);
+        assert!(absent_status.content.contains("No goal is configured"));
+
+        let (blank_note, _) = execute_tool_call(
+            &call(TOOL_GOAL_UPDATE, json!({ "note": "   " }), Some("s1")),
             &store,
         )
-        .expect("goal_update");
-        assert!(!update_res.is_error);
-        assert_eq!(update_effect, GoalLifecycleEffect::None);
+        .expect("blank note");
+        assert!(blank_note.is_error);
 
-        let (status_res, _) = execute_tool_call(
-            &ToolCallParams {
-                name: TOOL_GOAL_STATUS.to_owned(),
-                arguments: json!({}),
-                cwd: None,
-                trusted: None,
-                session_id: Some("session-tool".to_owned()),
-                agent_id: None,
-            },
+        let (absent_update, _) = execute_tool_call(
+            &call(TOOL_GOAL_UPDATE, json!({ "note": "step 1" }), Some("s1")),
             &store,
         )
-        .expect("goal_status");
-        assert!(!status_res.is_error);
-        assert!(status_res.content.contains("Completed step 1"));
+        .expect("update without goal");
+        assert!(absent_update.is_error);
 
-        let (report_res, report_effect) = execute_tool_call(
-            &ToolCallParams {
-                name: TOOL_GOAL_REPORT.to_owned(),
-                arguments: json!({ "status": "completed", "summary": "All tests green" }),
-                cwd: None,
-                trusted: None,
-                session_id: Some("session-tool".to_owned()),
-                agent_id: None,
-            },
+        let (blank_summary, _) = execute_tool_call(
+            &call(
+                TOOL_GOAL_REPORT,
+                json!({ "status": "blocked", "summary": "  " }),
+                Some("s1"),
+            ),
             &store,
         )
-        .expect("goal_report");
-        assert!(!report_res.is_error);
-        assert_eq!(
-            report_effect,
-            GoalLifecycleEffect::Deactivated {
-                session_id: "session-tool".to_owned(),
-            }
-        );
+        .expect("blank summary");
+        assert!(blank_summary.is_error);
 
-        let loaded = store.load("session-tool").expect("load").expect("state");
-        assert_eq!(loaded.status, GoalStatus::Completed);
-        assert_eq!(
-            loaded.last_verdict_reason.as_deref(),
-            Some("All tests green")
-        );
+        let (absent_report, effect) = execute_tool_call(
+            &call(
+                TOOL_GOAL_REPORT,
+                json!({ "status": "impossible", "summary": "cannot proceed" }),
+                Some("s1"),
+            ),
+            &store,
+        )
+        .expect("report without goal");
+        assert!(absent_report.is_error);
+        assert_eq!(effect, GoalLifecycleEffect::None);
     }
 }

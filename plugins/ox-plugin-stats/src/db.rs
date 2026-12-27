@@ -6,16 +6,15 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use indoc::indoc;
 use ox_sys::{fs as ox_fs, xdg};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
-pub(crate) use self::queries::{compute_cache_hit_pct, compute_share_pct, u64_to_f64};
+pub(crate) use self::queries::{compute_cache_hit_pct, compute_share_pct};
 pub use self::queries::{query_stats_report, query_stats_report_in_tz, query_stats_summary};
-use crate::resolve_override_path;
 
 const OX_STATS_DB_ENV: &str = "OX_STATS_DB";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -969,11 +968,9 @@ pub struct ActivityRhythm {
 pub struct StatsReport {
     /// Overall and per-model usage aggregates for the selected timeframe.
     pub usage: UsageSummary,
-    /// Per-provider breakdown ordered by total tokens descending, turns descending, and provider
-    /// ascending.
+    /// Per-provider breakdown ordered by tokens descending, turns descending, and name ascending.
     pub by_provider: Vec<ProviderUsageSummary>,
-    /// Per-project breakdown ordered by total tokens descending, turns descending, and path
-    /// ascending.
+    /// Per-project breakdown ordered by tokens descending, turns descending, and path ascending.
     pub by_project: Vec<ProjectUsageSummary>,
     /// Main-agent vs subagent usage breakdown and per-profile subagent rows.
     pub subagents: SubagentSummary,
@@ -997,7 +994,7 @@ pub struct StatsReport {
 }
 
 pub(crate) fn resolve_db_path(config_path: Option<&Path>) -> Option<PathBuf> {
-    resolve_override_path(config_path, OX_STATS_DB_ENV, default_stats_db_path)
+    xdg::resolve_state_path(config_path, Some(OX_STATS_DB_ENV), "stats.db")
 }
 
 /// Returns the default stats database path (`$XDG_STATE_HOME/ox/stats.db`).
@@ -1006,10 +1003,7 @@ pub fn default_stats_db_path() -> Option<PathBuf> {
 }
 
 pub(crate) fn now_millis() -> i64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    i64::try_from(millis).unwrap_or(i64::MAX)
+    jiff::Timestamp::now().as_millisecond()
 }
 
 #[cfg(test)]

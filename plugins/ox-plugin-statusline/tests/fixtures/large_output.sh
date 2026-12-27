@@ -7,11 +7,13 @@ mode="${1:-}"
 case "$mode" in
   multiline)
     printf 'first-line\n'
-    head -c 262144 /dev/zero | tr '\0' 'x'
+    head -c 262144 /dev/zero \
+      | tr '\0' 'x'
     ;;
   single-line)
     printf 'START-'
-    head -c 65536 /dev/zero | tr '\0' 'a'
+    head -c 65536 /dev/zero \
+      | tr '\0' 'a'
     printf -- '-TAIL'
     ;;
   *)
