@@ -61,6 +61,41 @@ impl fmt::Display for GoalStatus {
     }
 }
 
+/// Optional per-goal budget overrides supplied via `/goal` flags.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct GoalBudgetOverrides {
+    /// Optional round limit override (`--max-rounds`).
+    pub max_rounds: Option<u32>,
+    /// Optional wall-clock duration override in seconds (`--max-hours`).
+    pub max_duration_secs: Option<u64>,
+    /// Optional cumulative cost cap override in USD (`--max-cost`).
+    pub max_cost_usd: Option<f64>,
+}
+
+/// Side effect produced by mutating a session goal so the server can update notices and standing
+/// hook state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalLifecycleEffect {
+    /// No active-goal state change.
+    None,
+    /// Session goal is now active.
+    Activated {
+        /// Session identifier.
+        session_id: String,
+        /// Goal start timestamp in epoch milliseconds.
+        started_at_ms: i64,
+        /// Rounds started so far.
+        rounds_started: u32,
+        /// Configured round budget.
+        max_rounds: u32,
+    },
+    /// Session goal is no longer active.
+    Deactivated {
+        /// Session identifier.
+        session_id: String,
+    },
+}
+
 /// Persisted per-session goal loop state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalState {
@@ -83,14 +118,6 @@ pub struct GoalState {
     /// Cumulative session spend observed via `TurnEnd` hooks in USD.
     #[serde(default)]
     pub cumulative_cost_usd: f64,
-    /// Optional verifier model key or wire ID override.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verifier_model: Option<String>,
-    /// Optional verifier profile name override.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verifier_profile: Option<String>,
-    /// Base cooldown delay in seconds before invoking the verifier.
-    pub cooldown_secs: u64,
     /// Count of consecutive verifier failures (drives exponential backoff).
     #[serde(default)]
     pub consecutive_errors: u32,
@@ -103,13 +130,12 @@ pub struct GoalState {
 }
 
 impl GoalState {
-    /// Constructs a new [`GoalStatus::Active`] goal from `objective` and `config` defaults.
+    /// Constructs a new [`GoalStatus::Active`] goal from `objective`, `config`, and optional
+    /// per-goal budget overrides.
     pub fn new(
         objective: String,
         config: &GoalConfig,
-        max_rounds: Option<u32>,
-        max_duration_secs: Option<u64>,
-        max_cost_usd: Option<f64>,
+        overrides: GoalBudgetOverrides,
         started_at_ms: i64,
     ) -> Self {
         Self {
@@ -117,14 +143,14 @@ impl GoalState {
             status: GoalStatus::Active,
             started_at_ms,
             rounds_started: 0,
-            max_rounds: max_rounds.unwrap_or_else(|| config.effective_max_rounds()),
-            max_duration_secs: max_duration_secs
+            max_rounds: overrides
+                .max_rounds
+                .unwrap_or_else(|| config.effective_max_rounds()),
+            max_duration_secs: overrides
+                .max_duration_secs
                 .unwrap_or_else(|| config.effective_max_duration_secs()),
-            max_cost_usd: max_cost_usd.or(config.max_cost_usd),
+            max_cost_usd: overrides.max_cost_usd.or(config.max_cost_usd),
             cumulative_cost_usd: 0.0,
-            verifier_model: config.verifier_model.clone(),
-            verifier_profile: config.verifier_profile.clone(),
-            cooldown_secs: config.effective_cooldown_secs(),
             consecutive_errors: 0,
             progress_notes: Vec::new(),
             last_verdict_reason: None,
@@ -138,18 +164,23 @@ impl GoalState {
     }
 
     /// Computes the verifier delay in seconds, applying exponential backoff on consecutive errors.
-    pub fn verifier_delay_secs(&self, max_backoff_secs: u64) -> u64 {
-        if self.consecutive_errors == 0 {
-            return self.cooldown_secs;
+    ///
+    /// Returns `0` when `max_backoff_secs == 0`.
+    pub fn verifier_delay_secs(&self, cooldown_secs: u64, max_backoff_secs: u64) -> u64 {
+        if max_backoff_secs == 0 {
+            return 0;
         }
-        let base = self.cooldown_secs.max(1);
+        if self.consecutive_errors == 0 {
+            return cooldown_secs.min(max_backoff_secs);
+        }
+        let base = cooldown_secs.max(1);
         let shift = self.consecutive_errors.saturating_sub(1).min(30);
         let multiplier = 1_u64.checked_shl(shift).unwrap_or(u64::MAX);
         base.saturating_mul(multiplier)
             .min(max_backoff_secs.max(base))
     }
 
-    /// Appends a progress note, retaining at most the latest 50 notes.
+    /// Appends a progress note, retaining a bounded history of the most recent notes.
     pub fn push_note(&mut self, note: String) {
         self.progress_notes.push(note);
         if self.progress_notes.len() > MAX_PROGRESS_NOTES {
@@ -162,6 +193,11 @@ impl GoalState {
 /// Returns the current wall-clock time in Unix epoch milliseconds.
 pub fn now_epoch_ms() -> i64 {
     Timestamp::now().as_millisecond()
+}
+
+/// Trims an optional string slice and filters out empty results.
+pub fn trim_non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// Validates that `session_id` is safe to embed as a single filename stem with no path traversal.
@@ -256,6 +292,42 @@ impl GoalStore {
             }
         }
     }
+
+    /// Scans the store root for regular `*.json` files whose persisted goal is [`GoalStatus::Active`].
+    pub fn list_active_sessions(&self) -> Result<Vec<String>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("failed to read goal store {}", self.root.display()));
+            }
+        };
+
+        let mut active = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if validate_session_id(stem).is_err() {
+                continue;
+            }
+            if let Ok(Some(state)) = self.load(stem)
+                && state.status.is_active()
+            {
+                active.push(stem.to_owned());
+            }
+        }
+        active.sort();
+        Ok(active)
+    }
 }
 
 #[cfg(test)]
@@ -265,9 +337,8 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use super::{GoalBudgetOverrides, GoalState, GoalStatus, GoalStore, validate_session_id};
     use crate::config::GoalConfig;
-
-    use super::{GoalState, GoalStatus, GoalStore, validate_session_id};
 
     #[test]
     fn persists_atomically_with_0600_mode_and_roundtrips() {
@@ -277,17 +348,13 @@ mod tests {
             max_rounds: Some(12),
             max_duration_secs: Some(3_600),
             max_cost_usd: Some(2.5),
-            verifier_profile: Some("fast".to_owned()),
-            cooldown_secs: Some(10),
             ..GoalConfig::default()
         };
 
         let mut state = GoalState::new(
             "Make all tests pass".to_owned(),
             &config,
-            None,
-            None,
-            None,
+            GoalBudgetOverrides::default(),
             1_700_000_000_000,
         );
         state.rounds_started = 2;
@@ -305,6 +372,11 @@ mod tests {
             .expect("load state")
             .expect("state present");
         assert_eq!(loaded, state);
+
+        assert_eq!(
+            store.list_active_sessions().expect("list active"),
+            vec!["session-abc_1.2".to_owned()]
+        );
 
         assert!(store.delete("session-abc_1.2").expect("delete"));
         assert!(!store.delete("session-abc_1.2").expect("delete missing"));
@@ -336,9 +408,7 @@ mod tests {
         let state = GoalState::new(
             "Objective".to_owned(),
             &GoalConfig::default(),
-            None,
-            None,
-            None,
+            GoalBudgetOverrides::default(),
             1_000,
         );
         assert!(store.save("../escape", &state).is_err());
@@ -356,31 +426,32 @@ mod tests {
 
         let store = GoalStore::new(dir.path().to_path_buf());
         assert!(store.load("session-link").is_err());
+        assert_eq!(
+            store.list_active_sessions().expect("list ignores symlink"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
-    fn verifier_delay_applies_exponential_backoff_and_caps() {
+    fn verifier_delay_applies_exponential_backoff_and_respects_zero_cap() {
         let mut state = GoalState::new(
             "Goal".to_owned(),
-            &GoalConfig {
-                cooldown_secs: Some(5),
-                ..GoalConfig::default()
-            },
-            None,
-            None,
-            None,
+            &GoalConfig::default(),
+            GoalBudgetOverrides::default(),
             0,
         );
         assert_eq!(state.status, GoalStatus::Active);
-        assert_eq!(state.verifier_delay_secs(60), 5);
+        assert_eq!(state.verifier_delay_secs(5, 0), 0);
+        assert_eq!(state.verifier_delay_secs(5, 60), 5);
 
         state.consecutive_errors = 1;
-        assert_eq!(state.verifier_delay_secs(60), 5);
+        assert_eq!(state.verifier_delay_secs(5, 60), 5);
+        assert_eq!(state.verifier_delay_secs(5, 0), 0);
         state.consecutive_errors = 2;
-        assert_eq!(state.verifier_delay_secs(60), 10);
+        assert_eq!(state.verifier_delay_secs(5, 60), 10);
         state.consecutive_errors = 3;
-        assert_eq!(state.verifier_delay_secs(60), 20);
+        assert_eq!(state.verifier_delay_secs(5, 60), 20);
         state.consecutive_errors = 6;
-        assert_eq!(state.verifier_delay_secs(60), 60);
+        assert_eq!(state.verifier_delay_secs(5, 60), 60);
     }
 }

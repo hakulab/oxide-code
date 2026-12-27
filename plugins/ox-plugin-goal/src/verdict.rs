@@ -4,11 +4,14 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 use indoc::{formatdoc, indoc};
+use ox_protocol::llm_json::{
+    strip_bom_and_trim, strip_thinking_blocks, try_extract_payload, try_parse_candidate,
+};
 use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
 use serde::de::{Deserializer, Error as _};
 use serde::{Deserialize, Serialize};
 
-use crate::state::GoalState;
+use crate::state::{GoalState, GoalStatus, trim_non_empty};
 
 const MAX_RECENT_MESSAGES_CHARS: usize = 8_000;
 const MAX_SINGLE_MESSAGE_CHARS: usize = 2_000;
@@ -26,7 +29,7 @@ pub const GOAL_VERIFIER_SYSTEM_PROMPT: &str = indoc! {r#"
 
     Verdict meanings:
     - "completed": Every requirement of the objective is verified done.
-    - "continue": Actionable work remains; provide a specific, self-contained `next_step` telling the agent what to do next.
+    - "continue": Actionable work remains. Provide a specific, self-contained `next_step` telling the agent what to do next.
     - "blocked": Progress requires human input, missing credentials, external approval, or an unresolvable environment blocker.
     - "impossible": The objective is contradictory, infeasible, or cannot be achieved in this workspace.
 "#};
@@ -44,7 +47,7 @@ pub const COMPLETENESS_GATE_SYSTEM_PROMPT: &str = indoc! {r#"
 
     Verdict meanings:
     - "completed": The assistant answered or completed the user's request, or legitimately asked a clarifying question when the request was ambiguous.
-    - "continue": The assistant stopped prematurely with concrete unfulfilled parts of the user's request; provide a specific `next_step`.
+    - "continue": The assistant stopped prematurely with concrete unfulfilled parts of the user's request. Provide a specific `next_step`.
     - "blocked": Completion requires human action, credentials, or external access outside the assistant's control.
     - "impossible": The user's request cannot be fulfilled as stated.
 "#};
@@ -55,12 +58,25 @@ pub const COMPLETENESS_GATE_SYSTEM_PROMPT: &str = indoc! {r#"
 pub enum VerdictKind {
     /// Objective or request is completely satisfied.
     Completed,
-    /// Actionable work remains; block `Stop` and instruct the agent with `next_step`.
+    /// Actionable work remains, so block `Stop` and instruct the agent with `next_step`.
     Continue,
-    /// External blocker requires human intervention; terminate loop immediately.
+    /// External blocker requires human intervention, so terminate the loop immediately.
     Blocked,
-    /// Objective is infeasible or contradictory; terminate loop immediately.
+    /// Objective is infeasible or contradictory, so terminate the loop immediately.
     Impossible,
+}
+
+impl VerdictKind {
+    /// Maps terminal verdicts to their corresponding [`GoalStatus`], returning `None` for
+    /// [`Self::Continue`].
+    pub const fn into_terminal_status(self) -> Option<GoalStatus> {
+        match self {
+            Self::Completed => Some(GoalStatus::Completed),
+            Self::Blocked => Some(GoalStatus::Blocked),
+            Self::Impossible => Some(GoalStatus::Impossible),
+            Self::Continue => None,
+        }
+    }
 }
 
 /// Structured verdict parsed from a `host/complete` verifier response.
@@ -93,12 +109,7 @@ impl GoalVerdict {
 
     /// Returns the continuation prompt for `PluginHookResult.reason` when continuing.
     pub fn effective_next_step(&self) -> String {
-        if let Some(step) = self
-            .next_step
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(step) = trim_non_empty(self.next_step.as_deref()) {
             return step.to_owned();
         }
         self.effective_reason()
@@ -124,36 +135,29 @@ where
 
 /// Parses a [`GoalVerdict`] from raw JSON, markdown-fenced JSON, or prose containing a JSON object.
 pub fn parse_verdict(raw: &str) -> Result<GoalVerdict> {
-    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
+    let trimmed = strip_bom_and_trim(raw);
     if trimmed.is_empty() {
         bail!("verifier returned an empty response");
     }
 
-    let cleaned = strip_thinking_blocks(trimmed);
-    let candidate = cleaned.trim();
-    if candidate.is_empty() {
-        bail!("verifier returned only thinking tags without a JSON verdict");
-    }
-
-    if let Ok(verdict) = serde_json::from_str::<GoalVerdict>(candidate) {
+    if let Some(verdict) = try_parse_candidate::<GoalVerdict>(trimmed) {
         return Ok(normalize_verdict(verdict));
     }
 
-    for block in extract_fenced_blocks(candidate).into_iter().rev() {
-        if let Ok(verdict) = serde_json::from_str::<GoalVerdict>(block.trim()) {
-            return Ok(normalize_verdict(verdict));
-        }
-        for obj in extract_top_level_objects(block).into_iter().rev() {
-            if let Ok(verdict) = serde_json::from_str::<GoalVerdict>(obj) {
-                return Ok(normalize_verdict(verdict));
-            }
-        }
+    let thinking = strip_thinking_blocks(trimmed);
+    let cleaned = thinking.text.trim();
+    if cleaned.is_empty() && thinking.stripped {
+        bail!("verifier returned only thinking tags without a JSON verdict");
     }
 
-    for obj in extract_top_level_objects(candidate).into_iter().rev() {
-        if let Ok(verdict) = serde_json::from_str::<GoalVerdict>(obj) {
-            return Ok(normalize_verdict(verdict));
-        }
+    if thinking.stripped
+        && let Some(verdict) = try_parse_candidate::<GoalVerdict>(cleaned)
+    {
+        return Ok(normalize_verdict(verdict));
+    }
+
+    if let Some(verdict) = try_extract_payload::<GoalVerdict>(cleaned) {
+        return Ok(normalize_verdict(verdict));
     }
 
     bail!("verifier response did not contain a valid goal verdict JSON object");
@@ -161,10 +165,7 @@ pub fn parse_verdict(raw: &str) -> Result<GoalVerdict> {
 
 fn normalize_verdict(mut verdict: GoalVerdict) -> GoalVerdict {
     verdict.reason = verdict.reason.trim().to_owned();
-    verdict.next_step = verdict
-        .next_step
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
+    verdict.next_step = trim_non_empty(verdict.next_step.as_deref()).map(str::to_owned);
     verdict
 }
 
@@ -174,7 +175,7 @@ pub fn build_goal_verifier_prompt(
     elapsed_secs: u64,
     last_assistant_message: Option<&str>,
     recent_messages: &[WireMessage],
-    custom_template: Option<&str>,
+    extra_instructions: Option<&str>,
 ) -> String {
     let notes = if state.progress_notes.is_empty() {
         "(none)".to_owned()
@@ -186,10 +187,7 @@ pub fn build_goal_verifier_prompt(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let last_msg = last_assistant_message
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("(no assistant message)");
+    let last_msg = trim_non_empty(last_assistant_message).unwrap_or("(no assistant message)");
     let transcript = format_recent_messages(recent_messages);
     let cost_line = match state.max_cost_usd {
         Some(cap) => format!("${:.4} / ${cap:.4}", state.cumulative_cost_usd),
@@ -221,7 +219,7 @@ pub fn build_goal_verifier_prompt(
         </last_assistant_message>
     "};
 
-    if let Some(extra) = custom_template.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(extra) = trim_non_empty(extra_instructions) {
         prompt.push('\n');
         prompt.push_str(extra);
         prompt.push('\n');
@@ -235,16 +233,10 @@ pub fn build_completeness_gate_prompt(
     user_prompt: Option<&str>,
     last_assistant_message: Option<&str>,
     recent_messages: &[WireMessage],
-    custom_template: Option<&str>,
+    extra_instructions: Option<&str>,
 ) -> String {
-    let request = user_prompt
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("(no user prompt captured)");
-    let last_msg = last_assistant_message
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("(no assistant message)");
+    let request = trim_non_empty(user_prompt).unwrap_or("(no user prompt captured)");
+    let last_msg = trim_non_empty(last_assistant_message).unwrap_or("(no assistant message)");
     let transcript = format_recent_messages(recent_messages);
 
     let mut prompt = formatdoc! {"
@@ -261,7 +253,7 @@ pub fn build_completeness_gate_prompt(
         </last_assistant_message>
     "};
 
-    if let Some(extra) = custom_template.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(extra) = trim_non_empty(extra_instructions) {
         prompt.push('\n');
         prompt.push_str(extra);
         prompt.push('\n');
@@ -350,159 +342,18 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn strip_thinking_blocks(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some((open_idx, open_len, close_tag)) = find_next_thinking_open(rest) {
-        out.push_str(&rest[..open_idx]);
-        let after_open = &rest[open_idx + open_len..];
-        if let Some(close_idx) = find_ascii_case_insensitive(after_open, close_tag) {
-            rest = &after_open[close_idx + close_tag.len()..];
-        } else {
-            return out;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn find_next_thinking_open(text: &str) -> Option<(usize, usize, &'static str)> {
-    const TAGS: [(&str, &str); 2] = [("<thinking>", "</thinking>"), ("<think>", "</think>")];
-    TAGS.into_iter()
-        .filter_map(|(open, close)| {
-            find_ascii_case_insensitive(text, open).map(|idx| (idx, open.len(), close))
-        })
-        .min_by_key(|(idx, _, _)| *idx)
-}
-
-fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
-    let needle_bytes = needle.as_bytes();
-    haystack
-        .as_bytes()
-        .windows(needle_bytes.len())
-        .position(|window| window.eq_ignore_ascii_case(needle_bytes))
-}
-
-fn extract_fenced_blocks(text: &str) -> Vec<&str> {
-    let mut blocks = Vec::new();
-    let mut offset = 0usize;
-
-    while let Some((rel, fence_char)) = find_next_fence(&text[offset..]) {
-        let fence_start = offset + rel;
-        let after_start = &text[fence_start..];
-        let open_len = after_start.chars().take_while(|&c| c == fence_char).count();
-        let body_start = fence_start + open_len;
-        let after_open = &text[body_start..];
-
-        let (content_start, next_offset) = match after_open.find('\n') {
-            Some(nl) => {
-                let inner = &after_open[nl + 1..];
-                if let Some((close_start, close_end)) =
-                    find_closing_fence_line(inner, fence_char, open_len)
-                {
-                    let body = &inner[..close_start];
-                    if !body.trim().is_empty() {
-                        blocks.push(body);
-                    }
-                    offset = body_start + nl + 1 + close_end;
-                    continue;
-                }
-                (body_start + nl + 1, text.len())
-            }
-            None => (body_start, text.len()),
-        };
-
-        let body = &text[content_start..];
-        if !body.trim().is_empty() {
-            blocks.push(body);
-        }
-        offset = next_offset;
-    }
-
-    blocks
-}
-
-fn find_next_fence(text: &str) -> Option<(usize, char)> {
-    match (text.find("```"), text.find("~~~")) {
-        (Some(a), Some(b)) if a <= b => Some((a, '`')),
-        (_, Some(b)) => Some((b, '~')),
-        (Some(a), None) => Some((a, '`')),
-        (None, None) => None,
-    }
-}
-
-fn find_closing_fence_line(
-    inner: &str,
-    fence_char: char,
-    open_len: usize,
-) -> Option<(usize, usize)> {
-    let mut line_start = 0usize;
-    while line_start < inner.len() {
-        let rest = &inner[line_start..];
-        let (line, line_end) = match rest.find('\n') {
-            Some(rel_nl) => (&rest[..rel_nl], line_start + rel_nl + 1),
-            None => (rest, inner.len()),
-        };
-        let trimmed = line.trim();
-        if trimmed.len() >= open_len && trimmed.chars().all(|c| c == fence_char) {
-            return Some((line_start, line_end));
-        }
-        line_start = line_end;
-    }
-    None
-}
-
-fn extract_top_level_objects(text: &str) -> Vec<&str> {
-    let mut candidates = Vec::new();
-    let mut depth = 0usize;
-    let mut start = None;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for (idx, ch) in text.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-
-        match ch {
-            '"' if depth > 0 => in_string = true,
-            '{' => {
-                if depth == 0 {
-                    start = Some(idx);
-                }
-                depth += 1;
-            }
-            '}' => {
-                if depth == 0 {
-                    continue;
-                }
-                depth -= 1;
-                if depth == 0
-                    && let Some(obj_start) = start.take()
-                {
-                    candidates.push(&text[obj_start..=idx]);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    candidates
-}
-
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
+    use serde_json::json;
 
-    use super::{GoalVerdict, VerdictKind, parse_verdict};
+    use super::{
+        GoalVerdict, VerdictKind, build_completeness_gate_prompt, build_goal_verifier_prompt,
+        format_recent_messages, parse_verdict,
+    };
+    use crate::config::GoalConfig;
+    use crate::state::{GoalBudgetOverrides, GoalState};
 
     #[test]
     fn parses_all_four_verdict_states() {
@@ -547,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_fenced_and_thinking_wrapped_verdicts() {
+    fn parses_fenced_thinking_wrapped_and_prose_embedded_verdicts() {
         let fenced = indoc! {r#"
             <think>Evaluating test output...</think>
             Here is the verdict:
@@ -571,6 +422,11 @@ mod tests {
             parse_verdict(tilde).expect("parse tilde").verdict,
             VerdictKind::Completed
         );
+
+        let prose = r#"Earlier example {"verdict": "completed"} was hypothetical. Final: {"verdict": "blocked", "reason": "Needs token"}."#;
+        let inline = parse_verdict(prose).expect("parse inline prose");
+        assert_eq!(inline.verdict, VerdictKind::Blocked);
+        assert_eq!(inline.reason, "Needs token");
     }
 
     #[test]
@@ -586,5 +442,101 @@ mod tests {
         ] {
             assert!(parse_verdict(raw).is_err(), "expected error for `{raw}`");
         }
+    }
+
+    #[test]
+    fn formats_recent_messages_and_prompt_builders() {
+        let messages = vec![
+            WireMessage {
+                role: WireRole::User,
+                content: vec![
+                    WireContentBlock::Text {
+                        text: "Check the build".to_owned(),
+                    },
+                    WireContentBlock::Attachment {
+                        media_type: "image/png".to_owned(),
+                        filename: None,
+                        source: None,
+                    },
+                ],
+            },
+            WireMessage {
+                role: WireRole::Assistant,
+                content: vec![
+                    WireContentBlock::Reasoning {
+                        text: "hidden thought".to_owned(),
+                        signature: None,
+                    },
+                    WireContentBlock::ToolCall {
+                        id: "c1".to_owned(),
+                        name: "bash".to_owned(),
+                        arguments: json!({}),
+                        thought_signature: None,
+                    },
+                    WireContentBlock::ToolResult {
+                        call_id: "c1".to_owned(),
+                        content: "build ok".to_owned(),
+                        is_error: false,
+                    },
+                    WireContentBlock::ToolResult {
+                        call_id: "c2".to_owned(),
+                        content: "lint error".to_owned(),
+                        is_error: true,
+                    },
+                ],
+            },
+        ];
+
+        let formatted = format_recent_messages(&messages);
+        assert!(formatted.contains("[user]\nCheck the build\n[attachment: image/png]"));
+        assert!(formatted.contains("[tool_call: bash]"));
+        assert!(formatted.contains("[tool_result: build ok]"));
+        assert!(formatted.contains("[tool_error: lint error]"));
+        assert!(!formatted.contains("hidden thought"));
+
+        let huge = vec![
+            WireMessage {
+                role: WireRole::User,
+                content: vec![WireContentBlock::Text {
+                    text: "x".repeat(3_000),
+                }],
+            };
+            6
+        ];
+        assert!(format_recent_messages(&huge).contains("[truncated]"));
+
+        let mut state = GoalState::new(
+            "Ship v1".to_owned(),
+            &GoalConfig {
+                max_rounds: Some(5),
+                max_duration_secs: Some(600),
+                max_cost_usd: Some(2.0),
+                ..GoalConfig::default()
+            },
+            GoalBudgetOverrides::default(),
+            0,
+        );
+        state.push_note("Tests green".to_owned());
+        let goal_prompt = build_goal_verifier_prompt(
+            &state,
+            42,
+            Some("Finished implementation"),
+            &messages,
+            Some("Check formatting too."),
+        );
+        assert!(goal_prompt.contains("Objective: Ship v1"));
+        assert!(goal_prompt.contains("Round: 1 / 5"));
+        assert!(goal_prompt.contains("Elapsed: 42s / 600s"));
+        assert!(goal_prompt.contains("- Tests green"));
+        assert!(goal_prompt.contains("Check formatting too."));
+
+        let gate_prompt = build_completeness_gate_prompt(
+            Some("Add unit tests"),
+            Some("Added tests"),
+            &messages,
+            Some("Verify edge cases."),
+        );
+        assert!(gate_prompt.contains("<user_request>\nAdd unit tests\n</user_request>"));
+        assert!(gate_prompt.contains("Verify edge cases."));
     }
 }

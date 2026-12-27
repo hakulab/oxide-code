@@ -1,6 +1,6 @@
 # ox-plugin-goal
 
-`ox-plugin-goal` is the official autonomous goal loop and completeness gate plugin for `oxide-code`. It provides the `/goal` slash command, deferred model tools (`goal_status`, `goal_update`, `goal_report`), per-session `TurnEnd` cost tracking, and a `Stop` hook verifier supporting both multi-round overnight / 24-hour goal loops and an opt-in single-turn completeness gate.
+`ox-plugin-goal` is the official autonomous goal loop and completeness gate plugin for `oxide-code`. It provides the `/goal` slash command, deferred model tools for goal tracking, per-session `TurnEnd` cost accounting, and a `Stop` hook verifier supporting both multi-round overnight / 24-hour goal loops and an opt-in single-turn completeness gate.
 
 ## Building
 
@@ -13,8 +13,13 @@ nix build '.#ox-plugin-goal'
 
 `ox` auto-enables `ox-plugin-goal` under `name = "goal"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
 
-- A `goal.toml` file exists in `$XDG_CONFIG_HOME/ox/goal.toml` or a trusted `<workdir>/.ox/goal.toml`. `ox` passes `$XDG_CONFIG_HOME/ox/goal.toml` via `--config` and trusted `<workdir>/.ox/goal.toml` via `--overlay`.
+- A `goal.toml` file exists in `$XDG_CONFIG_HOME/ox/goal.toml` or a trusted `<workdir>/.ox/goal.toml`. `ox` passes `$XDG_CONFIG_HOME/ox/goal.toml` via `--config` (Layer 1) and trusted `<workdir>/.ox/goal.toml` via `--overlay` (Layer 2).
 - Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "goal"`.
+
+Configuration composes in order:
+
+1. **Layer 1 (global `--config` files and inline `[[plugins]].config`)**: Later values override earlier ones.
+2. **Layer 2 (project `--overlay` files)**: Can override verifier and completeness-gate settings, clamps `max_rounds`, `max_duration_secs`, and `max_cost_usd` so project overlays only tighten global budget caps, and ignores `state_dir`.
 
 ```toml title="goal.toml"
 max_rounds = 50
@@ -32,25 +37,25 @@ max_stop_blocks = 3
 
 ### Top-Level Fields
 
-| Field                       | Type      | Default  | Description                                                                        |
-| --------------------------- | --------- | -------- | ---------------------------------------------------------------------------------- |
-| `max_rounds`                | `integer` | `50`     | Default maximum verification rounds per goal run                                   |
-| `max_duration_secs`         | `integer` | `86400`  | Default maximum wall-clock duration in seconds (24 hours)                          |
-| `max_cost_usd`              | `number`  | None     | Optional default cumulative session spend cap in USD                               |
-| `verifier_model`            | `string`  | None     | Verifier model key or wire ID (mutually exclusive with `verifier_profile`)         |
-| `verifier_profile`          | `string`  | None     | Host `[profiles]` name for the verifier (mutually exclusive with `verifier_model`) |
-| `verifier_reasoning_effort` | `string`  | None     | Optional reasoning effort override for goal verifier calls                         |
-| `verifier_max_tokens`       | `integer` | None     | Optional maximum output tokens for goal verifier calls                             |
-| `verifier_timeout_ms`       | `integer` | None     | Optional wall-clock timeout in milliseconds for goal verifier calls                |
-| `verifier_prompt`           | `string`  | None     | Optional extra instructions appended to the built-in goal verifier prompt          |
-| `verifier_system`           | `string`  | Built-in | Optional custom system prompt for the goal verifier                                |
-| `cooldown_secs`             | `integer` | `5`      | Base cooldown delay in seconds before invoking the verifier on `Stop`              |
-| `max_backoff_secs`          | `integer` | `300`    | Upper bound in seconds for exponential backoff after consecutive verifier errors   |
-| `state_dir`                 | `string`  | XDG      | Optional override for per-session state directory (`$XDG_STATE_HOME/ox/goals`)     |
+| Field                       | Type      | Default  | Description                                                                            |
+| --------------------------- | --------- | -------- | -------------------------------------------------------------------------------------- |
+| `max_rounds`                | `integer` | `50`     | Default maximum verification rounds per goal run                                       |
+| `max_duration_secs`         | `integer` | `86400`  | Default maximum wall-clock duration in seconds (24 hours)                              |
+| `max_cost_usd`              | `number`  | None     | Optional default cumulative session spend cap in USD                                   |
+| `verifier_model`            | `string`  | None     | Verifier model key or wire ID (mutually exclusive with `verifier_profile`)             |
+| `verifier_profile`          | `string`  | None     | Host `[profiles]` name for the verifier (mutually exclusive with `verifier_model`)     |
+| `verifier_reasoning_effort` | `string`  | None     | Optional reasoning effort override for goal verifier calls                             |
+| `verifier_max_tokens`       | `integer` | None     | Optional maximum output tokens for goal verifier calls                                 |
+| `verifier_timeout_ms`       | `integer` | None     | Optional wall-clock timeout in milliseconds for goal verifier calls                    |
+| `verifier_prompt`           | `string`  | None     | Optional extra instructions appended to the built-in goal verifier prompt              |
+| `verifier_system`           | `string`  | Built-in | Optional custom system prompt for the goal verifier                                    |
+| `cooldown_secs`             | `integer` | `5`      | Base cooldown delay in seconds before invoking the verifier on `Stop`                  |
+| `max_backoff_secs`          | `integer` | `300`    | Upper bound in seconds for exponential backoff after consecutive errors (`0` disables) |
+| `state_dir`                 | `string`  | XDG      | Optional state directory override (`$XDG_STATE_HOME/ox/goals`, ignored in `--overlay`) |
 
 ### Completeness Gate (`[completeness_gate]`)
 
-When no active goal is set for the current session and `[completeness_gate]` is enabled, `ox-plugin-goal` evaluates `HookInput.prompt`, `recent_messages`, and `last_assistant_message` on `Stop` to verify that the assistant fulfilled the user's latest request.
+When no active goal is set for the current session and `[completeness_gate]` is enabled, `ox-plugin-goal` evaluates `prompt`, `recent_messages`, and `last_assistant_message` from the `Stop` hook payload to verify that the assistant fulfilled the user's latest request.
 
 | Field              | Type      | Default  | Description                                                                  |
 | ------------------ | --------- | -------- | ---------------------------------------------------------------------------- |
@@ -64,16 +69,24 @@ When no active goal is set for the current session and `[completeness_gate]` is 
 | `prompt`           | `string`  | None     | Optional extra instructions appended to the built-in completeness prompt     |
 | `system`           | `string`  | Built-in | Optional custom system prompt                                                |
 
+## CLI Flags
+
+| Flag              | Value  | Description                                                               |
+| ----------------- | ------ | ------------------------------------------------------------------------- |
+| `-c`, `--config`  | `PATH` | Load global (Layer 1) TOML goal configuration files in order (repeatable) |
+| `-o`, `--overlay` | `PATH` | Load project (Layer 2) non-weakening TOML goal overlay files (repeatable) |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit                              |
+
 ## Commands and Tools
 
-- **`/goal`**: `/goal [status | pause | resume | clear | <objective> [--max-rounds N] [--max-hours H] [--max-cost USD]]`
-- **Deferred model tools**: `goal_status` (read-only), `goal_update` (record progress notes), and `goal_report` (mark `completed`, `blocked`, or `impossible`).
+- **`/goal`**: Manage a per-session goal with `/goal [status | pause | resume | clear | <objective> [--max-rounds N] [--max-hours H] [--max-cost USD]]`.
+- **Deferred model tools**: Inspect state with `goal_status` (read-only), record milestones with `goal_update`, and mark a terminal outcome with `goal_report`.
 
 ## State and Protocol Behavior
 
-- **State persistence**: Stores per-session JSON atomically with `0600` permissions at `$XDG_STATE_HOME/ox/goals/<session_id>.json` after validating `session_id` against path traversal.
-- **4-state verdicts**: Parses `completed`, `continue`, `blocked`, and `impossible` JSON verdicts from `host/complete`. Terminates immediately on `completed`, `blocked`, or `impossible`, and blocks `Stop` with `next_step` on `continue`.
-- **Standing state and notices**: Advertises `capabilities.standing_hooks = true` and `capabilities.cancellation = true`, updates `host/notice` (`PluginNoticeSeverity::Accent` with `started_at_ms`) and `host/standing_state` while a goal is active, and clears both when paused, cleared, or terminated.
+- **State persistence**: Stores per-session JSON atomically with `0600` permissions at `$XDG_STATE_HOME/ox/goals/<session_id>.json` after validating `session_id` against path traversal and rejecting symlinks.
+- **4-state verdicts**: Parses `completed`, `continue`, `blocked`, and `impossible` JSON verdicts from `host/complete`. Terminates immediately on `completed`, `blocked`, or `impossible`, blocks `Stop` with `next_step` on `continue`, and marks the goal `blocked` after consecutive verifier failures exceed the error cap.
+- **Standing state and notices**: Advertises `capabilities.standing_hooks = true` and `capabilities.cancellation = true`, recovers active sessions from disk on `initialize`, emits per-session `host/notice` updates (`key: "goal:<session_id>"`, `severity: "accent"`, `started_at_ms`) and `host/standing_state` counts while goals are active, and clears them when paused, cleared, or terminated.
 - **Cancellation**: Honors `$/cancelRequest` during cooldown backoff sleeps and in-flight `host/complete` calls, replying with JSON-RPC error `-32800`.
 
 See [Official Plugins] for auto-enablement and override configuration.

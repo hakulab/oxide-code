@@ -1,12 +1,12 @@
-//! Deferred model tools (`goal_status`, `goal_update`, `goal_report`) for `ox-plugin-goal`.
+//! Deferred model tools exposed by `ox-plugin-goal`.
 
 use anyhow::{Result, anyhow, bail};
 use ox_protocol::plugin::{ToolCallParams, ToolCallResult, ToolDefinition};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::commands::{GoalLifecycleEffect, format_goal_status};
-use crate::state::{GoalStatus, GoalStore, now_epoch_ms};
+use crate::commands::format_goal_status;
+use crate::state::{GoalLifecycleEffect, GoalStatus, GoalStore, now_epoch_ms, trim_non_empty};
 
 /// Tool name for inspecting the active session goal.
 pub const TOOL_GOAL_STATUS: &str = "goal_status";
@@ -14,7 +14,7 @@ pub const TOOL_GOAL_STATUS: &str = "goal_status";
 /// Tool name for recording a progress note on the active session goal.
 pub const TOOL_GOAL_UPDATE: &str = "goal_update";
 
-/// Tool name for reporting a terminal goal outcome (`completed`, `blocked`, or `impossible`).
+/// Tool name for reporting a terminal goal outcome.
 pub const TOOL_GOAL_REPORT: &str = "goal_report";
 
 /// Returns the deferred [`ToolDefinition`] list advertised by `ox-plugin-goal`.
@@ -118,82 +118,97 @@ pub fn execute_tool_call(
     params: &ToolCallParams,
     store: &GoalStore,
 ) -> Result<(ToolCallResult, GoalLifecycleEffect)> {
-    let session_id = params
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("tool `{}` requires an active session_id", params.name))?;
+    let tool_name = &params.name;
+    let session_id = trim_non_empty(params.session_id.as_deref())
+        .ok_or_else(|| anyhow!("tool `{tool_name}` requires an active session_id"))?;
 
     match params.name.as_str() {
-        TOOL_GOAL_STATUS => {
-            let content = match store.load(session_id)? {
-                Some(state) => format_goal_status(&state, now_epoch_ms()),
-                None => "No goal is configured for this session.".to_owned(),
-            };
-            Ok((ok_result(content), GoalLifecycleEffect::None))
-        }
-
-        TOOL_GOAL_UPDATE => {
-            let args: GoalUpdateArgs = serde_json::from_value(params.arguments.clone())
-                .map_err(|err| anyhow!("invalid goal_update arguments: {err}"))?;
-            let note = args.note.trim();
-            if note.is_empty() {
-                return Ok((
-                    err_result("goal_update `note` must not be empty."),
-                    GoalLifecycleEffect::None,
-                ));
-            }
-
-            let Some(mut state) = store.load(session_id)? else {
-                return Ok((
-                    err_result("No goal is configured for this session."),
-                    GoalLifecycleEffect::None,
-                ));
-            };
-            state.push_note(note.to_owned());
-            store.save(session_id, &state)?;
-            Ok((
-                ok_result(format!(
-                    "Recorded progress note ({} total).",
-                    state.progress_notes.len()
-                )),
-                GoalLifecycleEffect::None,
-            ))
-        }
-
-        TOOL_GOAL_REPORT => {
-            let args: GoalReportArgs = serde_json::from_value(params.arguments.clone())
-                .map_err(|err| anyhow!("invalid goal_report arguments: {err}"))?;
-            let summary = args.summary.trim();
-            if summary.is_empty() {
-                return Ok((
-                    err_result("goal_report `summary` must not be empty."),
-                    GoalLifecycleEffect::None,
-                ));
-            }
-
-            let Some(mut state) = store.load(session_id)? else {
-                return Ok((
-                    err_result("No goal is configured for this session."),
-                    GoalLifecycleEffect::None,
-                ));
-            };
-            let new_status = args.status.into_goal_status();
-            state.status = new_status;
-            state.last_verdict_reason = Some(summary.to_owned());
-            state.push_note(format!("[{new_status}] {summary}"));
-            store.save(session_id, &state)?;
-            Ok((
-                ok_result(format!("Goal marked `{new_status}`: {summary}")),
-                GoalLifecycleEffect::Deactivated {
-                    session_id: session_id.to_owned(),
-                },
-            ))
-        }
-
+        TOOL_GOAL_STATUS => tool_status(session_id, store),
+        TOOL_GOAL_UPDATE => tool_update(session_id, &params.arguments, store),
+        TOOL_GOAL_REPORT => tool_report(session_id, &params.arguments, store),
         other => bail!("unknown tool `{other}`"),
     }
+}
+
+fn tool_status(
+    session_id: &str,
+    store: &GoalStore,
+) -> Result<(ToolCallResult, GoalLifecycleEffect)> {
+    let content = match store.load(session_id)? {
+        Some(state) => format_goal_status(&state, now_epoch_ms()),
+        None => "No goal is configured for this session.".to_owned(),
+    };
+    Ok((ok_result(content), GoalLifecycleEffect::None))
+}
+
+fn tool_update(
+    session_id: &str,
+    arguments: &Value,
+    store: &GoalStore,
+) -> Result<(ToolCallResult, GoalLifecycleEffect)> {
+    let args: GoalUpdateArgs = serde_json::from_value(arguments.clone())
+        .map_err(|err| anyhow!("invalid goal_update arguments: {err}"))?;
+    let note = args.note.trim();
+    if note.is_empty() {
+        return Ok((
+            err_result("goal_update `note` must not be empty."),
+            GoalLifecycleEffect::None,
+        ));
+    }
+
+    let Some(mut state) = store.load(session_id)? else {
+        return Ok((
+            err_result("No goal is configured for this session."),
+            GoalLifecycleEffect::None,
+        ));
+    };
+    state.push_note(note.to_owned());
+    store.save(session_id, &state)?;
+    let total = state.progress_notes.len();
+    Ok((
+        ok_result(format!("Recorded progress note ({total} total).")),
+        GoalLifecycleEffect::None,
+    ))
+}
+
+fn tool_report(
+    session_id: &str,
+    arguments: &Value,
+    store: &GoalStore,
+) -> Result<(ToolCallResult, GoalLifecycleEffect)> {
+    let args: GoalReportArgs = serde_json::from_value(arguments.clone())
+        .map_err(|err| anyhow!("invalid goal_report arguments: {err}"))?;
+    let summary = args.summary.trim();
+    if summary.is_empty() {
+        return Ok((
+            err_result("goal_report `summary` must not be empty."),
+            GoalLifecycleEffect::None,
+        ));
+    }
+
+    let Some(mut state) = store.load(session_id)? else {
+        return Ok((
+            err_result("No goal is configured for this session."),
+            GoalLifecycleEffect::None,
+        ));
+    };
+    let was_active = state.status.is_active();
+    let new_status = args.status.into_goal_status();
+    state.status = new_status;
+    state.last_verdict_reason = Some(summary.to_owned());
+    state.push_note(format!("[{new_status}] {summary}"));
+    store.save(session_id, &state)?;
+    let effect = if was_active {
+        GoalLifecycleEffect::Deactivated {
+            session_id: session_id.to_owned(),
+        }
+    } else {
+        GoalLifecycleEffect::None
+    };
+    Ok((
+        ok_result(format!("Goal marked `{new_status}`: {summary}")),
+        effect,
+    ))
 }
 
 fn ok_result(content: String) -> ToolCallResult {
@@ -220,12 +235,12 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use crate::commands::GoalLifecycleEffect;
-    use crate::config::GoalConfig;
-    use crate::state::{GoalState, GoalStatus, GoalStore};
-
     use super::{
         TOOL_GOAL_REPORT, TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, execute_tool_call, tool_definitions,
+    };
+    use crate::config::GoalConfig;
+    use crate::state::{
+        GoalBudgetOverrides, GoalLifecycleEffect, GoalState, GoalStatus, GoalStore,
     };
 
     #[test]
@@ -245,9 +260,7 @@ mod tests {
         let state = GoalState::new(
             "Migrate crate".to_owned(),
             &GoalConfig::default(),
-            None,
-            None,
-            None,
+            GoalBudgetOverrides::default(),
             1_700_000_000_000,
         );
         store.save("session-tool", &state).expect("save");

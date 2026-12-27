@@ -29,12 +29,6 @@ pub struct CompletenessGateConfig {
     /// Whether the single-turn completeness gate is active when no session goal is running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Optional custom prompt template for the completeness gate verifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
-    /// Optional custom system prompt for the completeness gate verifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
     /// Optional host `[profiles]` name for the completeness gate (mutually exclusive with `model`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -53,6 +47,12 @@ pub struct CompletenessGateConfig {
     /// Maximum number of `Stop` blocks permitted per run before failing open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_stop_blocks: Option<usize>,
+    /// Optional extra instructions appended to the built-in completeness gate prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Optional custom system prompt for the completeness gate verifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 impl CompletenessGateConfig {
@@ -85,12 +85,6 @@ impl CompletenessGateConfig {
         if other.enabled.is_some() {
             self.enabled = other.enabled;
         }
-        if other.prompt.is_some() {
-            self.prompt = other.prompt;
-        }
-        if other.system.is_some() {
-            self.system = other.system;
-        }
         if other.profile.is_some() {
             self.profile = other.profile;
             self.model = None;
@@ -111,6 +105,12 @@ impl CompletenessGateConfig {
         if other.max_stop_blocks.is_some() {
             self.max_stop_blocks = other.max_stop_blocks;
         }
+        if other.prompt.is_some() {
+            self.prompt = other.prompt;
+        }
+        if other.system.is_some() {
+            self.system = other.system;
+        }
     }
 }
 
@@ -118,9 +118,6 @@ impl CompletenessGateConfig {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoalConfig {
-    /// Opt-in single-turn completeness gate evaluated when no session goal is active.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub completeness_gate: Option<CompletenessGateConfig>,
     /// Default maximum verification rounds per goal run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<u32>,
@@ -145,7 +142,7 @@ pub struct GoalConfig {
     /// Optional wall-clock timeout in milliseconds for goal verifier calls.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verifier_timeout_ms: Option<u64>,
-    /// Optional custom prompt template for the multi-round goal verifier.
+    /// Optional extra instructions appended to the built-in goal verifier prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verifier_prompt: Option<String>,
     /// Optional custom system prompt for the multi-round goal verifier.
@@ -157,9 +154,12 @@ pub struct GoalConfig {
     /// Upper bound in seconds for exponential backoff after consecutive verifier errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_backoff_secs: Option<u64>,
-    /// Optional directory override for per-session goal state files.
+    /// Optional directory override for per-session goal state files (ignored in project overlays).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state_dir: Option<PathBuf>,
+    /// Opt-in single-turn completeness gate evaluated when no session goal is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completeness_gate: Option<CompletenessGateConfig>,
 }
 
 impl GoalConfig {
@@ -220,14 +220,8 @@ impl GoalConfig {
         Ok(())
     }
 
-    /// Applies any explicitly set fields from `other` onto `self`.
+    /// Applies any explicitly set fields from a Layer 1 override `other` onto `self`.
     pub fn merge_override(&mut self, other: Self) {
-        if let Some(other_gate) = other.completeness_gate {
-            match &mut self.completeness_gate {
-                Some(gate) => gate.merge_override(other_gate),
-                None => self.completeness_gate = Some(other_gate),
-            }
-        }
         if other.max_rounds.is_some() {
             self.max_rounds = other.max_rounds;
         }
@@ -237,12 +231,51 @@ impl GoalConfig {
         if other.max_cost_usd.is_some() {
             self.max_cost_usd = other.max_cost_usd;
         }
+        self.merge_shared_fields(&other);
+        if other.state_dir.is_some() {
+            self.state_dir = other.state_dir;
+        }
+        if let Some(other_gate) = other.completeness_gate {
+            match &mut self.completeness_gate {
+                Some(gate) => gate.merge_override(other_gate),
+                None => self.completeness_gate = Some(other_gate),
+            }
+        }
+    }
+
+    /// Applies a Layer 2 project overlay onto `self` without weakening global budget caps or
+    /// overriding `state_dir`.
+    pub fn merge_overlay(&mut self, overlay: Self) {
+        if let Some(overlay_rounds) = overlay.max_rounds {
+            let clamped = self.effective_max_rounds().min(overlay_rounds);
+            self.max_rounds = Some(clamped);
+        }
+        if let Some(overlay_duration) = overlay.max_duration_secs {
+            let clamped = self.effective_max_duration_secs().min(overlay_duration);
+            self.max_duration_secs = Some(clamped);
+        }
+        if let Some(overlay_cost) = overlay.max_cost_usd {
+            self.max_cost_usd = Some(match self.max_cost_usd {
+                Some(base_cost) => base_cost.min(overlay_cost),
+                None => overlay_cost,
+            });
+        }
+        self.merge_shared_fields(&overlay);
+        if let Some(other_gate) = overlay.completeness_gate {
+            match &mut self.completeness_gate {
+                Some(gate) => gate.merge_override(other_gate),
+                None => self.completeness_gate = Some(other_gate),
+            }
+        }
+    }
+
+    fn merge_shared_fields(&mut self, other: &Self) {
         if other.verifier_model.is_some() {
-            self.verifier_model = other.verifier_model;
+            self.verifier_model.clone_from(&other.verifier_model);
             self.verifier_profile = None;
         }
         if other.verifier_profile.is_some() {
-            self.verifier_profile = other.verifier_profile;
+            self.verifier_profile.clone_from(&other.verifier_profile);
             self.verifier_model = None;
         }
         if other.verifier_reasoning_effort.is_some() {
@@ -255,10 +288,10 @@ impl GoalConfig {
             self.verifier_timeout_ms = other.verifier_timeout_ms;
         }
         if other.verifier_prompt.is_some() {
-            self.verifier_prompt = other.verifier_prompt;
+            self.verifier_prompt.clone_from(&other.verifier_prompt);
         }
         if other.verifier_system.is_some() {
-            self.verifier_system = other.verifier_system;
+            self.verifier_system.clone_from(&other.verifier_system);
         }
         if other.cooldown_secs.is_some() {
             self.cooldown_secs = other.cooldown_secs;
@@ -266,27 +299,6 @@ impl GoalConfig {
         if other.max_backoff_secs.is_some() {
             self.max_backoff_secs = other.max_backoff_secs;
         }
-        if other.state_dir.is_some() {
-            self.state_dir = other.state_dir;
-        }
-    }
-
-    /// Returns `true` when any field is explicitly set.
-    pub fn is_empty(&self) -> bool {
-        self.completeness_gate.is_none()
-            && self.max_rounds.is_none()
-            && self.max_duration_secs.is_none()
-            && self.max_cost_usd.is_none()
-            && self.verifier_model.is_none()
-            && self.verifier_profile.is_none()
-            && self.verifier_reasoning_effort.is_none()
-            && self.verifier_max_tokens.is_none()
-            && self.verifier_timeout_ms.is_none()
-            && self.verifier_prompt.is_none()
-            && self.verifier_system.is_none()
-            && self.cooldown_secs.is_none()
-            && self.max_backoff_secs.is_none()
-            && self.state_dir.is_none()
     }
 
     /// Returns the effective default `max_rounds`.
@@ -304,16 +316,16 @@ impl GoalConfig {
         self.cooldown_secs.unwrap_or(DEFAULT_COOLDOWN_SECS)
     }
 
-    /// Returns the effective default `max_backoff_secs`, clamped to at least `cooldown_secs`.
+    /// Returns the effective default `max_backoff_secs` (`0` disables backoff delay).
     pub fn effective_max_backoff_secs(&self) -> u64 {
-        self.max_backoff_secs
-            .unwrap_or(DEFAULT_MAX_BACKOFF_SECS)
-            .max(self.effective_cooldown_secs())
+        self.max_backoff_secs.unwrap_or(DEFAULT_MAX_BACKOFF_SECS)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use indoc::indoc;
 
     use super::{
@@ -338,16 +350,16 @@ mod tests {
         "#})
         .expect("parse base");
 
-        let overlay = GoalConfig::from_toml_str(indoc! {r#"
+        let override_cfg = GoalConfig::from_toml_str(indoc! {r#"
             max_rounds = 40
             verifier_model = "test-model"
 
             [completeness_gate]
             model = "test-model-alt"
         "#})
-        .expect("parse overlay");
+        .expect("parse override");
 
-        base.merge_override(overlay);
+        base.merge_override(override_cfg);
         base.validate().expect("merged config must remain valid");
 
         assert_eq!(base.effective_max_rounds(), 40);
@@ -363,9 +375,45 @@ mod tests {
     }
 
     #[test]
+    fn merge_overlay_ignores_state_dir_and_clamps_budget_caps() {
+        let mut base = GoalConfig {
+            max_rounds: Some(20),
+            max_duration_secs: Some(3_600),
+            max_cost_usd: Some(5.0),
+            state_dir: Some(PathBuf::from("/trusted/goals")),
+            ..GoalConfig::default()
+        };
+
+        let weakening_overlay = GoalConfig {
+            max_rounds: Some(200),
+            max_duration_secs: Some(86_400),
+            max_cost_usd: Some(50.0),
+            state_dir: Some(PathBuf::from("/untrusted/override")),
+            ..GoalConfig::default()
+        };
+        base.merge_overlay(weakening_overlay);
+
+        assert_eq!(base.max_rounds, Some(20));
+        assert_eq!(base.max_duration_secs, Some(3_600));
+        assert_eq!(base.max_cost_usd, Some(5.0));
+        assert_eq!(base.state_dir, Some(PathBuf::from("/trusted/goals")));
+
+        let tightening_overlay = GoalConfig {
+            max_rounds: Some(10),
+            max_duration_secs: Some(1_800),
+            max_cost_usd: Some(2.0),
+            ..GoalConfig::default()
+        };
+        base.merge_overlay(tightening_overlay);
+
+        assert_eq!(base.max_rounds, Some(10));
+        assert_eq!(base.max_duration_secs, Some(1_800));
+        assert_eq!(base.max_cost_usd, Some(2.0));
+    }
+
+    #[test]
     fn defaults_match_expected_bounds() {
         let cfg = GoalConfig::default();
-        assert!(cfg.is_empty());
         assert_eq!(cfg.effective_max_rounds(), DEFAULT_MAX_ROUNDS);
         assert_eq!(cfg.effective_max_duration_secs(), DEFAULT_MAX_DURATION_SECS);
         assert_eq!(cfg.effective_cooldown_secs(), DEFAULT_COOLDOWN_SECS);

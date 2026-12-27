@@ -3,13 +3,17 @@
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail};
+use indoc::formatdoc;
 use ox_protocol::plugin::{
     CommandInvokeParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
     PluginCommandOutputMode,
 };
 
 use crate::config::GoalConfig;
-use crate::state::{GoalState, GoalStatus, GoalStore, now_epoch_ms};
+use crate::state::{
+    GoalBudgetOverrides, GoalLifecycleEffect, GoalState, GoalStatus, GoalStore, now_epoch_ms,
+    trim_non_empty,
+};
 
 /// Slash command name advertised by `ox-plugin-goal`.
 pub const GOAL_COMMAND_NAME: &str = "goal";
@@ -29,36 +33,8 @@ pub enum GoalCommand {
     Start {
         /// Natural-language goal objective.
         objective: String,
-        /// Optional round limit override (`--max-rounds`).
-        max_rounds: Option<u32>,
-        /// Optional wall-clock duration override in seconds (`--max-hours`).
-        max_duration_secs: Option<u64>,
-        /// Optional cumulative cost cap override in USD (`--max-cost`).
-        max_cost_usd: Option<f64>,
-    },
-}
-
-/// Side effect produced by executing a `/goal` command or tool so the server can update notices
-/// and standing hook state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GoalLifecycleEffect {
-    /// No active-goal state change.
-    None,
-    /// Session goal is now active.
-    Activated {
-        /// Session identifier.
-        session_id: String,
-        /// Goal start timestamp in epoch milliseconds.
-        started_at_ms: i64,
-        /// Rounds started so far.
-        rounds_started: u32,
-        /// Configured round budget.
-        max_rounds: u32,
-    },
-    /// Session goal is no longer active (paused, cleared, or terminated).
-    Deactivated {
-        /// Session identifier.
-        session_id: String,
+        /// Optional inline budget overrides.
+        overrides: GoalBudgetOverrides,
     },
 }
 
@@ -97,42 +73,42 @@ pub fn parse_goal_command(raw_args: &str) -> Result<GoalCommand> {
 
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
     let mut objective_parts = Vec::new();
-    let mut max_rounds: Option<u32> = None;
-    let mut max_duration_secs: Option<u64> = None;
-    let mut max_cost_usd: Option<f64> = None;
+    let mut overrides = GoalBudgetOverrides::default();
 
     let mut idx = 0usize;
     while idx < tokens.len() {
         let token = tokens[idx];
-        if let Some(val) = token.strip_prefix("--max-rounds=") {
-            max_rounds = Some(parse_positive_u32("--max-rounds", val)?);
-        } else if token == "--max-rounds" {
-            idx += 1;
-            let val = tokens
-                .get(idx)
-                .copied()
-                .ok_or_else(|| anyhow!("--max-rounds requires a positive integer value"))?;
-            max_rounds = Some(parse_positive_u32("--max-rounds", val)?);
-        } else if let Some(val) = token.strip_prefix("--max-hours=") {
-            max_duration_secs = Some(parse_positive_hours_to_secs("--max-hours", val)?);
-        } else if token == "--max-hours" {
-            idx += 1;
-            let val = tokens
-                .get(idx)
-                .copied()
-                .ok_or_else(|| anyhow!("--max-hours requires a positive number"))?;
-            max_duration_secs = Some(parse_positive_hours_to_secs("--max-hours", val)?);
-        } else if let Some(val) = token.strip_prefix("--max-cost=") {
-            max_cost_usd = Some(parse_non_negative_f64("--max-cost", val)?);
-        } else if token == "--max-cost" {
-            idx += 1;
-            let val = tokens
-                .get(idx)
-                .copied()
-                .ok_or_else(|| anyhow!("--max-cost requires a non-negative USD amount"))?;
-            max_cost_usd = Some(parse_non_negative_f64("--max-cost", val)?);
-        } else {
-            objective_parts.push(token);
+        let (flag, inline_val) = match token.split_once('=') {
+            Some((name, val)) if name.starts_with("--max-") => (name, Some(val)),
+            _ => (token, None),
+        };
+        match flag {
+            "--max-rounds" => {
+                let val = take_flag_value(
+                    flag,
+                    inline_val,
+                    &tokens,
+                    &mut idx,
+                    "a positive integer value",
+                )?;
+                overrides.max_rounds = Some(parse_positive_u32(flag, val)?);
+            }
+            "--max-hours" => {
+                let val =
+                    take_flag_value(flag, inline_val, &tokens, &mut idx, "a positive number")?;
+                overrides.max_duration_secs = Some(parse_positive_hours_to_secs(flag, val)?);
+            }
+            "--max-cost" => {
+                let val = take_flag_value(
+                    flag,
+                    inline_val,
+                    &tokens,
+                    &mut idx,
+                    "a non-negative USD amount",
+                )?;
+                overrides.max_cost_usd = Some(parse_non_negative_f64(flag, val)?);
+            }
+            _ => objective_parts.push(token),
         }
         idx += 1;
     }
@@ -146,10 +122,25 @@ pub fn parse_goal_command(raw_args: &str) -> Result<GoalCommand> {
 
     Ok(GoalCommand::Start {
         objective,
-        max_rounds,
-        max_duration_secs,
-        max_cost_usd,
+        overrides,
     })
+}
+
+fn take_flag_value<'a>(
+    flag: &str,
+    inline_val: Option<&'a str>,
+    tokens: &[&'a str],
+    idx: &mut usize,
+    expected: &str,
+) -> Result<&'a str> {
+    if let Some(val) = inline_val {
+        return Ok(val);
+    }
+    *idx += 1;
+    tokens
+        .get(*idx)
+        .copied()
+        .ok_or_else(|| anyhow!("{flag} requires {expected}"))
 }
 
 /// Executes a `/goal` command invocation against `store` and `config`.
@@ -158,47 +149,27 @@ pub fn execute_goal_command(
     config: &GoalConfig,
     store: &GoalStore,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
-    let session_id = params
-        .context
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let session_id = trim_non_empty(params.context.session_id.as_deref())
         .ok_or_else(|| anyhow!("cannot manage a goal without an active session_id"))?;
 
-    let command = parse_goal_command(&params.args)?;
-    let now_ms = now_epoch_ms();
-
-    match command {
-        GoalCommand::Status => cmd_status(session_id, store, now_ms),
+    match parse_goal_command(&params.args)? {
+        GoalCommand::Status => cmd_status(session_id, store),
         GoalCommand::Pause => cmd_pause(session_id, store),
         GoalCommand::Resume => cmd_resume(session_id, store),
         GoalCommand::Clear => cmd_clear(session_id, store),
         GoalCommand::Start {
             objective,
-            max_rounds,
-            max_duration_secs,
-            max_cost_usd,
-        } => cmd_start(
-            session_id,
-            &objective,
-            config,
-            store,
-            max_rounds,
-            max_duration_secs,
-            max_cost_usd,
-            now_ms,
-        ),
+            overrides,
+        } => cmd_start(session_id, &objective, config, store, overrides),
     }
 }
 
 fn cmd_status(
     session_id: &str,
     store: &GoalStore,
-    now_ms: i64,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
     let content = match store.load(session_id)? {
-        Some(ref goal) => format_goal_status(goal, now_ms),
+        Some(ref goal) => format_goal_status(goal, now_epoch_ms()),
         None => {
             "No goal is configured for this session. Start one with `/goal <objective>`.".to_owned()
         }
@@ -234,10 +205,11 @@ fn cmd_pause(
     }
     state.status = GoalStatus::Paused;
     store.save(session_id, &state)?;
+    let rounds_started = state.rounds_started;
+    let max_rounds = state.max_rounds;
     Ok((
         system_output(format!(
-            "Goal paused ({}/{} rounds). Resume with `/goal resume`.",
-            state.rounds_started, state.max_rounds
+            "Goal paused ({rounds_started}/{max_rounds} rounds). Resume with `/goal resume`."
         )),
         GoalLifecycleEffect::Deactivated {
             session_id: session_id.to_owned(),
@@ -280,9 +252,11 @@ fn cmd_resume(
         max_rounds: state.max_rounds,
     };
     let objective = &state.objective;
-    let content = format!(
-        "Resume working on the active session goal: {objective}\n\nCheck `goal_status` if you need a reminder of prior progress notes."
-    );
+    let content = formatdoc! {"
+        Resume working on the active session goal: {objective}
+
+        Check `goal_status` if you need a reminder of prior progress notes."
+    };
     Ok((
         PluginCommandOutput {
             content,
@@ -299,42 +273,33 @@ fn cmd_clear(
     session_id: &str,
     store: &GoalStore,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
+    let was_active = store
+        .load(session_id)?
+        .is_some_and(|state| state.status.is_active());
     let removed = store.delete(session_id)?;
     let message = if removed {
         "Cleared the session goal."
     } else {
         "No goal was configured for this session."
     };
-    Ok((
-        system_output(message),
+    let effect = if removed && was_active {
         GoalLifecycleEffect::Deactivated {
             session_id: session_id.to_owned(),
-        },
-    ))
+        }
+    } else {
+        GoalLifecycleEffect::None
+    };
+    Ok((system_output(message), effect))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps inline budget overrides explicit without a single-use parameter wrapper"
-)]
 fn cmd_start(
     session_id: &str,
     objective: &str,
     config: &GoalConfig,
     store: &GoalStore,
-    max_rounds: Option<u32>,
-    max_duration_secs: Option<u64>,
-    max_cost_usd: Option<f64>,
-    now_ms: i64,
+    overrides: GoalBudgetOverrides,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
-    let state = GoalState::new(
-        objective.to_owned(),
-        config,
-        max_rounds,
-        max_duration_secs,
-        max_cost_usd,
-        now_ms,
-    );
+    let state = GoalState::new(objective.to_owned(), config, overrides, now_epoch_ms());
     store.save(session_id, &state)?;
 
     let effect = GoalLifecycleEffect::Activated {
@@ -344,9 +309,11 @@ fn cmd_start(
         max_rounds: state.max_rounds,
     };
     let budget = format_budget_summary(&state);
-    let content = format!(
-        "Work toward the following session goal until it is verified complete ({budget}):\n\n{objective}"
-    );
+    let content = formatdoc! {"
+        Work toward the following session goal until it is verified complete ({budget}):
+
+        {objective}"
+    };
     Ok((
         PluginCommandOutput {
             content,
@@ -367,17 +334,17 @@ pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
         Some(cap) => format!("${:.4} / ${cap:.4}", state.cumulative_cost_usd),
         None => format!("${:.4}", state.cumulative_cost_usd),
     };
+    let status = state.status;
+    let objective = &state.objective;
+    let rounds_started = state.rounds_started;
+    let max_rounds = state.max_rounds;
 
     let mut out = String::new();
     _ = writeln!(out, "## Goal Status");
     _ = writeln!(out);
-    _ = writeln!(out, "- **Status**: `{}`", state.status);
-    _ = writeln!(out, "- **Objective**: {}", state.objective);
-    _ = writeln!(
-        out,
-        "- **Rounds**: {} / {}",
-        state.rounds_started, state.max_rounds
-    );
+    _ = writeln!(out, "- **Status**: `{status}`");
+    _ = writeln!(out, "- **Objective**: {objective}");
+    _ = writeln!(out, "- **Rounds**: {rounds_started} / {max_rounds}");
     _ = writeln!(out, "- **Elapsed**: {elapsed} / {max_duration}");
     _ = writeln!(out, "- **Cost**: {cost}");
     if let Some(reason) = &state.last_verdict_reason {
@@ -395,9 +362,11 @@ pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
 }
 
 fn format_budget_summary(state: &GoalState) -> String {
+    let max_rounds = state.max_rounds;
+    let max_duration = format_duration(state.max_duration_secs);
     let mut parts = vec![
-        format!("max {} rounds", state.max_rounds),
-        format!("max {}", format_duration(state.max_duration_secs)),
+        format!("max {max_rounds} rounds"),
+        format!("max {max_duration}"),
     ];
     if let Some(cap) = state.max_cost_usd {
         parts.push(format!("max ${cap:.2}"));
@@ -469,13 +438,9 @@ mod tests {
     use ox_protocol::plugin::{CommandInvokeParams, PluginCommandContext, PluginCommandOutputMode};
     use tempfile::TempDir;
 
+    use super::{GOAL_COMMAND_NAME, GoalCommand, execute_goal_command, parse_goal_command};
     use crate::config::GoalConfig;
-    use crate::state::{GoalStatus, GoalStore};
-
-    use super::{
-        GOAL_COMMAND_NAME, GoalCommand, GoalLifecycleEffect, execute_goal_command,
-        parse_goal_command,
-    };
+    use crate::state::{GoalBudgetOverrides, GoalLifecycleEffect, GoalStatus, GoalStore};
 
     fn invoke(args: &str, session_id: Option<&str>) -> CommandInvokeParams {
         CommandInvokeParams {
@@ -514,9 +479,11 @@ mod tests {
                 .expect("start with flags"),
             GoalCommand::Start {
                 objective: "Fix all warnings".to_owned(),
-                max_rounds: Some(15),
-                max_duration_secs: Some(9_000),
-                max_cost_usd: Some(3.25),
+                overrides: GoalBudgetOverrides {
+                    max_rounds: Some(15),
+                    max_duration_secs: Some(9_000),
+                    max_cost_usd: Some(3.25),
+                },
             }
         );
 
@@ -531,6 +498,11 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let store = GoalStore::new(dir.path().to_path_buf());
         let config = GoalConfig::default();
+
+        let (_, empty_clear_effect) =
+            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store)
+                .expect("clear when absent");
+        assert_eq!(empty_clear_effect, GoalLifecycleEffect::None);
 
         let (start_out, start_effect) = execute_goal_command(
             &invoke(

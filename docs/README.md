@@ -61,6 +61,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | [Plugin Callbacks]                             | Plugin-to-host `host/*` callback request and response schemas                      |
 | [Plugin UI]                                    | Shared render context, ANSI statusline and views, and tool cards                   |
 | [`ox-plugin-compaction`][ox-plugin-compaction] | Summarization, file tracking, and prompt config                                    |
+| [`ox-plugin-goal`][ox-plugin-goal]             | Per-session autonomous goal loops and single-turn completeness gates               |
 | [`ox-plugin-guard`][ox-plugin-guard]           | Declarative TOML prompt and agent lifecycle hooks                                  |
 | [`ox-plugin-mcp`][ox-plugin-mcp]               | Stdio and Streamable HTTP MCP bridge configuration                                 |
 | [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`)           |
@@ -98,6 +99,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [Official Plugins]: reference/plugins/index.md
 [Overview]: architecture/overview.md
 [ox-plugin-compaction]: ../plugins/ox-plugin-compaction/README.md
+[ox-plugin-goal]: ../plugins/ox-plugin-goal/README.md
 [ox-plugin-guard]: ../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
