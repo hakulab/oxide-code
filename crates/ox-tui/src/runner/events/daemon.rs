@@ -11,7 +11,6 @@ use crate::runner::{LoopControl, LoopState, RunnerHost};
 
 const DAEMON_NOTICE_KEY: &str = "daemon.notice";
 const DAEMON_DISCONNECT_NOTICE_KEY: &str = "daemon.disconnected";
-const PLUGIN_NOTICE_PREFIX: &str = "plugin.notice.";
 
 pub(in crate::runner) fn handle_daemon_select<B: Backend, H: RunnerHost<B>>(
     maybe_event: Option<DaemonHostEvent>,
@@ -35,7 +34,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
     match event {
         DaemonHostEvent::SnapshotReset => {
             app.reset_transcript_for_snapshot();
-            _ = app.notices_mut().remove_prefix(PLUGIN_NOTICE_PREFIX);
+            app.clear_plugin_notices();
         }
 
         DaemonHostEvent::ReplayComplete { is_busy } => {

@@ -230,12 +230,16 @@ impl App {
         &self.env.plugins
     }
 
+    pub(crate) fn clear_plugin_notices(&mut self) {
+        self.remove_notice_prefix(PLUGIN_NOTICE_PREFIX);
+    }
+
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
         self.plugins.restarting.clear();
         self.plugins.reloading.clear();
         self.plugins.restarting_services.clear();
         self.remove_notice_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
-        self.remove_notice_prefix(PLUGIN_NOTICE_PREFIX);
+        self.clear_plugin_notices();
         self.plugins.unavailable = plugins
             .iter()
             .filter(|client| client.is_unavailable())
