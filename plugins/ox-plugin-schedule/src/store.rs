@@ -1,0 +1,259 @@
+//! Atomic `0600` JSON persistence for scheduled timers and cron jobs.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use ox_sys::fs::{atomic_write_private, ensure_private_parent_dir, read_optional};
+use ox_sys::xdg;
+use serde::{Deserialize, Serialize};
+
+/// Current on-disk JSON schema version.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// Environment variable overriding the default schedule store path.
+pub const ENV_SCHEDULE_STORE: &str = "OX_SCHEDULE_STORE";
+
+/// Schedule trigger specification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Trigger {
+    /// Fires once at the specified Unix epoch millisecond timestamp.
+    OneShot { fire_at_ms: i64 },
+    /// Fires repeatedly every `every_secs` seconds.
+    Interval { every_secs: u64 },
+    /// Fires according to a 5-field cron expression evaluated in an IANA timezone.
+    Cron { expr: String, tz: String },
+}
+
+/// Persisted schedule record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// Stable unique schedule identifier (such as `schedule-1`).
+    pub id: String,
+    /// Optional target session identifier for prompt delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Optional working directory recorded when the schedule was created.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// Prompt text enqueued when the schedule fires.
+    pub prompt: String,
+    /// Trigger timing definition.
+    pub trigger: Trigger,
+    /// Whether this schedule is currently active.
+    pub enabled: bool,
+    /// Next scheduled fire timestamp in Unix epoch milliseconds, if active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_fire_at_ms: Option<i64>,
+    /// Most recent fire timestamp in Unix epoch milliseconds, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_fired_at_ms: Option<i64>,
+    /// Total number of times this schedule has fired.
+    pub fire_count: u64,
+    /// Creation timestamp in Unix epoch milliseconds.
+    pub created_at_ms: i64,
+}
+
+/// Root JSON document stored at `schedules.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleFile {
+    /// Schema version (`1`).
+    pub schema_version: u32,
+    /// Persisted schedules in creation order.
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
+}
+
+impl Default for ScheduleFile {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            schedules: Vec::new(),
+        }
+    }
+}
+
+/// Returns the default schedule store path (`$XDG_STATE_HOME/ox/schedules.json`).
+pub fn default_store_path() -> Option<PathBuf> {
+    xdg::state_home().map(|dir| dir.join("ox").join("schedules.json"))
+}
+
+/// Resolves the schedule store path in precedence order:
+/// 1. explicit `config_path`
+/// 2. `OX_SCHEDULE_STORE` environment variable
+/// 3. `$XDG_STATE_HOME/ox/schedules.json`
+pub fn resolve_store_path(config_path: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = config_path
+        && !path.as_os_str().is_empty()
+    {
+        return Ok(path.to_path_buf());
+    }
+    if let Some(env_path) = std::env::var_os(ENV_SCHEDULE_STORE)
+        && !env_path.is_empty()
+    {
+        return Ok(PathBuf::from(env_path));
+    }
+    default_store_path()
+        .context("could not resolve schedule store path: neither XDG_STATE_HOME nor HOME is set")
+}
+
+/// Loads `ScheduleFile` from `path`, returning an empty schema-v1 document if the file does not
+/// exist.
+pub fn load_store(path: &Path) -> Result<ScheduleFile> {
+    let Some(raw) = read_optional(path)
+        .with_context(|| format!("failed to read schedule store `{}`", path.display()))?
+    else {
+        return Ok(ScheduleFile::default());
+    };
+
+    if raw.trim().is_empty() {
+        return Ok(ScheduleFile::default());
+    }
+
+    let file: ScheduleFile = serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse schedule store `{}`", path.display()))?;
+    if file.schema_version != CURRENT_SCHEMA_VERSION {
+        bail!(
+            "unsupported schedule store schema_version {} in `{}` (expected {CURRENT_SCHEMA_VERSION})",
+            file.schema_version,
+            path.display()
+        );
+    }
+    Ok(file)
+}
+
+/// Persists `file` atomically with `0o600` permissions, ensuring the parent directory is private
+/// (`0o700`) when owned by the user and non-sticky.
+pub fn save_store(path: &Path, file: &ScheduleFile) -> Result<()> {
+    ensure_private_parent_dir(path)
+        .with_context(|| format!("failed to prepare directory for `{}`", path.display()))?;
+    let mut bytes =
+        serde_json::to_vec_pretty(file).context("failed to serialize schedule store")?;
+    bytes.push(b'\n');
+    atomic_write_private(path, &bytes).with_context(|| {
+        format!(
+            "failed to atomically write schedule store `{}`",
+            path.display()
+        )
+    })
+}
+
+/// Generates the next sequential `schedule-<n>` identifier that does not collide with any existing
+/// schedule in `schedules`.
+pub fn next_schedule_id(schedules: &[Schedule]) -> String {
+    let max_num = schedules
+        .iter()
+        .filter_map(|schedule| schedule.id.strip_prefix("schedule-"))
+        .filter_map(|suffix| suffix.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("schedule-{}", max_num.saturating_add(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+
+    use tempfile::TempDir;
+
+    use super::{
+        CURRENT_SCHEMA_VERSION, Schedule, ScheduleFile, Trigger, load_store, next_schedule_id,
+        save_store,
+    };
+
+    #[test]
+    fn missing_and_empty_store_load_as_default() {
+        let dir = TempDir::new().expect("tempdir");
+        let missing = dir.path().join("schedules.json");
+        assert_eq!(
+            load_store(&missing).expect("missing"),
+            ScheduleFile::default()
+        );
+
+        let empty = dir.path().join("empty.json");
+        fs::write(&empty, "   \n").expect("write empty");
+        assert_eq!(load_store(&empty).expect("empty"), ScheduleFile::default());
+    }
+
+    #[test]
+    fn save_and_reload_round_trip_with_0600_permissions() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("state").join("schedules.json");
+
+        let file = ScheduleFile {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            schedules: vec![
+                Schedule {
+                    id: "schedule-1".into(),
+                    session_id: Some("session-a".into()),
+                    cwd: Some(PathBuf::from("/workspace")),
+                    prompt: "Check CI".into(),
+                    trigger: Trigger::OneShot {
+                        fire_at_ms: 1_800_000_000_000,
+                    },
+                    enabled: true,
+                    next_fire_at_ms: Some(1_800_000_000_000),
+                    last_fired_at_ms: None,
+                    fire_count: 0,
+                    created_at_ms: 1_799_999_000_000,
+                },
+                Schedule {
+                    id: "schedule-2".into(),
+                    session_id: None,
+                    cwd: None,
+                    prompt: "Daily digest".into(),
+                    trigger: Trigger::Cron {
+                        expr: "0 9 * * 1-5".into(),
+                        tz: "UTC".into(),
+                    },
+                    enabled: true,
+                    next_fire_at_ms: Some(1_800_010_000_000),
+                    last_fired_at_ms: Some(1_799_920_000_000),
+                    fire_count: 3,
+                    created_at_ms: 1_799_000_000_000,
+                },
+            ],
+        };
+
+        save_store(&store_path, &file).expect("save store");
+
+        let parent_mode = fs::metadata(store_path.parent().expect("parent"))
+            .expect("parent metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(parent_mode, 0o700);
+
+        let file_mode = fs::metadata(&store_path)
+            .expect("file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+
+        let reloaded = load_store(&store_path).expect("reload store");
+        assert_eq!(reloaded, file);
+        assert_eq!(next_schedule_id(&reloaded.schedules), "schedule-3");
+    }
+
+    #[test]
+    fn corrupt_json_and_unknown_schema_version_return_errors() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let corrupt = dir.path().join("corrupt.json");
+        fs::write(&corrupt, "{ not valid json").expect("write corrupt");
+        let err = load_store(&corrupt).expect_err("corrupt JSON must fail");
+        assert!(err.to_string().contains("failed to parse schedule store"));
+
+        let wrong_version = dir.path().join("v99.json");
+        fs::write(&wrong_version, r#"{"schema_version":99,"schedules":[]}"#)
+            .expect("write wrong version");
+        let err = load_store(&wrong_version).expect_err("unknown schema version must fail");
+        assert!(
+            err.to_string()
+                .contains("unsupported schedule store schema_version 99")
+        );
+    }
+}

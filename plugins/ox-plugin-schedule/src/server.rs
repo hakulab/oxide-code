@@ -1,0 +1,482 @@
+//! Bidirectional NDJSON-RPC 2.0 server loop and dispatch for `ox-plugin-schedule`.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use ox_jsonrpc::{
+    ConcurrentAction, PeerHandle, Response, RpcError, parse_optional_params, parse_params,
+    serve_ndjson_bidirectional,
+};
+use ox_protocol::plugin::{
+    CommandInvokeParams, CommandListResult, InitializeParams, PluginCapabilities, PluginManifest,
+    ToolCallParams,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::commands::{SCHEDULE_COMMAND_NAME, handle_command, schedule_command};
+use crate::engine::{Clock, ScheduleEngine, SystemClock};
+use crate::store::resolve_store_path;
+use crate::tools::{handle_tool_call, schedule_tools};
+
+const PLUGIN_NAME: &str = "ox-plugin-schedule";
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginConfig {
+    store_path: Option<PathBuf>,
+}
+
+struct RunningEngine {
+    engine: Arc<ScheduleEngine>,
+    cancel: CancellationToken,
+    handle: JoinHandle<()>,
+}
+
+impl RunningEngine {
+    fn stop(self) -> JoinHandle<()> {
+        self.cancel.cancel();
+        self.handle
+    }
+}
+
+/// Serves bidirectional NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to
+/// `writer`.
+pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_with_clock(reader, writer, Arc::new(SystemClock)).await
+}
+
+pub(crate) async fn serve_with_clock<R, W>(
+    reader: R,
+    writer: W,
+    clock: Arc<dyn Clock>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let runtime: Arc<Mutex<Option<RunningEngine>>> = Arc::new(Mutex::new(None));
+    let runtime_dispatch = Arc::clone(&runtime);
+
+    let result = serve_ndjson_bidirectional(
+        reader,
+        writer,
+        SHUTDOWN_DRAIN_TIMEOUT,
+        "schedule",
+        move |req, _cancel, peer| {
+            let id = req
+                .id
+                .expect("serve_ndjson_bidirectional filters notifications");
+            let params = req.params.unwrap_or(Value::Null);
+
+            match req.method.as_str() {
+                "initialize" => match handle_initialize(params, &runtime_dispatch, &clock, peer) {
+                    Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
+
+                "command/list" => {
+                    let list = CommandListResult {
+                        commands: vec![schedule_command()],
+                    };
+                    ConcurrentAction::Reply(Response::ok_serialize(id, &list))
+                }
+
+                "command/invoke" => match handle_command_invoke(params, &runtime_dispatch) {
+                    Ok(output) => ConcurrentAction::Reply(Response::ok_serialize(id, &output)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
+
+                "tool/call" => match handle_tool_call_rpc(params, &runtime_dispatch) {
+                    Ok(output) => ConcurrentAction::Reply(Response::ok_serialize(id, &output)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
+
+                "shutdown" => {
+                    if let Some(running) = runtime_dispatch
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                    {
+                        running.cancel.cancel();
+                    }
+                    ConcurrentAction::Shutdown(Response::ok(id, json!({})))
+                }
+
+                other => {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other)))
+                }
+            }
+        },
+    )
+    .await
+    .context("failed to serve NDJSON-RPC loop");
+
+    let running = runtime
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(running) = running {
+        _ = running.stop().await;
+    }
+
+    result
+}
+
+fn handle_initialize(
+    params: Value,
+    runtime: &Mutex<Option<RunningEngine>>,
+    clock: &Arc<dyn Clock>,
+    peer: &PeerHandle,
+) -> std::result::Result<PluginManifest, RpcError> {
+    let parsed: InitializeParams<Option<PluginConfig>> =
+        parse_optional_params("initialize", params)?;
+    let cfg = parsed.config.unwrap_or_default();
+    let store_path = resolve_store_path(cfg.store_path.as_deref())
+        .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
+
+    let engine = ScheduleEngine::load(store_path, Arc::clone(clock), Arc::new(peer.clone()))
+        .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
+
+    let cancel = CancellationToken::new();
+    let handle = engine.spawn_loop(cancel.clone());
+
+    let previous = runtime
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(RunningEngine {
+            engine,
+            cancel,
+            handle,
+        });
+    if let Some(prev) = previous {
+        prev.cancel.cancel();
+    }
+
+    Ok(plugin_manifest())
+}
+
+fn handle_command_invoke(
+    params: Value,
+    runtime: &Mutex<Option<RunningEngine>>,
+) -> std::result::Result<ox_protocol::plugin::PluginCommandOutput, RpcError> {
+    let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
+    if invoke.name != SCHEDULE_COMMAND_NAME {
+        return Err(RpcError::invalid_params(format!(
+            "unknown command `{}`",
+            invoke.name
+        )));
+    }
+    let engine = active_engine(runtime)?;
+    handle_command(&engine, &invoke).map_err(|err| RpcError::invalid_params(format!("{err:#}")))
+}
+
+fn handle_tool_call_rpc(
+    params: Value,
+    runtime: &Mutex<Option<RunningEngine>>,
+) -> std::result::Result<ox_protocol::plugin::ToolCallResult, RpcError> {
+    let call: ToolCallParams = parse_params("tool/call", params)?;
+    let engine = active_engine(runtime)?;
+    Ok(handle_tool_call(&engine, &call))
+}
+
+fn active_engine(
+    runtime: &Mutex<Option<RunningEngine>>,
+) -> std::result::Result<Arc<ScheduleEngine>, RpcError> {
+    runtime
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|running| Arc::clone(&running.engine))
+        .ok_or_else(|| RpcError::internal_error("plugin not initialized"))
+}
+
+fn plugin_manifest() -> PluginManifest {
+    PluginManifest {
+        capabilities: PluginCapabilities {
+            standing_hooks: true,
+            ..PluginCapabilities::default()
+        },
+        tools: schedule_tools(),
+        commands: vec![schedule_command()],
+        ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+    use ox_jsonrpc::{LineReader, ParsedFrame, Request, Response, parse_frame, write_message};
+    use ox_protocol::plugin::{
+        EnqueueDelivery, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_STANDING_STATE,
+        HostEnqueuePromptParams, HostEnqueuePromptResult, HostStandingStateParams,
+        PluginCommandOutput, PluginManifest, ToolCallResult,
+    };
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::serve_with_clock;
+    use crate::engine::Clock;
+
+    struct PausedClock {
+        base_ms: i64,
+        start: tokio::time::Instant,
+    }
+
+    impl PausedClock {
+        fn new(iso: &str) -> Arc<Self> {
+            Arc::new(Self {
+                base_ms: iso
+                    .parse::<Timestamp>()
+                    .expect("valid timestamp")
+                    .as_millisecond(),
+                start: tokio::time::Instant::now(),
+            })
+        }
+    }
+
+    impl Clock for PausedClock {
+        fn now_ms(&self) -> i64 {
+            let elapsed = i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX);
+            self.base_ms.saturating_add(elapsed)
+        }
+    }
+
+    struct TestHarness {
+        _dir: TempDir,
+        writer: tokio::io::DuplexStream,
+        reader: LineReader<tokio::io::DuplexStream>,
+        server: tokio::task::JoinHandle<anyhow::Result<()>>,
+        next_id: i64,
+    }
+
+    impl TestHarness {
+        async fn start() -> (Self, PluginManifest) {
+            let dir = TempDir::new().expect("tempdir");
+            let store_path = dir.path().join("schedules.json");
+            let clock = PausedClock::new("2026-06-01T10:00:00Z");
+
+            let (writer, server_r) = tokio::io::duplex(16 * 1024);
+            let (server_w, client_r) = tokio::io::duplex(16 * 1024);
+            let server = tokio::spawn(serve_with_clock(server_r, server_w, clock));
+            let mut harness = Self {
+                _dir: dir,
+                writer,
+                reader: LineReader::new(client_r),
+                server,
+                next_id: 1,
+            };
+            let (resp, notifs) = harness
+                .call(
+                    "initialize",
+                    json!({ "protocol_version": 1, "config": { "store_path": store_path } }),
+                )
+                .await;
+            assert_eq!(notifs, Vec::new());
+            let manifest: PluginManifest =
+                serde_json::from_value(resp.into_result().expect("init ok"))
+                    .expect("decode manifest");
+            (harness, manifest)
+        }
+
+        async fn call(&mut self, method: &str, params: Value) -> (Response, Vec<Request>) {
+            let id = self.next_id;
+            self.next_id += 1;
+            let req = Request::new(id, method, params);
+            write_message(&mut self.writer, &req)
+                .await
+                .expect("write request");
+            let mut notifications = Vec::new();
+            loop {
+                let line = self
+                    .reader
+                    .read_line()
+                    .await
+                    .expect("read line")
+                    .expect("unexpected EOF");
+                match parse_frame(&line).expect("parse frame") {
+                    ParsedFrame::Response(resp) => return (resp, notifications),
+                    ParsedFrame::Request(frame) => notifications.push(frame),
+                }
+            }
+        }
+
+        async fn shutdown(mut self) {
+            let (resp, _) = self.call("shutdown", json!({})).await;
+            assert_eq!(resp.into_result().expect("shutdown ok"), json!({}));
+            drop(self.writer);
+            self.server.await.expect("join server").expect("server ok");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jsonrpc_round_trip_commands_standing_state_and_enqueue() {
+        let (mut h, manifest) = TestHarness::start().await;
+        assert_eq!(manifest.name, "ox-plugin-schedule");
+        assert!(manifest.capabilities.standing_hooks);
+        assert_eq!(manifest.commands.len(), 1);
+        assert_eq!(manifest.commands[0].name, "schedule");
+        assert_eq!(manifest.tools.len(), 3);
+        assert!(manifest.tools.iter().all(|tool| tool.deferred));
+
+        let (add_resp, add_notifs) = h
+            .call(
+                "command/invoke",
+                json!({
+                    "name": "schedule",
+                    "args": "add in 15s Check build",
+                    "context": { "session_id": "session-42", "cwd": "/repo" }
+                }),
+            )
+            .await;
+        let add_out: PluginCommandOutput =
+            serde_json::from_value(add_resp.into_result().expect("add ok")).expect("decode add");
+        assert!(add_out.content.contains("schedule-1"));
+        assert_eq!(add_notifs.len(), 1);
+        assert_eq!(add_notifs[0].method, HOST_METHOD_STANDING_STATE);
+        let standing: HostStandingStateParams =
+            serde_json::from_value(add_notifs[0].params.clone().expect("params"))
+                .expect("decode standing_state");
+        assert_eq!(standing.active_count, 1);
+
+        let (list_resp, _) = h
+            .call(
+                "command/invoke",
+                json!({ "name": "schedule", "args": "list" }),
+            )
+            .await;
+        let list_out: PluginCommandOutput =
+            serde_json::from_value(list_resp.into_result().expect("list ok")).expect("decode list");
+        assert!(list_out.content.contains("schedule-1"));
+        assert!(list_out.content.contains("Check build"));
+
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let mut saw_standing_zero = false;
+        let mut saw_enqueue = false;
+        while !(saw_standing_zero && saw_enqueue) {
+            let line = h
+                .reader
+                .read_line()
+                .await
+                .expect("read line")
+                .expect("unexpected EOF");
+            let ParsedFrame::Request(frame) = parse_frame(&line).expect("parse frame") else {
+                panic!("expected request/notification frame");
+            };
+            if frame.method == HOST_METHOD_STANDING_STATE {
+                let st: HostStandingStateParams =
+                    serde_json::from_value(frame.params.expect("standing params"))
+                        .expect("decode standing");
+                assert_eq!(st.active_count, 0);
+                saw_standing_zero = true;
+            } else if frame.method == HOST_METHOD_ENQUEUE_PROMPT {
+                let req_id = frame.id.expect("enqueue request id");
+                let params: HostEnqueuePromptParams =
+                    serde_json::from_value(frame.params.expect("enqueue params"))
+                        .expect("decode enqueue");
+                assert_eq!(params.prompt, "Check build");
+                assert_eq!(params.session_id.as_deref(), Some("session-42"));
+                assert!(params.wake_if_idle);
+                let reply = Response::ok_serialize(
+                    req_id,
+                    &HostEnqueuePromptResult {
+                        accepted: true,
+                        delivery: EnqueueDelivery::StartedTurn,
+                    },
+                );
+                write_message(&mut h.writer, &reply)
+                    .await
+                    .expect("write enqueue reply");
+                saw_enqueue = true;
+            }
+        }
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jsonrpc_round_trip_deferred_tools_and_unknown_tool() {
+        let (mut h, _) = TestHarness::start().await;
+
+        let (create_resp, create_notifs) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "schedule_create",
+                    "arguments": { "cron": "0 9 * * 1-5", "tz": "UTC", "prompt": "Standup" },
+                    "session_id": "session-42"
+                }),
+            )
+            .await;
+        let create_out: ToolCallResult =
+            serde_json::from_value(create_resp.into_result().expect("create ok"))
+                .expect("decode create");
+        assert!(!create_out.is_error);
+        let created_json: Value =
+            serde_json::from_str(&create_out.content).expect("parse created json");
+        assert_eq!(created_json["id"], "schedule-1");
+        assert_eq!(create_notifs.len(), 1);
+
+        let (tool_list_resp, _) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "schedule_list",
+                    "arguments": { "include_disabled": false }
+                }),
+            )
+            .await;
+        let tool_list_out: ToolCallResult =
+            serde_json::from_value(tool_list_resp.into_result().expect("tool list ok"))
+                .expect("decode tool list");
+        assert!(!tool_list_out.is_error);
+        let listed: Vec<Value> =
+            serde_json::from_str(&tool_list_out.content).expect("parse list json");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "schedule-1");
+
+        let (cancel_resp, cancel_notifs) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "schedule_cancel",
+                    "arguments": { "id": "schedule-1" }
+                }),
+            )
+            .await;
+        let cancel_out: ToolCallResult =
+            serde_json::from_value(cancel_resp.into_result().expect("cancel ok"))
+                .expect("decode cancel");
+        assert!(!cancel_out.is_error);
+        assert_eq!(cancel_notifs.len(), 1);
+
+        let (unknown_resp, _) = h
+            .call(
+                "tool/call",
+                json!({
+                    "name": "__ox_conformance_nonexistent_tool__",
+                    "arguments": {}
+                }),
+            )
+            .await;
+        let unknown_out: ToolCallResult =
+            serde_json::from_value(unknown_resp.into_result().expect("unknown ok"))
+                .expect("decode unknown");
+        assert!(unknown_out.is_error);
+
+        h.shutdown().await;
+    }
+}

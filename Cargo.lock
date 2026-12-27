@@ -2192,6 +2192,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-schedule"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "ox-jsonrpc",
+ "ox-protocol",
+ "ox-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "ox-plugin-stats"
 version = "0.3.0"
 dependencies = [

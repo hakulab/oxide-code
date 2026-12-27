@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` ships with official plugins for core file and shell tools, [conversation compaction][Compaction], configurable goal loops and completeness gates, declarative [guard hooks][Hooks], MCP server bridging, usage statistics, and [TUI statuslines][Statusline], alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
+`oxide-code` ships with official plugins for core file and shell tools, [conversation compaction][Compaction], configurable goal loops and completeness gates, declarative [guard hooks][Hooks], MCP server bridging, scheduled timers and cron wakeups, usage statistics, and [TUI statuslines][Statusline], alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
 
 | Plugin                                         | Capabilities                                                                                                   |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -14,6 +14,7 @@ sidebar:
 | [`ox-plugin-guard`][ox-plugin-guard]           | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                         |
 | [`ox-plugin-mcp`][ox-plugin-mcp]               | Bridges local stdio and remote Streamable HTTP MCP servers as tools, slash commands, and deferred tool indexes |
 | [`ox-plugin-memory`][ox-plugin-memory]         | Persistent cross-harness memory from [`hakulab/agent-memory`][ox-plugin-memory]                                |
+| [`ox-plugin-schedule`][ox-plugin-schedule]     | Provides `/schedule` and deferred model tools for one-shot timers, fixed intervals, and timezone-aware cron    |
 | [`ox-plugin-stats`][ox-plugin-stats]           | Provides `/stats` with SQLite usage and cost reports plus a contextual TUI hint                                |
 | [`ox-plugin-statusline`][ox-plugin-statusline] | Renders styled TUI statuslines over a shared Unix-socket daemon or stdio                                       |
 | [`ox-plugin-tools`][ox-plugin-tools]           | Provides `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools with drift tracking and cancellation        |
@@ -41,6 +42,7 @@ Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_C
 | ------------ | ---------------------- | ---- | ---------------------------------------------------------------------------------------- |
 | `compaction` | `ox-plugin-compaction` | Core | Always enabled when installed                                                            |
 | `memory`     | `ox-plugin-memory`     | Core | Always enabled when installed                                                            |
+| `schedule`   | `ox-plugin-schedule`   | Core | Always enabled when installed                                                            |
 | `stats`      | `ox-plugin-stats`      | Core | Always enabled when installed                                                            |
 | `tools`      | `ox-plugin-tools`      | Core | Always enabled when installed                                                            |
 | `goal`       | `ox-plugin-goal`       | Core | Enabled when `goal.toml` or inline `[[plugins]]` config is present                       |
@@ -83,6 +85,7 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
+[ox-plugin-schedule]: ../../../plugins/ox-plugin-schedule/README.md
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
