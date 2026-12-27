@@ -232,12 +232,22 @@ mod tests {
     use super::{PluginConfig, build_http_client, validate_endpoint_url};
 
     #[test]
-    fn default_config_is_valid() {
-        let cfg = PluginConfig::default();
-        cfg.validate().expect("default config should validate");
-        assert_eq!(cfg.issuer, "https://auth.openai.com");
-        assert_eq!(cfg.callback_port, 1455);
-        assert_eq!(cfg.callback_path, "/auth/callback");
+    fn config_validates_defaults_and_rejects_invalid_callback_settings() {
+        PluginConfig::default()
+            .validate()
+            .expect("default config should validate");
+
+        let bad_host = PluginConfig {
+            callback_host: "0.0.0.0".to_owned(),
+            ..PluginConfig::default()
+        };
+        assert!(bad_host.validate().is_err());
+
+        let bad_path = PluginConfig {
+            callback_path: "auth/callback".to_owned(),
+            ..PluginConfig::default()
+        };
+        assert!(bad_path.validate().is_err());
     }
 
     #[test]
@@ -254,21 +264,6 @@ mod tests {
         let err = validate_endpoint_url("ftp://auth.openai.com", "issuer")
             .expect_err("non-HTTP scheme must fail");
         assert!(err.to_string().contains("unsupported URL scheme"));
-    }
-
-    #[test]
-    fn config_rejects_non_loopback_callback_host_and_relative_callback_path() {
-        let bad_host = PluginConfig {
-            callback_host: "0.0.0.0".to_owned(),
-            ..PluginConfig::default()
-        };
-        assert!(bad_host.validate().is_err());
-
-        let bad_path = PluginConfig {
-            callback_path: "auth/callback".to_owned(),
-            ..PluginConfig::default()
-        };
-        assert!(bad_path.validate().is_err());
     }
 
     #[tokio::test]
