@@ -113,6 +113,7 @@ struct EngineState {
     workspace: Option<String>,
     file: ScheduleFile,
     last_reported_active_count: usize,
+    generation: u64,
 }
 
 /// Shared scheduler engine owning persisted state and the timer wake signal.
@@ -179,6 +180,7 @@ impl ScheduleEngine {
                 workspace,
                 file,
                 last_reported_active_count: active,
+                generation: 0,
             }),
             notify: Notify::new(),
             clock,
@@ -338,6 +340,7 @@ impl ScheduleEngine {
 
         save_store(&state.store_path, &file)?;
         state.file = file;
+        state.generation = state.generation.wrapping_add(1);
 
         self.sync_standing_state(&mut state);
         drop(state);
@@ -386,7 +389,7 @@ impl ScheduleEngine {
                 }
             }
 
-            // Drain any permit stored before this claim so error backoff only wakes on new mutations.
+            // Drain any pre-claim permit so error backoff wakes only on new mutations.
             let mut notified = std::pin::pin!(self.notify.notified());
             if notified.as_mut().enable() {
                 notified.set(self.notify.notified());
@@ -420,9 +423,13 @@ impl ScheduleEngine {
         &self,
         now: i64,
     ) -> std::result::Result<Vec<HostEnqueuePromptParams>, ()> {
-        let (store_path, workspace) = {
+        let (store_path, workspace, gen_before) = {
             let state = lock_unpoisoned(&self.state);
-            (state.store_path.clone(), state.workspace.clone())
+            (
+                state.store_path.clone(),
+                state.workspace.clone(),
+                state.generation,
+            )
         };
 
         let outcome = tokio::task::spawn_blocking(move || {
@@ -446,7 +453,21 @@ impl ScheduleEngine {
         };
 
         let mut state = lock_unpoisoned(&self.state);
-        state.file = file;
+        if state.generation == gen_before {
+            state.file = file;
+        } else {
+            match load_store(&state.store_path) {
+                Ok(latest) => state.file = latest,
+                Err(err) => {
+                    self.sink.log(
+                        HostLogLevel::Warn,
+                        format!(
+                            "failed to refresh schedule store after concurrent mutation: {err:#}"
+                        ),
+                    );
+                }
+            }
+        }
         self.sync_standing_state(&mut state);
         Ok(to_fire)
     }
@@ -1249,13 +1270,7 @@ mod tests {
         let cancel_ws3 = CancellationToken::new();
         let handle_ws3 = engine_ws3.spawn_loop(cancel_ws3.clone());
         tokio::time::advance(Duration::from_secs(10)).await;
-        for _ in 0..20 {
-            if !sink_ws3.enqueued().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(|| !sink_ws3.enqueued().is_empty()).await;
         assert_eq!(sink_ws3.enqueued().len(), 1);
         assert_eq!(sink_ws3.enqueued()[0].prompt, "Legacy unscoped job");
 
@@ -1289,13 +1304,7 @@ mod tests {
         let handle = engine.spawn_loop(cancel.clone());
 
         tokio::time::advance(Duration::from_secs(10)).await;
-        for _ in 0..40 {
-            if !sink.logs().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(|| !sink.logs().is_empty()).await;
 
         // One warning is logged without enqueuing, and advancing 2s stays in backoff.
         assert_eq!(sink.enqueued(), Vec::new());
@@ -1340,13 +1349,7 @@ mod tests {
         let cancel2 = CancellationToken::new();
         let handle2 = engine2.spawn_loop(cancel2.clone());
         tokio::time::advance(Duration::from_secs(5)).await;
-        for _ in 0..40 {
-            if !sink2.logs().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(|| !sink2.logs().is_empty()).await;
 
         let logs2 = sink2.logs();
         assert_eq!(logs2.len(), 1);
