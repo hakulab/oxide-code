@@ -9,7 +9,7 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 ## Methodology and Test Environment
 
-All numbers on this page were collected with [`scripts/bench-footprint.nu`][bench-footprint] against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
+All numbers on this page were collected with [`scripts/bench-footprint.nu`][bench-footprint] against a release build of `ox` (`lto = "thin"`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
 - **Date**: 2026-12-27
 - **Commit**: `46a5d065`
@@ -41,12 +41,12 @@ The tables below compare `ox` against other coding agent CLIs installed on the s
 
 ### Binary Footprint
 
-| CLI      | Version                 | Runtime / Packaging         | Binary Size |
-| -------- | ----------------------- | --------------------------- | ----------: |
-| `ox`     | `ox 0.3.0`              | Native Rust (LTO, stripped) |   20.86 MiB |
-| `claude` | `2.1.358 (Claude Code)` | Bundled Bun executable      |  324.00 MiB |
-| `codex`  | `codex-cli 0.180.0`     | Native binary               |  442.20 MiB |
-| `omp`    | `omp/19.8.14`           | Bundled Bun executable      |  299.66 MiB |
+| CLI      | Version                 | Runtime / Packaging              | Binary Size |
+| -------- | ----------------------- | -------------------------------- | ----------: |
+| `ox`     | `ox 0.3.0`              | Native Rust (Thin LTO, stripped) |   20.86 MiB |
+| `claude` | `2.1.358 (Claude Code)` | Bundled Bun executable           |  324.00 MiB |
+| `codex`  | `codex-cli 0.180.0`     | Native binary                    |  442.20 MiB |
+| `omp`    | `omp/19.8.14`           | Bundled Bun executable           |  299.66 MiB |
 
 ### Startup Latency and Memory
 
