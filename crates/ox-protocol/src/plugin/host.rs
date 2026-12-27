@@ -286,7 +286,7 @@ pub struct HostNoticeParams {
     #[serde(default)]
     pub severity: PluginNoticeSeverity,
     /// Optional session identifier for routing in multi-session hosts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 

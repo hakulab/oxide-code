@@ -62,34 +62,6 @@ pub fn state_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Path
     resolve_dir(xdg, home, &[".local", "state"])
 }
 
-/// Resolves a state file path under `$XDG_STATE_HOME/ox/<relative>`.
-///
-/// Prefers a non-empty `override_path`, then a non-empty environment variable named by `env_var`,
-/// and finally [`state_home`] joined with `"ox"` and `relative`.
-pub fn resolve_state_path(
-    override_path: Option<&Path>,
-    env_var: Option<&str>,
-    relative: &str,
-) -> Option<PathBuf> {
-    let from_env = env_var.and_then(env::var_os);
-    resolve_state_path_from(override_path, from_env.as_deref(), state_home(), relative)
-}
-
-fn resolve_state_path_from(
-    override_path: Option<&Path>,
-    env_value: Option<&OsStr>,
-    state_home: Option<PathBuf>,
-    relative: &str,
-) -> Option<PathBuf> {
-    if let Some(path) = override_path.filter(|p| !p.as_os_str().is_empty()) {
-        return Some(path.to_path_buf());
-    }
-    if let Some(val) = env_value.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(val));
-    }
-    Some(state_home?.join("ox").join(relative))
-}
-
 /// Returns the XDG cache directory (`$XDG_CACHE_HOME` when absolute, or `$HOME/.cache`).
 pub fn cache_home() -> Option<PathBuf> {
     cache_home_from(
@@ -115,6 +87,35 @@ pub fn runtime_dir_from(xdg: Option<&OsStr>) -> Option<PathBuf> {
     xdg.map(Path::new)
         .filter(|path| path.is_absolute())
         .map(Path::to_path_buf)
+}
+
+/// Resolves a state file path under `$XDG_STATE_HOME/ox/<relative>`.
+///
+/// Prefers a non-empty `override_path`, then a non-empty environment variable named by `env_var`,
+/// and finally [`state_home`] joined with `"ox"` and `relative`.
+pub fn resolve_state_path(
+    override_path: Option<&Path>,
+    env_var: Option<&str>,
+    relative: &str,
+) -> Option<PathBuf> {
+    let from_env = env_var.and_then(env::var_os);
+    resolve_state_path_from(override_path, from_env.as_deref(), state_home(), relative)
+}
+
+/// Resolves a state file path from explicit `override_path`, `env_value`, and `state_home` values.
+pub fn resolve_state_path_from(
+    override_path: Option<&Path>,
+    env_value: Option<&OsStr>,
+    state_home: Option<PathBuf>,
+    relative: &str,
+) -> Option<PathBuf> {
+    if let Some(path) = override_path.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(val) = env_value.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(val));
+    }
+    Some(state_home?.join("ox").join(relative))
 }
 
 fn resolve_dir(

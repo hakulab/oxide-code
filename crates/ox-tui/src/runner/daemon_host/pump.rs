@@ -15,9 +15,10 @@ use ox_daemon::{
     DaemonAttachParams, DaemonAttachResult, DaemonDetachParams, DaemonFrame,
     DaemonListSessionsParams, DaemonListSessionsResult, DaemonSessionInfo, SESSION_BTW_METHOD,
     SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD,
-    SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams, SessionCompactParams,
-    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
-    SessionDetachTaskParams, SessionForkParams, SessionForkResult, SessionRewindResult,
+    SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams,
+    SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SessionContextMetadataResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
+    SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -522,7 +523,7 @@ impl DaemonPump {
         };
         let blocks = encode_content_blocks(&message.content);
         self.send_notification_or_disconnect(
-            "_session/steering",
+            SESSION_STEERING_METHOD,
             json!({ "sessionId": session_id, "mode": mode_str, "prompt": blocks }),
         )
         .await

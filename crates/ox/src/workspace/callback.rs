@@ -53,7 +53,7 @@ struct WorkspaceState {
     model: String,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     active_tasks: BTreeMap<(String, String), ActivePluginTask>,
-    active_notice_keys: HashMap<String, BTreeSet<String>>,
+    active_notice_keys: HashMap<String, BTreeSet<(String, Option<String>)>>,
     standing_counts: HashMap<String, usize>,
     last_standing_total: usize,
     workspace_standing_hooks: Option<Arc<AtomicUsize>>,
@@ -389,6 +389,10 @@ impl WorkspaceHostCallback {
             );
             return false;
         }
+        params.session_id = params
+            .session_id
+            .map(|sid| sid.trim().to_owned())
+            .filter(|sid| !sid.is_empty());
         let is_active = params
             .message
             .as_deref()
@@ -401,9 +405,12 @@ impl WorkspaceHostCallback {
                     .active_notice_keys
                     .entry(plugin_name.to_owned())
                     .or_default()
-                    .insert(params.key.clone());
+                    .insert((params.key.clone(), params.session_id.clone()));
             } else if let Some(keys) = state.active_notice_keys.get_mut(plugin_name) {
-                keys.remove(&params.key);
+                keys.retain(|(key, session_id)| {
+                    !(key == &params.key
+                        && (params.session_id.is_none() || session_id == &params.session_id))
+                });
                 if keys.is_empty() {
                     state.active_notice_keys.remove(plugin_name);
                 }
@@ -431,7 +438,7 @@ impl WorkspaceHostCallback {
         let Some(tx) = notice_tx else {
             return;
         };
-        for key in keys {
+        for (key, session_id) in keys {
             _ = tx.send(PluginNoticeEvent {
                 plugin_name: plugin_name.to_owned(),
                 params: HostNoticeParams {
@@ -439,7 +446,7 @@ impl WorkspaceHostCallback {
                     message: None,
                     started_at_ms: None,
                     severity: PluginNoticeSeverity::Info,
-                    session_id: None,
+                    session_id,
                 },
             });
         }

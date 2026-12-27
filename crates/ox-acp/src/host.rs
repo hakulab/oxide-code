@@ -25,9 +25,9 @@ use ox_jsonrpc::{
 use ox_protocol::plugin::EnqueueDelivery;
 use ox_protocol::session::{
     SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
-    SessionCompactParams, SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
-    SessionRewindParams,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
+    SESSION_STEERING_METHOD, SessionBtwParams, SessionCompactParams, SessionContextMetadataParams,
+    SessionDetachTaskParams, SessionForkParams, SessionRewindParams,
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
@@ -956,7 +956,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                     .await?;
             }
             "session/prompt" => self.handle_session_prompt(req.id, req.params).await?,
-            "_session/steering" => self.handle_session_steering(req.id, req.params).await?,
+            SESSION_STEERING_METHOD => self.handle_session_steering(req.id, req.params).await?,
             SESSION_REWIND_METHOD => self.handle_session_rewind(req.id, req.params).await?,
             SESSION_COMPACT_METHOD => self.handle_session_compact(req.id, req.params).await?,
             SESSION_BTW_METHOD => self.handle_session_btw(req.id, req.params).await?,
@@ -2606,6 +2606,7 @@ mod tests {
     use ox_core::tools::ToolRegistry;
     use ox_jsonrpc::INVALID_REQUEST;
     use ox_protocol::plugin::EnqueueDelivery;
+    use ox_protocol::session::SESSION_STEERING_METHOD;
     use ox_sys::sync::lock_unpoisoned;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -2808,7 +2809,7 @@ mod tests {
             ),
             (
                 5,
-                "_session/steering",
+                SESSION_STEERING_METHOD,
                 json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "steer" }] }),
             ),
             (6, "session/cancel", json!({ "sessionId": session_id })),

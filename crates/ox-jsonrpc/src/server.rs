@@ -117,14 +117,7 @@ impl NotificationSender {
     ///
     /// Returns [`io::ErrorKind::BrokenPipe`] if the server writer loop has already exited.
     pub fn send(&self, method: impl Into<String>, params: Option<Value>) -> io::Result<()> {
-        let notification = Notification {
-            jsonrpc: JSONRPC_VERSION.to_owned(),
-            method: method.into(),
-            params,
-        };
-        self.tx
-            .send(OutboundFrame::Notification(notification))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "notification writer closed"))
+        send_notification_frame(&self.tx, method, params)
     }
 
     /// Serializes `params` as JSON and queues a JSON-RPC 2.0 notification on the server's NDJSON
@@ -137,10 +130,32 @@ impl NotificationSender {
         method: impl Into<String>,
         params: &P,
     ) -> io::Result<()> {
-        let value = serde_json::to_value(params)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        self.send(method, Some(value))
+        send_serialized_notification_frame(&self.tx, method, params)
     }
+}
+
+fn send_notification_frame(
+    tx: &mpsc::UnboundedSender<OutboundFrame>,
+    method: impl Into<String>,
+    params: Option<Value>,
+) -> io::Result<()> {
+    let notification = Notification {
+        jsonrpc: JSONRPC_VERSION.to_owned(),
+        method: method.into(),
+        params,
+    };
+    tx.send(OutboundFrame::Notification(notification))
+        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "notification writer closed"))
+}
+
+fn send_serialized_notification_frame<P: Serialize + ?Sized>(
+    tx: &mpsc::UnboundedSender<OutboundFrame>,
+    method: impl Into<String>,
+    params: &P,
+) -> io::Result<()> {
+    let value = serde_json::to_value(params)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    send_notification_frame(tx, method, Some(value))
 }
 
 enum OutboundFrame {
@@ -179,7 +194,7 @@ impl PeerHandle {
         method: impl Into<String>,
         params: Option<Value>,
     ) -> io::Result<()> {
-        self.notifications().send(method, params)
+        send_notification_frame(&self.tx, method, params)
     }
 
     /// Serializes `params` as JSON and queues a JSON-RPC 2.0 notification on the server's NDJSON
@@ -192,7 +207,7 @@ impl PeerHandle {
         method: impl Into<String>,
         params: &P,
     ) -> io::Result<()> {
-        self.notifications().send_serialize(method, params)
+        send_serialized_notification_frame(&self.tx, method, params)
     }
 
     /// Sends a JSON-RPC 2.0 request to the peer and awaits the matching [`Response`].

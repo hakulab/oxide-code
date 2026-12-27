@@ -1,21 +1,25 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use ox_acp::{AcpSession, AcpSessionRequest, SessionFactory, SessionHost, SessionHostConfig};
-use ox_core::agent::{SteeringMode, steering_channel};
+use ox_core::agent::{PermissionHandler, SteeringMode, steering_channel};
+use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{
     AgentMailbox, PeerRegistry, PeerSessionHandle, PeerSessionRecord, ROOT_PEER_ID,
 };
 use ox_core::message::ContentBlock;
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     EnqueueDelivery, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LIST_PEERS,
     HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
     HostCallback as _, HostEnqueuePromptParams, HostEnqueuePromptResult, HostListPeersResult,
     HostSendMessageResult, PluginNoticeSeverity, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
 };
+use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
+use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::INTERNAL_ERROR;
 use ox_sys::sync::write_unpoisoned;
 use serde_json::{Value, json};
@@ -27,9 +31,10 @@ use super::super::super::pooled_plugins::{
     session_host_enqueue_handler, spawn_session_host_notice_forwarder,
 };
 use super::super::{
-    EnqueuePromptFuture, EnqueuePromptHandler, ScopedHostCallback, WorkspaceHostCallback,
+    EnqueuePromptFuture, EnqueuePromptHandler, ScopedHostCallback, SessionContextUpdate,
+    WorkspaceHostCallback,
 };
-use super::test_callback;
+use super::{CountingCallbackHandler, test_callback};
 
 #[tokio::test]
 async fn workspace_host_callback_handles_log_requests_for_all_levels() {
@@ -874,6 +879,128 @@ async fn session_host_notice_forwarder_isolates_workspaces_broadcasts_globals_an
     drop(reader);
     host.shutdown_all().await;
     _ = conn_task.await;
+}
+
+#[tokio::test]
+async fn daemon_notice_forwarder_routes_targeted_session_id_and_clears_on_disconnect() {
+    let dir = TempDir::new().expect("create temp dir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(StaticSessionFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+    let (session_a, client_in_a, mut reader_a, conn_task_a) =
+        connect_daemon_notice_session(&host, dir.path()).await;
+    let (session_b, client_in_b, mut reader_b, conn_task_b) =
+        connect_daemon_notice_session(&host, dir.path()).await;
+
+    let ctx = dummy_session_context(dir.path());
+    let perm: Arc<dyn PermissionHandler> = Arc::new(CountingCallbackHandler {
+        decision: PermissionDecision::Allow,
+        calls: Arc::new(AtomicUsize::new(0)),
+    });
+
+    let workspace_cb = Arc::new(test_callback(dir.path()));
+    _ = workspace_cb.register_session(session_a.clone(), ctx.clone(), Arc::clone(&perm));
+    _ = workspace_cb.register_session(session_b.clone(), ctx.clone(), Arc::clone(&perm));
+    workspace_cb.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+        Arc::downgrade(&host),
+        Some(Arc::downgrade(&workspace_cb)),
+    )));
+    let workspace_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&workspace_cb));
+
+    // Foreign workspace callback only owns session_b and must not deliver to session_a.
+    let foreign_cb = Arc::new(test_callback(dir.path()));
+    _ = foreign_cb.register_session(session_b.clone(), ctx, perm);
+    foreign_cb.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+        Arc::downgrade(&host),
+        Some(Arc::downgrade(&foreign_cb)),
+    )));
+    let foreign_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&foreign_cb));
+    foreign_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "foreign-targeted",
+                "message": "Blocked cross-workspace notice",
+                "severity": "accent",
+                "session_id": session_a,
+            }),
+        )
+        .await;
+
+    // Workspace-scoped plugin targeting session_a delivers only to session_a.
+    workspace_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "loop",
+                "message": "Session A goal active",
+                "severity": "accent",
+                "session_id": session_a,
+            }),
+        )
+        .await;
+    let notice_a = read_next_notice_update(&mut reader_a).await;
+    assert_eq!(notice_a["key"], json!("plugin.notice.goal.loop"));
+    assert_eq!(notice_a["message"], json!("Session A goal active"));
+
+    // Disconnect emits a targeted clear for session_a without touching session_b.
+    workspace_scoped.handle_disconnect().await;
+    let clear_a = read_next_notice_update(&mut reader_a).await;
+    assert_eq!(clear_a["key"], json!("plugin.notice.goal.loop"));
+    assert!(clear_a.get("message").is_none());
+
+    // Global plugin targeting session_b delivers to session_b (proving session_b saw no earlier
+    // notices from session_a).
+    let global_cb = Arc::new(test_callback(dir.path()));
+    global_cb.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+        Arc::downgrade(&host),
+        None,
+    )));
+    let global_scoped = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&global_cb));
+    global_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "cron",
+                "message": "Session B timer",
+                "severity": "info",
+                "session_id": session_b,
+            }),
+        )
+        .await;
+    let notice_b = read_next_notice_update(&mut reader_b).await;
+    assert_eq!(notice_b["key"], json!("plugin.notice.schedule.cron"));
+    assert_eq!(notice_b["message"], json!("Session B timer"));
+
+    drop(client_in_a);
+    drop(reader_a);
+    drop(client_in_b);
+    drop(reader_b);
+    host.shutdown_all().await;
+    _ = conn_task_a.await;
+    _ = conn_task_b.await;
+}
+
+fn dummy_session_context(workdir: &std::path::Path) -> SessionContextUpdate {
+    let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    SessionContextUpdate {
+        workdir: workdir.to_path_buf(),
+        trusted: Some(true),
+        hooks: HookRunner::default(),
+        tools: Arc::clone(&tools),
+        base_spawner: AgentSpawner::new(Arc::clone(&wire), tools, TEST_MODEL.to_owned()),
+        team: None,
+        mailbox: None,
+        subagent_permission_handler: None,
+        session_mode: Arc::new(RwLock::new(SessionMode::Manual)),
+        wire,
+        model: TEST_MODEL.to_owned(),
+        model_resolver: None,
+    }
 }
 
 async fn connect_daemon_notice_session(

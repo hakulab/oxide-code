@@ -442,6 +442,61 @@ mod tests {
     }
 
     #[test]
+    fn parse_llm_json_handles_errors_and_strict_truncation_options() {
+        assert_eq!(
+            parse_llm_json::<Sample>("  \u{feff}  "),
+            Err(LlmJsonError::Empty)
+        );
+        assert_eq!(
+            parse_llm_json::<Sample>("<think>only reasoning</think>"),
+            Err(LlmJsonError::ThinkingOnly)
+        );
+        assert_eq!(
+            parse_llm_json::<Sample>("Prose without JSON <think>hidden</think>"),
+            Err(LlmJsonError::NoValidJson {
+                cleaned: "Prose without JSON".to_owned(),
+            })
+        );
+
+        let strict = LlmJsonOptions {
+            strict_truncation: true,
+        };
+        let plain =
+            parse_llm_json_with_options::<Sample>(r#"{"ok": true, "note": "plain"}"#, strict)
+                .expect("direct JSON without thinking passes strict truncation");
+        assert_eq!(plain.note.as_deref(), Some("plain"));
+
+        let direct = parse_llm_json_with_options::<Sample>(
+            r#"<think>checked</think>{"ok": true, "note": "direct"}"#,
+            strict,
+        )
+        .expect("closed leading think + direct JSON passes strict truncation");
+        assert_eq!(direct.note.as_deref(), Some("direct"));
+
+        let fenced = indoc! {r#"
+            ```json
+            {"ok": true, "note": "fenced"}
+            ```
+        "#};
+        assert!(parse_llm_json::<Sample>(fenced).is_ok());
+        assert!(matches!(
+            parse_llm_json_with_options::<Sample>(fenced, strict),
+            Err(LlmJsonError::NoValidJson { .. })
+        ));
+        assert!(matches!(
+            parse_llm_json_with_options::<Sample>(
+                r#"{"ok": true} <think>afterthought</think>"#,
+                strict
+            ),
+            Err(LlmJsonError::NoValidJson { .. })
+        ));
+        assert!(matches!(
+            parse_llm_json_with_options::<Sample>(r#"{"ok": true} <think>cut off"#, strict),
+            Err(LlmJsonError::NoValidJson { .. })
+        ));
+    }
+
+    #[test]
     fn strips_bom_thinking_blocks_and_preserves_json_string_tags() {
         assert_eq!(
             strip_bom_and_trim("\u{feff}  {\"ok\": true}  "),
@@ -604,48 +659,5 @@ mod tests {
                 .unwrap_or_else(|| panic!("case `{label}` should extract payload"));
             assert_eq!(extracted.note.as_deref(), expected_note, "case `{label}`");
         }
-    }
-
-    #[test]
-    fn parse_llm_json_handles_errors_and_strict_truncation_options() {
-        assert_eq!(
-            parse_llm_json::<Sample>("  \u{feff}  "),
-            Err(LlmJsonError::Empty)
-        );
-        assert_eq!(
-            parse_llm_json::<Sample>("<think>only reasoning</think>"),
-            Err(LlmJsonError::ThinkingOnly)
-        );
-        assert_eq!(
-            parse_llm_json::<Sample>("Prose without JSON <think>hidden</think>"),
-            Err(LlmJsonError::NoValidJson {
-                cleaned: "Prose without JSON".to_owned(),
-            })
-        );
-
-        let strict = LlmJsonOptions {
-            strict_truncation: true,
-        };
-        let direct = parse_llm_json_with_options::<Sample>(
-            r#"<think>checked</think>{"ok": true, "note": "direct"}"#,
-            strict,
-        )
-        .expect("closed leading think + direct JSON passes strict truncation");
-        assert_eq!(direct.note.as_deref(), Some("direct"));
-
-        let fenced = indoc! {r#"
-            ```json
-            {"ok": true, "note": "fenced"}
-            ```
-        "#};
-        assert!(parse_llm_json::<Sample>(fenced).is_ok());
-        assert!(matches!(
-            parse_llm_json_with_options::<Sample>(fenced, strict),
-            Err(LlmJsonError::NoValidJson { .. })
-        ));
-        assert!(matches!(
-            parse_llm_json_with_options::<Sample>(r#"{"ok": true} <think>cut off"#, strict,),
-            Err(LlmJsonError::NoValidJson { .. })
-        ));
     }
 }
