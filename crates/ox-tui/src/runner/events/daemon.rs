@@ -2,21 +2,19 @@
 
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
-use ratatui::backend::Backend;
 
 use crate::app::App;
 use crate::notices::NoticeSeverity;
 use crate::runner::daemon_host::DaemonHostEvent;
-use crate::runner::{LoopControl, LoopState, RunnerHost};
+use crate::runner::{LoopControl, LoopState};
 
 const DAEMON_NOTICE_KEY: &str = "daemon.notice";
 const DAEMON_DISCONNECT_NOTICE_KEY: &str = "daemon.disconnected";
 
-pub(in crate::runner) fn handle_daemon_select<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) fn handle_daemon_select(
     maybe_event: Option<DaemonHostEvent>,
     app: &mut App,
     state: &mut LoopState,
-    _host: &mut H,
 ) -> LoopControl {
     let Some(event) = maybe_event else {
         state.daemon_event_rx = None;
@@ -35,6 +33,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
         DaemonHostEvent::SnapshotReset => {
             app.reset_transcript_for_snapshot();
             app.clear_plugin_notices();
+            app.clear_daemon_commands();
         }
 
         DaemonHostEvent::ReplayComplete { is_busy } => {
@@ -110,6 +109,10 @@ pub(in crate::runner) fn apply_daemon_host_event(
             if !files_only {
                 _ = app.apply_root_rewind(turn_index, false);
             }
+        }
+
+        DaemonHostEvent::AvailableCommands(commands) => {
+            app.set_daemon_commands(commands);
         }
 
         DaemonHostEvent::ContextMetadata(meta) => {

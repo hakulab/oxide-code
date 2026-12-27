@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ox_core::attachments::infer_media_type;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 mod macos;
 #[cfg(any(test, not(target_os = "macos")))]
 mod unix;

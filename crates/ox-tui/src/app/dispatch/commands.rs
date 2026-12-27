@@ -169,7 +169,11 @@ impl App {
             LocalEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
             LocalEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
             LocalEffect::OpenContext => self.open_context_overlay(),
-            LocalEffect::OpenModePicker => self.open_mode_picker(),
+            LocalEffect::OpenModePicker => {
+                if !self.guard_read_only_command() {
+                    self.open_mode_picker();
+                }
+            }
             LocalEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
         }
     }
@@ -318,7 +322,7 @@ impl App {
         self.guard_writable(|this| this.guard_idle(busy_message, action))
     }
 
-    fn guard_read_only_command(&mut self) -> bool {
+    pub(super) fn guard_read_only_command(&mut self) -> bool {
         if self.active_session().is_read_only() {
             self.push_notice(
                 BUSY_COMMAND_NOTICE_KEY,

@@ -146,8 +146,8 @@ impl App {
         self.plugins.load_kind = None;
         self.sync_plugin_loading_notice();
         self.sync_plugin_inspector();
-        (!self.is_busy())
-            .then(|| self.active_session_mut().pending_submit.take())
+        (!self.root_is_busy())
+            .then(|| self.sessions.root_mut().pending_submit.take())
             .flatten()
     }
 
@@ -157,7 +157,7 @@ impl App {
         loaded_skills: Vec<String>,
         display_content: Option<Vec<ContentBlock>>,
     ) {
-        if let Some(existing) = self.active_session_mut().pending_submit.as_mut() {
+        if let Some(existing) = self.sessions.root_mut().pending_submit.as_mut() {
             if existing.display_content.is_some() || display_content.is_some() {
                 let mut existing_display = existing
                     .display_content
@@ -174,7 +174,7 @@ impl App {
                 }
             }
         } else {
-            self.active_session_mut().pending_submit = Some(PendingSubmit {
+            self.sessions.root_mut().pending_submit = Some(PendingSubmit {
                 content,
                 loaded_skills,
                 display_content,
@@ -184,7 +184,7 @@ impl App {
     }
 
     pub(crate) fn cancel_pending_submit(&mut self) -> bool {
-        let Some(queued) = self.active_session_mut().pending_submit.take() else {
+        let Some(queued) = self.sessions.root_mut().pending_submit.take() else {
             return false;
         };
         if self.active_session().composer.is_empty() {
@@ -204,7 +204,7 @@ impl App {
             PluginLoadKind::Reload => "Reloading plugins",
         };
         let prefix = self.command_prefix();
-        let notice = if self.active_session().pending_submit.is_some() {
+        let notice = if self.sessions.root().pending_submit.is_some() {
             Notice::new(
                 PLUGINS_LOADING_NOTICE_KEY,
                 NoticeSeverity::Info,

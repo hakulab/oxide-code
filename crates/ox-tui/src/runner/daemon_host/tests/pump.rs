@@ -30,7 +30,7 @@ use tokio::net::UnixListener;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 
-use super::{DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions};
+use super::super::{DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions};
 use crate::app::App;
 use crate::runner::host::RunnerHost;
 use crate::runner::state::BackgroundEvent;

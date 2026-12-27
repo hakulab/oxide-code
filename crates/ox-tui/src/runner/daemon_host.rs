@@ -2,10 +2,6 @@
 
 mod handshake;
 mod pump;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod tests_pump;
 mod translate;
 
 use std::io;
@@ -43,7 +39,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use self::handshake::{StartupReplay, apply_initial_session_options, perform_startup_session};
-use self::pump::{DaemonPump, DaemonPumpStartup};
+use self::pump::{DaemonPump, DaemonPumpInit, DaemonPumpStartup};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
     CompactPrepared, DetachedCompactFuture, EditorOutcome, ForkSessionFuture, RewindFuture,
@@ -55,6 +51,7 @@ use super::terminal::{
 };
 use crate::app::App;
 use crate::clipboard::CopySummary;
+use crate::input::command::DaemonCommandSpec;
 use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
 
@@ -137,6 +134,8 @@ pub(super) enum DaemonHostEvent {
     TeamEvent(TeamEvent),
     /// Session was rewound on the daemon.
     SessionRewound { turn_index: usize, files_only: bool },
+    /// Slash commands advertised by the daemon for the active session.
+    AvailableCommands(Vec<DaemonCommandSpec>),
     /// Static context metadata refreshed from `_session/context_metadata`.
     ContextMetadata(AgentContextMetadata),
     /// Tool permission prompt delivered in FIFO order with cancellation notifications.
@@ -325,19 +324,19 @@ impl DaemonRunnerHost {
                 is_busy,
             },
         };
-        let mut pump = DaemonPump::new(
+        let mut pump = DaemonPump::new(DaemonPumpInit {
             reader,
             writer,
             next_id,
             buffered_frames,
-            cmd_tx.clone(),
+            cmd_tx: cmd_tx.clone(),
             daemon_tx,
-            Arc::clone(&shared_session_id),
-            Arc::clone(&disconnected),
-            startup.session_id.clone(),
+            shared_session_id: Arc::clone(&shared_session_id),
+            disconnected: Arc::clone(&disconnected),
+            primary_session_id: startup.session_id.clone(),
             read_only,
-            pump_startup,
-        );
+            startup: pump_startup,
+        });
         let pump_task = tokio::spawn(async move {
             pump.run(cmd_rx).await;
         });
@@ -962,3 +961,6 @@ fn unbounded_receiver_stream(
 ) -> impl futures_util::Stream<Item = AgentEvent> + Send + 'static {
     futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
 }
+
+#[cfg(test)]
+mod tests;

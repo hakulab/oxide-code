@@ -50,14 +50,6 @@ impl RewindState {
     }
 
     #[must_use]
-    pub fn files_for_turn(&self, turn_idx: usize) -> usize {
-        self.per_turn_file_counts
-            .get(turn_idx)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    #[must_use]
     pub(crate) fn per_turn_file_counts(&self) -> &[usize] {
         &self.per_turn_file_counts
     }

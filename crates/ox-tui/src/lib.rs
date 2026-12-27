@@ -37,8 +37,7 @@ pub use style::config::{
 };
 pub use style::theme::{Theme, default_themes_dir};
 
-/// Internal types and render entry points exposed only for `ox-tui-previews` and Criterion
-/// benchmarks.
+/// Internal types and render entry points for `ox-tui-previews` and Criterion benchmarks.
 #[doc(hidden)]
 pub mod preview_support {
     pub use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};

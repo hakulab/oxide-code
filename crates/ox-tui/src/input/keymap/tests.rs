@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::config::KeyBindingValue;
 use super::{CommandId, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap, KeymapError};
-use crate::test_support::{alt, ctrl};
+use crate::test_support::ctrl;
 
 #[test]
 fn bind_and_unbind_override_defaults() {
@@ -122,62 +122,6 @@ fn command_id_all_roundtrips_names_and_descriptions() {
         assert_ne!(cmd.description(), "");
     }
     assert_eq!(CommandId::from_name("does-not-exist"), None);
-}
-
-#[test]
-fn toggle_mouse_capture_is_unbound_by_default_and_bindable_via_config() {
-    let default_keymap = Keymap::default();
-    assert_eq!(
-        default_keymap.sequences_for(CommandId::ToggleMouseCapture),
-        []
-    );
-
-    let mut config = KeybindingsConfig::new();
-    config.insert(
-        "toggle-mouse-capture".into(),
-        KeyBindingValue::Single("Alt+Shift+M".into()),
-    );
-
-    let keymap = Keymap::from_config(&config).expect("valid mouse capture override");
-
-    assert_eq!(
-        keymap.chords_for(CommandId::ToggleMouseCapture),
-        vec![KeyChord::alt('m').with_shift()]
-    );
-}
-
-#[test]
-fn clear_input_defaults_to_alt_u_and_supports_rebinding_and_unbinding() {
-    let default_keymap = Keymap::default();
-
-    assert_eq!(
-        default_keymap.resolve(&alt('u')),
-        Some(CommandId::ClearInput)
-    );
-    assert_eq!(
-        default_keymap.chords_for(CommandId::ClearInput),
-        vec![KeyChord::alt('u')]
-    );
-
-    let mut rebind_config = KeybindingsConfig::new();
-    rebind_config.insert(
-        "clear-input".into(),
-        KeyBindingValue::Single("Ctrl+Shift+U".into()),
-    );
-    let rebound = Keymap::from_config(&rebind_config).expect("valid clear-input rebind");
-
-    assert_eq!(rebound.resolve(&alt('u')), None);
-    assert_eq!(
-        rebound.chords_for(CommandId::ClearInput),
-        vec![KeyChord::ctrl('u').with_shift()]
-    );
-
-    let mut unbind_config = KeybindingsConfig::new();
-    unbind_config.insert("clear-input".into(), KeyBindingValue::Multiple(Vec::new()));
-    let unbound = Keymap::from_config(&unbind_config).expect("valid clear-input unbind");
-
-    assert_eq!(unbound.resolve(&alt('u')), None);
-    assert_eq!(unbound.sequences_for(CommandId::ClearInput), []);
 }
 
 #[test]

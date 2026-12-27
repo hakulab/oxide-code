@@ -1,8 +1,10 @@
+mod pump;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::agent::AgentEvent;
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{PermissionCacheTarget, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
@@ -17,6 +19,7 @@ use super::translate::{
     TranslatedSessionUpdate, build_permission_request_from_rpc, translate_session_update,
 };
 use crate::app::{App, AppAction, ResumeState, SessionTarget, TranscriptEntry};
+use crate::input::command::DaemonCommandSpec;
 use crate::permissions::PendingPermissionRequest;
 use crate::runner::events::apply_daemon_host_event;
 use crate::runner::tests::TestHost;
@@ -1029,4 +1032,115 @@ fn translate_team_spawned_parses_optional_reasoning_effort_and_context_window() 
         }
         other => panic!("expected Spawned team update, got {other:?}"),
     }
+}
+
+#[test]
+fn available_commands_update_registers_forwards_and_guards_read_only() {
+    let (_, translated) = translate_session_update(&json!({
+        "sessionId": "root-1",
+        "update": {
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {
+                    "name": "schedule:schedule",
+                    "description": "Manage scheduled jobs",
+                    "input": { "hint": "list | add <spec>" }
+                },
+                {
+                    "name": "deploy",
+                    "description": "Run deploy skill"
+                },
+                {
+                    "name": "help",
+                    "description": "Daemon help should not clobber local /help"
+                }
+            ]
+        }
+    }));
+    let commands = match translated {
+        TranslatedSessionUpdate::AvailableCommands {
+            session_id,
+            commands,
+        } => {
+            assert_eq!(session_id, "root-1");
+            assert_eq!(
+                commands,
+                vec![
+                    DaemonCommandSpec {
+                        name: "schedule:schedule".to_owned(),
+                        description: "Manage scheduled jobs".to_owned(),
+                        usage: Some("list | add <spec>".to_owned()),
+                    },
+                    DaemonCommandSpec {
+                        name: "deploy".to_owned(),
+                        description: "Run deploy skill".to_owned(),
+                        usage: None,
+                    },
+                    DaemonCommandSpec {
+                        name: "help".to_owned(),
+                        description: "Daemon help should not clobber local /help".to_owned(),
+                        usage: None,
+                    },
+                ]
+            );
+            commands
+        }
+        other => panic!("expected AvailableCommands, got {other:?}"),
+    };
+
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::AvailableCommands(commands.clone()),
+        &mut app,
+    );
+
+    // Local /help stays local and is not clobbered by daemon advertisements.
+    app.set_input("/help".to_owned());
+    assert_eq!(app.handle_key(enter), None);
+    assert!(app.overlay().is_some());
+    _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Daemon plugin command resolves by unique suffix and forwards as a prompt submission.
+    app.set_input("/schedule list".to_owned());
+    assert_eq!(
+        app.handle_key(enter),
+        Some(AppAction::Submit {
+            content: vec![ContentBlock::Text {
+                text: "/schedule:schedule list".to_owned(),
+            }],
+            loaded_skills: Vec::new(),
+            display_content: None,
+        })
+    );
+
+    // Daemon skill command forwards directly as a prompt submission.
+    app.set_input("/deploy prod".to_owned());
+    assert_eq!(
+        app.handle_key(enter),
+        Some(AppAction::Submit {
+            content: vec![ContentBlock::Text {
+                text: "/deploy prod".to_owned(),
+            }],
+            loaded_skills: Vec::new(),
+            display_content: None,
+        })
+    );
+
+    // Read-only observer mode blocks dispatching daemon commands.
+    let mut ro_app = App::new("test-model")
+        .with_daemon_mode(true)
+        .with_read_only(true);
+    _ = apply_daemon_host_event(DaemonHostEvent::AvailableCommands(commands), &mut ro_app);
+    ro_app.set_input("/deploy prod".to_owned());
+    assert_eq!(ro_app.handle_key(enter), None);
+
+    // SnapshotReset clears previously advertised daemon commands.
+    _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
+    app.set_input("/deploy".to_owned());
+    assert_eq!(app.handle_key(enter), None);
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::System(msg) if msg.contains("unknown command")
+    )));
 }

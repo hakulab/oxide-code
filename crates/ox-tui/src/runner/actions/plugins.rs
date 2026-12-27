@@ -198,7 +198,13 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
                 PluginCommandOutputMode::System => app.push_system_message(output.content),
 
                 PluginCommandOutputMode::Prompt => {
-                    if app.is_busy() {
+                    if app.root_session().is_read_only() {
+                        app.push_notice(
+                            BUSY_COMMAND_NOTICE_KEY,
+                            NoticeSeverity::Warn,
+                            "Session is attached in read-only observer mode.",
+                        );
+                    } else if app.root_is_busy() {
                         app.push_notice(
                             BUSY_COMMAND_NOTICE_KEY,
                             NoticeSeverity::Warn,

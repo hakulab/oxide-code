@@ -197,10 +197,15 @@ impl App {
         self.request_diff_refresh(true)
     }
 
-    pub fn request_diff_refresh(&mut self, manual: bool) -> AppAction {
+    pub(crate) fn begin_diff_refresh(&mut self) -> (DiffScope, u64) {
         let generation = self.diff_pane.begin_refresh();
+        (self.diff_pane.scope, generation)
+    }
+
+    pub fn request_diff_refresh(&mut self, manual: bool) -> AppAction {
+        let (scope, generation) = self.begin_diff_refresh();
         AppAction::RefreshDiff {
-            scope: self.diff_pane.scope,
+            scope,
             generation,
             manual,
         }

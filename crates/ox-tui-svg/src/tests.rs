@@ -214,6 +214,24 @@ fn renders_underlined_spaces_only_row() {
 }
 
 #[test]
+fn strips_xml_illegal_control_characters() {
+    let mut buf = Buffer::empty(Rect::new(0, 0, 5, 1));
+    buf[(0, 0)].set_symbol("a\x00");
+    buf[(1, 0)].set_symbol("\x1b");
+    buf[(2, 0)].set_symbol("b");
+    buf[(3, 0)].set_symbol("\x07");
+    buf[(4, 0)].set_symbol("c");
+
+    let svg = render(&buf, "ctrl\x00\ttitle\x1b");
+
+    assert!(!svg.contains('\x00'));
+    assert!(!svg.contains('\x1b'));
+    assert!(!svg.contains('\x07'));
+    assert!(svg.contains("ctrl\ttitle"), "unexpected svg:\n{svg}");
+    assert!(svg.contains(">abc</tspan>"), "unexpected svg:\n{svg}");
+}
+
+#[test]
 fn renders_powerline_and_pill_caps_as_vectors() {
     let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
     let style = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));

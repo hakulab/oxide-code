@@ -659,7 +659,7 @@ pub struct ResumeState {
     pub(crate) cwd_scope: Option<(String, String)>,
     /// `true` for all projects, `false` for the current folder.
     pub all_projects: bool,
-    /// Archive visibility filter for the picker (`Active`, `Archived`, or `All`).
+    /// Archive visibility filter for the picker.
     pub archive_filter: SessionArchiveFilter,
     pub show_preview: bool,
     pub expanded_sessions: HashSet<String>,

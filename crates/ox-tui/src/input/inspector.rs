@@ -54,8 +54,7 @@ impl InspectorActionKind {
     }
 }
 
-/// Declarative action advertised by an individual [`InspectorItem`] or globally by
-/// [`InspectorState`].
+/// Declarative action advertised by an [`InspectorItem`] or globally by [`InspectorState`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectorAction {
     /// Typed action returned in [`OverlayOutcome::InspectorAction`].
@@ -114,8 +113,7 @@ pub struct InspectorState {
 }
 
 impl InspectorState {
-    /// Creates a new [`InspectorState`], auto-focusing the first `Error` or `Warn` item or index
-    /// `0`.
+    /// Creates an [`InspectorState`], focusing the first `Error` or `Warn` item or index `0`.
     #[must_use]
     pub fn new(
         title: impl Into<String>,

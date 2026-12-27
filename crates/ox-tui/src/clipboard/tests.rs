@@ -217,7 +217,7 @@ fn write_unix_clipboard_with_dispatches_wayland_x11_and_wsl_and_falls_back() {
         ]
     );
 
-    // WSL_INTEROP alone triggers clip.exe; whitespace-only env vars are ignored.
+    // WSL_INTEROP alone triggers clip.exe, and whitespace-only env vars are ignored.
     let mut wsl_calls = Vec::new();
     let wsl_env = UnixClipboardEnv::from_parts(Some("  "), Some(""), None, Some("/run/WSL/1"));
     assert!(write_unix_clipboard_with(
@@ -815,4 +815,47 @@ fn run_cli_capture_with_timeout_kills_stalled_child() {
 
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn macos_read_with_prefers_image_and_falls_back_to_pbpaste() {
+    let png_bytes = b"\x89PNG\r\n\x1a\npayload".to_vec();
+    let expected_png = png_bytes.clone();
+    let image = super::macos::read_with(|prog, args| {
+        assert_eq!(prog, "osascript");
+        let tmp_path = args.last().expect("temp file arg");
+        std::fs::write(tmp_path, &png_bytes)?;
+        Ok((true, b"image/png\n".to_vec()))
+    })
+    .expect("read macos image");
+    assert_eq!(
+        image,
+        ClipboardContent::Image {
+            media_type: "image/png".to_owned(),
+            bytes: expected_png,
+        }
+    );
+
+    let text = super::macos::read_with(|prog, _args| match prog {
+        "osascript" => Ok((true, Vec::new())),
+        "pbpaste" => Ok((true, b"hello macos".to_vec())),
+        other => panic!("unexpected program: {other}"),
+    })
+    .expect("fallback to pbpaste");
+    assert_eq!(text, ClipboardContent::Text("hello macos".to_owned()));
+
+    let empty_err = super::macos::read_with(|prog, _args| match prog {
+        "osascript" => Ok((false, Vec::new())),
+        "pbpaste" => Ok((true, Vec::new())),
+        other => panic!("unexpected program: {other}"),
+    })
+    .expect_err("empty clipboard must error");
+    assert!(empty_err.to_string().contains("empty"));
+
+    let fail_err = super::macos::read_with(|prog, _args| match prog {
+        "osascript" | "pbpaste" => Ok((false, Vec::new())),
+        other => panic!("unexpected program: {other}"),
+    })
+    .expect_err("pbpaste failure must error");
+    assert!(fail_err.to_string().contains("non-zero"));
 }

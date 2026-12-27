@@ -249,7 +249,7 @@ impl App {
             return self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, prior_quit, now);
         }
 
-        if self.is_busy() {
+        if self.is_busy() && !self.active_session().is_read_only() {
             self.interrupt_active_turn();
             return Some(AppAction::InterruptTurn);
         }
@@ -514,7 +514,9 @@ impl App {
             }
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
             CommandId::OpenRewind => {
-                self.open_rewind_picker(true);
+                if !self.guard_read_only_command() {
+                    self.open_rewind_picker(true);
+                }
                 None
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
@@ -523,10 +525,18 @@ impl App {
                 Some(AppAction::SetMouseCapture(!self.mouse_capture()))
             }
             CommandId::SelectModel => {
-                self.open_model_picker();
+                if !self.guard_read_only_command() {
+                    self.open_model_picker();
+                }
                 None
             }
-            CommandId::CycleEffort => self.cycle_reasoning_effort(),
+            CommandId::CycleEffort => {
+                if self.guard_read_only_command() {
+                    None
+                } else {
+                    self.cycle_reasoning_effort()
+                }
+            }
             CommandId::CycleSessionMode => self.cycle_session_mode(),
             other => {
                 self.execute_input_command_at(other, now);

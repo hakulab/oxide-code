@@ -9,7 +9,7 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::background::{flush_pending_injected_shells, maybe_spawn_diff_refresh};
+use super::background::{flush_pending_injected_shells, spawn_diff_refresh_if_open};
 use super::today_cost::request_today_cost_refresh;
 use super::{MAX_DRAIN_AGENT_EVENTS, schedule_agent_redraw};
 use crate::app::{App, AppAction, with_session_store};
@@ -100,9 +100,8 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     if compacted {
         host.on_auto_compacted(app);
     }
-    if diff_mutated && app.is_diff_pane_open() {
-        let action = app.request_diff_refresh(false);
-        maybe_spawn_diff_refresh(app, &action, background_tx);
+    if diff_mutated {
+        spawn_diff_refresh_if_open(app, false, background_tx);
     }
     if !pending_mail.is_empty() {
         start_mailbox_turn(app, &pending_mail, active_turn, host);
@@ -242,6 +241,7 @@ pub(in crate::runner) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
 fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     prune_injected_peer_mail(app, active_turn);
     active_turn.stream = None;
+    app.set_root_busy(false);
     active_turn.steering = None;
     active_turn.cancel = None;
     active_turn.detach = None;
