@@ -10,8 +10,9 @@ use anyhow::{Context as _, Result, bail};
 use jiff::Timestamp;
 use ox_jsonrpc::{PeerHandle, RpcError};
 use ox_protocol::plugin::{
-    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_STANDING_STATE, HostEnqueuePromptParams,
-    HostEnqueuePromptResult, HostStandingStateParams,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LOG, HOST_METHOD_STANDING_STATE,
+    HostEnqueuePromptParams, HostEnqueuePromptResult, HostLogLevel, HostLogParams,
+    HostStandingStateParams,
 };
 use ox_sys::sync::lock_unpoisoned;
 use tokio::sync::Notify;
@@ -19,7 +20,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::cron::{CronExpr, resolve_timezone};
-use crate::store::{Schedule, ScheduleFile, Trigger, load_store, next_schedule_id, save_store};
+use crate::store::{
+    Schedule, ScheduleFile, Trigger, acquire_store_lock, load_store, next_schedule_id, save_store,
+};
 
 /// Maximum delay past `fire_at_ms` within which a one-shot timer still fires (5 minutes).
 pub(crate) const ONE_SHOT_GRACE_WINDOW_MS: i64 = 5 * 60 * 1_000;
@@ -59,6 +62,9 @@ pub(crate) trait HostSink: Send + Sync + 'static {
 
     /// Reports the current number of active standing schedules to the host.
     fn standing_state(&self, active_count: usize) -> Result<()>;
+
+    /// Emits a diagnostic log message to the host via `host/log`.
+    fn log(&self, level: HostLogLevel, message: String);
 }
 
 impl HostSink for PeerHandle {
@@ -74,15 +80,28 @@ impl HostSink for PeerHandle {
     }
 
     fn standing_state(&self, active_count: usize) -> Result<()> {
-        let payload = serde_json::to_value(HostStandingStateParams { active_count })
-            .context("failed to serialize host/standing_state params")?;
-        self.send_notification(HOST_METHOD_STANDING_STATE, Some(payload))
-            .context("failed to send host/standing_state notification")
+        self.send_notification_serialize(
+            HOST_METHOD_STANDING_STATE,
+            &HostStandingStateParams { active_count },
+        )
+        .context("failed to send host/standing_state notification")
+    }
+
+    fn log(&self, level: HostLogLevel, message: String) {
+        _ = self.send_notification_serialize(
+            HOST_METHOD_LOG,
+            &HostLogParams {
+                level,
+                message,
+                target: Some("ox-plugin-schedule".to_owned()),
+            },
+        );
     }
 }
 
 struct EngineState {
     store_path: PathBuf,
+    workspace: Option<String>,
     file: ScheduleFile,
     last_reported_active_count: usize,
 }
@@ -96,20 +115,37 @@ pub(crate) struct ScheduleEngine {
 }
 
 impl ScheduleEngine {
-    /// Loads persisted schedules from `store_path` and emits `host/standing_state` whenever the
-    /// loaded active count differs from `prior_active_count` (on initial startup, pass `0`).
+    /// Loads persisted schedules from `store_path` without workspace filtering.
+    #[cfg(test)]
     pub(crate) fn load(
         store_path: PathBuf,
         clock: Arc<dyn Clock>,
         sink: Arc<dyn HostSink>,
         prior_active_count: usize,
     ) -> Result<Arc<Self>> {
+        Self::load_with_workspace(store_path, None, clock, sink, prior_active_count)
+    }
+
+    /// Loads persisted schedules from `store_path` scoped to `workspace` and emits
+    /// `host/standing_state` whenever the loaded active count differs from `prior_active_count`
+    /// (on initial startup, pass `0`).
+    pub(crate) fn load_with_workspace(
+        store_path: PathBuf,
+        workspace: Option<String>,
+        clock: Arc<dyn Clock>,
+        sink: Arc<dyn HostSink>,
+        prior_active_count: usize,
+    ) -> Result<Arc<Self>> {
+        let _lock = acquire_store_lock(&store_path)?;
         let mut file = load_store(&store_path)?;
         let now = clock.now_ms();
         let mut mutated = false;
 
         for schedule in &mut file.schedules {
-            if schedule.enabled && schedule.next_fire_at_ms.is_none() {
+            if matches_workspace(schedule, workspace.as_deref())
+                && schedule.enabled
+                && schedule.next_fire_at_ms.is_none()
+            {
                 if let Ok(next) = compute_next_fire(&schedule.trigger, now) {
                     schedule.next_fire_at_ms = Some(next);
                 } else {
@@ -123,7 +159,7 @@ impl ScheduleEngine {
             save_store(&store_path, &file)?;
         }
 
-        let active = active_count(&file.schedules);
+        let active = active_count(&file.schedules, workspace.as_deref());
         if active != prior_active_count {
             _ = sink.standing_state(active);
         }
@@ -131,6 +167,7 @@ impl ScheduleEngine {
         Ok(Arc::new(Self {
             state: Mutex::new(EngineState {
                 store_path,
+                workspace,
                 file,
                 last_reported_active_count: active,
             }),
@@ -153,32 +190,32 @@ impl ScheduleEngine {
     /// Lists all schedules, optionally filtering out disabled schedules.
     pub(crate) fn list(&self, include_disabled: bool) -> Vec<Schedule> {
         let state = lock_unpoisoned(&self.state);
-        state
-            .file
-            .schedules
-            .iter()
-            .filter(|schedule| include_disabled || schedule.enabled)
-            .cloned()
+        let file = load_store(&state.store_path).unwrap_or_else(|_| state.file.clone());
+        let workspace = state.workspace.as_deref();
+        file.schedules
+            .into_iter()
+            .filter(|schedule| {
+                matches_workspace(schedule, workspace) && (include_disabled || schedule.enabled)
+            })
             .collect()
     }
 
-    /// Lists schedules belonging strictly to `session_id`, optionally filtering out disabled
-    /// schedules.
+    /// Lists schedules belonging to `session_id`, optionally including disabled ones.
     pub(crate) fn list_for_session(
         &self,
         session_id: &str,
         include_disabled: bool,
     ) -> Vec<Schedule> {
         let state = lock_unpoisoned(&self.state);
-        state
-            .file
-            .schedules
-            .iter()
+        let file = load_store(&state.store_path).unwrap_or_else(|_| state.file.clone());
+        let workspace = state.workspace.as_deref();
+        file.schedules
+            .into_iter()
             .filter(|schedule| {
-                schedule.session_id.as_deref() == Some(session_id)
+                matches_workspace(schedule, workspace)
+                    && schedule.session_id.as_deref() == Some(session_id)
                     && (include_disabled || schedule.enabled)
             })
-            .cloned()
             .collect()
     }
 
@@ -198,12 +235,13 @@ impl ScheduleEngine {
         let now = self.clock.now_ms();
         let next_fire = compute_next_fire(&trigger, now)?;
 
-        self.mutate_and_persist(|schedules| {
+        self.mutate_and_persist(|schedules, workspace| {
             let id = next_schedule_id(schedules);
             let schedule = Schedule {
                 id,
                 session_id,
                 cwd,
+                workspace: workspace.map(str::to_owned),
                 prompt,
                 trigger,
                 enabled: true,
@@ -219,7 +257,7 @@ impl ScheduleEngine {
 
     /// Pauses an existing schedule by ID.
     pub(crate) fn pause(&self, id: &str) -> Result<Schedule> {
-        self.mutate_and_persist(|schedules| {
+        self.mutate_and_persist(|schedules, _| {
             let Some(schedule) = schedules.iter_mut().find(|s| s.id == id) else {
                 bail!("schedule `{id}` not found");
             };
@@ -232,7 +270,7 @@ impl ScheduleEngine {
     /// Resumes a paused schedule by ID, recomputing its next fire timestamp.
     pub(crate) fn resume(&self, id: &str) -> Result<Schedule> {
         let now = self.clock.now_ms();
-        self.mutate_and_persist(|schedules| {
+        self.mutate_and_persist(|schedules, _| {
             let Some(schedule) = schedules.iter_mut().find(|s| s.id == id) else {
                 bail!("schedule `{id}` not found");
             };
@@ -245,7 +283,7 @@ impl ScheduleEngine {
 
     /// Cancels and removes any schedule by ID (used by human `/schedule cancel`).
     pub(crate) fn cancel(&self, id: &str) -> Result<Schedule> {
-        self.mutate_and_persist(|schedules| {
+        self.mutate_and_persist(|schedules, _| {
             let Some(idx) = schedules.iter().position(|s| s.id == id) else {
                 bail!("schedule `{id}` not found");
             };
@@ -256,7 +294,7 @@ impl ScheduleEngine {
     /// Cancels and removes a schedule by ID only if it belongs to `session_id` (used by model
     /// tools to enforce cross-session isolation).
     pub(crate) fn cancel_for_session(&self, id: &str, session_id: &str) -> Result<Schedule> {
-        self.mutate_and_persist(|schedules| {
+        self.mutate_and_persist(|schedules, _| {
             let Some(idx) = schedules
                 .iter()
                 .position(|s| s.id == id && s.session_id.as_deref() == Some(session_id))
@@ -278,22 +316,16 @@ impl ScheduleEngine {
 
     fn mutate_and_persist<T>(
         &self,
-        mutate: impl FnOnce(&mut Vec<Schedule>) -> Result<T>,
+        mutate: impl FnOnce(&mut Vec<Schedule>, Option<&str>) -> Result<T>,
     ) -> Result<T> {
         let mut state = lock_unpoisoned(&self.state);
-        let previous = state.file.schedules.clone();
-        let output = match mutate(&mut state.file.schedules) {
-            Ok(output) => output,
-            Err(err) => {
-                state.file.schedules = previous;
-                return Err(err);
-            }
-        };
+        let _lock = acquire_store_lock(&state.store_path)?;
+        let mut file = load_store(&state.store_path)?;
+        let workspace = state.workspace.as_deref();
+        let output = mutate(&mut file.schedules, workspace)?;
 
-        if let Err(err) = save_store(&state.store_path, &state.file) {
-            state.file.schedules = previous;
-            return Err(err);
-        }
+        save_store(&state.store_path, &file)?;
+        state.file = file;
 
         self.sync_standing_state(&mut state);
         drop(state);
@@ -310,11 +342,12 @@ impl ScheduleEngine {
 
             let earliest_due = {
                 let state = lock_unpoisoned(&self.state);
+                let workspace = state.workspace.as_deref();
                 state
                     .file
                     .schedules
                     .iter()
-                    .filter(|schedule| schedule.enabled)
+                    .filter(|schedule| matches_workspace(schedule, workspace) && schedule.enabled)
                     .filter_map(|schedule| schedule.next_fire_at_ms)
                     .min()
             };
@@ -346,17 +379,47 @@ impl ScheduleEngine {
                 if cancel.is_cancelled() {
                     return;
                 }
-                _ = self.sink.enqueue_prompt(params, cancel.clone()).await;
+                if let Err(err) = self.sink.enqueue_prompt(params, cancel.clone()).await {
+                    self.sink.log(
+                        HostLogLevel::Warn,
+                        format!("failed to enqueue scheduled prompt: {}", err.message),
+                    );
+                }
             }
         }
     }
 
     fn collect_and_advance_due(&self, now: i64) -> Vec<HostEnqueuePromptParams> {
         let mut state = lock_unpoisoned(&self.state);
+        let _lock = match acquire_store_lock(&state.store_path) {
+            Ok(lock) => lock,
+            Err(err) => {
+                self.sink.log(
+                    HostLogLevel::Warn,
+                    format!("failed to lock schedule store before firing: {err:#}"),
+                );
+                return Vec::new();
+            }
+        };
+        let mut file = match load_store(&state.store_path) {
+            Ok(file) => file,
+            Err(err) => {
+                self.sink.log(
+                    HostLogLevel::Warn,
+                    format!("failed to reload schedule store before firing: {err:#}"),
+                );
+                return Vec::new();
+            }
+        };
+
+        let workspace = state.workspace.as_deref();
         let mut to_fire = Vec::new();
         let mut mutated = false;
 
-        for schedule in &mut state.file.schedules {
+        for schedule in &mut file.schedules {
+            if !matches_workspace(schedule, workspace) {
+                continue;
+            }
             let Some(due_ms) = schedule.next_fire_at_ms else {
                 continue;
             };
@@ -407,16 +470,21 @@ impl ScheduleEngine {
             }
         }
 
-        if mutated {
-            _ = save_store(&state.store_path, &state.file);
-            self.sync_standing_state(&mut state);
+        if mutated && let Err(err) = save_store(&state.store_path, &file) {
+            self.sink.log(
+                HostLogLevel::Warn,
+                format!("failed to persist schedule store: {err:#}"),
+            );
+            return Vec::new();
         }
 
+        state.file = file;
+        self.sync_standing_state(&mut state);
         to_fire
     }
 
     fn sync_standing_state(&self, state: &mut EngineState) {
-        let active = active_count(&state.file.schedules);
+        let active = active_count(&state.file.schedules, state.workspace.as_deref());
         if active != state.last_reported_active_count {
             state.last_reported_active_count = active;
             _ = self.sink.standing_state(active);
@@ -462,8 +530,18 @@ pub(crate) fn compute_next_fire(trigger: &Trigger, now_ms: i64) -> Result<i64> {
     }
 }
 
-fn active_count(schedules: &[Schedule]) -> usize {
-    schedules.iter().filter(|schedule| schedule.enabled).count()
+fn matches_workspace(schedule: &Schedule, workspace: Option<&str>) -> bool {
+    match (schedule.workspace.as_deref(), workspace) {
+        (Some(schedule_ws), Some(engine_ws)) => schedule_ws == engine_ws,
+        (None, _) | (_, None) => true,
+    }
+}
+
+fn active_count(schedules: &[Schedule], workspace: Option<&str>) -> usize {
+    schedules
+        .iter()
+        .filter(|schedule| matches_workspace(schedule, workspace) && schedule.enabled)
+        .count()
 }
 
 fn build_enqueue_params(schedule: &Schedule) -> HostEnqueuePromptParams {
@@ -486,7 +564,9 @@ pub(crate) mod test_support {
     use anyhow::Result;
     use jiff::Timestamp;
     use ox_jsonrpc::RpcError;
-    use ox_protocol::plugin::{EnqueueDelivery, HostEnqueuePromptParams, HostEnqueuePromptResult};
+    use ox_protocol::plugin::{
+        EnqueueDelivery, HostEnqueuePromptParams, HostEnqueuePromptResult, HostLogLevel,
+    };
     use ox_sys::sync::lock_unpoisoned;
     use tokio_util::sync::CancellationToken;
 
@@ -529,6 +609,7 @@ pub(crate) mod test_support {
     pub(crate) struct MockSink {
         enqueued: Mutex<Vec<HostEnqueuePromptParams>>,
         standing_states: Mutex<Vec<usize>>,
+        logs: Mutex<Vec<(HostLogLevel, String)>>,
     }
 
     impl MockSink {
@@ -560,6 +641,10 @@ pub(crate) mod test_support {
         fn standing_state(&self, active_count: usize) -> Result<()> {
             lock_unpoisoned(&self.standing_states).push(active_count);
             Ok(())
+        }
+
+        fn log(&self, level: HostLogLevel, message: String) {
+            lock_unpoisoned(&self.logs).push((level, message));
         }
     }
 }
@@ -777,7 +862,7 @@ mod tests {
             .expect("add far future");
         tokio::task::yield_now().await;
 
-        // Add an earlier 5s schedule; notify preempts the capped sleep immediately.
+        // Add an earlier 5s schedule so notify preempts the capped sleep immediately.
         let soon_ms = clock.now_ms() + 5_000;
         _ = engine
             .add(
@@ -892,5 +977,155 @@ mod tests {
 
         _ = engine2.cancel(&schedule.id).expect("cancel");
         assert_eq!(sink2.standing_states(), vec![1, 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_engines_preserve_each_others_schedules_and_never_double_fire() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("schedules.json");
+        let clock = TestClock::new("2026-06-01T10:00:00Z");
+        let sink_a = Arc::new(MockSink::default());
+        let sink_b = Arc::new(MockSink::default());
+
+        let engine_a = ScheduleEngine::load_with_workspace(
+            store_path.clone(),
+            Some("/ws/shared".to_owned()),
+            clock.clone(),
+            sink_a.clone(),
+            0,
+        )
+        .expect("load a");
+        let engine_b = ScheduleEngine::load_with_workspace(
+            store_path.clone(),
+            Some("/ws/shared".to_owned()),
+            clock.clone(),
+            sink_b.clone(),
+            0,
+        )
+        .expect("load b");
+
+        // Adding through two separate engines sharing a store must not clobber either entry.
+        let fire_at_ms = clock.now_ms() + 10_000;
+        let schedule_a = engine_a
+            .add(
+                Trigger::OneShot { fire_at_ms },
+                "From engine A",
+                Some("session-a".into()),
+                None,
+            )
+            .expect("add a");
+        let schedule_b = engine_b
+            .add(
+                Trigger::OneShot {
+                    fire_at_ms: fire_at_ms + 60_000,
+                },
+                "From engine B",
+                Some("session-b".into()),
+                None,
+            )
+            .expect("add b");
+        assert_ne!(schedule_a.id, schedule_b.id);
+
+        let persisted = load_store(&store_path).expect("reload store");
+        assert_eq!(persisted.schedules.len(), 2);
+
+        // Reload a third engine so both engine_a and engine_c hold the due schedule in memory,
+        // then advance past its fire time and verify only one engine claims and fires it.
+        let sink_c = Arc::new(MockSink::default());
+        let engine_c = ScheduleEngine::load_with_workspace(
+            store_path.clone(),
+            Some("/ws/shared".to_owned()),
+            clock.clone(),
+            sink_c.clone(),
+            0,
+        )
+        .expect("load c");
+
+        let cancel = CancellationToken::new();
+        let handle_a = engine_a.spawn_loop(cancel.clone());
+        let handle_c = engine_c.spawn_loop(cancel.clone());
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        let total_fires = sink_a.enqueued().len() + sink_c.enqueued().len();
+        assert_eq!(
+            total_fires, 1,
+            "shared due schedule must fire once across concurrent engines"
+        );
+
+        let after_fire = load_store(&store_path).expect("reload after fire");
+        let fired = after_fire
+            .schedules
+            .iter()
+            .find(|s| s.id == schedule_a.id)
+            .expect("schedule_a present");
+        assert_eq!(fired.fire_count, 1);
+        assert!(!fired.enabled);
+
+        cancel.cancel();
+        handle_a.await.expect("join a");
+        handle_c.await.expect("join c");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspace_scoped_engines_isolate_firing_and_standing_state() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("schedules.json");
+        let clock = TestClock::new("2026-06-01T10:00:00Z");
+
+        let sink_ws1 = Arc::new(MockSink::default());
+        let engine_ws1 = ScheduleEngine::load_with_workspace(
+            store_path.clone(),
+            Some("/ws/one".to_owned()),
+            clock.clone(),
+            sink_ws1.clone(),
+            0,
+        )
+        .expect("load ws1");
+
+        let fire_at_ms = clock.now_ms() + 10_000;
+        _ = engine_ws1
+            .add(
+                Trigger::OneShot { fire_at_ms },
+                "Workspace one job",
+                Some("session-1".into()),
+                None,
+            )
+            .expect("add ws1");
+        assert_eq!(sink_ws1.standing_states(), vec![1]);
+
+        let sink_ws2 = Arc::new(MockSink::default());
+        let engine_ws2 = ScheduleEngine::load_with_workspace(
+            store_path,
+            Some("/ws/two".to_owned()),
+            clock,
+            sink_ws2.clone(),
+            0,
+        )
+        .expect("load ws2");
+        assert_eq!(
+            sink_ws2.standing_states(),
+            Vec::<usize>::new(),
+            "workspace two must not report workspace one's active schedule"
+        );
+        assert_eq!(engine_ws2.list(true), Vec::new());
+
+        let cancel = CancellationToken::new();
+        let handle_ws2 = engine_ws2.spawn_loop(cancel.clone());
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            sink_ws2.enqueued(),
+            Vec::new(),
+            "workspace two must not fire workspace one's due schedule"
+        );
+
+        cancel.cancel();
+        handle_ws2.await.expect("join ws2");
     }
 }

@@ -369,9 +369,7 @@ pub(super) fn emit_notification<T: Serialize>(
     method: &str,
     payload: &T,
 ) {
-    if let Some(sender) = notifications
-        && let Ok(value) = serde_json::to_value(payload)
-    {
-        _ = sender.send(method, Some(value));
+    if let Some(sender) = notifications {
+        _ = sender.send_serialize(method, payload);
     }
 }

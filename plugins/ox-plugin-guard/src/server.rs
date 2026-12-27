@@ -663,9 +663,7 @@ fn emit_host_log(peer: &PeerHandle, level: HostLogLevel, message: &str) {
         message: message.to_owned(),
         target: Some(PLUGIN_NAME.to_owned()),
     };
-    if let Ok(params_val) = serde_json::to_value(params) {
-        _ = peer.send_notification(HOST_METHOD_LOG, Some(params_val));
-    }
+    _ = peer.send_notification_serialize(HOST_METHOD_LOG, &params);
 }
 
 #[cfg(test)]

@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use jiff::Timestamp;
 use jiff::tz::Offset;
 
-use crate::db::{CostCoverage, compute_cache_hit_pct, u64_to_f64};
+use crate::db::{CostCoverage, compute_cache_hit_pct};
+use crate::metrics::u64_to_f64;
 
 pub(crate) const EMPTY_METRIC: &str = "--";
 

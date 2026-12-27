@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 
 use maud::{Html, html};
 
-use crate::db::{DailyTrendPoint, u64_to_f64};
+use crate::db::DailyTrendPoint;
 use crate::format::{format_int, format_pct, format_tokens};
-use crate::metrics::i64_to_f64;
+use crate::metrics::{i64_to_f64, u64_to_f64, usize_to_f64};
 
 const TOKEN_SERIES: [TokenSeries; 4] = [
     TokenSeries {
@@ -573,12 +573,4 @@ fn format_dollars_value(dollars: f64) -> String {
 
 fn format_pct_axis(value: f64) -> String {
     format!("{:.0}%", value.round())
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "chart series lengths fit comfortably within f64 exact integer range"
-)]
-pub(super) fn usize_to_f64(value: usize) -> f64 {
-    value as f64
 }

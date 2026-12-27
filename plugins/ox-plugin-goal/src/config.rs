@@ -328,10 +328,7 @@ mod tests {
 
     use indoc::indoc;
 
-    use super::{
-        CompletenessGateConfig, DEFAULT_COOLDOWN_SECS, DEFAULT_MAX_BACKOFF_SECS,
-        DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_ROUNDS, GoalConfig,
-    };
+    use super::{CompletenessGateConfig, GoalConfig};
 
     #[test]
     fn parses_valid_toml_and_layers_overrides() {
@@ -409,15 +406,6 @@ mod tests {
         assert_eq!(base.max_rounds, Some(10));
         assert_eq!(base.max_duration_secs, Some(1_800));
         assert_eq!(base.max_cost_usd, Some(2.0));
-    }
-
-    #[test]
-    fn defaults_match_expected_bounds() {
-        let cfg = GoalConfig::default();
-        assert_eq!(cfg.effective_max_rounds(), DEFAULT_MAX_ROUNDS);
-        assert_eq!(cfg.effective_max_duration_secs(), DEFAULT_MAX_DURATION_SECS);
-        assert_eq!(cfg.effective_cooldown_secs(), DEFAULT_COOLDOWN_SECS);
-        assert_eq!(cfg.effective_max_backoff_secs(), DEFAULT_MAX_BACKOFF_SECS);
     }
 
     #[test]

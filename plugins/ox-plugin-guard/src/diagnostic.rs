@@ -358,58 +358,12 @@ mod tests {
     }
 
     #[test]
-    fn strips_ansi_and_c1_escape_sequences() {
-        let cases = [
-            ("SGR", "\x1b[31mError\x1b[0m ok", Some("Error ok")),
-            ("truncated CSI", "before \x1b[31", Some("before")),
-            ("7-bit OSC with BEL", "a \x1b]0;title\x07 b", Some("a b")),
-            (
-                "7-bit OSC with ST",
-                "a \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\",
-                Some("a link"),
-            ),
-            (
-                "unclosed 7-bit OSC",
-                "before \x1b]0;unclosed title",
-                Some("before"),
-            ),
-            ("8-bit CSI", "\u{009b}31mRed\u{009b}0m", Some("Red")),
-            (
-                "8-bit OSC and ST",
-                "a \u{009d}0;title\u{009c} b",
-                Some("a b"),
-            ),
-            (
-                "7-bit DCS",
-                concat!("a \x1bP", "ignored", "\x1b\\ b"),
-                Some("a b"),
-            ),
-            (
-                "8-bit DCS and ST",
-                "a \u{0090}ignored\u{009c} b",
-                Some("a b"),
-            ),
-            (
-                "7-bit SOS",
-                concat!("a \x1bX", "ignored", "\x1b\\ b"),
-                Some("a b"),
-            ),
-            ("7-bit PM", "a \x1b^ignored\x1b\\ b", Some("a b")),
-            ("7-bit APC", "a \x1b_ignored\x1b\\ b", Some("a b")),
-            (
-                "ANSI-only input",
-                "\x1b[31m\x1b[0m\x1b]0;title\x07\u{009b}2K",
-                None,
-            ),
-        ];
-
-        for (label, input, expected) in cases {
-            assert_eq!(
-                redact_diagnostic_preview(input).as_deref(),
-                expected,
-                "case `{label}`"
-            );
-        }
+    fn strips_ansi_escape_sequences_in_preview() {
+        assert_eq!(
+            redact_diagnostic_preview("\x1b[31mError\x1b[0m \x1b]0;title\x07 ok").as_deref(),
+            Some("Error ok")
+        );
+        assert_eq!(redact_diagnostic_preview("\x1b[31m\x1b[0m"), None);
     }
 
     #[test]

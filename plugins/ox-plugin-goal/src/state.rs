@@ -101,6 +101,9 @@ pub enum GoalLifecycleEffect {
 pub struct GoalState {
     /// Natural-language objective for the goal loop.
     pub objective: String,
+    /// Optional workspace path that owns this goal session, used to scope startup recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// Current lifecycle status.
     pub status: GoalStatus,
     /// Unix epoch millisecond timestamp when the goal started.
@@ -140,6 +143,7 @@ impl GoalState {
     ) -> Self {
         Self {
             objective,
+            workspace: None,
             status: GoalStatus::Active,
             started_at_ms,
             rounds_started: 0,
@@ -236,13 +240,8 @@ impl GoalStore {
 
     /// Resolves the store root from `override_dir` or `$XDG_STATE_HOME/ox/goals`.
     pub fn resolve(override_dir: Option<&Path>) -> Result<Self> {
-        let root = match override_dir {
-            Some(dir) => dir.to_path_buf(),
-            None => xdg::state_home()
-                .context("unable to resolve XDG state directory (set XDG_STATE_HOME or HOME)")?
-                .join("ox")
-                .join("goals"),
-        };
+        let root = xdg::resolve_state_path(override_dir, None, "goals")
+            .context("unable to resolve XDG state directory (set XDG_STATE_HOME or HOME)")?;
         Ok(Self { root })
     }
 
@@ -296,6 +295,15 @@ impl GoalStore {
     /// Scans the store root for regular `*.json` files whose persisted goal is
     /// [`GoalStatus::Active`].
     pub fn list_active_sessions(&self) -> Result<Vec<String>> {
+        self.list_active_sessions_for_workspace(None)
+    }
+
+    /// Scans the store root for regular `*.json` files whose persisted goal is
+    /// [`GoalStatus::Active`] and belongs to `workspace` (or has no recorded workspace).
+    pub fn list_active_sessions_for_workspace(
+        &self,
+        workspace: Option<&str>,
+    ) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -322,12 +330,20 @@ impl GoalStore {
             }
             if let Ok(Some(state)) = self.load(stem)
                 && state.status.is_active()
+                && matches_workspace(state.workspace.as_deref(), workspace)
             {
                 active.push(stem.to_owned());
             }
         }
         active.sort();
         Ok(active)
+    }
+}
+
+fn matches_workspace(state_workspace: Option<&str>, current_workspace: Option<&str>) -> bool {
+    match (state_workspace, current_workspace) {
+        (Some(recorded), Some(current)) => recorded == current,
+        (None, _) | (_, None) => true,
     }
 }
 
@@ -454,5 +470,27 @@ mod tests {
         assert_eq!(state.verifier_delay_secs(5, 60), 20);
         state.consecutive_errors = 6;
         assert_eq!(state.verifier_delay_secs(5, 60), 60);
+    }
+
+    #[test]
+    fn push_note_caps_history_at_50_most_recent_entries() {
+        let mut state = GoalState::new(
+            "Goal".to_owned(),
+            &GoalConfig::default(),
+            GoalBudgetOverrides::default(),
+            0,
+        );
+        for i in 1..=60 {
+            state.push_note(format!("note-{i}"));
+        }
+        assert_eq!(state.progress_notes.len(), 50);
+        assert_eq!(
+            state.progress_notes.first().map(String::as_str),
+            Some("note-11")
+        );
+        assert_eq!(
+            state.progress_notes.last().map(String::as_str),
+            Some("note-60")
+        );
     }
 }

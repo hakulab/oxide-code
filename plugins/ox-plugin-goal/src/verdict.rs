@@ -4,9 +4,8 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 use indoc::{formatdoc, indoc};
-use ox_protocol::llm_json::{
-    strip_bom_and_trim, strip_thinking_blocks, try_extract_payload, try_parse_candidate,
-};
+use ox_protocol::budget::truncate_chars_with_marker;
+use ox_protocol::llm_json::{LlmJsonError, parse_llm_json};
 use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
 use serde::de::{Deserializer, Error as _};
 use serde::{Deserialize, Serialize};
@@ -135,32 +134,16 @@ where
 
 /// Parses a [`GoalVerdict`] from raw JSON, markdown-fenced JSON, or prose containing a JSON object.
 pub fn parse_verdict(raw: &str) -> Result<GoalVerdict> {
-    let trimmed = strip_bom_and_trim(raw);
-    if trimmed.is_empty() {
-        bail!("verifier returned an empty response");
+    match parse_llm_json::<GoalVerdict>(raw) {
+        Ok(verdict) => Ok(normalize_verdict(verdict)),
+        Err(LlmJsonError::Empty) => bail!("verifier returned an empty response"),
+        Err(LlmJsonError::ThinkingOnly) => {
+            bail!("verifier returned only thinking tags without a JSON verdict")
+        }
+        Err(LlmJsonError::NoValidJson { .. }) => {
+            bail!("verifier response did not contain a valid goal verdict JSON object")
+        }
     }
-
-    if let Some(verdict) = try_parse_candidate::<GoalVerdict>(trimmed) {
-        return Ok(normalize_verdict(verdict));
-    }
-
-    let thinking = strip_thinking_blocks(trimmed);
-    let cleaned = thinking.text.trim();
-    if cleaned.is_empty() && thinking.stripped {
-        bail!("verifier returned only thinking tags without a JSON verdict");
-    }
-
-    if thinking.stripped
-        && let Some(verdict) = try_parse_candidate::<GoalVerdict>(cleaned)
-    {
-        return Ok(normalize_verdict(verdict));
-    }
-
-    if let Some(verdict) = try_extract_payload::<GoalVerdict>(cleaned) {
-        return Ok(normalize_verdict(verdict));
-    }
-
-    bail!("verifier response did not contain a valid goal verdict JSON object");
 }
 
 fn normalize_verdict(mut verdict: GoalVerdict) -> GoalVerdict {
@@ -299,7 +282,7 @@ fn format_recent_messages(messages: &[WireMessage]) -> String {
                     } else {
                         "tool_result"
                     };
-                    let snippet = truncate_chars(content.trim(), 400);
+                    let snippet = truncate_chars_with_marker(content.trim(), 400, "...");
                     _ = write!(body, "[{tag}: {snippet}]");
                 }
                 WireContentBlock::Attachment { media_type, .. } => {
@@ -315,7 +298,7 @@ fn format_recent_messages(messages: &[WireMessage]) -> String {
         if body.is_empty() {
             continue;
         }
-        let clipped = truncate_chars(&body, MAX_SINGLE_MESSAGE_CHARS);
+        let clipped = truncate_chars_with_marker(&body, MAX_SINGLE_MESSAGE_CHARS, "...");
         let entry = format!("[{role}]\n{clipped}\n\n");
         if out.len().saturating_add(entry.len()) > MAX_RECENT_MESSAGES_CHARS {
             out.push_str("[truncated]\n");
@@ -329,16 +312,6 @@ fn format_recent_messages(messages: &[WireMessage]) -> String {
         "(none)".to_owned()
     } else {
         trimmed.to_owned()
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}...")
-    } else {
-        head
     }
 }
 

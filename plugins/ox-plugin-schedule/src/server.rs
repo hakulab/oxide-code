@@ -152,8 +152,12 @@ fn handle_initialize(
         }
     };
 
-    let engine = ScheduleEngine::load(
+    let workspace = std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    let engine = ScheduleEngine::load_with_workspace(
         store_path,
+        workspace,
         Arc::clone(clock),
         Arc::new(peer.clone()),
         prior_active_count,
