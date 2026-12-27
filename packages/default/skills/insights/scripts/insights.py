@@ -200,7 +200,7 @@ def run_preflight(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Scan local databases, compute deterministic metrics, and emit uncached transcripts."""
-    corpus = _prepare_corpus(
+    corpus = prepare_corpus(
         sessions_db=sessions_db,
         stats_db=stats_db,
         cache_dir=cache_dir,
@@ -253,7 +253,7 @@ def run_aggregate(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Merge deterministic metrics with all valid cached facet JSON files."""
-    corpus = _prepare_corpus(
+    corpus = prepare_corpus(
         sessions_db=sessions_db,
         stats_db=stats_db,
         cache_dir=cache_dir,
@@ -284,7 +284,29 @@ def run_aggregate(
     }
 
 
-def _prepare_corpus(
+def run_render(
+    *,
+    aggregate: dict[str, Any],
+    narrative: dict[str, Any],
+    cache_dir: Path,
+) -> dict[str, str]:
+    """Render self-contained report.html and report.md into cache_dir with private modes."""
+    ensure_private_dir(cache_dir)
+    html_text = render_html_report(aggregate, narrative)
+    md_text = render_markdown_report(aggregate, narrative)
+
+    html_path = cache_dir / "report.html"
+    md_path = cache_dir / "report.md"
+    write_private_file(html_path, html_text)
+    write_private_file(md_path, md_text)
+
+    return {
+        "html_path": str(html_path),
+        "md_path": str(md_path),
+    }
+
+
+def prepare_corpus(
     *,
     sessions_db: Path,
     stats_db: Path,
@@ -335,28 +357,6 @@ def _prepare_corpus(
             "stats_available": scan["stats_available"],
             "metrics": metrics,
         },
-    }
-
-
-def run_render(
-    *,
-    aggregate: dict[str, Any],
-    narrative: dict[str, Any],
-    cache_dir: Path,
-) -> dict[str, str]:
-    """Render self-contained report.html and report.md into cache_dir with private modes."""
-    ensure_private_dir(cache_dir)
-    html_text = render_html_report(aggregate, narrative)
-    md_text = render_markdown_report(aggregate, narrative)
-
-    html_path = cache_dir / "report.html"
-    md_path = cache_dir / "report.md"
-    write_private_file(html_path, html_text)
-    write_private_file(md_path, md_text)
-
-    return {
-        "html_path": str(html_path),
-        "md_path": str(md_path),
     }
 
 

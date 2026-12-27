@@ -250,7 +250,7 @@ A permanent 1-row system status row sits above the input box (with a 1-row breat
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
 - **Priority notices**: Urgent prompts such as double-press quit confirmation and in-flight spinner notices for plugin startup, reload, and automatic restarts take display priority while active.
-- **Persistent plugin notices**: Keyed `host/notice` updates from plugins support `accent` severity and an optional live elapsed timer, staying visible until updated, cleared, or dismissed.
+- **Persistent plugin notices**: Keyed [`host/notice`][host-notice] updates from plugins support `accent` severity and an optional live elapsed timer, staying visible until updated, cleared, or dismissed.
 - **Toast queue**: Other notices for unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors play sequentially for a few seconds each, counting down the `(+N)` badge before clearing.
 - **Click actions**: Clicking a plugin or MCP health notice opens the `/plugin` inspector overlay. Clicking any other notice, including a persistent keyed plugin notice, dismisses it and advances to the next queued toast.
 
@@ -262,7 +262,7 @@ Confirmations, pickers, the command palette, the `/help` overlay, scrollable inf
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 
-Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active, restarting, and unavailable plugins, child services, and `statusline` health. `/doctor` opens the same read-only inspector with the offline diagnostics from [`ox doctor`][cli-doctor]:
+Bare `/plugin` (or clicking a plugin or MCP health notice) opens the live inspector for active, restarting, and unavailable plugins, child services, and `statusline` health. `/doctor` opens the same read-only inspector with the offline diagnostics from [`ox doctor`][cli-doctor]:
 
 ![Inline /doctor inspector overlay moving selection and expanding check diagnostics](../../assets/tui/inspector.webp)
 
@@ -278,6 +278,7 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 [cli-doctor]: ../core/cli.md#ox-doctor
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md
+[host-notice]: ../plugins/callbacks.md#hostnotice
 [Keybindings]: keybindings.md
 [keybindings-inspector]: keybindings.md#inspector-overlay-plugin-and-doctor
 [keybindings-mouse]: keybindings.md#mouse
