@@ -3,6 +3,16 @@
 
 set -eu
 
+extract_id() {
+  rest="${1#*\"id\":}"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  printf '%s' "${rest%%[!0-9]*}"
+}
+
+reply() {
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"
+}
+
 mode="ok"
 log_path=""
 
@@ -17,24 +27,15 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     *)
-      shift
+      printf 'unknown argument: %s\n' "$1" >&2
+      exit 2
       ;;
   esac
 done
 
-extract_id() {
-  rest="${1#*\"id\":}"
-  rest="${rest#"${rest%%[![:space:]]*}"}"
-  printf '%s' "${rest%%[!0-9]*}"
-}
-
-reply() {
-  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"
-}
-
 while IFS= read -r line; do
   if [ -n "$log_path" ]; then
-    printf '%s\n' "$line" >> "$log_path"
+    printf '%s\n' "$line" >>"$log_path"
   fi
   id="$(extract_id "$line")"
   case "$line" in
