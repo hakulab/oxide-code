@@ -10,8 +10,8 @@ use serde_json::json;
 
 use crate::permissions::format_tool_title;
 use crate::session_worker::{
-    InFlightToolCall, ToolCallStartInput, encode_user_attachment_content,
-    record_and_write_tool_call_start, write_text_chunk, write_tool_call_result,
+    InFlightToolCall, ToolCallStartInput, UpdateSink, encode_user_attachment_content,
+    publish_text_chunk, publish_tool_call_result, record_and_publish_tool_call_start,
 };
 use crate::updates::build_tool_result_updates;
 use crate::writer::{OutboundWriter, WriteStatus};
@@ -23,12 +23,13 @@ pub(crate) async fn replay_session_history(
     workdir: &Path,
     messages: &[Message],
 ) -> Result<WriteStatus> {
+    let sink = UpdateSink::Writer(writer);
     let mut tool_calls: HashMap<String, InFlightToolCall> = HashMap::new();
     for message in messages {
         for block in message.display_content() {
             let status = match (message.role, block) {
                 (Role::User, ContentBlock::Text { text }) => {
-                    write_text_chunk(writer, session_id, "user_message_chunk", text).await
+                    publish_text_chunk(sink, session_id, "user_message_chunk", text).await
                 }
 
                 (
@@ -68,18 +69,18 @@ pub(crate) async fn replay_session_history(
                         None,
                         workdir,
                     );
-                    write_tool_call_result(
-                        writer, session_id, call_id, &title, content, *is_error, update,
+                    publish_tool_call_result(
+                        sink, session_id, call_id, &title, content, *is_error, update,
                     )
                     .await
                 }
 
                 (Role::Assistant, ContentBlock::Text { text }) => {
-                    write_text_chunk(writer, session_id, "agent_message_chunk", text).await
+                    publish_text_chunk(sink, session_id, "agent_message_chunk", text).await
                 }
 
                 (Role::Assistant, ContentBlock::Reasoning { text, .. }) => {
-                    write_text_chunk(writer, session_id, "agent_thought_chunk", text).await
+                    publish_text_chunk(sink, session_id, "agent_thought_chunk", text).await
                 }
 
                 (
@@ -92,8 +93,8 @@ pub(crate) async fn replay_session_history(
                     },
                 ) => {
                     let summary = tools.display_summary(name, arguments);
-                    record_and_write_tool_call_start(
-                        writer,
+                    record_and_publish_tool_call_start(
+                        sink,
                         session_id,
                         tools,
                         workdir,

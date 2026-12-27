@@ -177,6 +177,23 @@ pub async fn parse_required_params<T: DeserializeOwned>(
     }
 }
 
+/// Parses optional JSON-RPC method parameters, sending an `-32602` (`invalid_params`) error
+/// response via `writer` when `params` fails to deserialize.
+pub async fn parse_optional_params<T: DeserializeOwned + Default>(
+    writer: &OutboundWriter,
+    method: &str,
+    id: Option<&Value>,
+    params: Option<Value>,
+) -> Result<Option<T>> {
+    match ox_jsonrpc::parse_optional_params(method, params.unwrap_or(Value::Null)) {
+        Ok(parsed) => Ok(Some(parsed)),
+        Err(err) => {
+            _ = writer.send_error(id.cloned(), err).await?;
+            Ok(None)
+        }
+    }
+}
+
 /// Drains serialized JSON lines from `rx` into `writer`, flushing after every frame.
 ///
 /// Treats [`io::ErrorKind::BrokenPipe`] and [`io::ErrorKind::ConnectionReset`] as a clean shutdown,

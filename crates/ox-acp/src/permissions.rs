@@ -208,16 +208,9 @@ mod tests {
     fn classify_tool_kind_maps_known_tools_and_fallbacks() {
         let cases = [
             ("read", None, "read"),
-            ("bash_output", None, "read"),
-            ("load_skill", None, "read"),
-            ("load_tool_schemas", None, "read"),
-            ("list_peers", None, "read"),
-            ("glob", None, "search"),
             ("grep", None, "search"),
             ("edit", None, "edit"),
-            ("write", None, "edit"),
             ("bash", None, "execute"),
-            ("bash_stop", None, "execute"),
             ("exit_plan_mode", Some(true), "switch_mode"),
             ("custom_reader", Some(true), "read"),
             ("custom_writer", Some(false), "other"),

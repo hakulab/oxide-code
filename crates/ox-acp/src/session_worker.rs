@@ -40,8 +40,8 @@ pub(crate) use self::registry::{PermissionOption, permission_options_for};
 use self::wire::PermissionSendStatus;
 pub use self::wire::encode_user_attachment_content;
 pub(crate) use self::wire::{
-    InFlightToolCall, ToolCallStartInput, record_and_write_tool_call_start, write_text_chunk,
-    write_tool_call_result,
+    InFlightToolCall, ToolCallStartInput, UpdateSink, publish_text_chunk, publish_tool_call_result,
+    record_and_publish_tool_call_start,
 };
 use crate::AcpSession;
 use crate::client_router::AttachedClientRouter;
@@ -255,6 +255,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
+    pub(crate) dynamic_session_caps: bool,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -284,8 +285,10 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         runtime_meta: init.runtime_meta,
         client_rpc: init.client_rpc,
         session_store: init.session_store,
-        _session_lease: init.session_lease,
+        session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
+        dynamic_session_caps: init.dynamic_session_caps,
+        cleaned_up: false,
         on_exit: init.on_exit,
     };
     let join = tokio::spawn(worker.run());
@@ -315,12 +318,24 @@ struct SessionWorker {
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
     client_rpc: Option<Arc<PendingClientRpcRegistry>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
-    _session_lease: Option<SessionLease>,
+    session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
+    dynamic_session_caps: bool,
+    cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl SessionWorker {
+    pub(super) fn effective_session_caps(&self) -> ClientSessionCapabilities {
+        if self.dynamic_session_caps {
+            self.client_router
+                .attached_session_capabilities()
+                .unwrap_or(self.client_session_caps)
+        } else {
+            self.client_session_caps
+        }
+    }
+
     pub(super) fn is_worker_closed(&self) -> bool {
         self.output_closed
             .as_ref()
@@ -367,13 +382,7 @@ impl SessionWorker {
 
             let cmd = tokio::select! {
                 biased;
-                () = async {
-                    if let Some(token) = &output_closed {
-                        token.cancelled().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => break,
+                () = cancelled_or_pending(output_closed.as_ref()) => break,
                 Some(pending) = self.permission_rx.recv() => {
                     match self.send_permission_request(pending, true).await {
                         PermissionSendStatus::Closed => break,
@@ -426,7 +435,8 @@ impl SessionWorker {
         }
     }
 
-    /// Processes a command while no prompt stream is active, returning `true` when the worker must exit.
+    /// Processes a command while no prompt stream is active, returning `true` when the worker
+    /// must exit.
     async fn handle_idle_command(&mut self, cmd: SessionCommand) -> bool {
         match cmd {
             SessionCommand::Prompt(queued) => self.handle_prompt_submission_idle(queued).await,
@@ -513,6 +523,7 @@ impl SessionWorker {
                 _ = self.cancel_queued_prompts().await;
                 self.cleanup_session().await;
                 self.session.agent().run_session_end_hooks().await;
+                self.session_lease = None;
                 if let Some(id) = id {
                     _ = self.send_result_to(&reply_to, id, json!({})).await;
                 }
@@ -722,13 +733,7 @@ impl SessionWorker {
             tokio::select! {
                 biased;
 
-                () = async {
-                    if let Some(token) = &output_closed {
-                        token.cancelled().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
+                () = cancelled_or_pending(output_closed.as_ref()) => {
                     break WorkerControl::OutputClosed;
                 }
 
@@ -1204,6 +1209,7 @@ impl SessionWorker {
                 if self.session.agent().session_end_hook_count() == session_end_count_before {
                     self.session.agent().run_session_end_hooks().await;
                 }
+                self.session_lease = None;
                 if let Some(cid) = close_id {
                     _ = self.send_result_to(&close_reply_to, cid, json!({})).await;
                 }
@@ -1220,6 +1226,10 @@ impl SessionWorker {
     }
 
     async fn cleanup_session(&mut self) {
+        if self.cleaned_up {
+            return;
+        }
+        self.cleaned_up = true;
         self.session_cancel.cancel();
         self.shutdown_team().await;
         if let Some(rpc) = &self.client_rpc {
@@ -1521,6 +1531,13 @@ pub(super) async fn recv_team_event(
 ) -> Option<TeamEvent> {
     match rx.as_mut() {
         Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+pub(super) async fn cancelled_or_pending(token: Option<&CancellationToken>) {
+    match token {
+        Some(token) => token.cancelled().await,
         None => std::future::pending().await,
     }
 }

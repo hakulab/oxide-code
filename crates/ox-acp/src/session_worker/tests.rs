@@ -120,12 +120,14 @@ fn make_worker(
         runtime_meta,
         client_rpc: Some(Arc::new(crate::client_rpc::PendingClientRpcRegistry::new())),
         session_store,
-        _session_lease: None,
+        session_lease: None,
         client_session_caps: ClientSessionCapabilities {
             compaction: compaction_cap,
             notices: false,
             team: false,
         },
+        dynamic_session_caps: false,
+        cleaned_up: false,
         on_exit: None,
     };
     (

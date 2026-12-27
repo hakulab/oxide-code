@@ -1,4 +1,4 @@
-//! Session mode switching, config options, `ExitPlanMode`, permission caching, usage, and diff tests.
+//! Session mode switching, config options, `ExitPlanMode`, permissions, usage, and diff tests.
 
 use std::sync::{Arc, Mutex};
 

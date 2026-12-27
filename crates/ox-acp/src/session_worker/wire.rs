@@ -19,8 +19,7 @@ use serde_json::{Value, json};
 use super::SessionWorker;
 use crate::config::{SessionConfigOption, build_config_options};
 use crate::event_bus::SessionEventBus;
-use crate::permissions::PendingAcpPermission;
-use crate::permissions::{classify_tool_kind, format_tool_title};
+use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
 use crate::updates::{
     ToolResultUpdate, build_team_update, build_tool_progress_update, build_tool_result_updates,
     build_usage_update, extract_tool_locations,
@@ -114,7 +113,7 @@ impl SessionWorker {
             );
             return self.send_session_update(update).await;
         }
-        let Some(update) = build_team_update(event, self.client_session_caps.team) else {
+        let Some(update) = build_team_update(event, self.effective_session_caps().team) else {
             return self.write_status();
         };
         self.send_session_update(update).await
@@ -328,7 +327,7 @@ impl SessionWorker {
     }
 
     pub(super) async fn write_plugin_notice(&mut self, event: &PluginNoticeEvent) -> WriteStatus {
-        if !self.client_session_caps.notices {
+        if !self.effective_session_caps().notices {
             return self.write_status();
         }
         let key = format!("plugin.notice.{}.{}", event.plugin_name, event.params.key);
@@ -359,7 +358,7 @@ impl SessionWorker {
         notice_message: &str,
         fallback_text: &str,
     ) -> WriteStatus {
-        if self.client_session_caps.notices {
+        if self.effective_session_caps().notices {
             self.send_session_update(json!({
                 "sessionUpdate": "notice",
                 "level": "warning",
@@ -387,7 +386,7 @@ impl SessionWorker {
         attempt: u32,
         max_attempts: u32,
     ) -> WriteStatus {
-        if self.client_session_caps.compaction {
+        if self.effective_session_caps().compaction {
             self.send_session_update(json!({
                 "sessionUpdate": "compaction_update",
                 "status": "in_progress",
@@ -415,7 +414,7 @@ impl SessionWorker {
         summary_chars: usize,
         trigger: CompactionTrigger,
     ) -> WriteStatus {
-        if self.client_session_caps.compaction {
+        if self.effective_session_caps().compaction {
             self.send_session_update(json!({
                 "sessionUpdate": "compaction_update",
                 "status": "completed",
@@ -441,7 +440,7 @@ impl SessionWorker {
         error: &str,
         attempts: u32,
     ) -> WriteStatus {
-        if self.client_session_caps.compaction {
+        if self.effective_session_caps().compaction {
             self.send_session_update(json!({
                 "sessionUpdate": "compaction_update",
                 "status": "failed",
@@ -583,15 +582,6 @@ pub(crate) async fn publish_text_chunk(
     .await
 }
 
-pub(crate) async fn write_text_chunk(
-    writer: &OutboundWriter,
-    session_id: &str,
-    session_update: &str,
-    text: &str,
-) -> WriteStatus {
-    publish_text_chunk(UpdateSink::Writer(writer), session_id, session_update, text).await
-}
-
 pub(crate) async fn record_and_publish_tool_call_start(
     sink: UpdateSink<'_>,
     session_id: &str,
@@ -621,25 +611,6 @@ pub(crate) async fn record_and_publish_tool_call_start(
             arguments: input.arguments,
             locations,
         },
-    )
-    .await
-}
-
-pub(crate) async fn record_and_write_tool_call_start(
-    writer: &OutboundWriter,
-    session_id: &str,
-    tools: &ToolRegistry,
-    workdir: &Path,
-    tool_calls: &mut HashMap<String, InFlightToolCall>,
-    input: ToolCallStartInput<'_>,
-) -> WriteStatus {
-    record_and_publish_tool_call_start(
-        UpdateSink::Writer(writer),
-        session_id,
-        tools,
-        workdir,
-        tool_calls,
-        input,
     )
     .await
 }
@@ -688,27 +659,6 @@ pub(crate) async fn publish_tool_call_result(
         update["locations"] = Value::Array(rendered.locations);
     }
     sink.send_session_update(session_id, update).await
-}
-
-pub(crate) async fn write_tool_call_result(
-    writer: &OutboundWriter,
-    session_id: &str,
-    call_id: &str,
-    title: &str,
-    content: &str,
-    is_error: bool,
-    rendered: ToolResultUpdate,
-) -> WriteStatus {
-    publish_tool_call_result(
-        UpdateSink::Writer(writer),
-        session_id,
-        call_id,
-        title,
-        content,
-        is_error,
-        rendered,
-    )
-    .await
 }
 
 /// Encodes an inline base64 user attachment into its ACP `session/prompt` content block JSON.

@@ -184,7 +184,7 @@ pub(crate) fn resolve_session_model_display_name(session: &AcpSession) -> Option
         Some(resolver) => resolver
             .catalog_model_for(session.active_model_key(), active_model)
             .map(|model| model.display_name().to_owned()),
-        None => ox_core::catalog::ModelCatalog::builtin()
+        None => crate::config::builtin_catalog()
             .get(active_model)
             .map(|model| model.display_name().to_owned()),
     }

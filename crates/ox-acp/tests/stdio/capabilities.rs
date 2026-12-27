@@ -232,7 +232,7 @@ async fn drive_fs_prompt(
 async fn partial_capabilities_and_proxy_disabled_fallback_behave_cleanly() -> Result<()> {
     let dir = TempDir::new()?;
 
-    // 1. Partial capabilities: only fs.readTextFile -> only `read` is overridden (no write/edit).
+    // 1. Partial capabilities: only fs.readTextFile -> only `read` is overridden (no write / edit).
     let wire_partial = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
     let seen_partial = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_partial_clone = Arc::clone(&seen_partial);
@@ -263,8 +263,8 @@ async fn partial_capabilities_and_proxy_disabled_fallback_behave_cleanly() -> Re
     assert_eq!(*seen_partial.lock().expect("lock"), vec!["read"]);
     partial_harness.shutdown(3).await?;
 
-    // 2. proxy_client_capabilities = false -> no fs/terminal overrides even when client advertises
-    //    all of them, while elicitation still remains enabled.
+    // 2. proxy_client_capabilities = false -> no fs / terminal overrides even when client
+    //    advertises all of them, while elicitation still remains enabled.
     let wire_disabled = Arc::new(ScriptedWire::from_turns([
         tool_call_turn("c1", "read", json!({ "path": "a.txt" })),
         text_turn("used local"),

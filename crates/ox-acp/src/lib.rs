@@ -53,7 +53,9 @@ pub use host::{
     SessionFactory, SessionHost, SessionHostConfig,
 };
 pub use session_worker::encode_user_attachment_content;
-pub use writer::{OutboundWriter, TrySendStatus, WriteStatus, parse_required_params};
+pub use writer::{
+    OutboundWriter, TrySendStatus, WriteStatus, parse_optional_params, parse_required_params,
+};
 
 pub(crate) const ACP_CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 
