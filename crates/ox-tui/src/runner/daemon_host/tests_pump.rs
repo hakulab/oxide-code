@@ -378,7 +378,7 @@ async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
         RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("daemon_rx");
     let mut app = App::new("mock-model").with_daemon_mode(true);
 
-    // Pick starts unbound; first prompt creates a session via NewSessionForPrompt.
+    // Pick starts unbound, so the first prompt creates a session via NewSessionForPrompt.
     let (_stx, srx) = steering_channel();
     let cancel = CancellationToken::new();
     let mut stream = RunnerHost::<TestBackend>::start_turn(
@@ -412,7 +412,6 @@ async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
         Ok(Some(DaemonHostEvent::SessionBound { ref session_id })) if session_id == "s-new"
     ));
 
-    // Steering, detach task, mode, model, effort, metadata, list_sessions, terminal hooks.
     assert!(RunnerHost::<TestBackend>::send_daemon_steering(
         &mut res.host,
         SteeringMessage::text("steer"),
@@ -441,7 +440,6 @@ async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
         Ok(Some(BackgroundEvent::DaemonSessionsLoaded(ref s))) if s.len() == 1
     ));
 
-    // Rewind, fork, switch live + switch offline (session/load).
     RunnerHost::<TestBackend>::on_rewind(&mut res.host, 0)
         .await
         .expect("rewind");
@@ -763,7 +761,7 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
     assert!(saw_rewind);
     assert!(saw_perm);
 
-    // Wait briefly for PermissionResponse to hit mock server, then drop mock server to test EOF disconnect.
+    // Wait for PermissionResponse to reach the mock server before dropping it to trigger EOF.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
         if daemon

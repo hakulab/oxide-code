@@ -818,7 +818,14 @@ fn apply_daemon_host_event_covers_all_variants() {
         },
         &mut app,
     );
-    for level in ["error", "warning", "info"] {
+    assert_eq!(app.context_window(), Some(100_000));
+    assert_eq!(app.session_cost_micros(), Some(4200));
+
+    for (level, expected_severity) in [
+        ("error", crate::notices::NoticeSeverity::Error),
+        ("warning", crate::notices::NoticeSeverity::Warn),
+        ("info", crate::notices::NoticeSeverity::Info),
+    ] {
         _ = apply_daemon_host_event(
             DaemonHostEvent::Notice {
                 level: level.to_owned(),
@@ -826,6 +833,9 @@ fn apply_daemon_host_event_covers_all_variants() {
             },
             &mut app,
         );
+        let current = app.notices().primary().expect("daemon notice");
+        assert_eq!(current.severity, expected_severity);
+        assert_eq!(current.message, format!("msg-{level}"));
     }
     _ = apply_daemon_host_event(
         DaemonHostEvent::ModeUpdated {
@@ -859,6 +869,7 @@ fn apply_daemon_host_event_covers_all_variants() {
         })),
         &mut app,
     );
+    assert_eq!(app.entries().len(), 1);
     _ = apply_daemon_host_event(
         DaemonHostEvent::SessionRewound {
             turn_index: 0,
@@ -866,6 +877,7 @@ fn apply_daemon_host_event_covers_all_variants() {
         },
         &mut app,
     );
+    assert_eq!(app.entries().len(), 1);
     _ = apply_daemon_host_event(
         DaemonHostEvent::SessionRewound {
             turn_index: 0,
@@ -873,6 +885,11 @@ fn apply_daemon_host_event_covers_all_variants() {
         },
         &mut app,
     );
+    assert_eq!(app.messages(), []);
+    assert!(matches!(
+        app.entries(),
+        [TranscriptEntry::System(msg)] if msg.contains("rewound")
+    ));
     _ = apply_daemon_host_event(
         DaemonHostEvent::ContextMetadata(ox_core::context::AgentContextMetadata::default()),
         &mut app,

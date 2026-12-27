@@ -827,6 +827,7 @@ impl PluginReloader for WorkspacePluginReloader {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use tempfile::TempDir;
 
     use super::{build_daemon_tui_app, resolve_chat_daemon_mode};
@@ -847,10 +848,10 @@ mod tests {
         let cfg_path = dir.path().join("ox.toml");
         std::fs::write(
             &cfg_path,
-            r#"
-default_model = "test-daemon-model"
-theme = "catppuccin-mocha"
-"#,
+            indoc! {r#"
+                default_model = "test-daemon-model"
+                theme = "catppuccin-mocha"
+            "#},
         )
         .expect("write config");
 
