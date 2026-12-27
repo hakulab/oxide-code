@@ -478,11 +478,7 @@ pub(super) fn render_notice_footer_message(
         return;
     }
     let ascii = config.glyphs.is_ascii();
-    let accent_style = if ctx.theme.chrome.accent == Style::default() {
-        ctx.theme.overlay.title
-    } else {
-        ctx.theme.chrome.accent
-    };
+    let accent_style = ctx.theme.chrome_accent_style();
     let (glyph, style) = match severity {
         NoticeSeverity::Error => (config.glyphs.tool_error.as_str(), ctx.theme.tool.error),
         NoticeSeverity::Danger if ascii => ("!", ctx.theme.tool.error.add_modifier(Modifier::BOLD)),

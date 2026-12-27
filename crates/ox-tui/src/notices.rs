@@ -89,12 +89,6 @@ impl Notice {
     }
 
     #[must_use]
-    pub const fn with_started_at(mut self, started_at: Option<Instant>) -> Self {
-        self.started_at = started_at;
-        self
-    }
-
-    #[must_use]
     pub const fn with_spinner(mut self, spinner: bool) -> Self {
         self.spinner = spinner;
         self
@@ -152,6 +146,12 @@ impl Notice {
         self.lifetime = NoticeLifetime::Transient {
             expires_at: now + ttl,
         };
+        self
+    }
+
+    #[must_use]
+    pub const fn with_started_at(mut self, started_at: Option<Instant>) -> Self {
+        self.started_at = started_at;
         self
     }
 
@@ -725,7 +725,12 @@ mod tests {
         assert_eq!(future, mono_now);
 
         let ancient = epoch_ms_to_instant(i64::MIN, wall_now_ms, mono_now);
-        assert!(ancient <= mono_now);
+        let expected_ancient = mono_now
+            .checked_sub(Duration::from_millis(
+                u64::try_from(i64::MAX).expect("i64::MAX fits in u64"),
+            ))
+            .unwrap_or(mono_now);
+        assert_eq!(ancient, expected_ancient);
     }
 
     #[test]

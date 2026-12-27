@@ -209,6 +209,15 @@ impl Theme {
         style
     }
 
+    #[must_use]
+    pub fn chrome_accent_style(&self) -> Style {
+        if self.chrome.accent == Style::default() {
+            self.overlay.title
+        } else {
+            self.chrome.accent
+        }
+    }
+
     pub const fn builtin_names() -> &'static [&'static str] {
         BUILTIN_THEME_NAMES
     }

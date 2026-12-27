@@ -2676,4 +2676,20 @@ async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
     assert_eq!(clear_update["key"], json!("plugin.notice.goal.active"));
     assert_eq!(clear_update["level"], json!("accent"));
     assert!(clear_update.get("message").is_none());
+
+    // Without the `notices` capability, keyed plugin notices are omitted without fallback.
+    worker.client_session_caps.notices = false;
+    let skipped = worker
+        .handle_shared_command(SessionCommand::PublishPluginNotice(PluginNoticeEvent {
+            plugin_name: "goal".to_owned(),
+            params: HostNoticeParams {
+                key: "active".to_owned(),
+                message: Some("Hidden".to_owned()),
+                started_at_ms: None,
+                severity: PluginNoticeSeverity::Accent,
+            },
+        }))
+        .await;
+    assert_eq!(skipped, WriteStatus::Written);
+    assert!(out_rx.try_recv().is_err());
 }

@@ -1997,12 +1997,29 @@ fn plugin_notice_event_updates_clears_and_prunes_on_lifecycle_and_reload() {
     });
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
 
-    // Unavailable / Restarting clears only the affected plugin's notices.
+    // Restarting and Unavailable clear only the affected plugin's notices.
     app.apply_plugin_notice_event(&PluginNoticeEvent {
         plugin_name: "goal".to_owned(),
         params: HostNoticeParams {
             key: "loop".to_owned(),
             message: Some("Active".to_owned()),
+            started_at_ms: None,
+            severity: PluginNoticeSeverity::Error,
+        },
+    });
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Restarting {
+        plugin: "goal".to_owned(),
+        attempt: 1,
+        max_attempts: 3,
+    });
+    assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
+    assert!(app.notices().get("plugin.notice.schedule.timer").is_some());
+
+    app.apply_plugin_notice_event(&PluginNoticeEvent {
+        plugin_name: "goal".to_owned(),
+        params: HostNoticeParams {
+            key: "loop".to_owned(),
+            message: Some("Active again".to_owned()),
             started_at_ms: None,
             severity: PluginNoticeSeverity::Error,
         },

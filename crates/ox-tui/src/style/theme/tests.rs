@@ -482,20 +482,14 @@ fn fg_only_keeps_foreground_and_strips_background_and_modifiers() {
 
 #[test]
 fn bundled_themes_define_chrome_accent_and_custom_omission_defaults() {
-    let expected = [
-        ("catppuccin-mocha", Color::Rgb(0xcb, 0xa6, 0xf7)),
-        ("catppuccin-latte", Color::Rgb(0x88, 0x39, 0xef)),
-        ("material-dark", Color::Rgb(0xd0, 0xbc, 0xff)),
-        ("ansi", Color::Magenta),
-    ];
-    for (name, fg) in expected {
+    for &name in Theme::builtin_names() {
         let theme = Theme::by_name(name).expect("built-in theme should load");
         assert_ne!(
             theme.chrome.accent,
             Style::default(),
             "{name} must define non-default chrome.accent"
         );
-        assert_eq!(theme.chrome.accent.fg, Some(fg));
+        assert_eq!(theme.chrome_accent_style(), theme.chrome.accent);
     }
 
     let standalone_without_accent = indoc! {r##"
@@ -509,5 +503,5 @@ fn bundled_themes_define_chrome_accent_and_custom_omission_defaults() {
     let parsed: Theme =
         toml::from_str(standalone_without_accent).expect("theme without chrome.accent must parse");
     assert_eq!(parsed.chrome.accent, Style::default());
-    assert_eq!(parsed.overlay.title.fg, Some(Color::Rgb(0x89, 0xb4, 0xfa)));
+    assert_eq!(parsed.chrome_accent_style(), parsed.overlay.title);
 }

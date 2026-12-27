@@ -736,7 +736,7 @@ async fn run_daemon_foreground(
     host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
 
     let host = SessionHost::new(host_config, factory);
-    pooled_plugins.attach_session_host_enqueue(&host);
+    pooled_plugins.attach_session_host(&host);
 
     let shutdown = CancellationToken::new();
     let signal_shutdown = shutdown.clone();

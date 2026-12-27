@@ -23,7 +23,9 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{Notify, mpsc};
 
-use super::super::super::pooled_plugins::session_host_enqueue_handler;
+use super::super::super::pooled_plugins::{
+    session_host_enqueue_handler, spawn_session_host_notice_forwarder,
+};
 use super::super::{
     EnqueuePromptFuture, EnqueuePromptHandler, ScopedHostCallback, WorkspaceHostCallback,
 };
@@ -727,6 +729,229 @@ async fn workspace_scoped_enqueue_prompt_rejects_foreign_sessions() {
     drop(reader);
     host.shutdown_all().await;
     _ = conn_task.await;
+}
+
+#[tokio::test]
+async fn scoped_notice_trims_keys_and_clears_active_keys_on_disconnect() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+    callback.set_notice_sender(Some(notice_tx));
+
+    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "  active  ",
+                "message": "Goal loop running",
+                "started_at_ms": 1_700_000_000_000_i64,
+                "severity": "accent",
+            }),
+        )
+        .await;
+    scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "transient",
+                "message": "Short status",
+                "severity": "info",
+            }),
+        )
+        .await;
+    scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "transient",
+                "severity": "info",
+            }),
+        )
+        .await;
+
+    let first = notice_rx.try_recv().expect("trimmed active notice");
+    assert_eq!(first.plugin_name, "goal");
+    assert_eq!(first.params.key, "active");
+    assert_eq!(first.params.message.as_deref(), Some("Goal loop running"));
+    _ = notice_rx.try_recv().expect("transient set");
+    _ = notice_rx.try_recv().expect("transient clear");
+
+    // Disconnecting drains only still-active keys ("active"), not already-cleared "transient".
+    scoped.handle_disconnect().await;
+    let cleared = notice_rx.try_recv().expect("disconnect clear notice");
+    assert_eq!(cleared.plugin_name, "goal");
+    assert_eq!(cleared.params.key, "active");
+    assert_eq!(cleared.params.message, None);
+    assert_eq!(cleared.params.started_at_ms, None);
+    assert_eq!(cleared.params.severity, PluginNoticeSeverity::Info);
+    assert!(notice_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn session_host_notice_forwarder_isolates_workspaces_broadcasts_globals_and_clears_on_disconnect()
+ {
+    let dir = TempDir::new().expect("create temp dir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(StaticSessionFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+    let (session_id, client_in, mut reader, conn_task) =
+        connect_daemon_notice_session(&host, dir.path()).await;
+
+    // Empty and foreign workspace callbacks must not deliver notices to our session.
+    let foreign_cb = Arc::new(test_callback(dir.path()));
+    foreign_cb.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+        Arc::downgrade(&host),
+        Some(Arc::downgrade(&foreign_cb)),
+    )));
+    let foreign_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&foreign_cb));
+    foreign_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({ "key": "empty", "message": "Empty workspace", "severity": "accent" }),
+        )
+        .await;
+    *write_unpoisoned(&foreign_cb.session_id_handle()) = Some("foreign-session".to_owned());
+    foreign_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({ "key": "foreign", "message": "Foreign workspace", "severity": "accent" }),
+        )
+        .await;
+
+    // Matching workspace callback delivers to registered session and clears on disconnect.
+    let local_cb = Arc::new(test_callback(dir.path()));
+    *write_unpoisoned(&local_cb.session_id_handle()) = Some(session_id);
+    local_cb.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+        Arc::downgrade(&host),
+        Some(Arc::downgrade(&local_cb)),
+    )));
+    let local_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&local_cb));
+    local_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({
+                "key": "loop",
+                "message": "Local goal active",
+                "started_at_ms": 1_700_000_000_000_i64,
+                "severity": "accent",
+            }),
+        )
+        .await;
+
+    let first_notice = read_next_notice_update(&mut reader).await;
+    assert_eq!(first_notice["key"], json!("plugin.notice.goal.loop"));
+    assert_eq!(first_notice["level"], json!("accent"));
+    assert_eq!(first_notice["message"], json!("Local goal active"));
+    assert_eq!(first_notice["startedAtMs"], json!(1_700_000_000_000_i64));
+
+    local_scoped.handle_disconnect().await;
+    let disconnect_clear = read_next_notice_update(&mut reader).await;
+    assert_eq!(disconnect_clear["key"], json!("plugin.notice.goal.loop"));
+    assert!(disconnect_clear.get("message").is_none());
+
+    // Global callback broadcasts to all active sessions.
+    let global_cb = Arc::new(test_callback(dir.path()));
+    global_cb.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+        Arc::downgrade(&host),
+        None,
+    )));
+    let global_scoped = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&global_cb));
+    global_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            json!({ "key": "cron", "message": "1 timer armed", "severity": "info" }),
+        )
+        .await;
+    let global_notice = read_next_notice_update(&mut reader).await;
+    assert_eq!(global_notice["key"], json!("plugin.notice.schedule.cron"));
+    assert_eq!(global_notice["message"], json!("1 timer armed"));
+
+    drop(client_in);
+    drop(reader);
+    host.shutdown_all().await;
+    _ = conn_task.await;
+}
+
+async fn connect_daemon_notice_session(
+    host: &Arc<SessionHost>,
+    workdir: &std::path::Path,
+) -> (
+    String,
+    tokio::io::DuplexStream,
+    BufReader<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let (mut client_in, server_in) = tokio::io::duplex(16 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(16 * 1024);
+    let host_for_task = Arc::clone(host);
+    let conn_task = tokio::spawn(async move {
+        host_for_task
+            .serve_connection(server_in, server_out, None)
+            .await
+    });
+    let mut reader = BufReader::new(client_out);
+
+    for (id, method, params) in [
+        (
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": { "session": { "notices": true } }
+            }),
+        ),
+        (
+            2,
+            "session/new",
+            json!({ "cwd": workdir.display().to_string() }),
+        ),
+    ] {
+        let mut line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))
+        .expect("serialize request");
+        line.push('\n');
+        client_in.write_all(line.as_bytes()).await.expect("write");
+        client_in.flush().await.expect("flush");
+    }
+
+    loop {
+        let mut buf = String::new();
+        assert!(reader.read_line(&mut buf).await.expect("read") > 0);
+        let frame: Value = serde_json::from_str(&buf).expect("parse frame");
+        if frame.get("id") == Some(&json!(2)) {
+            let sid = frame["result"]["sessionId"]
+                .as_str()
+                .expect("session id")
+                .to_owned();
+            return (sid, client_in, reader, conn_task);
+        }
+    }
+}
+
+async fn read_next_notice_update(reader: &mut BufReader<tokio::io::DuplexStream>) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let mut buf = String::new();
+        let read = tokio::time::timeout_at(deadline, reader.read_line(&mut buf))
+            .await
+            .expect("timed out waiting for notice update")
+            .expect("read frame");
+        assert!(read > 0, "unexpected EOF before notice update");
+        let frame: Value = serde_json::from_str(&buf).expect("parse frame");
+        if frame.get("method").and_then(Value::as_str) == Some("session/update")
+            && frame["params"]["update"]["sessionUpdate"] == json!("notice")
+        {
+            return frame["params"]["update"].clone();
+        }
+    }
 }
 
 struct StaticSessionFactory {

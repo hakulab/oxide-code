@@ -122,7 +122,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     host_config.session_store = session_store.clone();
     host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
     let host = SessionHost::new(host_config, Arc::clone(&factory) as Arc<dyn SessionFactory>);
-    pooled_plugins.attach_session_host_enqueue(&host);
+    pooled_plugins.attach_session_host(&host);
 
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.

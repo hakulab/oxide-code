@@ -5,12 +5,13 @@ use ox_core::message::Message;
 use ratatui::backend::Backend;
 
 use crate::app::App;
-use crate::notices::{Notice, NoticeAction, NoticeSeverity, epoch_ms_to_instant};
+use crate::notices::NoticeSeverity;
 use crate::runner::daemon_host::DaemonHostEvent;
 use crate::runner::{LoopControl, LoopState, RunnerHost};
 
 const DAEMON_NOTICE_KEY: &str = "daemon.notice";
 const DAEMON_DISCONNECT_NOTICE_KEY: &str = "daemon.disconnected";
+const PLUGIN_NOTICE_PREFIX: &str = "plugin.notice.";
 
 pub(in crate::runner) fn handle_daemon_select<B: Backend, H: RunnerHost<B>>(
     maybe_event: Option<DaemonHostEvent>,
@@ -34,6 +35,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
     match event {
         DaemonHostEvent::SnapshotReset => {
             app.reset_transcript_for_snapshot();
+            _ = app.notices_mut().remove_prefix(PLUGIN_NOTICE_PREFIX);
         }
 
         DaemonHostEvent::ReplayComplete { is_busy } => {
@@ -146,26 +148,22 @@ fn apply_daemon_notice(
     message: Option<&str>,
     started_at_ms: Option<i64>,
 ) {
-    let notice_key = key.unwrap_or(DAEMON_NOTICE_KEY);
-    let Some(message) = message.map(str::trim).filter(|msg| !msg.is_empty()) else {
-        app.remove_notice(notice_key);
-        return;
-    };
     let severity = match level {
         "error" => NoticeSeverity::Error,
         "warning" | "warn" => NoticeSeverity::Warn,
         "accent" => NoticeSeverity::Accent,
         _ => NoticeSeverity::Info,
     };
-    let started_at = started_at_ms
-        .map(|ms| epoch_ms_to_instant(ms, app.wall_clock_now_ms(), app.task_clock_now()));
-    if key.is_some() || started_at.is_some() {
-        app.upsert_notice(
-            Notice::new(notice_key, severity, message.to_owned())
-                .with_started_at(started_at)
-                .with_action(NoticeAction::Dismiss),
+    if key.is_some() || started_at_ms.is_some() {
+        app.apply_keyed_notice(
+            key.unwrap_or(DAEMON_NOTICE_KEY),
+            severity,
+            message,
+            started_at_ms,
         );
+    } else if let Some(msg) = message.map(str::trim).filter(|msg| !msg.is_empty()) {
+        app.push_notice(DAEMON_NOTICE_KEY, severity, msg.to_owned());
     } else {
-        app.push_notice(DAEMON_NOTICE_KEY, severity, message.to_owned());
+        app.remove_notice(DAEMON_NOTICE_KEY);
     }
 }

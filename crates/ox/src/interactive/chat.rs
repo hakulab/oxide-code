@@ -399,16 +399,16 @@ fn configure_chat_app_runtime(
 struct ChatSenders {
     plugins: PluginChannels,
     lifecycle: mpsc::UnboundedSender<PluginLifecycleEvent>,
-    team_event: mpsc::UnboundedSender<TeamEvent>,
     notice: mpsc::UnboundedSender<PluginNoticeEvent>,
+    team_event: mpsc::UnboundedSender<TeamEvent>,
 }
 
 fn init_chat_channels() -> (ChatSenders, ChatReceivers) {
     let (hint_tx, hint_rx) = mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
     let (task_event_tx, task_event_rx) = mpsc::unbounded_channel();
-    let (team_event_tx, team_event_rx) = mpsc::unbounded_channel();
     let (notice_tx, notice_rx) = mpsc::unbounded_channel();
+    let (team_event_tx, team_event_rx) = mpsc::unbounded_channel();
     (
         ChatSenders {
             plugins: PluginChannels {
@@ -417,8 +417,8 @@ fn init_chat_channels() -> (ChatSenders, ChatReceivers) {
                 task_event: Some(task_event_tx),
             },
             lifecycle: lifecycle_tx,
-            team_event: team_event_tx,
             notice: notice_tx,
+            team_event: team_event_tx,
         },
         ChatReceivers {
             hint: hint_rx,

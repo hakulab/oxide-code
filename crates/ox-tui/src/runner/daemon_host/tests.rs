@@ -983,4 +983,18 @@ fn apply_daemon_host_event_handles_keyed_accent_and_clear_notices() {
         &mut app,
     );
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
+
+    // SnapshotReset clears persistent plugin notices when switching daemon sessions.
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::Notice {
+            key: Some("plugin.notice.goal.loop".to_owned()),
+            level: "accent".to_owned(),
+            message: Some("Session A loop".to_owned()),
+            started_at_ms: None,
+        },
+        &mut app,
+    );
+    assert!(app.notices().get("plugin.notice.goal.loop").is_some());
+    _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
+    assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
 }

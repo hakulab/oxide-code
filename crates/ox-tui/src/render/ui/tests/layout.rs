@@ -3321,6 +3321,27 @@ fn notice_bar_renders_accent_severity_with_elapsed_suffix_and_truncation_cascade
         !narrow_row.contains("(2m15s)"),
         "narrow width should drop elapsed suffix to preserve message: {narrow_row:?}"
     );
+
+    // Multi-notice tight width drops elapsed_text before the (+N) badge.
+    app.notices_mut().upsert_at(
+        Notice::new(
+            "plugin.notice.schedule.timer",
+            NoticeSeverity::Info,
+            "timer",
+        ),
+        base,
+    );
+    let multi_tight = render_to_string(&app, 16, 12);
+    let multi_y = find_row(&multi_tight, "◆ ");
+    let multi_row = multi_tight.lines().nth(multi_y).expect("multi tight row");
+    assert!(
+        !multi_row.contains("(2m15s)"),
+        "tight multi-notice width should drop elapsed before (+1): {multi_row:?}"
+    );
+    assert!(
+        multi_row.contains("(+1)"),
+        "tight multi-notice width should retain (+1) badge: {multi_row:?}"
+    );
 }
 
 #[test]

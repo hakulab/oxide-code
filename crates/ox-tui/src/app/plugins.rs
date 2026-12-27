@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::types::{PendingSubmit, PluginLoadKind, PluginRestartStatus};
 use super::{App, DebugOpaque, first_line_compact};
-use crate::notices::{Notice, NoticeAction, NoticeSeverity, epoch_ms_to_instant};
+use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::runner::PluginReloader;
 
 const PLUGINS_LOADING_NOTICE_KEY: &str = "plugins.loading";
@@ -105,35 +105,20 @@ impl App {
     pub fn apply_plugin_notice_event(&mut self, event: &PluginNoticeEvent) {
         let key = format!(
             "{PLUGIN_NOTICE_PREFIX}{}.{}",
-            event.plugin_name, event.params.key
+            event.plugin_name,
+            event.params.key.trim()
         );
-        let Some(message) = event
-            .params
-            .message
-            .as_deref()
-            .map(str::trim)
-            .filter(|msg| !msg.is_empty())
-        else {
-            self.remove_notice(&key);
-            return;
-        };
         let severity = match event.params.severity {
             PluginNoticeSeverity::Info => NoticeSeverity::Info,
             PluginNoticeSeverity::Warn => NoticeSeverity::Warn,
             PluginNoticeSeverity::Error => NoticeSeverity::Error,
             PluginNoticeSeverity::Accent => NoticeSeverity::Accent,
         };
-        let started_at = event.params.started_at_ms.map(|started_at_ms| {
-            epoch_ms_to_instant(
-                started_at_ms,
-                self.wall_clock_now_ms(),
-                self.task_clock_now(),
-            )
-        });
-        self.upsert_notice(
-            Notice::new(key, severity, message.to_owned())
-                .with_started_at(started_at)
-                .with_action(NoticeAction::Dismiss),
+        self.apply_keyed_notice(
+            key,
+            severity,
+            event.params.message.as_deref(),
+            event.params.started_at_ms,
         );
     }
 

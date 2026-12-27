@@ -105,7 +105,7 @@ impl PooledWorkspacePlugins {
 
     /// Attaches a [`SessionHost`]-backed `host/enqueue_prompt` handler and `host/notice` forwarder
     /// to global and subsequently pooled workspace plugin callbacks.
-    pub(crate) fn attach_session_host_enqueue(&self, host: &Arc<SessionHost>) {
+    pub(crate) fn attach_session_host(&self, host: &Arc<SessionHost>) {
         let weak_host = Arc::downgrade(host);
         self.global_cb
             .set_enqueue_prompt_handler(Some(session_host_enqueue_handler(
@@ -297,7 +297,7 @@ pub(super) fn session_host_enqueue_handler(
     )
 }
 
-fn spawn_session_host_notice_forwarder(
+pub(super) fn spawn_session_host_notice_forwarder(
     host: Weak<SessionHost>,
     workspace_scope: Option<Weak<WorkspaceHostCallback>>,
 ) -> mpsc::UnboundedSender<PluginNoticeEvent> {
