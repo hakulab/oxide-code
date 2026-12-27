@@ -228,7 +228,7 @@ Provider credentials are resolved in the following order, trimming surrounding w
 4. `auth_command`
 5. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
 
-When `auth_plugin` supplies a `base_url`, explicit `config.base_url` still takes precedence (`config.base_url` > `auth_plugin` `base_url` > wire default). Example OpenAI subscription provider configuration (authenticate with `ox auth login openai-sub`, or standalone TUI `/login`):
+When `auth_plugin` supplies a `base_url`, explicit `config.base_url` still takes precedence (`config.base_url` > `auth_plugin` `base_url` > wire default). Example OpenAI subscription provider configuration (authenticate with `ox auth login openai-sub` or TUI `/login`, taking effect immediately on the next turn):
 
 ```toml title="config.toml"
 [providers.openai-sub]

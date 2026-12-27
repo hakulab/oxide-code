@@ -205,6 +205,14 @@ fn build_modal_lines(
     })
     .collect();
 
+    let untrusted_lines: Vec<Line<'static>> = textwrap::wrap(
+        "Untrusted sessions skip all project-local resources.",
+        inner_width,
+    )
+    .into_iter()
+    .map(|line| Line::from(Span::styled(line.into_owned(), theme.chrome.muted)))
+    .collect();
+
     let sanitized_items: Vec<String> = prompt
         .detected_items
         .iter()
@@ -221,8 +229,10 @@ fn build_modal_lines(
         theme.chrome.muted,
     ));
 
-    // Fixed rows outside detected items: path, spacer, intro, spacer, options, spacer, and footer.
-    let base_rows = 1 + 1 + intro_lines.len() + 1 + option_lines.len() + 1 + 1;
+    // Fixed rows outside detected items: path, spacer, intro, spacer, untrusted note, spacer,
+    // options, spacer, and footer.
+    let base_rows =
+        1 + 1 + intro_lines.len() + 1 + untrusted_lines.len() + 1 + option_lines.len() + 1 + 1;
     let item_lines = build_detected_item_lines(
         &sanitized_items,
         theme,
@@ -231,12 +241,17 @@ fn build_modal_lines(
     );
 
     let min_rows_with_intro = 3 + intro_lines.len() + option_lines.len();
+    let min_rows_with_untrusted = min_rows_with_intro + 1 + untrusted_lines.len();
     let mut lines = Vec::with_capacity(base_rows + item_lines.len());
     lines.push(path_line);
     if max_body_rows >= min_rows_with_intro && !item_lines.is_empty() {
         lines.push(Line::default());
         lines.extend(intro_lines);
         lines.extend(item_lines);
+        if max_body_rows >= min_rows_with_untrusted {
+            lines.push(Line::default());
+            lines.extend(untrusted_lines);
+        }
         lines.push(Line::default());
     }
     lines.extend(option_lines);
@@ -504,6 +519,10 @@ mod tests {
             assert!(rendered.contains("AGENTS.md"), "{label}:\n{rendered}");
             assert!(rendered.contains(".ox/skills/"), "{label}:\n{rendered}");
             assert!(rendered.contains(".ox/mcp.toml"), "{label}:\n{rendered}");
+            assert!(
+                rendered.contains("Untrusted sessions skip all project-local"),
+                "{label}:\n{rendered}"
+            );
             assert!(
                 rendered.contains("Trust this workspace"),
                 "{label}:\n{rendered}"

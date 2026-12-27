@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 
-use ox_core::client::{format_auth_login_summary, resolve_auth_provider};
+use ox_core::client::format_auth_login_summary;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    AuthLoginParams, PluginClient, PluginCommandOutputMode, PluginError, PromptSectionsParams,
-    RPC_METHOD_NOT_FOUND,
+    PluginClient, PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
 };
 use ox_core::prompt::PromptSection;
 use ratatui::backend::Backend;
@@ -16,6 +15,7 @@ use crate::app::{AUTH_LOGIN_NOTICE_KEY, App, BUSY_COMMAND_NOTICE_KEY, PluginLoad
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
+use crate::runner::host::AuthLoginRequest;
 use crate::runner::state::AuthLoginOutcome;
 use crate::runner::{
     ActiveBackgroundOp, ActivePluginLoad, ActiveTurn, BackgroundEvent, LoopContext,
@@ -658,18 +658,14 @@ pub(in crate::runner) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
     device: bool,
     no_browser: bool,
 ) {
-    let Some(resolver) = ctx.app.model_resolver() else {
-        let msg = if ctx.host.is_daemon_mode() || ctx.app.is_daemon_mode() {
-            "Interactive /login is not yet supported in daemon mode. Run `ox auth login` in another terminal."
-        } else {
-            "Provider authentication requires a configured config.toml with `[providers.<name>]`."
-        };
-        ctx.app.push_system_message(msg);
+    let Some(executor) = ctx.app.auth_login_executor() else {
+        ctx.app.push_system_message(
+            "Provider authentication requires a configured config.toml with `[providers.<name>]`.",
+        );
         return;
     };
 
-    let preferred = resolver.active_provider_alias();
-    let target = match resolve_auth_provider(resolver.providers(), preferred.as_deref(), provider) {
+    let target = match executor.resolve_target(ctx.app.active_model_key(), provider) {
         Ok(target) => target,
         Err(err) => {
             ctx.app.push_system_message(format!("Login error: {err}"));
@@ -677,27 +673,8 @@ pub(in crate::runner) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
         }
     };
 
-    let plugin_name = &target.plugin_name;
-    let provider_name = &target.provider_name;
-    let auth_registry = resolver.auth_registry().cloned();
-    let client = auth_registry
-        .as_ref()
-        .and_then(|registry| registry.get(plugin_name))
-        .or_else(|| ctx.app.plugin_by_name(plugin_name));
-    let Some(client) = client else {
-        ctx.app.push_system_message(format!(
-            "Auth plugin `{plugin_name}` is not running. Check `/plugin` or run `ox auth login {provider_name}`."
-        ));
-        return;
-    };
-    if !client.negotiated_protocol().capabilities.provider_auth {
-        ctx.app.push_system_message(format!(
-            "Plugin `{plugin_name}` does not advertise `provider_auth` capability."
-        ));
-        return;
-    }
-
     let (generation, cancel) = ctx.state.active_auth_login.start();
+    let provider_name = target.provider_name.clone();
     ctx.app.begin_auth_login(target.plugin_name.clone());
     ctx.app.upsert_notice(Notice::new(
         AUTH_LOGIN_NOTICE_KEY,
@@ -705,19 +682,17 @@ pub(in crate::runner) fn handle_auth_login<B: Backend, H: RunnerHost<B>>(
         format!("Authenticating `{provider_name}`... Press Esc to cancel."),
     ));
 
-    let params = AuthLoginParams {
-        provider: Some(target.provider_name.clone()),
-        account: target.account,
-        method: device.then(|| "device".to_owned()),
+    let request = AuthLoginRequest {
+        provider: Some(provider_name.clone()),
+        device,
         no_browser,
     };
     let tx = ctx.state.background_tx.clone();
     tokio::spawn(async move {
-        let result = client.auth_login_cancellable(&params, Some(&cancel)).await;
+        let result = executor.login(target, request, cancel).await;
         _ = tx.send(BackgroundEvent::AuthLogin(AuthLoginOutcome {
             generation,
-            provider_name: target.provider_name,
-            auth_registry,
+            provider_name,
             result,
         }));
     });
@@ -747,9 +722,6 @@ pub(in crate::runner) fn apply_auth_login_outcome(
     let provider_name = &outcome.provider_name;
     match outcome.result {
         Ok(res) if res.authenticated => {
-            if let Some(registry) = outcome.auth_registry {
-                registry.invalidate();
-            }
             let message = format_auth_login_summary(provider_name, &res, None);
             app.push_notice(AUTH_LOGIN_NOTICE_KEY, NoticeSeverity::Info, message.clone());
             app.push_system_message(message);

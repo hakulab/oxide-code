@@ -9,17 +9,22 @@ use async_trait::async_trait;
 use clap::{Args, Subcommand};
 use ox_core::agent::CancellationToken;
 use ox_core::client::{
-    ResolvedAuthProvider, format_auth_account, format_auth_login_summary, resolve_auth_provider,
+    AuthPluginRegistry, ResolvedAuthProvider, format_auth_account, format_auth_login_summary,
+    resolve_auth_provider,
 };
 use ox_core::config::LoadedConfig;
 use ox_core::plugin::{
-    AuthAccountParams, AuthChallengeParams, AuthLoginParams, AuthLoginResult, AuthLogoutResult,
-    AuthStatusResult, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HostCallback, HostNoticeParams,
-    METHOD_AUTH_CHALLENGE, PluginClient, PluginConfig, RpcError,
+    AUTH_CHALLENGE_NOTICE_KEY, AuthAccountParams, AuthChallengeParams, AuthLoginParams,
+    AuthLoginResult, AuthLogoutResult, AuthStatusResult, HOST_METHOD_LOG, HOST_METHOD_NOTICE,
+    HostCallback, HostNoticeParams, METHOD_AUTH_CHALLENGE, PluginClient, PluginConfig,
+    PluginNoticeEvent, PluginNoticeSeverity, RpcError,
 };
+use ox_core::subagent::ConfigModelResolver;
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::lock_unpoisoned;
+use ox_tui::{AuthLoginExecutor, AuthLoginRequest, AuthLoginTarget};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::runtime::{
     resolve_config_source, resolve_default_config_path, resolve_workdir, wait_for_shutdown_signal,
@@ -87,27 +92,13 @@ pub(crate) async fn run_auth_command(
 ) -> Result<()> {
     let workdir = resolve_workdir(args.cwd)?;
     let trust = resolve_workspace_trust(&workdir, false);
-    let source = resolve_config_source(args.config, resolve_default_config_path()).ok_or_else(
-        || {
-            anyhow!(
-                "no configuration file found. Pass --config <path> or create ~/.config/ox/config.toml."
-            )
-        },
+    let loaded = load_auth_config(
+        args.config.as_deref(),
+        resolve_default_config_path().as_deref(),
     )?;
-    let path = source.path().display();
-    let loaded = source
-        .load()
-        .with_context(|| format!("failed to load configuration from {path}"))?;
     let resolved = resolve_auth_provider_from_config(&loaded, args.action.requested_provider())?;
-    let env = ProcessPluginDiscoveryEnv::from_process();
-    let referenced = [resolved.plugin_name.clone()];
-    let ctx = env.context(&workdir, trust, &referenced);
-    let configured = merge_inline_plugin_tables(
-        &loaded.config.plugins,
-        &loaded.config.mcp,
-        &loaded.config.guard,
-    )?;
-    let plugin_cfg = resolve_auth_plugin_config(&resolved.plugin_name, &configured, &ctx)?;
+    let plugin_cfg =
+        resolve_auth_plugin_config_from_loaded(&loaded, &resolved.plugin_name, &workdir, trust)?;
     execute_auth_action(&plugin_cfg, &resolved, &args.action, stdout, stderr).await
 }
 
@@ -130,11 +121,23 @@ pub(crate) fn resolve_auth_provider_from_config(
     loaded: &LoadedConfig,
     requested_provider: Option<&str>,
 ) -> Result<ResolvedAuthProvider> {
-    let preferred_provider = loaded
-        .config
-        .default_model
-        .as_deref()
+    resolve_auth_provider_for_model(loaded, None, requested_provider)
+}
+
+fn resolve_auth_provider_for_model(
+    loaded: &LoadedConfig,
+    active_model_key: Option<&str>,
+    requested_provider: Option<&str>,
+) -> Result<ResolvedAuthProvider> {
+    let preferred_provider = active_model_key
         .and_then(|model_key| loaded.config.models.get(model_key))
+        .or_else(|| {
+            loaded
+                .config
+                .default_model
+                .as_deref()
+                .and_then(|model_key| loaded.config.models.get(model_key))
+        })
         .map(|model_cfg| model_cfg.provider.as_str());
     resolve_auth_provider(
         &loaded.config.providers,
@@ -142,6 +145,42 @@ pub(crate) fn resolve_auth_provider_from_config(
         requested_provider,
     )
     .map_err(anyhow::Error::msg)
+}
+
+fn load_auth_config(
+    explicit_config: Option<&Path>,
+    default_config_path: Option<&Path>,
+) -> Result<LoadedConfig> {
+    let source = resolve_config_source(
+        explicit_config.map(Path::to_path_buf),
+        default_config_path.map(Path::to_path_buf),
+    )
+    .ok_or_else(|| {
+        anyhow!(
+            "no configuration file found. Pass --config <path> or create ~/.config/ox/config.toml."
+        )
+    })?;
+    let path = source.path().display();
+    source
+        .load()
+        .with_context(|| format!("failed to load configuration from {path}"))
+}
+
+fn resolve_auth_plugin_config_from_loaded(
+    loaded: &LoadedConfig,
+    plugin_name: &str,
+    workdir: &Path,
+    trust: TrustDecision,
+) -> Result<PluginConfig> {
+    let env = ProcessPluginDiscoveryEnv::from_process();
+    let referenced = [plugin_name.to_owned()];
+    let ctx = env.context(workdir, trust, &referenced);
+    let configured = merge_inline_plugin_tables(
+        &loaded.config.plugins,
+        &loaded.config.mcp,
+        &loaded.config.guard,
+    )?;
+    resolve_auth_plugin_config(plugin_name, &configured, &ctx)
 }
 
 fn resolve_auth_plugin_config(
@@ -163,9 +202,17 @@ async fn spawn_verified_auth_plugin(
     plugin_name: &str,
     stderr: impl Write + Send + 'static,
 ) -> Result<Arc<PluginClient>> {
-    let callback = Arc::new(CliAuthHostCallback {
+    let callback: Arc<dyn HostCallback> = Arc::new(CliAuthHostCallback {
         stderr: Mutex::new(stderr),
     });
+    spawn_verified_auth_plugin_with_callback(plugin_cfg, plugin_name, callback).await
+}
+
+async fn spawn_verified_auth_plugin_with_callback(
+    plugin_cfg: &PluginConfig,
+    plugin_name: &str,
+    callback: Arc<dyn HostCallback>,
+) -> Result<Arc<PluginClient>> {
     let client = PluginClient::spawn(plugin_cfg, callback)
         .await
         .with_context(|| format!("failed to start auth plugin `{plugin_name}`"))?;
@@ -174,6 +221,230 @@ async fn spawn_verified_auth_plugin(
         bail!("plugin `{plugin_name}` does not advertise `provider_auth` capability");
     }
     Ok(Arc::new(client))
+}
+
+/// Interactive TUI `/login` executor shared across standalone and daemon-attached sessions.
+pub(crate) struct WorkspaceAuthLoginExecutor {
+    explicit_config: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+    workdir: PathBuf,
+    trust: Option<TrustDecision>,
+    notice_tx: mpsc::UnboundedSender<PluginNoticeEvent>,
+    model_resolver: Option<Arc<ConfigModelResolver>>,
+    auth_registry: Option<AuthPluginRegistry>,
+    active_plugins: Option<Arc<Mutex<Vec<Arc<PluginClient>>>>>,
+}
+
+/// Standalone session wiring for [`WorkspaceAuthLoginExecutor`].
+pub(crate) struct StandaloneAuthLoginConfig {
+    pub(crate) explicit_config: Option<PathBuf>,
+    pub(crate) default_config_path: Option<PathBuf>,
+    pub(crate) workdir: PathBuf,
+    pub(crate) trust: TrustDecision,
+    pub(crate) notice_tx: mpsc::UnboundedSender<PluginNoticeEvent>,
+    pub(crate) model_resolver: Arc<ConfigModelResolver>,
+    pub(crate) auth_registry: AuthPluginRegistry,
+    pub(crate) active_plugins: Arc<Mutex<Vec<Arc<PluginClient>>>>,
+}
+
+impl WorkspaceAuthLoginExecutor {
+    pub(crate) fn for_standalone(cfg: StandaloneAuthLoginConfig) -> Self {
+        Self {
+            explicit_config: cfg.explicit_config,
+            default_config_path: cfg.default_config_path,
+            workdir: cfg.workdir,
+            trust: Some(cfg.trust),
+            notice_tx: cfg.notice_tx,
+            model_resolver: Some(cfg.model_resolver),
+            auth_registry: Some(cfg.auth_registry),
+            active_plugins: Some(cfg.active_plugins),
+        }
+    }
+
+    pub(crate) fn for_daemon(
+        explicit_config: Option<PathBuf>,
+        default_config_path: Option<PathBuf>,
+        workdir: PathBuf,
+        notice_tx: mpsc::UnboundedSender<PluginNoticeEvent>,
+    ) -> Self {
+        Self {
+            explicit_config,
+            default_config_path,
+            workdir,
+            trust: None,
+            notice_tx,
+            model_resolver: None,
+            auth_registry: None,
+            active_plugins: None,
+        }
+    }
+
+    fn find_running_plugin(&self, plugin_name: &str) -> Option<Arc<PluginClient>> {
+        if let Some(client) = self
+            .auth_registry
+            .as_ref()
+            .and_then(|registry| registry.get(plugin_name))
+        {
+            return Some(client);
+        }
+        self.active_plugins.as_ref().and_then(|plugins| {
+            lock_unpoisoned(plugins)
+                .iter()
+                .find(|client| client.name() == plugin_name)
+                .cloned()
+        })
+    }
+}
+
+#[async_trait]
+impl AuthLoginExecutor for WorkspaceAuthLoginExecutor {
+    fn resolve_target(
+        &self,
+        active_model_key: Option<&str>,
+        requested_provider: Option<&str>,
+    ) -> std::result::Result<AuthLoginTarget, String> {
+        let resolved = if let Some(resolver) = &self.model_resolver {
+            let preferred = resolver.active_provider_alias();
+            resolve_auth_provider(
+                resolver.providers(),
+                preferred.as_deref(),
+                requested_provider,
+            )?
+        } else {
+            let loaded = load_auth_config(
+                self.explicit_config.as_deref(),
+                self.default_config_path.as_deref(),
+            )
+            .map_err(|err| format!("{err:#}"))?;
+            resolve_auth_provider_for_model(&loaded, active_model_key, requested_provider)
+                .map_err(|err| format!("{err:#}"))?
+        };
+        Ok(AuthLoginTarget {
+            provider_name: resolved.provider_name,
+            plugin_name: resolved.plugin_name,
+            account: resolved.account,
+        })
+    }
+
+    async fn login(
+        &self,
+        target: AuthLoginTarget,
+        request: AuthLoginRequest,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AuthLoginResult, String> {
+        let params = AuthLoginParams {
+            provider: Some(target.provider_name.clone()),
+            account: target.account.clone(),
+            method: request.device.then(|| "device".to_owned()),
+            no_browser: request.no_browser,
+        };
+
+        if let Some(client) = self.find_running_plugin(&target.plugin_name) {
+            if !client.negotiated_protocol().capabilities.provider_auth {
+                return Err(format!(
+                    "plugin `{}` does not advertise `provider_auth` capability",
+                    target.plugin_name
+                ));
+            }
+            return client
+                .auth_login_cancellable(&params, Some(&cancel))
+                .await
+                .map_err(|err| err.to_string());
+        }
+
+        let loaded = load_auth_config(
+            self.explicit_config.as_deref(),
+            self.default_config_path.as_deref(),
+        )
+        .map_err(|err| format!("{err:#}"))?;
+        let trust = self
+            .trust
+            .unwrap_or_else(|| resolve_workspace_trust(&self.workdir, false));
+        let plugin_cfg = resolve_auth_plugin_config_from_loaded(
+            &loaded,
+            &target.plugin_name,
+            &self.workdir,
+            trust,
+        )
+        .map_err(|err| format!("{err:#}"))?;
+
+        let callback: Arc<dyn HostCallback> = Arc::new(TuiAuthHostCallback {
+            plugin_name: target.plugin_name.clone(),
+            notice_tx: self.notice_tx.clone(),
+            cancel: cancel.clone(),
+        });
+        let client =
+            spawn_verified_auth_plugin_with_callback(&plugin_cfg, &target.plugin_name, callback)
+                .await
+                .map_err(|err| format!("{err:#}"))?;
+        if cancel.is_cancelled() {
+            _ = client.shutdown().await;
+            return Err("cancelled".to_owned());
+        }
+        let result = client
+            .auth_login_cancellable(&params, Some(&cancel))
+            .await
+            .map_err(|err| err.to_string());
+        _ = client.shutdown().await;
+        result
+    }
+}
+
+struct TuiAuthHostCallback {
+    plugin_name: String,
+    notice_tx: mpsc::UnboundedSender<PluginNoticeEvent>,
+    cancel: CancellationToken,
+}
+
+impl TuiAuthHostCallback {
+    fn send_notice(&self, params: HostNoticeParams) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        _ = self.notice_tx.send(PluginNoticeEvent {
+            plugin_name: self.plugin_name.clone(),
+            params,
+        });
+    }
+
+    fn forward_raw_notice(&self, params: Value) {
+        if let Ok(notice) = serde_json::from_value::<HostNoticeParams>(params) {
+            self.send_notice(notice);
+        }
+    }
+}
+
+#[async_trait]
+impl HostCallback for TuiAuthHostCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            HOST_METHOD_LOG => Ok(json!({})),
+            HOST_METHOD_NOTICE => {
+                self.forward_raw_notice(params);
+                Ok(json!({}))
+            }
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        match method {
+            METHOD_AUTH_CHALLENGE => {
+                if let Ok(challenge) = serde_json::from_value::<AuthChallengeParams>(params) {
+                    let message = format_auth_challenge_notice(&challenge);
+                    self.send_notice(HostNoticeParams {
+                        key: AUTH_CHALLENGE_NOTICE_KEY.to_owned(),
+                        message: Some(message),
+                        started_at_ms: None,
+                        severity: PluginNoticeSeverity::Accent,
+                        session_id: None,
+                    });
+                }
+            }
+            HOST_METHOD_NOTICE => self.forward_raw_notice(params),
+            _ => {}
+        }
+    }
 }
 
 async fn execute_auth_action(
@@ -384,14 +655,21 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
+    use indoc::formatdoc;
+    use ox_core::agent::CancellationToken;
     use ox_core::client::ResolvedAuthProvider;
     use ox_core::config::{Config, LoadedConfig, ModelConfig, ProviderConfig, ProviderWire};
-    use ox_core::plugin::PluginConfig;
+    use ox_core::plugin::{AUTH_CHALLENGE_NOTICE_KEY, PluginConfig, PluginNoticeSeverity};
     use ox_core::test_support::TEST_MODEL;
+    use ox_tui::{AuthLoginExecutor as _, AuthLoginRequest};
     use serde_json::Value;
     use tempfile::TempDir;
+    use tokio::sync::mpsc;
 
-    use super::{AuthCommand, execute_auth_action, resolve_auth_provider_from_config};
+    use super::{
+        AuthCommand, WorkspaceAuthLoginExecutor, execute_auth_action,
+        resolve_auth_provider_from_config,
+    };
 
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);
 
@@ -684,6 +962,85 @@ mod tests {
         assert_eq!(
             String::from_utf8(logout_out).expect("utf8"),
             "No stored credentials found for provider `openai-sub`.\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_auth_login_executor_runs_short_lived_plugin_and_forwards_challenges() {
+        let dir = TempDir::new().expect("tempdir");
+        let log_path = dir.path().join("rpc.log");
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_auth_plugin.sh");
+        let cfg_path = dir.path().join("config.toml");
+        let cfg = formatdoc! {r#"
+            default_model = "sub"
+
+            [providers.openai-sub]
+            wire = "openai"
+            auth_plugin = "auth-mock"
+            auth_account = "work"
+
+            [models.sub]
+            provider = "openai-sub"
+            model = "{TEST_MODEL}"
+
+            [[plugins]]
+            name = "auth-mock"
+            command = ["{script}", "--log", "{log}"]
+            enabled = true
+        "#,
+            script = script.display(),
+            log = log_path.display(),
+        };
+        std::fs::write(&cfg_path, cfg).expect("write config.toml");
+
+        let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+        let executor = WorkspaceAuthLoginExecutor::for_daemon(
+            Some(cfg_path),
+            None,
+            dir.path().to_path_buf(),
+            notice_tx,
+        );
+
+        let target = executor
+            .resolve_target(Some("sub"), None)
+            .expect("resolve target from daemon config");
+        assert_eq!(target.provider_name, "openai-sub");
+        assert_eq!(target.plugin_name, "auth-mock");
+        assert_eq!(target.account.as_deref(), Some("work"));
+
+        let res = executor
+            .login(
+                target,
+                AuthLoginRequest {
+                    provider: Some("openai-sub".to_owned()),
+                    device: true,
+                    no_browser: true,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("daemon-mode login succeeds");
+        assert!(res.authenticated);
+        assert_eq!(res.account_label.as_deref(), Some("alice@example.test"));
+
+        let notice = notice_rx
+            .try_recv()
+            .expect("forwarded auth/challenge notice");
+        assert_eq!(notice.plugin_name, "auth-mock");
+        assert_eq!(notice.params.key, AUTH_CHALLENGE_NOTICE_KEY);
+        assert_eq!(notice.params.severity, PluginNoticeSeverity::Accent);
+        let msg = notice.params.message.as_deref().unwrap_or("");
+        assert!(msg.contains("https://auth.example.test/device"));
+        assert!(msg.contains("TEST-1234"));
+
+        let rpc_log = std::fs::read_to_string(&log_path).expect("read rpc log");
+        assert!(
+            rpc_log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|req| req["method"] == "shutdown"),
+            "short-lived auth plugin must be shut down cleanly"
         );
     }
 }

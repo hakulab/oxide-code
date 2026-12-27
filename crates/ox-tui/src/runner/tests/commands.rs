@@ -13,23 +13,22 @@ use ox_core::agent::{
     SteeringReceiver,
 };
 use ox_core::catalog::{ModelCatalog, ModelPricing};
-use ox_core::client::{
-    AuthPluginRegistry, ClientError, EventStream, ReasoningEffort, Request, Usage, Wire,
-};
+use ox_core::client::{ClientError, EventStream, ReasoningEffort, Request, Usage, Wire};
 use ox_core::compaction::{
     CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
 };
-use ox_core::config::{ProviderConfig, ProviderWire};
+use ox_core::config::ProviderWire;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::{
-    AuthLoginResult, NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput,
-    PluginCommandOutputMode, PluginError, PluginManifest, PluginTaskEvent, TaskStartedParams,
+    AUTH_CHALLENGE_NOTICE_KEY, AuthLoginResult, HostNoticeParams, NoopHostCallback, PluginClient,
+    PluginCommand, PluginCommandOutput, PluginCommandOutputMode, PluginError, PluginManifest,
+    PluginNoticeEvent, PluginNoticeSeverity, PluginTaskEvent, TaskStartedParams,
 };
 use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::subagent::{
-    AgentSpawner, ConfigModelResolver, ModelResolution, ResolvedModelTarget, SpawnPersistence,
-    SpawnSpec, TeamEvent, TeamHandle, TeamSpawnOptions, TeammateState,
+    AgentSpawner, ConfigModelResolver, ResolvedModelTarget, SpawnPersistence, SpawnSpec, TeamEvent,
+    TeamHandle, TeamSpawnOptions, TeammateState,
 };
 use ox_core::test_support::{
     GrandchildMode, RestartPluginFixture, ScriptedWire, SessionSeed, TEST_MODEL, TEST_MODEL_ALT,
@@ -44,6 +43,7 @@ use super::super::actions::{
     apply_auth_login_outcome, handle_auth_login, handle_cancel_auth_login,
     spawn_plugin_view_resize_refresh,
 };
+use super::super::host::{AuthLoginExecutor, AuthLoginRequest, AuthLoginTarget};
 use super::super::state::AuthLoginOutcome;
 use super::super::{
     ActiveBackgroundOp, ActiveTurn, BackgroundEvent, LoopState, MAX_SHELL_OUTPUT_BYTES,
@@ -62,7 +62,7 @@ use crate::clipboard::ClipboardContent;
 use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::test_support::{ctrl, key, mock_plugin, test_app_with_sessions};
+use crate::test_support::{ctrl, key, test_app_with_sessions};
 
 #[test]
 fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
@@ -2458,9 +2458,7 @@ fn collect_message_text(message: &Message) -> String {
 }
 
 #[test]
-fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success() {
-    let registry = AuthPluginRegistry::new();
-    let initial_epoch = registry.test_epoch();
+fn apply_auth_login_outcome_updates_notices_and_ignores_stale_generations() {
     let mut app = App::new(TEST_MODEL);
     let mut active = ActiveBackgroundOp::default();
 
@@ -2471,7 +2469,6 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         AuthLoginOutcome {
             generation: gen1,
             provider_name: "openai-sub".to_owned(),
-            auth_registry: Some(registry.clone()),
             result: Ok(AuthLoginResult {
                 authenticated: true,
                 account_id: Some("acct_1".to_owned()),
@@ -2482,7 +2479,6 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         },
         &mut active,
     );
-    assert_eq!(registry.test_epoch(), initial_epoch + 1);
     assert!(!app.is_auth_logging_in());
     assert!(
         app.notices()
@@ -2492,7 +2488,6 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
             )
     );
 
-    let after_ok = registry.test_epoch();
     let (gen2, _cancel2) = active.start();
     app.begin_auth_login("auth-openai".to_owned());
     apply_auth_login_outcome(
@@ -2500,7 +2495,6 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         AuthLoginOutcome {
             generation: gen2,
             provider_name: "openai-sub".to_owned(),
-            auth_registry: Some(registry.clone()),
             result: Ok(AuthLoginResult {
                 authenticated: false,
                 account_id: None,
@@ -2511,7 +2505,6 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         },
         &mut active,
     );
-    assert_eq!(registry.test_epoch(), after_ok);
     assert!(
         app.notices()
             .get(AUTH_LOGIN_NOTICE_KEY)
@@ -2527,12 +2520,10 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         AuthLoginOutcome {
             generation: gen3,
             provider_name: "openai-sub".to_owned(),
-            auth_registry: Some(registry.clone()),
-            result: Err(PluginError::Protocol("boom".to_owned())),
+            result: Err("boom".to_owned()),
         },
         &mut active,
     );
-    assert_eq!(registry.test_epoch(), after_ok);
     assert!(
         app.notices()
             .get(AUTH_LOGIN_NOTICE_KEY)
@@ -2548,7 +2539,6 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         AuthLoginOutcome {
             generation: stale_gen,
             provider_name: "openai-sub".to_owned(),
-            auth_registry: Some(registry.clone()),
             result: Ok(AuthLoginResult {
                 authenticated: true,
                 account_id: None,
@@ -2559,12 +2549,61 @@ fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success()
         },
         &mut active,
     );
-    assert_eq!(registry.test_epoch(), after_ok);
     assert!(app.notices().get(AUTH_LOGIN_NOTICE_KEY).is_none());
 }
 
+struct ScriptedAuthLoginExecutor {
+    target: std::result::Result<AuthLoginTarget, String>,
+    notice_tx: tokio::sync::mpsc::UnboundedSender<PluginNoticeEvent>,
+    wait_for_cancel: bool,
+    cancelled_count: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl AuthLoginExecutor for ScriptedAuthLoginExecutor {
+    fn resolve_target(
+        &self,
+        _active_model_key: Option<&str>,
+        _requested_provider: Option<&str>,
+    ) -> std::result::Result<AuthLoginTarget, String> {
+        self.target.clone()
+    }
+
+    async fn login(
+        &self,
+        target: AuthLoginTarget,
+        _request: AuthLoginRequest,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AuthLoginResult, String> {
+        _ = self.notice_tx.send(PluginNoticeEvent {
+            plugin_name: target.plugin_name,
+            params: HostNoticeParams {
+                key: AUTH_CHALLENGE_NOTICE_KEY.to_owned(),
+                message: Some(
+                    "Open https://auth.example.test/device and enter CODE-1234".to_owned(),
+                ),
+                started_at_ms: None,
+                severity: PluginNoticeSeverity::Accent,
+                session_id: None,
+            },
+        });
+        if self.wait_for_cancel {
+            cancel.cancelled().await;
+            self.cancelled_count.fetch_add(1, Ordering::SeqCst);
+            return Err("cancelled".to_owned());
+        }
+        Ok(AuthLoginResult {
+            authenticated: true,
+            account_id: Some("acct_7".to_owned()),
+            account_label: Some("alice@example.test".to_owned()),
+            expires_at: None,
+            message: None,
+        })
+    }
+}
+
 #[tokio::test]
-async fn handle_auth_login_reports_no_config_daemon_and_non_provider_auth_plugin_errors() {
+async fn handle_auth_login_reports_missing_executor_and_target_errors() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
 
     let mut app_no_cfg = App::new(TEST_MODEL);
@@ -2581,86 +2620,145 @@ async fn handle_auth_login_reports_no_config_daemon_and_non_provider_auth_plugin
             .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("config.toml")))
     );
 
-    let mut app_daemon = App::new(TEST_MODEL).with_daemon_mode(true);
+    let (err_notice_tx, _err_notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app_err = App::new(TEST_MODEL)
+        .with_daemon_mode(true)
+        .with_auth_login_executor(Arc::new(ScriptedAuthLoginExecutor {
+            target: Err("provider `unknown` not found".to_owned()),
+            notice_tx: err_notice_tx,
+            wait_for_cancel: false,
+            cancelled_count: Arc::new(AtomicUsize::new(0)),
+        }));
+    let mut err_host = TestHost::<TestBackend>::default();
+    let mut err_state = LoopState::new((80, 24), &mut app_err, &err_host);
+    {
+        let mut ctx = err_state.context(&mut terminal, &mut app_err, &mut err_host);
+        handle_auth_login(&mut ctx, Some("unknown"), false, false);
+    }
+    assert!(!app_err.is_auth_logging_in());
+    assert!(
+        app_err
+            .entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("provider `unknown` not found")))
+    );
+}
+
+#[tokio::test]
+async fn handle_auth_login_supports_daemon_mode_challenges_and_completion() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+    let (notice_tx, notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app_daemon = App::new(TEST_MODEL)
+        .with_daemon_mode(true)
+        .with_plugin_notice_receiver(notice_rx)
+        .with_auth_login_executor(Arc::new(ScriptedAuthLoginExecutor {
+            target: Ok(AuthLoginTarget {
+                provider_name: "openai-sub".to_owned(),
+                plugin_name: "auth-openai".to_owned(),
+                account: None,
+            }),
+            notice_tx,
+            wait_for_cancel: false,
+            cancelled_count: Arc::new(AtomicUsize::new(0)),
+        }));
     let mut daemon_host = TestHost::<TestBackend>::default();
     let mut daemon_state = LoopState::new((80, 24), &mut app_daemon, &daemon_host);
     {
         let mut ctx = daemon_state.context(&mut terminal, &mut app_daemon, &mut daemon_host);
-        handle_auth_login(&mut ctx, None, false, false);
+        handle_auth_login(&mut ctx, Some("openai-sub"), true, true);
     }
+    assert!(app_daemon.is_auth_logging_in());
+
+    let challenge = daemon_state
+        .plugin_notice_rx
+        .as_mut()
+        .expect("plugin notice rx")
+        .recv()
+        .await
+        .expect("challenge notice");
+    app_daemon.apply_plugin_notice_event(&challenge);
     assert!(
         app_daemon
-            .entries()
+            .notices()
             .iter()
-            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("ox auth login")))
+            .any(|n| n.message.contains("CODE-1234"))
     );
 
-    let non_auth_plugin = mock_plugin("plain-plugin", Vec::new()).await;
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let default_target = ResolvedModelTarget {
-        wire: Arc::clone(&wire),
-        model: TEST_MODEL.to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: None,
-        max_output_tokens: None,
-        reasoning_effort: None,
-        catalog_model: None,
-        resolution: ModelResolution::Inherited,
+    let BackgroundEvent::AuthLogin(outcome) = daemon_state
+        .background_rx
+        .recv()
+        .await
+        .expect("auth login outcome")
+    else {
+        panic!("expected BackgroundEvent::AuthLogin");
     };
-    let providers = BTreeMap::from([(
-        "openai-sub".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::OpenAi,
-            base_url: None,
-            api_key: None,
-            api_key_file: None,
-            auth_plugin: Some("plain-plugin".to_owned()),
-            auth_account: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            wire_hints: ox_core::config::ProviderWireHints::default(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    )]);
-    let resolver = Arc::new(
-        ConfigModelResolver::new(
-            wire,
-            Some("openai-sub".to_owned()),
-            default_target,
-            providers,
-            BTreeMap::new(),
-            BTreeMap::new(),
-            ModelCatalog::default(),
-        )
-        .with_auth_registry(AuthPluginRegistry::new()),
+    apply_auth_login_outcome(
+        &mut app_daemon,
+        outcome,
+        &mut daemon_state.active_auth_login,
     );
-    let mut app_non_cap = App::new(TEST_MODEL)
-        .with_model_resolver(resolver)
-        .with_plugins(vec![non_auth_plugin]);
-    let mut cap_host = TestHost::<TestBackend>::default();
-    let mut cap_state = LoopState::new((80, 24), &mut app_non_cap, &cap_host);
-    {
-        let mut ctx = cap_state.context(&mut terminal, &mut app_non_cap, &mut cap_host);
-        handle_auth_login(&mut ctx, Some("openai-sub"), false, false);
-    }
-    assert!(!app_non_cap.is_auth_logging_in());
+    assert!(!app_daemon.is_auth_logging_in());
     assert!(
-        app_non_cap
-            .entries()
+        !app_daemon
+            .notices()
             .iter()
-            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("provider_auth")))
+            .any(|n| n.message.contains("CODE-1234"))
     );
+    assert!(
+        app_daemon
+            .notices()
+            .get(AUTH_LOGIN_NOTICE_KEY)
+            .is_some_and(
+                |n| n.severity == NoticeSeverity::Info && n.message.contains("alice@example.test")
+            )
+    );
+}
 
+#[tokio::test]
+async fn handle_auth_login_cancels_daemon_mode_login_and_clears_challenge_notice() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+    let cancelled_count = Arc::new(AtomicUsize::new(0));
+    let (cancel_notice_tx, cancel_notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app_cancel = App::new(TEST_MODEL)
+        .with_daemon_mode(true)
+        .with_plugin_notice_receiver(cancel_notice_rx)
+        .with_auth_login_executor(Arc::new(ScriptedAuthLoginExecutor {
+            target: Ok(AuthLoginTarget {
+                provider_name: "openai-sub".to_owned(),
+                plugin_name: "auth-openai".to_owned(),
+                account: None,
+            }),
+            notice_tx: cancel_notice_tx,
+            wait_for_cancel: true,
+            cancelled_count: Arc::clone(&cancelled_count),
+        }));
+    let mut cancel_host = TestHost::<TestBackend>::default();
+    let mut cancel_state = LoopState::new((80, 24), &mut app_cancel, &cancel_host);
     {
-        let mut ctx = cap_state.context(&mut terminal, &mut app_non_cap, &mut cap_host);
-        ctx.app.begin_auth_login("auth-openai".to_owned());
+        let mut ctx = cancel_state.context(&mut terminal, &mut app_cancel, &mut cancel_host);
+        handle_auth_login(&mut ctx, Some("openai-sub"), true, false);
+    }
+    let challenge = cancel_state
+        .plugin_notice_rx
+        .as_mut()
+        .expect("plugin notice rx")
+        .recv()
+        .await
+        .expect("challenge notice");
+    app_cancel.apply_plugin_notice_event(&challenge);
+    {
+        let mut ctx = cancel_state.context(&mut terminal, &mut app_cancel, &mut cancel_host);
         handle_cancel_auth_login(&mut ctx);
     }
-    assert!(!app_non_cap.is_auth_logging_in());
+    assert!(!app_cancel.is_auth_logging_in());
+    assert!(
+        !app_cancel
+            .notices()
+            .iter()
+            .any(|n| n.message.contains("CODE-1234"))
+    );
+    _ = cancel_state.background_rx.recv().await;
+    assert_eq!(cancelled_count.load(Ordering::SeqCst), 1);
 }

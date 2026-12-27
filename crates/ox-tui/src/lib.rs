@@ -29,8 +29,9 @@ pub use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRu
 pub use permissions::{PermissionRequestReceiver, permission_channel};
 pub use render::statusline::StatusLineConfig;
 pub use runner::{
-    DaemonSessionStartup, DaemonTuiExit, DaemonTuiOptions, PluginReloadOutcome, PluginReloader,
-    PreparedPlugins, SinglePluginReloadOutcome, restore_terminal_on_panic, run_tui, run_tui_daemon,
+    AuthLoginExecutor, AuthLoginRequest, AuthLoginTarget, DaemonSessionStartup, DaemonTuiExit,
+    DaemonTuiOptions, PluginReloadOutcome, PluginReloader, PreparedPlugins,
+    SinglePluginReloadOutcome, restore_terminal_on_panic, run_tui, run_tui_daemon,
     run_tui_daemon_with_test_backend,
 };
 pub use style::config::{
