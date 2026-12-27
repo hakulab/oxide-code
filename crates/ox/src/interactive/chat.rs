@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::Result;
 use async_trait::async_trait;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
+use ox_core::config::{Config, default_bundled_package_dirs};
 use ox_core::hooks::HookEvent;
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode as PermissionSessionMode;
@@ -194,6 +195,7 @@ async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: Path
 }
 
 struct DaemonTuiDiscovery<'a> {
+    default_config_path: Option<PathBuf>,
     trust: TrustDecision,
     plugin_env: &'a ProcessPluginDiscoveryEnv,
     bundled_package_dirs: Option<&'a [PathBuf]>,
@@ -218,6 +220,7 @@ pub(crate) fn build_daemon_tui_app(
         load_session_store,
         read_only,
         &DaemonTuiDiscovery {
+            default_config_path: resolve_default_config_path(),
             trust,
             plugin_env: &plugin_env,
             bundled_package_dirs: None,
@@ -234,33 +237,33 @@ fn build_daemon_tui_app_with(
     read_only: bool,
     discovery: &DaemonTuiDiscovery<'_>,
 ) -> Result<App> {
-    let default_config_path = resolve_default_config_path();
     let config_source = resolve_config_source(
         explicit_config.map(Path::to_path_buf),
-        default_config_path.clone(),
+        discovery.default_config_path.clone(),
     );
     let source_path = config_source.as_ref().map(|src| src.path().to_path_buf());
-    let loaded_config = config_source
-        .map(|src| match discovery.bundled_package_dirs {
-            Some(dirs) => src.load_with_bundled(dirs),
-            None => src.load(),
-        })
-        .transpose()?;
-    let (raw_tui, default_model, extensions) = match loaded_config {
-        Some(mut loaded) => {
-            let default_model = loaded.config.default_model.clone().unwrap_or_default();
-            let raw_tui = resolve_tui_from_loaded(&mut loaded, source_path.as_deref());
-            let extensions = WorkspaceExtensions::take_from(&mut loaded, source_path.as_deref())?;
-            (raw_tui, default_model, extensions)
-        }
-        None => (
-            crate::runtime::RawTuiConfig::default(),
-            String::new(),
-            WorkspaceExtensions::default(),
-        ),
+    let mut loaded = match config_source {
+        Some(src) => match discovery.bundled_package_dirs {
+            Some(dirs) => src.load_with_bundled(dirs)?,
+            None => src.load()?,
+        },
+        None => match discovery.bundled_package_dirs {
+            Some(dirs) => Config::load_bundled_only(dirs)?,
+            None => Config::load_bundled_only(&default_bundled_package_dirs())?,
+        },
     };
+    let default_model = loaded.config.default_model.clone().unwrap_or_default();
+    let raw_tui = resolve_tui_from_loaded(&mut loaded, source_path.as_deref());
+    let extensions = WorkspaceExtensions::take_from(&mut loaded, source_path.as_deref())?;
     let parsed_tui = parse_tui_config(raw_tui)?;
-    let skills = discover_daemon_skills(workdir, &extensions, discovery);
+    let skill_roots = collect_skill_roots(
+        workdir,
+        discovery.trust,
+        extensions.user_skills_dir.as_deref(),
+        &extensions.package_skill_dirs,
+        discovery.include_global_skill_roots,
+    );
+    let skills = Arc::new(SkillRegistry::discover(&skill_roots));
     let plugin_ctx = discovery.plugin_env.context(
         workdir,
         discovery.trust,
@@ -274,15 +277,16 @@ fn build_daemon_tui_app_with(
         .with_daemon_mode(true)
         .with_read_only(read_only)
         .with_workspace_trust(discovery.trust == TrustDecision::Allowed)
+        .with_sandbox_enabled(extensions.sandbox.enabled)
         .with_skills(&skills)
+        .with_plugin_count_override(plugin_count)
         .with_plugin_notice_receiver(notice_rx)
         .with_auth_login_executor(Arc::new(WorkspaceAuthLoginExecutor::for_daemon(
             explicit_config.map(Path::to_path_buf),
-            default_config_path,
+            discovery.default_config_path.clone(),
             workdir.to_path_buf(),
             notice_tx,
         )));
-    app.set_plugin_count_override(Some(plugin_count));
     if let Some(key) = active_model_key {
         app = app.with_active_model_key(key);
     }
@@ -299,30 +303,6 @@ fn build_daemon_tui_app_with(
         app = app.with_session_store(store);
     }
     Ok(app)
-}
-
-fn discover_daemon_skills(
-    workdir: &Path,
-    extensions: &WorkspaceExtensions,
-    discovery: &DaemonTuiDiscovery<'_>,
-) -> Arc<SkillRegistry> {
-    if discovery.include_global_skill_roots {
-        discover_skills(
-            workdir,
-            discovery.trust,
-            extensions.user_skills_dir.as_deref(),
-            &extensions.package_skill_dirs,
-        )
-    } else {
-        let roots = collect_skill_roots(
-            workdir,
-            discovery.trust,
-            extensions.user_skills_dir.as_deref(),
-            &extensions.package_skill_dirs,
-            false,
-        );
-        Arc::new(SkillRegistry::discover(&roots))
-    }
 }
 
 async fn shutdown_team_and_plugins(team: Option<&Arc<TeamHandle>>, plugins: &[Arc<PluginClient>]) {
@@ -1071,6 +1051,7 @@ mod tests {
     use indoc::{formatdoc, indoc};
     use ox_core::mailbox::ROOT_PEER_ID;
     use ox_core::plugin::{EnqueueDelivery, HostEnqueuePromptParams};
+    use ox_core::test_support::TEST_MODEL;
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
@@ -1087,9 +1068,12 @@ mod tests {
         let cfg_path = dir.path().join("ox.toml");
         std::fs::write(
             &cfg_path,
-            indoc! {r#"
-                default_model = "test-daemon-model"
+            formatdoc! {r#"
+                default_model = "{TEST_MODEL}"
                 theme = "catppuccin-mocha"
+
+                [sandbox]
+                enabled = true
             "#},
         )
         .expect("write config");
@@ -1098,8 +1082,9 @@ mod tests {
             .expect("build_daemon_tui_app");
         assert!(app.is_daemon_mode());
         assert!(app.active_session().is_read_only());
-        assert_eq!(app.model(), "test-daemon-model");
-        assert_eq!(app.active_model_key(), Some("test-daemon-model"));
+        assert!(app.sandbox_enabled());
+        assert_eq!(app.model(), TEST_MODEL);
+        assert_eq!(app.active_model_key(), Some(TEST_MODEL));
         assert!(app.auth_login_executor().is_some());
         assert_eq!(app.cwd(), Some(dir.path().to_string_lossy().as_ref()));
     }
@@ -1136,8 +1121,8 @@ mod tests {
         let cfg_path = config_dir.join("config.toml");
         std::fs::write(
             &cfg_path,
-            indoc! {r#"
-                default_model = "test-daemon-model"
+            formatdoc! {r#"
+                default_model = "{TEST_MODEL}"
 
                 [providers.oauth_provider]
                 wire = "openai"
@@ -1159,6 +1144,7 @@ mod tests {
             false,
             false,
             &DaemonTuiDiscovery {
+                default_config_path: None,
                 trust: TrustDecision::Allowed,
                 plugin_env: &plugin_env,
                 bundled_package_dirs: Some(&[]),
@@ -1177,6 +1163,7 @@ mod tests {
             false,
             false,
             &DaemonTuiDiscovery {
+                default_config_path: None,
                 trust: TrustDecision::Untrusted,
                 plugin_env: &plugin_env,
                 bundled_package_dirs: Some(&[]),
@@ -1187,6 +1174,51 @@ mod tests {
         assert_eq!(untrusted.workspace_trusted(), Some(false));
         assert_eq!(untrusted.plugin_count(), 3);
         assert_eq!(untrusted.skill_count(), 1);
+    }
+
+    #[test]
+    fn build_daemon_tui_app_loads_bundled_packages_when_no_user_config_exists() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let bundled_pkg = dir.path().join("bundled-pkg");
+        let exe_dir = dir.path().join("bin");
+        let xdg_home = dir.path().join("xdg");
+        std::fs::create_dir_all(&workdir).expect("create repo dir");
+        std::fs::create_dir_all(&bundled_pkg).expect("create bundled pkg dir");
+        std::fs::create_dir_all(&exe_dir).expect("create bin dir");
+        std::fs::create_dir_all(&xdg_home).expect("create xdg dir");
+
+        write_executable(&exe_dir, "ox-plugin-tools");
+        std::fs::write(bundled_pkg.join("package.toml"), r#"name = "bundled-pkg""#)
+            .expect("write package.toml");
+        write_test_skill(
+            &bundled_pkg.join("skills"),
+            "bundled-skill",
+            "bundled skill",
+        );
+
+        let plugin_env = ProcessPluginDiscoveryEnv {
+            exe_dir: Some(exe_dir),
+            path_env: None,
+            xdg_config_home: Some(xdg_home),
+        };
+        let app = build_daemon_tui_app_with(
+            None,
+            &workdir,
+            None,
+            false,
+            false,
+            &DaemonTuiDiscovery {
+                default_config_path: None,
+                trust: TrustDecision::Untrusted,
+                plugin_env: &plugin_env,
+                bundled_package_dirs: Some(std::slice::from_ref(&bundled_pkg)),
+                include_global_skill_roots: false,
+            },
+        )
+        .expect("build bundled-only daemon app");
+        assert_eq!(app.plugin_count(), 1);
+        assert_eq!(app.skill_count(), 1);
     }
 
     #[tokio::test]

@@ -503,7 +503,15 @@ impl App {
         self.env.skills.as_deref().map_or(0, SkillRegistry::len)
     }
 
-    #[doc(hidden)]
+    /// Overrides the plugin count displayed in the welcome screen when the TUI client does not
+    /// own live plugin processes directly, such as daemon-backed sessions and static previews.
+    #[must_use]
+    pub const fn with_plugin_count_override(mut self, count: usize) -> Self {
+        self.env.plugin_count_override = Some(count);
+        self
+    }
+
+    /// Updates or clears the plugin count override used by daemon-backed sessions and previews.
     pub const fn set_plugin_count_override(&mut self, count: Option<usize>) {
         self.env.plugin_count_override = count;
     }
@@ -903,7 +911,9 @@ impl App {
 
     #[must_use]
     pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
-        self.commands.register_skills(skills);
+        if !self.is_daemon_mode() {
+            self.commands.register_skills(skills);
+        }
         self.env.skills = Some(Arc::clone(skills));
         self
     }
