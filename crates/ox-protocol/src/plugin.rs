@@ -1,5 +1,6 @@
 //! Canonical plugin protocol constants, wire DTOs, and host callback parser.
 
+mod auth;
 mod commands;
 mod hooks;
 mod host;
@@ -18,6 +19,12 @@ use serde_json::Value;
 
 pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
 
+pub use self::auth::{
+    AUTH_REQUIRED_ERROR_CODE, AuthAccountParams, AuthChallengeParams, AuthLoginParams,
+    AuthLoginResult, AuthLogoutResult, AuthResolveParams, AuthResolveResult, AuthStatusResult,
+    METHOD_AUTH_CHALLENGE, METHOD_AUTH_LOGIN, METHOD_AUTH_LOGOUT, METHOD_AUTH_RESOLVE,
+    METHOD_AUTH_STATUS, ProviderWireHints,
+};
 pub use self::commands::{
     CommandInvokeParams, CommandListResult, ContextUsageDelta, PluginCommand, PluginCommandArg,
     PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, ReconciledSessionContext,

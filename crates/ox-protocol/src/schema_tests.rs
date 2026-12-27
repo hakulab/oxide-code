@@ -8,19 +8,21 @@ use serde_json::{Value, json};
 
 use crate::display::{DisplayBlock, DisplayField, ToolDisplay};
 use crate::plugin::{
-    AttachmentConvertParams, AttachmentConvertResult, CancelRequestParams, CommandInvokeParams,
-    CommandListResult, CompactionRpcParams, CompactionRpcResult, EnqueueDelivery,
-    FileChangeSnapshot, HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage,
-    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
-    HostCompleteResult, HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult,
-    HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams, HostListPeersResult,
-    HostLogLevel, HostLogParams, HostNoticeParams, HostSendMessageParams, HostSendMessageResult,
-    HostStandingStateParams, InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION,
-    PeerSessionInfo, PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest,
-    PluginNoticeSeverity, PluginServiceState, PluginServiceStatus, PromptSection,
-    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
+    AttachmentConvertParams, AttachmentConvertResult, AuthAccountParams, AuthChallengeParams,
+    AuthLoginParams, AuthLoginResult, AuthLogoutResult, AuthResolveParams, AuthResolveResult,
+    AuthStatusResult, CancelRequestParams, CommandInvokeParams, CommandListResult,
+    CompactionRpcParams, CompactionRpcResult, EnqueueDelivery, FileChangeSnapshot, HookErrorPolicy,
+    HookEvent, HookInput, HookSpecificOutput, HookUsage, HostAskPermissionParams,
+    HostAskPermissionResult, HostCapabilities, HostCompleteParams, HostCompleteResult,
+    HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams,
+    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
+    HostNoticeParams, HostSendMessageParams, HostSendMessageResult, HostStandingStateParams,
+    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
+    PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
+    PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
+    PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ProviderWireHints,
     ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
     SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
     TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState,
@@ -402,6 +404,14 @@ fn current_v1_wire_schema() -> Value {
 fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
     insert_schema::<AttachmentConvertParams>(schemas, "AttachmentConvertParams");
     insert_schema::<AttachmentConvertResult>(schemas, "AttachmentConvertResult");
+    insert_schema::<AuthAccountParams>(schemas, "AuthAccountParams");
+    insert_schema::<AuthChallengeParams>(schemas, "AuthChallengeParams");
+    insert_schema::<AuthLoginParams>(schemas, "AuthLoginParams");
+    insert_schema::<AuthLoginResult>(schemas, "AuthLoginResult");
+    insert_schema::<AuthLogoutResult>(schemas, "AuthLogoutResult");
+    insert_schema::<AuthResolveParams>(schemas, "AuthResolveParams");
+    insert_schema::<AuthResolveResult>(schemas, "AuthResolveResult");
+    insert_schema::<AuthStatusResult>(schemas, "AuthStatusResult");
     insert_schema::<CancelRequestParams>(schemas, "CancelRequestParams");
     insert_schema::<CommandInvokeParams>(schemas, "CommandInvokeParams");
     insert_schema::<CommandListResult>(schemas, "CommandListResult");
@@ -455,6 +465,7 @@ fn insert_plugin_schemas(schemas: &mut BTreeMap<String, Value>) {
     insert_schema::<PromptSectionsParams>(schemas, "PromptSectionsParams");
     insert_schema::<PromptSectionsResult>(schemas, "PromptSectionsResult");
     insert_schema::<PromptWaitKind>(schemas, "PromptWaitKind");
+    insert_schema::<ProviderWireHints>(schemas, "ProviderWireHints");
     insert_schema::<ReasoningEffort>(schemas, "ReasoningEffort");
     insert_schema::<ServiceRestartParams>(schemas, "ServiceRestartParams");
     insert_schema::<ServiceRestartResult>(schemas, "ServiceRestartResult");

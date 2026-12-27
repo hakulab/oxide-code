@@ -141,6 +141,9 @@ pub struct PluginCapabilities {
     /// Whether the plugin maintains standing hooks that may emit `host/standing_state`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub standing_hooks: bool,
+    /// Whether the plugin implements provider authentication (`auth/*`) RPCs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_auth: bool,
 }
 
 impl PluginCapabilities {
@@ -155,6 +158,7 @@ impl PluginCapabilities {
             && !self.permission_classifier
             && !self.stats_summary
             && !self.standing_hooks
+            && !self.provider_auth
     }
 }
 
