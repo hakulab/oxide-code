@@ -6,7 +6,6 @@ mod pooled_plugins;
 mod prompt;
 
 use std::collections::BTreeMap;
-use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -40,9 +39,9 @@ pub(crate) use self::plugins::{
     SubagentWiring, build_attachment_resolver, build_tool_registry_with_overlay,
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
     fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
-    resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
-    shutdown_plugins, spawn_plugins_and_hooks, spawn_single_plugin,
-    update_plugin_prompt_section_cache,
+    official_plugin_project_config_files, resolve_effective_plugins,
+    resolve_effective_plugins_with_ctx, resolve_official_plugin_binary, shutdown_plugins,
+    spawn_plugins_and_hooks, spawn_single_plugin, update_plugin_prompt_section_cache,
 };
 use self::plugins::{
     attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
@@ -354,7 +353,6 @@ pub(crate) struct PluginApplyInputs<'a> {
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ResolveWorkspaceOptions {
-    pub(crate) interactive: bool,
     pub(crate) clear_reasoning_effort: bool,
     pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
 }
@@ -391,7 +389,7 @@ impl WorkspaceRuntime {
         options: ResolveWorkspaceOptions,
     ) -> Result<Self> {
         let workdir = resolve_workdir(workspace.cwd.clone())?;
-        let trust = resolve_workspace_trust(&workdir, workspace.trust, options.interactive);
+        let trust = resolve_workspace_trust(&workdir, workspace.trust);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
         let mut lookup = workspace.provider.to_lookup(project_root);
         if options.clear_reasoning_effort {
@@ -870,65 +868,90 @@ pub(crate) fn start_peer_session_handle(
     }
 }
 
-pub(crate) fn resolve_workspace_trust(
-    workdir: &Path,
-    trust_flag: bool,
-    interactive: bool,
-) -> TrustDecision {
+pub(crate) fn resolve_workspace_trust(workdir: &Path, trust_flag: bool) -> TrustDecision {
     if trust_flag {
         return TrustDecision::Allowed;
     }
 
-    let Ok(mut store) = TrustStore::load_default() else {
+    let Ok(store) = TrustStore::load_default() else {
         return TrustDecision::Untrusted;
     };
 
-    let should_prompt =
-        interactive && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    resolve_workspace_trust_in_store(
-        &mut store,
-        workdir,
-        should_prompt,
-        std::io::stdin().lock(),
-        std::io::stderr().lock(),
-    )
+    if matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
+        TrustDecision::Allowed
+    } else {
+        TrustDecision::Untrusted
+    }
 }
 
-fn resolve_workspace_trust_in_store(
-    store: &mut TrustStore,
+pub(crate) fn prepare_workspace_trust_prompt(
     workdir: &Path,
-    prompt_user: bool,
-    mut reader: impl std::io::BufRead,
-    mut writer: impl std::io::Write,
-) -> TrustDecision {
-    if matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
-        return TrustDecision::Allowed;
+    trust_flag: bool,
+) -> Option<Vec<String>> {
+    if trust_flag {
+        return None;
     }
 
-    if !prompt_user {
-        return TrustDecision::Untrusted;
+    let Ok(store) = TrustStore::load_default() else {
+        return None;
+    };
+
+    prepare_workspace_trust_prompt_in_store(&store, workdir, trust_flag)
+}
+
+pub(crate) fn persist_workspace_trust(workdir: &Path) -> Result<()> {
+    let mut store = TrustStore::load_default()?;
+    persist_workspace_trust_in_store(&mut store, workdir)
+}
+
+fn prepare_workspace_trust_prompt_in_store(
+    store: &TrustStore,
+    workdir: &Path,
+    trust_flag: bool,
+) -> Option<Vec<String>> {
+    if trust_flag || matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
+        return None;
     }
 
-    _ = write!(
-        writer,
-        "Trust workspace {} to load project-local AGENTS.md, skills, profiles, models, guard, MCP configs, and prompt overrides? [y/N] ",
-        workdir.display()
-    );
-    _ = writer.flush();
-    let mut response = String::new();
-    if reader.read_line(&mut response).is_err() {
-        return TrustDecision::Untrusted;
+    let detected_items = detect_project_local_surfaces(workdir);
+    if detected_items.is_empty() {
+        return None;
     }
 
-    let trimmed = response.trim();
-    if !trimmed.eq_ignore_ascii_case("y") && !trimmed.eq_ignore_ascii_case("yes") {
-        return TrustDecision::Untrusted;
+    Some(detected_items)
+}
+
+fn persist_workspace_trust_in_store(store: &mut TrustStore, workdir: &Path) -> Result<()> {
+    store.trust(workdir)?;
+    store.save()?;
+    Ok(())
+}
+
+fn detect_project_local_surfaces(workdir: &Path) -> Vec<String> {
+    let dot_ox = workdir.join(".ox");
+    let mut surfaces: Vec<String> = [
+        ("AGENTS.md", workdir.join("AGENTS.md").is_file()),
+        (
+            ".agents/skills/",
+            workdir.join(".agents").join("skills").is_dir(),
+        ),
+        (".ox/skills/", dot_ox.join("skills").is_dir()),
+        (".ox/profiles/", dot_ox.join("profiles").is_dir()),
+        (".ox/prompts/", dot_ox.join("prompts").is_dir()),
+        (".ox/models.toml", dot_ox.join("models.toml").is_file()),
+    ]
+    .into_iter()
+    .filter(|&(_, present)| present)
+    .map(|(label, _)| label.to_owned())
+    .collect();
+
+    for filename in official_plugin_project_config_files() {
+        if dot_ox.join(filename).is_file() {
+            surfaces.push(format!(".ox/{filename}"));
+        }
     }
 
-    if store.trust(workdir).is_ok() {
-        _ = store.save();
-    }
-    TrustDecision::Allowed
+    surfaces
 }
 
 #[cfg(test)]
@@ -957,7 +980,7 @@ mod tests {
 
     use super::{
         AcpSessionPluginRefresher, SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback,
-        resolve_workspace_trust_in_store,
+        persist_workspace_trust_in_store, prepare_workspace_trust_prompt_in_store,
     };
 
     struct AllowAllPermissions;
@@ -996,66 +1019,40 @@ mod tests {
     }
 
     #[test]
-    fn resolve_workspace_trust_in_store_prompts_and_persists_approval() {
+    fn workspace_trust_prompt_gates_on_surfaces_and_persists_trust() {
         let dir = TempDir::new().expect("create temp workspace");
         let trust_file = dir.path().join("trusted.toml");
         let mut store = TrustStore::load(&trust_file).expect("load empty trust store");
 
-        let mut out = Vec::new();
+        // Empty workspace has no project-local surfaces to gate.
         assert_eq!(
-            resolve_workspace_trust_in_store(
-                &mut store,
-                dir.path(),
-                false,
-                std::io::Cursor::new(b""),
-                &mut out,
-            ),
-            TrustDecision::Untrusted
-        );
-        assert_eq!(out, b"");
-
-        let mut out = Vec::new();
-        assert_eq!(
-            resolve_workspace_trust_in_store(
-                &mut store,
-                dir.path(),
-                true,
-                std::io::Cursor::new(b"n\n"),
-                &mut out,
-            ),
-            TrustDecision::Untrusted
-        );
-        assert!(
-            String::from_utf8(out)
-                .expect("utf8")
-                .contains("Trust workspace")
+            prepare_workspace_trust_prompt_in_store(&store, dir.path(), false),
+            None
         );
 
-        let mut out = Vec::new();
-        assert_eq!(
-            resolve_workspace_trust_in_store(
-                &mut store,
-                dir.path(),
-                true,
-                std::io::Cursor::new(b"y\n"),
-                &mut out,
-            ),
-            TrustDecision::Allowed
-        );
-        assert!(store.is_trusted(dir.path()).expect("check trust"));
+        std::fs::write(dir.path().join("AGENTS.md"), "# repo").expect("write AGENTS.md");
+        std::fs::create_dir_all(dir.path().join(".ox").join("skills")).expect("create skills dir");
+        std::fs::write(dir.path().join(".ox").join("mcp.toml"), "[servers]\n")
+            .expect("write mcp.toml");
 
-        let mut second_out = Vec::new();
+        let detected = prepare_workspace_trust_prompt_in_store(&store, dir.path(), false)
+            .expect("untrusted workspace with project-local surfaces should prompt");
+        assert_eq!(detected, vec!["AGENTS.md", ".ox/skills/", ".ox/mcp.toml"]);
+
+        // Explicit --trust skips the prompt.
         assert_eq!(
-            resolve_workspace_trust_in_store(
-                &mut store,
-                dir.path(),
-                true,
-                std::io::Cursor::new(b""),
-                &mut second_out,
-            ),
-            TrustDecision::Allowed
+            prepare_workspace_trust_prompt_in_store(&store, dir.path(), true),
+            None
         );
-        assert_eq!(second_out, b"");
+        assert!(!trust_file.exists());
+
+        // Persisting trust writes trusted.toml and suppresses subsequent prompts.
+        persist_workspace_trust_in_store(&mut store, dir.path()).expect("persist workspace trust");
+        assert!(store.is_trusted(dir.path()).expect("check trusted"));
+        assert_eq!(
+            prepare_workspace_trust_prompt_in_store(&store, dir.path(), false),
+            None
+        );
 
         let reloaded = TrustStore::load(&trust_file).expect("reload trust store");
         assert!(reloaded.is_trusted(dir.path()).expect("persisted trust"));

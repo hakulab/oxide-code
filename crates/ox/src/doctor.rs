@@ -185,7 +185,7 @@ pub(super) async fn collect_report_with_env(
     doctor_env: &DoctorEnv,
 ) -> Result<DoctorReport> {
     let workdir = resolve_workdir(args.cwd.clone())?;
-    let trust = resolve_workspace_trust(&workdir, args.trust, false);
+    let trust = resolve_workspace_trust(&workdir, args.trust);
     let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
     let default_config_path = doctor_env.default_config_path.clone();
     let default_config_dir = default_config_path

@@ -61,7 +61,7 @@ pub(crate) async fn run_mcp_auth(
     }
 
     let workdir = resolve_workdir(cwd)?;
-    let trust = resolve_workspace_trust(&workdir, false, false);
+    let trust = resolve_workspace_trust(&workdir, false);
     run_mcp_auth_standalone(server, &workdir, trust, config_path, stdout).await
 }
 

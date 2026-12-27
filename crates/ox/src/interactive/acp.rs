@@ -68,7 +68,6 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         &acp.workspace,
         resolve_default_config_path(),
         ResolveWorkspaceOptions {
-            interactive: false,
             clear_reasoning_effort: true,
             bundled_package_dirs: None,
         },
@@ -184,7 +183,7 @@ impl StandaloneAcpSessionFactory {
             Some(dir) => resolve_workdir(Some(dir.clone()))?,
             None => self.base_ws.workdir.clone(),
         };
-        let trust = resolve_workspace_trust(&workdir, self.trust_flag, false);
+        let trust = resolve_workspace_trust(&workdir, self.trust_flag);
         let leased = self.acquire_session_plugins(&workdir, trust).await?;
         let SessionPluginLease {
             plugins,
@@ -355,7 +354,7 @@ impl AcpSessionBuilder<'_> {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => self.ws.workdir.clone(),
         };
-        let trust = resolve_workspace_trust(&workdir, self.options.trust_flag, false);
+        let trust = resolve_workspace_trust(&workdir, self.options.trust_flag);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
 
         let skills = discover_skills(

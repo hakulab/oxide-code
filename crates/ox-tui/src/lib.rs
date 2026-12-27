@@ -13,6 +13,7 @@ mod style;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod transcript;
+mod trust_prompt;
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
@@ -36,6 +37,7 @@ pub use style::config::{
     TuiConfig, load_builtin_tui_preset, load_tui_preset_file, resolve_tui_config,
 };
 pub use style::theme::{Theme, default_themes_dir};
+pub use trust_prompt::{TrustPromptChoice, WorkspaceTrustPrompt, prompt_workspace_trust_tui};
 
 /// Internal types and render entry points for `ox-tui-previews` and Criterion benchmarks.
 #[doc(hidden)]
