@@ -31,6 +31,14 @@ struct ToolResultUpdate {
     display: Option<serde_json::Value>,
 }
 
+struct CompactedUpdate {
+    before_messages: usize,
+    after_messages: usize,
+    summary_chars: usize,
+    trigger_label: &'static str,
+    messages: Vec<Message>,
+}
+
 impl App {
     pub fn submit_user_blocks(&mut self, content: Vec<ContentBlock>) -> Vec<Message> {
         self.submit_user_blocks_with_display(content, Vec::new(), None)
@@ -79,55 +87,34 @@ impl App {
     }
 
     pub fn apply_agent_event_for(&mut self, target: &SessionTarget, event: AgentEvent) {
-        if !self.sessions.contains(target) {
-            return;
-        }
         let is_focused = self.sessions.focused() == target;
         let now = self.task_clock_now();
-        let (prev_len, prev_rev) = {
-            let entries = &self
-                .sessions
-                .get(target)
-                .expect("target session exists")
-                .transcript
-                .entries;
-            (entries.len(), entries.collection_rev())
+        let (prev_len, prev_rev, stream_update) = {
+            let Some(session) = self.sessions.get_mut(target) else {
+                return;
+            };
+            let prev_len = session.transcript.entries.len();
+            let prev_rev = session.transcript.entries.collection_rev();
+            let stream_update =
+                apply_stream_event_to_entries(&mut session.transcript.entries, event, now);
+            match &stream_update {
+                Ok(StreamEntryUpdate::Streaming) => {
+                    session.activity.set_busy(AppStatus::Streaming, now);
+                }
+                Ok(StreamEntryUpdate::Thinking) => {
+                    session.activity.set_busy(AppStatus::Thinking, now);
+                }
+                Ok(StreamEntryUpdate::RunningTool(name)) => {
+                    session
+                        .activity
+                        .set_busy(AppStatus::RunningTool(name.clone()), now);
+                }
+                Ok(StreamEntryUpdate::Unchanged) | Err(_) => {}
+            }
+            (prev_len, prev_rev, stream_update)
         };
-        let stream_update = {
-            let entries = &mut self
-                .sessions
-                .get_mut(target)
-                .expect("target session exists")
-                .transcript
-                .entries;
-            apply_stream_event_to_entries(entries, event, now)
-        };
-        match stream_update {
-            Ok(StreamEntryUpdate::Streaming) => {
-                self.sessions
-                    .get_mut(target)
-                    .expect("target session exists")
-                    .activity
-                    .set_busy(AppStatus::Streaming, now);
-            }
-            Ok(StreamEntryUpdate::Thinking) => {
-                self.sessions
-                    .get_mut(target)
-                    .expect("target session exists")
-                    .activity
-                    .set_busy(AppStatus::Thinking, now);
-            }
-            Ok(StreamEntryUpdate::RunningTool(name)) => {
-                self.sessions
-                    .get_mut(target)
-                    .expect("target session exists")
-                    .activity
-                    .set_busy(AppStatus::RunningTool(name), now);
-            }
-            Ok(StreamEntryUpdate::Unchanged) => {}
-            Err(non_stream) => {
-                self.apply_non_stream_agent_event_for(target, non_stream, now, is_focused);
-            }
+        if let Err(non_stream) = stream_update {
+            self.apply_non_stream_agent_event_for(target, non_stream, now, is_focused);
         }
         if let Some(session) = self.sessions.get(target) {
             session.transcript.scroll.record_unread_delta(
@@ -191,11 +178,13 @@ impl App {
                 messages,
             } => self.apply_compacted_for(
                 target,
-                before_messages,
-                after_messages,
-                summary_chars,
-                trigger.as_str(),
-                messages,
+                CompactedUpdate {
+                    before_messages,
+                    after_messages,
+                    summary_chars,
+                    trigger_label: trigger.as_str(),
+                    messages,
+                },
                 is_focused,
             ),
             AgentEvent::CompactionFailed { error, attempts } => {
@@ -283,10 +272,10 @@ impl App {
     }
 
     fn record_submitted_user_message(&mut self, message: Message) -> Vec<Message> {
-        let target = self.sessions.focused().clone();
-        self.push_user_message_for(&target, message, true);
+        let reset_scroll = *self.sessions.focused() == SessionTarget::Root;
+        self.push_user_message_for(&SessionTarget::Root, message, reset_scroll);
         let now = self.task_clock_now();
-        let session = self.active_session_mut();
+        let session = self.sessions.root_mut();
         session.activity.start_turn(now);
         session.transcript.messages.clone()
     }
@@ -308,20 +297,19 @@ impl App {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "target-scoped compaction update carries event payload fields"
-    )]
     fn apply_compacted_for(
         &mut self,
         target: &SessionTarget,
-        before_messages: usize,
-        after_messages: usize,
-        summary_chars: usize,
-        trigger_label: &str,
-        messages: Vec<Message>,
+        update: CompactedUpdate,
         is_focused: bool,
     ) {
+        let CompactedUpdate {
+            before_messages,
+            after_messages,
+            summary_chars,
+            trigger_label,
+            messages,
+        } = update;
         let now = self.task_clock_now();
         if let Some(session) = self.sessions.get_mut(target) {
             if matches!(session.activity.status(), AppStatus::Compacting { .. }) {
@@ -433,19 +421,19 @@ impl App {
         }
     }
 
-    /// Returns whether a standalone manual `/compact` is currently running.
+    /// Returns whether a standalone manual `/compact` is currently running on the root session.
     #[must_use]
     pub fn is_manual_compacting(&self) -> bool {
         matches!(
-            self.active_session().activity.status(),
+            self.sessions.root().activity.status(),
             AppStatus::Compacting { manual: true, .. }
         )
     }
 
-    /// Marks the app busy while a manual `/compact` runs in the background.
+    /// Marks the root session busy while a manual `/compact` runs in the background.
     pub fn begin_manual_compaction(&mut self) {
         let now = self.task_clock_now();
-        self.active_session_mut().activity.set_busy(
+        self.sessions.root_mut().activity.set_busy(
             AppStatus::Compacting {
                 attempt: 1,
                 max_attempts: 1,
@@ -455,14 +443,16 @@ impl App {
         );
     }
 
-    /// Returns to idle after a manual `/compact` completes or fails, yielding any queued submit
-    /// unless plugins are still loading.
+    /// Returns the root session to idle after a manual `/compact` completes or fails, yielding any
+    /// queued submit unless plugins are still loading.
     pub(crate) fn finish_manual_compaction(&mut self) -> Option<super::PendingSubmit> {
-        self.active_session_mut().activity.clear_busy();
-        self.evaluate_hints();
-        self.sync_live_overlay();
+        self.sessions.root_mut().activity.clear_busy();
+        if *self.sessions.focused() == SessionTarget::Root {
+            self.evaluate_hints();
+            self.sync_live_overlay();
+        }
         (!self.is_loading_plugins())
-            .then(|| self.active_session_mut().pending_submit.take())
+            .then(|| self.sessions.root_mut().pending_submit.take())
             .flatten()
     }
 
@@ -492,6 +482,11 @@ impl App {
         self.restore_pending_steering_for(&focused);
     }
 
+    /// Drains unconsumed user steering messages for the root session.
+    pub(crate) fn restore_root_pending_steering(&mut self) {
+        self.restore_pending_steering_for(&SessionTarget::Root);
+    }
+
     fn restore_pending_steering_for(&mut self, target: &SessionTarget) {
         let Some(session) = self.sessions.get_mut(target) else {
             return;
@@ -516,9 +511,10 @@ impl App {
         }
     }
 
-    /// Replaces the model conversation history without rebuilding visible transcript entries.
-    pub(crate) fn replace_messages(&mut self, messages: Vec<Message>) {
-        self.active_session_mut().transcript.messages = messages;
+    /// Replaces the root session's model conversation history without rebuilding visible
+    /// transcript entries.
+    pub(crate) fn replace_root_messages(&mut self, messages: Vec<Message>) {
+        self.sessions.root_mut().transcript.messages = messages;
     }
 
     /// Returns the message index of zero-based rewindable user turn `turn_index`.
@@ -579,6 +575,10 @@ impl App {
             .push_system_message(msg);
     }
 
+    pub fn push_root_system_message(&mut self, msg: impl Into<String>) {
+        self.sessions.root_mut().transcript.push_system_message(msg);
+    }
+
     pub fn record_shell_result(
         &mut self,
         command: String,
@@ -601,17 +601,44 @@ impl App {
     /// Rewinds history to before zero-based `turn_index`, returning the removed user prompt if
     /// found.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
+        let target = self.sessions.focused().clone();
+        self.apply_rewind_for(&target, turn_index, prefill)
+    }
+
+    /// Rewinds the root session history to before zero-based `turn_index`.
+    pub fn apply_root_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
+        self.apply_rewind_for(&SessionTarget::Root, turn_index, prefill)
+    }
+
+    fn apply_rewind_for(
+        &mut self,
+        target: &SessionTarget,
+        turn_index: usize,
+        prefill: bool,
+    ) -> Option<String> {
         let removed = self
-            .active_session_mut()
+            .sessions
+            .get_mut(target)?
             .transcript
             .rewind_before_turn(turn_index)?;
         let prompt = message_text(&removed);
-        self.reset_usage_context();
-        self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
-        if prefill {
-            self.load_composer_blocks(removed.into_display_content());
+        let is_focused = self.sessions.focused() == target;
+        if let Some(session) = self.sessions.get_mut(target) {
+            session.usage.reset_context();
         }
-        self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
+        if is_focused {
+            self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
+        }
+        if prefill && let Some(session) = self.sessions.get_mut(target) {
+            session
+                .composer
+                .load_blocks(removed.into_display_content(), &self.tui_config.glyphs);
+        }
+        if let Some(session) = self.sessions.get_mut(target) {
+            session
+                .transcript
+                .push_system_message(format!("rewound to before turn #{}", turn_index + 1));
+        }
         Some(prompt)
     }
 

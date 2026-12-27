@@ -427,10 +427,6 @@ where
         true
     }
 
-    fn supports_subagent_messaging(&self) -> bool {
-        false
-    }
-
     fn send_subagent_message(&mut self, app: &mut App, _to: &str, _body: &str) {
         app.push_notice(
             "subagent.message",

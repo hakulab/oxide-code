@@ -168,7 +168,6 @@ pub struct App {
     mouse_gesture: MouseGesture,
     last_click: Option<LastClick>,
     daemon_mode: bool,
-    supports_subagent_messaging: bool,
     should_quit: bool,
 }
 
@@ -216,7 +215,6 @@ impl App {
             mouse_gesture: MouseGesture::Idle,
             last_click: None,
             daemon_mode: false,
-            supports_subagent_messaging: true,
             should_quit: false,
         }
     }
@@ -224,27 +222,16 @@ impl App {
     #[must_use]
     pub const fn with_daemon_mode(mut self, enabled: bool) -> Self {
         self.daemon_mode = enabled;
-        self.supports_subagent_messaging = !enabled;
         self
     }
 
     pub const fn set_daemon_mode(&mut self, enabled: bool) {
         self.daemon_mode = enabled;
-        self.supports_subagent_messaging = !enabled;
     }
 
     #[must_use]
     pub const fn is_daemon_mode(&self) -> bool {
         self.daemon_mode
-    }
-
-    #[must_use]
-    pub const fn supports_subagent_messaging(&self) -> bool {
-        self.supports_subagent_messaging
-    }
-
-    pub const fn set_supports_subagent_messaging(&mut self, supported: bool) {
-        self.supports_subagent_messaging = supported;
     }
 
     #[must_use]
@@ -257,23 +244,23 @@ impl App {
         self.sessions.active_mut().set_read_only(read_only);
     }
 
-    /// Clears the active session's busy status (used after daemon replay finishes for an idle
+    /// Clears the root session's busy status (used after daemon replay finishes for an idle
     /// session so replayed assistant chunks do not leave the status bar stuck in `Streaming`).
     pub fn clear_busy_status(&mut self) {
-        self.active_session_mut().activity.clear_busy();
+        self.sessions.root_mut().activity.clear_busy();
     }
 
-    /// Clears the active session transcript before applying snapshot replay frames from
+    /// Clears the root session transcript before applying snapshot replay frames from
     /// `daemon/attach` (`replayed_from == "snapshot"`) so replayed messages are never duplicated.
     pub fn reset_transcript_for_snapshot(&mut self) {
-        self.sessions.active_mut().transcript.clear();
+        self.sessions.root_mut().transcript.clear();
     }
 
-    /// Appends a replayed or peer-submitted user message to the active session transcript without
+    /// Appends a replayed or peer-submitted user message to the root session transcript without
     /// modifying composer state or transitioning to busy.
     pub fn append_replayed_user_message(&mut self, message: Message) {
         let user_msg = UserMessage::from_blocks(message.display_content());
-        let session = self.sessions.active_mut();
+        let session = self.sessions.root_mut();
         session.transcript.messages.push(message);
         session
             .transcript
@@ -282,11 +269,11 @@ impl App {
     }
 
     pub fn set_context_window(&mut self, window: Option<u64>) {
-        self.sessions.active_mut().usage.context_window = window;
+        self.sessions.root_mut().usage.context_window = window;
     }
 
     pub fn set_daemon_usage(&mut self, used_tokens: u64, cost_micros: Option<i64>) {
-        let usage = &mut self.sessions.active_mut().usage;
+        let usage = &mut self.sessions.root_mut().usage;
         usage.latest_context_tokens = used_tokens;
         if let Some(cost) = cost_micros {
             usage.session_cost_micros = Some(cost);
@@ -294,7 +281,7 @@ impl App {
     }
 
     pub fn set_daemon_model(&mut self, model: String) {
-        let meta = &mut self.sessions.active_mut().meta;
+        let meta = &mut self.sessions.root_mut().meta;
         meta.model.clone_from(&model);
         meta.model_display_name = Some(model);
     }
@@ -302,6 +289,16 @@ impl App {
     #[must_use]
     pub const fn focused_target(&self) -> &SessionTarget {
         self.sessions.focused()
+    }
+
+    #[must_use]
+    pub fn root_session(&self) -> &SessionViewState {
+        self.sessions.root()
+    }
+
+    #[must_use]
+    pub fn root_session_mut(&mut self) -> &mut SessionViewState {
+        self.sessions.root_mut()
     }
 
     #[must_use]
@@ -603,9 +600,9 @@ impl App {
         }
     }
 
-    /// Updates the active [`SessionMode`] without emitting a session-only switch notice.
+    /// Updates the root [`SessionMode`] without emitting a session-only switch notice.
     pub fn set_session_mode_silent(&mut self, mode: SessionMode) {
-        self.active_session_mut().meta.session_mode = mode;
+        self.sessions.root_mut().meta.session_mode = mode;
         if mode != SessionMode::Yolo {
             self.remove_notice(YOLO_MODE_NOTICE_KEY);
         }
@@ -752,7 +749,7 @@ impl App {
     }
 
     pub(crate) fn take_pending_compact(&mut self) -> Option<PendingCompact> {
-        let pending = self.active_session_mut().pending_compact.take()?;
+        let pending = self.sessions.root_mut().pending_compact.take()?;
         self.remove_notice(COMPACT_QUEUED_NOTICE_KEY);
         Some(pending)
     }
@@ -944,8 +941,8 @@ impl App {
     }
 
     pub fn set_context_metadata(&mut self, metadata: AgentContextMetadata) {
-        if self.active_session().usage.context_metadata != metadata {
-            self.active_session_mut().usage.context_metadata = metadata;
+        if self.sessions.root().usage.context_metadata != metadata {
+            self.sessions.root_mut().usage.context_metadata = metadata;
             self.sync_live_overlay();
         }
     }
@@ -1032,7 +1029,7 @@ impl App {
     }
 
     pub fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
-        self.active_session_mut().meta.reasoning_effort = effort;
+        self.sessions.root_mut().meta.reasoning_effort = effort;
         self.sync_live_overlay();
     }
 
@@ -1041,7 +1038,31 @@ impl App {
     }
 
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
-        self.active_session_mut().meta.session_id = Some(session_id.into());
+        self.sessions.root_mut().meta.session_id = Some(session_id.into());
+    }
+
+    pub fn root_session_id(&self) -> Option<&str> {
+        self.sessions.root().meta.session_id.as_deref()
+    }
+
+    pub fn root_model(&self) -> &str {
+        &self.sessions.root().meta.model
+    }
+
+    pub fn root_cwd(&self) -> Option<&str> {
+        self.sessions.root().meta.cwd.as_deref()
+    }
+
+    pub fn root_messages(&self) -> &[Message] {
+        &self.sessions.root().transcript.messages
+    }
+
+    pub fn root_is_busy(&self) -> bool {
+        self.sessions.root().activity.is_busy()
+    }
+
+    pub fn root_turn_started_at(&self) -> Option<Instant> {
+        self.sessions.root().activity.turn_started_at()
     }
 
     pub fn clear_session_id(&mut self) {
@@ -1319,7 +1340,8 @@ impl App {
     }
 
     pub fn record_turn_throughput(&mut self, output_tokens: u64, duration_ms: Option<i64>) {
-        self.active_session_mut()
+        self.sessions
+            .root_mut()
             .usage
             .record_throughput(output_tokens, duration_ms);
     }
@@ -1448,14 +1470,15 @@ impl App {
     }
 
     pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
-        self.active_session_mut()
+        self.sessions
+            .root_mut()
             .activity
             .set_active_steering(steering);
     }
 
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
-        self.active_session_mut().active_detach = detach;
-        if self.active_session().active_detach.is_none() {
+        self.sessions.root_mut().active_detach = detach;
+        if self.sessions.root().active_detach.is_none() {
             if let Some(pending) = &mut self.pending_chord {
                 pending.is_detach_confirm = false;
             }
@@ -1582,9 +1605,7 @@ impl App {
     }
 
     pub fn push_recap_card(&mut self, content: impl Into<String>) {
-        self.active_session_mut()
-            .transcript
-            .push_recap_card(content);
+        self.sessions.root_mut().transcript.push_recap_card(content);
     }
 
     #[must_use]

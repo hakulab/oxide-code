@@ -8,20 +8,18 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::AgentEvent;
 use ox_core::message::BackgroundNotification;
 use ox_core::plugin::{PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskStartedParams};
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 
 use super::events::{
-    StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls,
-    finalize_running_tool_calls_on_error, messages_to_transcript_entries,
-    non_empty_user_message_to_transcript_entry,
+    cancel_running_tool_calls, finalize_running_tool_calls_on_error, messages_to_transcript_entries,
 };
 use super::{
     App, AppAction, AppStatus, ExpandState, FocusTarget, FullscreenMode, LocalNotice, NormalFocus,
     ScrollState, SessionTarget, SessionViewState, TaskId, TaskPreviewState, TaskState,
-    ToolCallStatus, TrackedEntries, TranscriptEntry, with_session_store,
+    ToolCallStatus, TrackedEntries, TranscriptEntry, UserMessage, with_session_store,
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::dismiss::DismissPolicy;
@@ -48,6 +46,7 @@ pub enum TaskKind {
         lifecycle: SpawnLifecycle,
         turns: usize,
         session_id: Option<String>,
+        latest_assistant_line: Option<String>,
     },
     PluginTask {
         kind: String,
@@ -88,6 +87,7 @@ impl BackgroundTaskRecord {
                 lifecycle: snapshot.lifecycle,
                 turns: snapshot.turns,
                 session_id: snapshot.session_id,
+                latest_assistant_line: None,
             },
             state,
             started_at: now,
@@ -182,12 +182,18 @@ impl BackgroundTaskRecord {
     #[must_use]
     pub fn live_summary(&self) -> Option<String> {
         match (&self.kind, &self.state) {
-            (TaskKind::Subagent { .. }, TaskState::Running(activity)) => {
+            (
+                TaskKind::Subagent {
+                    latest_assistant_line,
+                    ..
+                },
+                TaskState::Running(activity),
+            ) => {
                 if let Some(clean) = sanitize_single_line_text(activity) {
                     return Some(clean);
                 }
-                if let Some(line) = latest_assistant_line(&self.entries) {
-                    return Some(line);
+                if let Some(line) = latest_assistant_line {
+                    return Some(line.clone());
                 }
                 sanitize_single_line_text(&self.description)
             }
@@ -209,67 +215,38 @@ impl BackgroundTaskRecord {
         }
     }
 
-    fn apply_agent_event(&mut self, event: AgentEvent, now: Instant) {
-        match apply_stream_event_to_entries(&mut self.entries, event, now) {
-            Ok(StreamEntryUpdate::RunningTool(tool_name)) => {
+    fn apply_subagent_agent_event(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::ToolCallStart { name, .. } => {
                 if matches!(self.state, TaskState::Running(_)) {
-                    self.state = TaskState::Running(tool_name);
+                    self.state = TaskState::Running(name.clone());
                 }
             }
-            Ok(StreamEntryUpdate::Streaming | StreamEntryUpdate::Thinking) => {
+            AgentEvent::TextDelta(_) | AgentEvent::ThinkingDelta(_) => {
                 if let TaskState::Running(activity) = &mut self.state {
                     activity.clear();
                 }
             }
-            Ok(StreamEntryUpdate::Unchanged)
-            | Err(
-                AgentEvent::TurnUsage(_)
-                | AgentEvent::Compacting { .. }
-                | AgentEvent::Compacted { .. }
-                | AgentEvent::CompactionFailed { .. }
-                | AgentEvent::SessionModeChanged(_),
-            ) => {}
-            Err(AgentEvent::SteeringInjected { message, .. }) => {
-                if let Some(entry) = non_empty_user_message_to_transcript_entry(&message) {
-                    self.entries.push(entry);
-                }
-            }
-            Err(
-                AgentEvent::SteeringRejected { reason } | AgentEvent::PromptRejected { reason },
-            ) => {
-                self.entries.push(TranscriptEntry::System(format!(
-                    "Blocked by hook: {reason}"
-                )));
-            }
-            Err(AgentEvent::CompactionWarning(warning)) => {
-                self.entries.push(TranscriptEntry::System(warning));
-            }
-            Err(AgentEvent::Done { reason, turns, .. }) => {
+            AgentEvent::Done { turns, .. } => {
                 if let TaskKind::Subagent {
                     turns: cur_turns, ..
                 } = &mut self.kind
                 {
-                    *cur_turns = (*cur_turns).max(turns);
-                }
-                if matches!(reason, AgentStopReason::MaxTurnsReached) {
-                    self.entries.push(TranscriptEntry::System(format!(
-                        "max turns ({turns}) reached"
-                    )));
+                    *cur_turns = (*cur_turns).max(*turns);
                 }
             }
-            Err(AgentEvent::Error(err)) => {
-                self.entries
-                    .push(TranscriptEntry::System(format!("error: {err}")));
-            }
-            Err(
-                AgentEvent::TextDelta(_)
-                | AgentEvent::ThinkingDelta(_)
-                | AgentEvent::ToolCallStart { .. }
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::ToolResult { .. },
-            ) => unreachable!("streaming events handled above"),
+            _ => {}
         }
-        self.enforce_preview_bounds();
+    }
+
+    fn set_latest_assistant_line(&mut self, line: Option<String>) {
+        if let TaskKind::Subagent {
+            latest_assistant_line,
+            ..
+        } = &mut self.kind
+        {
+            *latest_assistant_line = line;
+        }
     }
 
     fn apply_state_change(
@@ -687,13 +664,30 @@ impl BackgroundTaskStripState {
             }
 
             TeamEvent::AgentEvent { name, event } => {
-                let target_id = TaskId::Subagent(name);
-                if let Some(record) = self.records.iter_mut().find(|r| r.id == target_id) {
-                    record.apply_agent_event(event, now);
-                }
+                self.apply_subagent_agent_event(&name, &event);
                 (None, Vec::new())
             }
             TeamEvent::TurnCost { .. } => (None, Vec::new()),
+        }
+    }
+
+    pub(super) fn apply_subagent_agent_event(&mut self, name: &str, event: &AgentEvent) {
+        if let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
+        {
+            record.apply_subagent_agent_event(event);
+        }
+    }
+
+    pub(super) fn set_subagent_latest_assistant_line(&mut self, name: &str, line: Option<String>) {
+        if let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
+        {
+            record.set_latest_assistant_line(line);
         }
     }
 
@@ -1025,15 +1019,17 @@ impl App {
 
             TeamEvent::AgentEvent { name, event } => {
                 let target = SessionTarget::Subagent(name.clone());
-                let (replaced, evicted) = self.tasks.apply_team_event_at(
-                    TeamEvent::AgentEvent {
-                        name,
-                        event: event.clone(),
-                    },
-                    now,
-                );
+                let refresh_summary =
+                    matches!(event, AgentEvent::TextDelta(_) | AgentEvent::Done { .. });
+                self.tasks.apply_subagent_agent_event(&name, &event);
                 self.apply_agent_event_for(&target, event);
-                self.finish_task_list_mutation(replaced.as_ref(), evicted);
+                if refresh_summary {
+                    let line = self
+                        .sessions
+                        .get(&target)
+                        .and_then(|s| latest_assistant_line(&s.transcript.entries));
+                    self.tasks.set_subagent_latest_assistant_line(&name, line);
+                }
             }
 
             TeamEvent::TurnCost { name, cost_micros } => {
@@ -1061,8 +1057,7 @@ impl App {
         state.usage.context_window = snapshot.context_window;
         state.usage.usage = snapshot.usage;
         state.usage.latest_context_tokens = snapshot.usage.context_fill();
-        state.read_only =
-            is_teammate_finished(&snapshot.state) || !self.supports_subagent_messaging;
+        state.read_only = is_teammate_finished(&snapshot.state) || self.is_daemon_mode();
         if matches!(snapshot.state, TeammateState::Running) {
             state.activity.set_busy(AppStatus::Thinking, now);
         }
@@ -1079,6 +1074,7 @@ impl App {
         now: Instant,
     ) {
         let target = SessionTarget::Subagent(name.to_owned());
+        let daemon_mode = self.is_daemon_mode();
         if let Some(session) = self.sessions.get_mut(&target) {
             if !model.is_empty() {
                 model.clone_into(&mut session.meta.model);
@@ -1089,13 +1085,13 @@ impl App {
             }
             match state {
                 TeammateState::Running => {
-                    session.read_only = !self.supports_subagent_messaging;
+                    session.read_only = daemon_mode;
                     if !session.activity.is_busy() {
                         session.activity.set_busy(AppStatus::Thinking, now);
                     }
                 }
                 TeammateState::Waiting => {
-                    session.read_only = !self.supports_subagent_messaging;
+                    session.read_only = daemon_mode;
                     session.activity.clear_busy();
                 }
                 TeammateState::Completed | TeammateState::Cancelled => {
@@ -1175,61 +1171,49 @@ impl App {
         }
     }
 
+    #[must_use]
+    pub fn subagent_task(&self, name: &str) -> Option<&BackgroundTaskRecord> {
+        self.tasks
+            .records()
+            .iter()
+            .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
+    }
+
+    pub(crate) fn record_sent_subagent_message(&mut self, name: &str, body: &str) {
+        let is_running = self.subagent_task(name).map_or_else(
+            || {
+                self.session(&SessionTarget::Subagent(name.to_owned()))
+                    .is_some_and(SessionViewState::is_busy)
+            },
+            |record| matches!(record.state, TaskState::Running(_)),
+        );
+        if is_running {
+            return;
+        }
+        let target = SessionTarget::Subagent(name.to_owned());
+        if let Some(session) = self.sessions.get_mut(&target) {
+            session
+                .transcript
+                .entries
+                .push(TranscriptEntry::User(UserMessage::from_text(
+                    body.to_owned(),
+                )));
+            session.transcript.scroll.reset();
+        }
+    }
+
     /// Focuses the in-place session view for subagent `name`, hydrating persisted history from
     /// [`SessionStore`] on first focus without duplicating in-flight live turn entries.
     pub fn focus_subagent(&mut self, name: &str) -> bool {
         let target = SessionTarget::Subagent(name.to_owned());
         if !self.sessions.contains(&target) {
-            let Some(record) = self
-                .tasks
-                .records()
-                .iter()
-                .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
-                .cloned()
-            else {
-                return false;
-            };
-            let now = self.task_clock_now();
-            let state = self.seed_session_from_task_record(&record, now);
-            _ = self.insert_session(target.clone(), state);
+            return false;
         }
 
         self.hydrate_subagent_session_if_needed(name, &target);
         self.unfocus_task_strip();
         self.normal_focus = NormalFocus::Composer;
         self.focus_session(target)
-    }
-
-    fn seed_session_from_task_record(
-        &self,
-        record: &BackgroundTaskRecord,
-        now: Instant,
-    ) -> SessionViewState {
-        let (model, session_id) = match &record.kind {
-            TaskKind::Subagent {
-                model, session_id, ..
-            } => (model.clone(), session_id.clone()),
-            TaskKind::PluginTask { .. } => (String::new(), None),
-        };
-        let mut state = SessionViewState::new(model.clone());
-        if !model.is_empty() {
-            state.meta.model_display_name = Some(model);
-        }
-        state.meta.session_id = session_id;
-        state.meta.cwd = self
-            .session(&SessionTarget::Root)
-            .and_then(|root| root.meta.cwd.clone());
-        state.read_only = record.is_finished() || !self.supports_subagent_messaging;
-        if matches!(record.state, TaskState::Running(_)) {
-            state.activity.set_busy(AppStatus::Thinking, now);
-        }
-        if !record.entries.is_empty() {
-            state
-                .transcript
-                .entries
-                .replace_all(record.entries.iter().cloned().collect());
-        }
-        state
     }
 
     fn hydrate_subagent_session_if_needed(&mut self, name: &str, target: &SessionTarget) {
@@ -1275,13 +1259,29 @@ impl App {
                         );
                         session.live_turn_start_entry_idx = persisted_len;
                     } else {
+                        let mut trailing_system: Vec<TranscriptEntry> = session
+                            .transcript
+                            .entries
+                            .iter()
+                            .rev()
+                            .take_while(|entry| matches!(entry, TranscriptEntry::System(_)))
+                            .cloned()
+                            .collect();
+                        trailing_system.reverse();
+                        let mut combined = persisted_entries;
+                        for entry in trailing_system {
+                            if combined.last() != Some(&entry) {
+                                combined.push(entry);
+                            }
+                        }
+                        let final_len = combined.len();
                         session.transcript.replace_entries_and_messages(
-                            persisted_entries,
+                            combined,
                             messages,
                             has_summary,
                             true,
                         );
-                        session.live_turn_start_entry_idx = persisted_len;
+                        session.live_turn_start_entry_idx = final_len;
                     }
                 }
                 session.hydrated_from_store = true;
@@ -1895,7 +1895,10 @@ mod tests {
             TaskKind::Subagent { turns: 3, .. }
         ));
         assert!(matches!(
-            app.tasks.records()[0].entries.last(),
+            app.session(&super::SessionTarget::Subagent("worker-2".into()))
+                .expect("worker-2 session")
+                .entries()
+                .last(),
             Some(TranscriptEntry::System(msg)) if msg == "max turns (3) reached"
         ));
     }

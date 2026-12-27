@@ -6,8 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::app::types::DETACH_CONFIRM_WINDOW;
 use crate::app::{
-    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, OverlayKind, PendingChord,
-    PendingQuit, QuitConfirmKey, SessionTarget, TaskId,
+    App, AppAction, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, OverlayKind,
+    PendingChord, PendingQuit, QuitConfirmKey, SessionTarget, TaskId,
 };
 use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -241,10 +241,8 @@ impl App {
                 return None;
             }
             let is_active = self
-                .background_tasks()
-                .iter()
-                .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == &name))
-                .is_some_and(super::super::BackgroundTaskRecord::is_active);
+                .subagent_task(&name)
+                .is_some_and(BackgroundTaskRecord::is_active);
             if is_active {
                 return Some(AppAction::CancelTask(TaskId::Subagent(name)));
             }
@@ -538,6 +536,10 @@ impl App {
     }
 
     pub(in crate::app) fn cycle_session_mode(&mut self) -> Option<AppAction> {
+        if self.is_focused_on_subagent() {
+            self.notify_root_only_action();
+            return None;
+        }
         if self.active_session().is_read_only() {
             self.push_notice(
                 "read-only",

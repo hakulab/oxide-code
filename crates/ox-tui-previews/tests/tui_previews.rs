@@ -189,6 +189,6 @@ fn assert_feature_animated_frames(animated_previews: &animated::AnimatedPreviews
             .frames
             .iter()
             .any(|(_, svg)| svg.contains("crates/ox-tui/src/app/tasks.rs")),
-        "expected task-strip preview to render the fullscreen task preview frame after Enter"
+        "expected task-strip preview to render the focused subagent transcript frame after Enter"
     );
 }

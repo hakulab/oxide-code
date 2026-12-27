@@ -225,7 +225,11 @@ pub(super) fn render_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    if app.entries().is_empty() && app.hidden_turns() == 0 && config.show_welcome {
+    if *app.focused_target() == crate::app::SessionTarget::Root
+        && app.entries().is_empty()
+        && app.hidden_turns() == 0
+        && config.show_welcome
+    {
         super::welcome::render_welcome(app, ctx, config, frame, area, hits);
         return;
     }

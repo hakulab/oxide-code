@@ -15,8 +15,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::hint_separator;
 use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
 use crate::app::{
-    App, AppStatus, SessionTarget, SideChatState, TaskId, TaskState, ToolCallStatus,
-    TranscriptEntry, format_elapsed_compact,
+    App, AppStatus, SessionTarget, SideChatState, TaskState, ToolCallStatus, TranscriptEntry,
+    format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
@@ -302,6 +302,44 @@ fn render_root_permission_banner(
     );
 }
 
+fn format_subagent_breadcrumb_state(app: &App, name: &str, config: &TuiConfig) -> String {
+    match app.subagent_task(name).map(|r| &r.state) {
+        Some(TaskState::Running(_)) => {
+            let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+            format!("{spinner} running")
+        }
+        Some(TaskState::Waiting) => "waiting".to_owned(),
+        Some(TaskState::Completed) => "completed".to_owned(),
+        Some(TaskState::Cancelled) => "cancelled".to_owned(),
+        Some(TaskState::Failed(_)) => "failed".to_owned(),
+        None => {
+            if app.active_session().is_busy() {
+                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                format!("{spinner} running")
+            } else {
+                "completed".to_owned()
+            }
+        }
+    }
+}
+
+fn build_unfocused_permission_badge(app: &App, ascii: bool) -> Option<(String, SessionTarget)> {
+    let (count, first) = app.unfocused_pending_permission_summary();
+    let first = first?;
+    let icon = if ascii { "!" } else { "⚠" };
+    let text = if count == 1 {
+        let label = match first {
+            SessionTarget::Root => Cow::Borrowed("Root"),
+            SessionTarget::Subagent(name) => crate::sanitize_body_line(name),
+            SessionTarget::Attached(id) => crate::sanitize_body_line(id),
+        };
+        format!("{icon} {label} needs permission")
+    } else {
+        format!("{icon} {count} permissions pending")
+    };
+    Some((text, first.clone()))
+}
+
 fn push_unfocused_permission_badge(
     spans: &mut Vec<Span<'static>>,
     text: String,
@@ -323,52 +361,6 @@ fn push_unfocused_permission_badge(
         badge_w,
         HitTarget::FocusPendingPermission(target),
     );
-}
-
-fn format_subagent_breadcrumb_state(app: &App, name: &str, config: &TuiConfig) -> String {
-    let record = app
-        .background_tasks()
-        .iter()
-        .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name));
-    match record.map(|r| &r.state) {
-        Some(TaskState::Running(_)) => {
-            let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-            format!("{spinner} running")
-        }
-        Some(TaskState::Waiting) => "waiting".to_owned(),
-        Some(TaskState::Completed) => "completed".to_owned(),
-        Some(TaskState::Cancelled) => "cancelled".to_owned(),
-        Some(TaskState::Failed(_)) => "failed".to_owned(),
-        None => {
-            if app.active_session().is_busy() {
-                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-                format!("{spinner} running")
-            } else {
-                "completed".to_owned()
-            }
-        }
-    }
-}
-
-fn build_unfocused_permission_badge(app: &App, ascii: bool) -> Option<(String, SessionTarget)> {
-    let count = app.unfocused_pending_permission_count();
-    if count == 0 {
-        return None;
-    }
-    let targets = app.unfocused_pending_permission_targets();
-    let first = targets.into_iter().next()?;
-    let icon = if ascii { "!" } else { "⚠" };
-    let text = if count == 1 {
-        let label = match &first {
-            SessionTarget::Root => Cow::Borrowed("Root"),
-            SessionTarget::Subagent(name) => crate::sanitize_body_line(name),
-            SessionTarget::Attached(id) => crate::sanitize_body_line(id),
-        };
-        format!("{icon} {label} needs permission")
-    } else {
-        format!("{icon} {count} permissions pending")
-    };
-    Some((text, first))
 }
 
 pub(super) fn prepare_contextual_hint(

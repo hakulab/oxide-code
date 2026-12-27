@@ -1133,7 +1133,7 @@ fn permission_typing_guard_covers_subagent_composer_typing_and_submit() {
     let _rx = enqueue_worker_perm(&mut submitted_app, "echo subagent-submitted");
     assert!(
         !submitted_app.is_permission_guard_active(t_open),
-        "submitting a non-empty TaskPreview message must clear typing recency"
+        "submitting a non-empty subagent composer message must clear typing recency"
     );
 }
 

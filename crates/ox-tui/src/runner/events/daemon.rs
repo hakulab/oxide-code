@@ -108,7 +108,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
             files_only,
         } => {
             if !files_only {
-                _ = app.apply_rewind(turn_index, false);
+                _ = app.apply_root_rewind(turn_index, false);
             }
         }
 

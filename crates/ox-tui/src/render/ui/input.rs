@@ -10,7 +10,7 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::primitives::{bordered_block, format_session_mode_badge};
-use crate::app::{App, FocusTarget, NormalFocus, SessionTarget, TaskId, TaskState};
+use crate::app::{App, FocusTarget, NormalFocus, SessionTarget, TaskState};
 use crate::input::tokens::InlineTokenSpan;
 use crate::input::trigger::{ShellPrefix, parse_shell_prefix};
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -384,31 +384,27 @@ fn resolve_composer_chrome<'a>(
 }
 
 fn resolve_subagent_placeholder(app: &App, name: &str) -> Cow<'static, str> {
-    let record = app
-        .background_tasks()
-        .iter()
-        .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name));
-    match record.map(|r| &r.state) {
-        Some(TaskState::Completed) => Cow::Borrowed("Subagent completed (Esc to return to root)"),
-        Some(TaskState::Cancelled) => Cow::Borrowed("Subagent cancelled (Esc to return to root)"),
-        Some(TaskState::Failed(_)) => Cow::Borrowed("Subagent failed (Esc to return to root)"),
+    match app.subagent_task(name).map(|r| &r.state) {
+        Some(TaskState::Completed) => Cow::Borrowed("Subagent completed (Esc to return to Root)"),
+        Some(TaskState::Cancelled) => Cow::Borrowed("Subagent cancelled (Esc to return to Root)"),
+        Some(TaskState::Failed(_)) => Cow::Borrowed("Subagent failed (Esc to return to Root)"),
         Some(TaskState::Waiting) => {
             if app.active_session().is_read_only() {
-                Cow::Borrowed("Read-only (daemon subagent, Esc to return to root)")
+                Cow::Borrowed("Read-only (daemon subagent, Esc to return to Root)")
             } else {
                 Cow::Owned(format!("Message {name}..."))
             }
         }
         Some(TaskState::Running(_)) => {
             if app.active_session().is_read_only() {
-                Cow::Borrowed("Read-only (daemon subagent, Esc to return to root)")
+                Cow::Borrowed("Read-only (daemon subagent, Esc to return to Root)")
             } else {
                 Cow::Owned(format!("Steer {name}..."))
             }
         }
         None => {
             if app.active_session().is_read_only() {
-                Cow::Borrowed("Subagent completed (Esc to return to root)")
+                Cow::Borrowed("Subagent completed (Esc to return to Root)")
             } else if app.is_busy() {
                 Cow::Owned(format!("Steer {name}..."))
             } else {

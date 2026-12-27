@@ -3,14 +3,12 @@
 use ox_core::agent::{SteeringMessage, SteeringMode, SteeringSender};
 use ox_core::message::{ContentBlock, MessageDisplay};
 
-use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, SessionTarget, TaskId, TaskState, TranscriptEntry,
-    UserMessage,
-};
+use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, SessionTarget};
 use crate::hints::HINT_ID_SHELL_PREFIX;
 use crate::input::command::{CommandEffect, LocalEffect};
 use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
 use crate::notices::NoticeSeverity;
+use crate::style::config::TuiTriggerConfig;
 
 const READ_ONLY_SESSION_NOTICE_KEY: &str = "session.read_only";
 const SUBAGENT_ATTACHMENT_NOTICE_KEY: &str = "subagent.attachments";
@@ -37,12 +35,7 @@ impl App {
                 return None;
             }
             if parsed.inject && self.is_focused_on_subagent() {
-                let prefix = triggers.shell;
-                let non_inject_hint = if triggers.shell_inject_default {
-                    format!("{prefix}{prefix}cmd")
-                } else {
-                    format!("{prefix}cmd")
-                };
+                let non_inject_hint = non_inject_shell_hint(triggers);
                 self.push_notice(
                     "session.root_only",
                     NoticeSeverity::Info,
@@ -61,12 +54,7 @@ impl App {
                 return None;
             }
             if parsed.inject && self.is_busy() {
-                let prefix = triggers.shell;
-                let non_inject_hint = if triggers.shell_inject_default {
-                    format!("{prefix}{prefix}cmd")
-                } else {
-                    format!("{prefix}cmd")
-                };
+                let non_inject_hint = non_inject_shell_hint(triggers);
                 self.push_notice(
                     BUSY_COMMAND_NOTICE_KEY,
                     NoticeSeverity::Warn,
@@ -147,12 +135,7 @@ impl App {
     pub(super) fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
         if let SessionTarget::Subagent(name) = self.focused_target().clone() {
             if self.active_session().is_read_only() {
-                self.push_notice(
-                    READ_ONLY_SESSION_NOTICE_KEY,
-                    NoticeSeverity::Info,
-                    "Subagent is read-only. Press Esc to return to Root.",
-                );
-                return None;
+                return self.handle_subagent_submit(name);
             }
             if self
                 .active_session()
@@ -168,9 +151,6 @@ impl App {
         }
         if !self.is_busy() || self.is_manual_compacting() {
             return None;
-        }
-        if let SessionTarget::Subagent(name) = self.focused_target().clone() {
-            return self.handle_subagent_submit(name);
         }
 
         if self.active_session().is_read_only() {
@@ -240,21 +220,6 @@ impl App {
         if body.is_empty() {
             return None;
         }
-        let is_running = self
-            .background_tasks()
-            .iter()
-            .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == &name))
-            .map_or_else(
-                || self.active_session().is_busy(),
-                |r| matches!(r.state, TaskState::Running(_)),
-            );
-        if !is_running {
-            let transcript = &mut self.active_session_mut().transcript;
-            transcript
-                .entries
-                .push(TranscriptEntry::User(UserMessage::from_text(body.clone())));
-            transcript.scroll.reset();
-        }
         Some(AppAction::SendSubagentMessage { to: name, body })
     }
 
@@ -294,5 +259,14 @@ impl ComposerSubmission {
             message = message.with_display(MessageDisplay::UserPrompt { content });
         }
         message
+    }
+}
+
+fn non_inject_shell_hint(triggers: TuiTriggerConfig) -> String {
+    let prefix = triggers.shell;
+    if triggers.shell_inject_default {
+        format!("{prefix}{prefix}cmd")
+    } else {
+        format!("{prefix}cmd")
     }
 }

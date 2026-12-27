@@ -130,6 +130,18 @@ impl SessionViews {
         &self.focused
     }
 
+    pub(super) fn root(&self) -> &SessionViewState {
+        self.sessions
+            .get(&SessionTarget::Root)
+            .expect("root session exists")
+    }
+
+    pub(super) fn root_mut(&mut self) -> &mut SessionViewState {
+        self.sessions
+            .get_mut(&SessionTarget::Root)
+            .expect("root session exists")
+    }
+
     pub(super) fn active(&self) -> &SessionViewState {
         self.sessions
             .get(&self.focused)

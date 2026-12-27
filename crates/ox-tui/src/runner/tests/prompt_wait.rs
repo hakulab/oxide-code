@@ -748,22 +748,18 @@ async fn denying_queued_subagent_permission_never_stalls_sibling_prompts_or_exec
         DenyCase {
             label: "deny-once",
             key: key('n'),
-            caches_session_denial: false,
         },
         DenyCase {
             label: "deny-session",
             key: key('d'),
-            caches_session_denial: true,
         },
         DenyCase {
             label: "dismiss-esc",
             key: key(KeyCode::Esc),
-            caches_session_denial: false,
         },
         DenyCase {
             label: "dismiss-ctrl-c",
             key: ctrl('c'),
-            caches_session_denial: false,
         },
     ] {
         assert_denying_queued_subagent_permission(case).await;
@@ -774,7 +770,6 @@ async fn denying_queued_subagent_permission_never_stalls_sibling_prompts_or_exec
 struct DenyCase {
     label: &'static str,
     key: KeyEvent,
-    caches_session_denial: bool,
 }
 
 async fn assert_denying_queued_subagent_permission(case: DenyCase) {
@@ -1229,7 +1224,6 @@ fn assert_sibling_permission_outcomes(
 
 fn assert_sibling_prompt_wait_hooks(fired: &[HookInput], case: DenyCase) {
     let case_label = case.label;
-    _ = case.caches_session_denial;
     let expected_tools: &[&str] = &["tool_denied", "tool_denied", "tool_allowed"];
     let expected_len = expected_tools.len();
     assert_eq!(

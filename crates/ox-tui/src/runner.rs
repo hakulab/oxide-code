@@ -338,7 +338,6 @@ where
     H: RunnerHost<B>,
 {
     let size = terminal.size()?;
-    app.set_supports_subagent_messaging(host.supports_subagent_messaging());
     let mut state = LoopState::new((size.width, size.height), app, host);
     state.daemon_event_rx = host.take_daemon_event_rx();
     let redraw_timer = tokio::time::sleep(Duration::ZERO);

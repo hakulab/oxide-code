@@ -1721,23 +1721,18 @@ async fn assert_forked_promoted_persists(
 #[tokio::test]
 async fn teammate_snapshot_populates_effort_context_window_and_accumulates_usage() {
     let dir = tempdir().expect("tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![text_turn_with_usage(
-        "done", 150, 40,
-    )]));
+    let wire = Arc::new(ScriptedWire::new(vec![
+        text_turn_with_usage("first turn", 150, 40),
+        text_turn_with_usage("second turn", 90, 25),
+    ]));
     let mut spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
     spawner.default_reasoning_effort = Some(crate::client::ReasoningEffort::High);
     spawner.default_context_window = Some(128_000);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let team = TeamHandle::new(spawner).with_event_sender(tx);
 
-    let name = team
-        .spawn_agent(
-            TeamSpawnOptions {
-                name: Some("meta-worker".to_owned()),
-                ..TeamSpawnOptions::default()
-            },
-            SpawnSpec::new("check metadata", dir.path()),
-        )
+    let name = "meta-worker";
+    spawn_teammate(&team, name, SpawnSpec::new("check metadata", dir.path()))
         .expect("spawn meta-worker");
 
     let spawned_snapshot = loop {
@@ -1753,13 +1748,27 @@ async fn teammate_snapshot_populates_effort_context_window_and_accumulates_usage
     assert_eq!(spawned_snapshot.context_window, Some(128_000));
     assert_eq!(spawned_snapshot.usage, Usage::default());
 
-    let final_snap = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Completed).await;
-    assert_eq!(final_snap.usage.input_tokens, 150);
-    assert_eq!(final_snap.usage.output_tokens, 40);
+    let after_turn_one = wait_for_snapshot(&team, name, |s| {
+        s.state == TeammateState::Waiting && s.turns == 1
+    })
+    .await;
+    assert_eq!(after_turn_one.usage.input_tokens, 150);
+    assert_eq!(after_turn_one.usage.output_tokens, 40);
+
+    team.mailbox()
+        .send(ROOT_PEER_ID, name, "second turn prompt")
+        .expect("send follow-up");
+
+    let after_turn_two = wait_for_snapshot(&team, name, |s| {
+        s.state == TeammateState::Waiting && s.turns == 2
+    })
+    .await;
+    assert_eq!(after_turn_two.usage.input_tokens, 240);
+    assert_eq!(after_turn_two.usage.output_tokens, 65);
     assert_eq!(
-        final_snap.reasoning_effort,
+        after_turn_two.reasoning_effort,
         Some(crate::client::ReasoningEffort::High)
     );
-    assert_eq!(final_snap.context_window, Some(128_000));
+    assert_eq!(after_turn_two.context_window, Some(128_000));
     _ = team.shutdown().await;
 }

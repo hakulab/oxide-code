@@ -25,7 +25,10 @@ use ox_core::plugin::{
     TaskOutputStream,
 };
 use ox_core::session::{ConflictPolicy, ForkPoint, SessionStore, generate_session_id};
-use ox_core::subagent::{AgentSpawner, SpawnLifecycle, SpawnSpec, TeamHandle, TeamSpawnOptions};
+use ox_core::subagent::{
+    AgentSpawner, SpawnLifecycle, SpawnSpec, TeamEvent, TeamHandle, TeamSpawnOptions,
+    TeammateSnapshot, TeammateState,
+};
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
     text_turn, text_turn_with_usage,
@@ -963,7 +966,7 @@ async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
 }
 
 #[tokio::test]
-async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
+async fn run_loop_delivers_subagent_follow_up_message_via_mailbox() {
     let mailbox = std::sync::Arc::new(ox_core::mailbox::AgentMailbox::new());
     let (root_tx, _root_rx) = ox_core::agent::steering_channel();
     let root_notify = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, root_tx);
@@ -1001,6 +1004,8 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     assert_eq!(inbox[0].from, ox_core::mailbox::ROOT_PEER_ID);
     assert_eq!(inbox[0].to, "worker-1");
     assert_eq!(inbox[0].body, "focus on tests");
+    assert_eq!(app.entries().len(), 1);
+    assert!(matches!(app.entries()[0], TranscriptEntry::User(_)));
 
     mailbox.unregister("worker-1");
     let err_events = line_events("after exit");
@@ -1015,6 +1020,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
         "unexpected notice: {:?}",
         notice.message
     );
+    assert_eq!(app.entries().len(), 1);
 
     let mut no_mailbox_app = test_app();
     no_mailbox_app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
@@ -1047,6 +1053,118 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
         crate::notices::NoticeSeverity::Error
     );
     assert_eq!(unavail_notice.message, "Mailbox unavailable.");
+    assert_eq!(no_mailbox_app.entries(), []);
+}
+
+#[tokio::test]
+async fn root_mailbox_turn_and_completion_persist_root_without_corrupting_focused_subagent() {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory store"),
+    ));
+    let root_id = store
+        .lock()
+        .expect("lock store")
+        .create_session("root-session", "root", TEST_MODEL, "/work")
+        .expect("create root session")
+        .id;
+
+    let mailbox = Arc::new(ox_core::mailbox::AgentMailbox::new());
+    let (root_tx, _root_rx) = ox_core::agent::steering_channel();
+    let root_notify = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, root_tx);
+
+    let mut app = test_app()
+        .with_session_store(Arc::clone(&store))
+        .with_session_id(root_id)
+        .with_mailbox(Arc::clone(&mailbox), root_notify);
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-1".into(),
+        description: "audit".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: ox_core::client::Usage::default(),
+        lifecycle: SpawnLifecycle::Persistent,
+        state: TeammateState::Waiting,
+        turns: 1,
+        session_id: Some("child-session".into()),
+    }));
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker-1".into(),
+        event: AgentEvent::TextDelta("subagent output".into()),
+    });
+    assert!(app.focus_subagent("worker-1"));
+
+    let persisted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<Message>>::new()));
+    let persisted_capture = std::sync::Arc::clone(&persisted);
+    let started_messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Message>::new()));
+    let started_capture = std::sync::Arc::clone(&started_messages);
+
+    let mut host = TestHost::<TestBackend> {
+        start_turn: Box::new(move |msgs, _steering, _cancel| {
+            *started_capture.lock().expect("lock started") = msgs.clone();
+            let mut final_msgs = msgs;
+            final_msgs.push(Message::assistant("root mail reply"));
+            Box::pin(stream::iter([
+                AgentEvent::TextDelta("root mail reply".into()),
+                AgentEvent::Done {
+                    reason: ox_core::agent::AgentStopReason::Completed(
+                        ox_core::client::StopReason::EndTurn,
+                    ),
+                    turns: 1,
+                    messages: final_msgs,
+                },
+            ]))
+        }),
+        persist_turn_messages: Box::new(move |msgs, _prefix, _compacted| {
+            persisted_capture
+                .lock()
+                .expect("lock persisted")
+                .push(msgs.to_vec());
+            Ok(())
+        }),
+        ..TestHost::default()
+    };
+
+    mailbox
+        .send("worker-1", ox_core::mailbox::ROOT_PEER_ID, "finished audit")
+        .expect("deliver mail to root");
+    let pending = mailbox.drain_inbox(ox_core::mailbox::ROOT_PEER_ID);
+    let mut active_turn = crate::runner::ActiveTurn::default();
+    let mut turn_persistence = crate::runner::TurnPersistence::new(0);
+    crate::runner::actions::start_mailbox_turn(&mut app, &pending, &mut active_turn, &mut host);
+
+    assert_eq!(
+        app.focused_target(),
+        &crate::app::SessionTarget::Subagent("worker-1".into())
+    );
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::Assistant("subagent output".into())]
+    );
+    assert!(app.root_is_busy());
+    assert_eq!(started_messages.lock().expect("lock started").len(), 1);
+
+    let mut stream = active_turn.stream.take().expect("turn stream");
+    while let Some(ev) = stream.next().await {
+        _ = crate::runner::events::handle_agent_event(
+            Some(ev),
+            &mut app,
+            &mut turn_persistence,
+            &mut active_turn,
+            &mut host,
+        );
+    }
+
+    assert!(!app.root_is_busy());
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::Assistant("subagent output".into())]
+    );
+    assert_eq!(app.root_messages().len(), 2);
+    let saved = persisted.lock().expect("lock persisted");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].len(), 2);
 }
 
 #[tokio::test]
@@ -2244,8 +2362,9 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
     assert_eq!(app.background_tasks()[0].name, agent_name);
     assert_eq!(app.background_tasks()[0].state, TaskState::Cancelled);
     assert!(
-        app.background_tasks()[0]
-            .entries
+        app.session(&crate::app::SessionTarget::Subagent(agent_name))
+            .expect("subagent session")
+            .entries()
             .contains(&TranscriptEntry::Assistant("ready".into()))
     );
 }

@@ -338,7 +338,7 @@ fn resume_state(app: &App) -> &ResumeState {
 }
 
 #[test]
-fn fullscreen_subagent_preview_snapshot() {
+fn focused_subagent_session_snapshot() {
     let mut app = test_app();
     app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
         ox_core::subagent::TeammateSnapshot {

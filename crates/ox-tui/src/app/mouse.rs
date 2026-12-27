@@ -8,7 +8,8 @@ use ratatui::layout::Position;
 
 use super::resume::ResumeOutcome;
 use super::{
-    App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, TranscriptEntry,
+    App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, SessionTarget,
+    TranscriptEntry,
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
@@ -783,11 +784,16 @@ impl App {
                 return self.cycle_session_mode();
             }
             Some(HitTarget::SessionBreadcrumbRoot) => {
-                _ = self.focus_session(super::SessionTarget::Root);
+                _ = self.focus_session(SessionTarget::Root);
             }
-            Some(HitTarget::FocusPendingPermission(target)) => {
-                _ = self.focus_session(target);
-            }
+            Some(HitTarget::FocusPendingPermission(target)) => match target {
+                SessionTarget::Subagent(name) => {
+                    _ = self.focus_subagent(&name);
+                }
+                other => {
+                    _ = self.focus_session(other);
+                }
+            },
             Some(HitTarget::WelcomeSession(idx)) if self.is_welcome_visible() => {
                 return self
                     .env
@@ -859,6 +865,9 @@ impl App {
     }
 
     fn is_welcome_visible(&self) -> bool {
+        if *self.focused_target() != SessionTarget::Root {
+            return false;
+        }
         let transcript = &self.active_session().transcript;
         transcript.entries.is_empty()
             && transcript.hidden_turns() == 0

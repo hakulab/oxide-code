@@ -1,4 +1,4 @@
-//! Fullscreen live output preview for background subagents, teammates, and plugin tasks.
+//! Fullscreen live output preview for background plugin tasks.
 
 use std::time::Instant;
 
@@ -106,39 +106,17 @@ fn render_header(
     let sep = hint_separator(ascii);
     let clean_name = crate::sanitize_body_line(&record.name).into_owned();
     let mut parts = vec![clean_name.clone()];
-    match &record.kind {
-        TaskKind::Subagent {
-            profile,
-            model,
-            turns,
-            ..
-        } => {
-            if let Some(profile) = profile.as_deref() {
-                let clean_profile = crate::sanitize_body_line(profile);
-                if !clean_profile.is_empty() {
-                    parts.push(clean_profile.into_owned());
-                }
-            }
-            let clean_model = crate::sanitize_body_line(model);
-            if !clean_model.is_empty() {
-                parts.push(clean_model.into_owned());
-            }
-            parts.push(format_state_label(&record.state, view.config));
-            let turn_word = crate::pluralize(*turns, "turn", "turns");
-            parts.push(format!("{turns} {turn_word}"));
+    if let TaskKind::PluginTask {
+        kind, exit_code, ..
+    } = &record.kind
+    {
+        let clean_kind = crate::sanitize_body_line(kind);
+        if !clean_kind.is_empty() && clean_kind != clean_name {
+            parts.push(clean_kind.into_owned());
         }
-
-        TaskKind::PluginTask {
-            kind, exit_code, ..
-        } => {
-            let clean_kind = crate::sanitize_body_line(kind);
-            if !clean_kind.is_empty() && clean_kind != clean_name {
-                parts.push(clean_kind.into_owned());
-            }
-            parts.push(format_state_label(&record.state, view.config));
-            if let Some(code) = exit_code {
-                parts.push(format!("exit {code}"));
-            }
+        parts.push(format_state_label(&record.state, view.config));
+        if let Some(code) = exit_code {
+            parts.push(format!("exit {code}"));
         }
     }
     parts.push(format_elapsed_compact(record.elapsed(now)));

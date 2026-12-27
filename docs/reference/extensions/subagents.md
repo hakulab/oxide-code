@@ -144,9 +144,9 @@ Foreground `invoke_subagent` runs emit throttled single-line progress updates re
 
 ![Background task strip below the composer showing active and finished subagents](../../assets/tui/task-strip.webp)
 
-- **Background task strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name (configured under [`[tui.tasks]`][TUI Tasks]).
-- **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any task row to open its fullscreen live preview (clicking the finished-tasks summary row toggles it).
-- **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
+- **Background task strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name (configured under [`[tui.tasks]`][TUI Tasks]). Rows with a pending permission prompt display `[! perm]`, and the focused subagent row is marked while viewing it in place.
+- **In-place subagent focus**: Press `Down` from the last line of the composer to focus the strip and press `Enter`, or click a subagent row, to focus that subagent in place inside the main viewport (clicking the finished-tasks summary row toggles it). Plugin tasks still open in the fullscreen task preview.
+- **Breadcrumb and messaging**: While focused on a subagent, a breadcrumb bar above the transcript shows the return link to `Root`, the subagent state, an `Esc back` hint, and any unfocused permission badge. Type into the main composer to send follow-up mailbox messages (`Enter`) or steer a running subagent (`Ctrl+Enter`), press `Esc` with an empty composer to return to `Root`, and press `Ctrl+C` with an empty composer to cancel an active subagent (see [Keybindings] for shortcuts).
 - **Background promotion**: In the interactive TUI, press `Ctrl+B Ctrl+B` (or your configured `detach-task` binding) while a foreground `invoke_subagent` or `bash` call is running to move it to the background without losing progress. Foreground `bash` commands without an explicit `timeout_secs` also move to the background automatically after 120 seconds when a background task slot is available.
 - **Exit guard**: When active background tasks exist, `/quit` and `quit` prompt before cancelling them, idle `Ctrl+C` / `Ctrl+D` double-press warns about the running count, and confirmed exit appends a cancellation summary to the persisted parent session.
 

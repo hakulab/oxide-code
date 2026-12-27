@@ -2,14 +2,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode, SteeringOrigin};
+use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{
-    AttachmentSource, BackgroundNotification, BackgroundTaskNotification, ContentBlock, Message,
-    MessageDisplay,
-};
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::plugin::{
     HostNoticeParams, PluginLifecycleEvent, PluginNoticeEvent, PluginNoticeSeverity,
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
@@ -263,7 +260,7 @@ fn team_events_enforce_preview_bounds() {
     assert_eq!(app.statusline_input(80).active_tasks, Some(1));
     assert!(app.needs_spinner());
 
-    for idx in 0..=(MAX_TASK_PREVIEW_ENTRIES + 20) {
+    for idx in 0..5 {
         let name = if idx == 0 { "read_file" } else { "grep" };
         app.apply_team_event(TeamEvent::AgentEvent {
             name: "agent-1".into(),
@@ -281,47 +278,46 @@ fn team_events_enforce_preview_bounds() {
             );
         }
     }
+    assert!(app.background_tasks()[0].entries.is_empty());
     assert_eq!(
-        app.background_tasks()[0].entries.len(),
-        MAX_TASK_PREVIEW_ENTRIES
+        app.session(&crate::app::SessionTarget::Subagent("agent-1".into()))
+            .expect("agent-1 session")
+            .entries()
+            .len(),
+        5
     );
 
-    let huge = "é".repeat(MAX_TASK_PREVIEW_BYTES);
     app.apply_team_event(TeamEvent::AgentEvent {
         name: "agent-1".into(),
-        event: AgentEvent::TextDelta(huge),
+        event: AgentEvent::TextDelta("streaming update".into()),
     });
-    assert!(app.background_tasks()[0].preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
     assert_eq!(
         app.background_tasks()[0].state,
         TaskState::Running(String::new())
     );
+    assert_eq!(
+        app.background_tasks()[0].live_summary().as_deref(),
+        Some("streaming update")
+    );
 
-    let task = BackgroundTaskNotification {
-        task_id: "bg-1".into(),
-        kind: "bash".into(),
-        label: "x".repeat(MAX_TASK_PREVIEW_BYTES),
-        status: TaskFinalState::Completed,
-        exit_code: Some(0),
-        duration_ms: None,
-        detail: "done".into(),
-        output_path: Some("/tmp/bg-1.log".into()),
-    };
-    let evicted = app.background_tasks()[0].evicted_entries();
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "agent-1".into(),
-        event: AgentEvent::SteeringInjected {
-            message: Message::user("done").with_display(MessageDisplay::BackgroundNotifications {
-                notifications: vec![BackgroundNotification::Task(task)],
-            }),
-            mode: SteeringMode::Queue,
-            origin: SteeringOrigin::PeerMail,
+    app.apply_plugin_task_event(plugin_task_started("runner", "p1", "shell", "build", None));
+    let huge = "é".repeat(MAX_TASK_PREVIEW_BYTES);
+    app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "runner".into(),
+        params: TaskOutputParams {
+            task_id: "p1".into(),
+            chunk: huge,
+            stream: TaskOutputStream::Stdout,
+            session_id: None,
         },
     });
-    let preview = &app.background_tasks()[0];
-    assert!(preview.entries.is_empty());
-    assert_eq!(preview.preview_bytes(), 0);
-    assert_eq!(preview.evicted_entries(), evicted + 2);
+    let plugin_record = app
+        .background_tasks()
+        .iter()
+        .find(|r| r.name == "build")
+        .expect("plugin task record");
+    assert!(plugin_record.preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
+    assert!(plugin_record.entries.len() <= MAX_TASK_PREVIEW_ENTRIES);
 }
 
 #[test]

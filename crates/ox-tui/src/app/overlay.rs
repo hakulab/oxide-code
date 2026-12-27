@@ -432,9 +432,12 @@ impl App {
 
     /// Opens the permission overlay immediately if `request` targets the focused session and no
     /// overlay or prompt is active, or queues `request` otherwise.
-    pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
+    pub fn enqueue_permission_request(&mut self, mut request: PendingPermissionRequest) {
         if request.is_cancelled() {
             return;
+        }
+        if !self.sessions.contains(&request.target) {
+            request.target = SessionTarget::Root;
         }
         if request.cache_target.is_cacheable()
             && let Some(decision) = self
@@ -511,12 +514,26 @@ impl App {
     /// currently focused session.
     #[must_use]
     pub fn unfocused_pending_permission_count(&self) -> usize {
+        self.unfocused_pending_permission_summary().0
+    }
+
+    /// Returns `(count, first_target)` for non-cancelled queued permissions targeting sessions
+    /// other than the currently focused session in a single pass.
+    #[must_use]
+    pub fn unfocused_pending_permission_summary(&self) -> (usize, Option<&SessionTarget>) {
         let focused = self.sessions.focused();
-        self.permissions
-            .queued
-            .iter()
-            .filter(|req| !req.is_cancelled() && req.target != *focused)
-            .count()
+        let mut count = 0;
+        let mut first = None;
+        for req in &self.permissions.queued {
+            if req.is_cancelled() || req.target == *focused {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(&req.target);
+            }
+            count += 1;
+        }
+        (count, first)
     }
 
     /// Denies and clears all active and queued permission requests across all sessions.
