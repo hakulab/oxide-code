@@ -17,23 +17,20 @@ Always open local SQLite databases in read-only mode (`?mode=ro`) and never muta
 
 ### Default Paths
 
-```text
-sessions.db   ${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db
-stats.db      $OX_STATS_DB -> ${XDG_STATE_HOME:-~/.local/state}/ox/stats.db   (optional)
-cache dir     ${XDG_CACHE_HOME:-~/.cache}/ox/insights/                        (0700 dir, 0600 files)
-```
+| Source        | Default Path                                      | Notes                                  |
+| ------------- | ------------------------------------------------- | -------------------------------------- |
+| `sessions.db` | `${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db` | Read-only (`?mode=ro`)                 |
+| `stats.db`    | `${XDG_STATE_HOME:-~/.local/state}/ox/stats.db`   | Optional, overridden by `$OX_STATS_DB` |
+| Cache dir     | `${XDG_CACHE_HOME:-~/.cache}/ox/insights/`        | Optional (`0700` dir, `0600` files)    |
 
 ### Schema Overview
 
-```text
-sessions.db
-  sessions     id, title, model, working_dir, parent_session_id, created_at, updated_at [epoch ms], [cost_micros]
-  messages     session_id, seq, role, content, [loaded_skills], [display]
-  compactions  [optional table] session_id, ...
-
-stats.db (optional)
-  usage_events session_id, cost_micros, duration_ms, ttft_ms
-```
+| Database      | Table          | Key Columns                                                                                                               |
+| ------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.db` | `sessions`     | `id`, `title`, `model`, `working_dir`, `parent_session_id`, `created_at`, `updated_at` (epoch ms), optional `cost_micros` |
+| `sessions.db` | `messages`     | `session_id`, `seq`, `role`, `content`, optional `loaded_skills`, optional `display`                                      |
+| `sessions.db` | `compactions`  | `session_id` (optional table)                                                                                             |
+| `stats.db`    | `usage_events` | `session_id`, `cost_micros`, `duration_ms`, `ttft_ms` (optional table)                                                    |
 
 ## Workflow
 
