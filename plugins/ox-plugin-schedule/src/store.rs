@@ -129,10 +129,10 @@ pub(crate) fn load_store(path: &Path) -> Result<ScheduleFile> {
     let parsed: ScheduleFile = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse schedule store `{}`", path.display()))?;
     if parsed.schema_version != CURRENT_SCHEMA_VERSION {
+        let version = parsed.schema_version;
+        let display_path = path.display();
         bail!(
-            "unsupported schedule store schema_version {} in `{}` (expected {CURRENT_SCHEMA_VERSION})",
-            parsed.schema_version,
-            path.display()
+            "unsupported schedule store schema_version {version} in `{display_path}` (expected {CURRENT_SCHEMA_VERSION})"
         );
     }
     Ok(parsed)

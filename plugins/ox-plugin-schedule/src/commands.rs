@@ -197,10 +197,8 @@ fn parse_add_args(input: &str, now_ms: i64) -> Result<(Trigger, String)> {
                     rest.to_owned(),
                 ));
             }
-            bail!(
-                "unrecognized schedule trigger `{candidate}`: {}",
-                usage_line()
-            );
+            let usage = usage_line();
+            bail!("unrecognized schedule trigger `{candidate}`: {usage}");
         }
     }
 }
