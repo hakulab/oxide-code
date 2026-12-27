@@ -230,8 +230,7 @@ pub struct ReconciledSessionContext {
     pub provider_delta: Option<ContextUsageDelta>,
     /// Positive context window size in tokens, or `None` when unknown or zero.
     pub window: Option<u64>,
-    /// Denominator used to compute category percentage shares (`window` when known, otherwise
-    /// `used`).
+    /// Denominator for category percentage shares (`window` when known, otherwise `used`).
     pub share_denom: u64,
     /// Remaining free tokens in the context window, or `None` when the window is unknown.
     pub free: Option<u64>,

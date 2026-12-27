@@ -181,16 +181,14 @@ pub enum SessionMode {
 }
 
 impl SessionMode {
-    /// All [`SessionMode`] variants in `Shift+Tab` cycle order when a permission classifier is
-    /// active.
+    /// All [`SessionMode`] variants in `Shift+Tab` cycle order with a permission classifier.
     pub const ALL: &[Self] = &[Self::Auto, Self::Plan, Self::Manual, Self::Yolo];
 
     /// Available [`SessionMode`] variants in `Shift+Tab` cycle order when no permission classifier
     /// is active.
     pub const WITHOUT_CLASSIFIER: &[Self] = &[Self::Manual, Self::Plan, Self::Yolo];
 
-    /// Returns the default [`SessionMode`] for a session given whether a permission classifier is
-    /// active.
+    /// Returns the default [`SessionMode`] given whether a permission classifier is active.
     #[must_use]
     pub const fn default_for_classifier(has_classifier: bool) -> Self {
         if has_classifier {
@@ -521,8 +519,7 @@ pub struct CompactionRpcResult {
     /// Sorted file paths modified during the compacted prefix and any prior compaction.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modified_files: Vec<String>,
-    /// Sorted file paths read (and not modified) during the compacted prefix and any prior
-    /// compaction.
+    /// Sorted file paths read without modification during the compacted prefix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_files: Vec<String>,
 }

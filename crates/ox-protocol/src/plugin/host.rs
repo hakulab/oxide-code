@@ -285,6 +285,9 @@ pub struct HostNoticeParams {
     /// Visual severity level (defaults to [`PluginNoticeSeverity::Info`]).
     #[serde(default)]
     pub severity: PluginNoticeSeverity,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 const fn default_true() -> bool {

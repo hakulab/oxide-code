@@ -303,7 +303,7 @@ Notification:
 
 ## `host/notice`
 
-Updates or clears a keyed plugin status notice. May be sent as a notification (without `id`) or as a request (replying `{}`). Omitting `message` or setting it to `null` clears the notice identified by `key`. Hosts without an attached notice sink ignore `host/notice` cleanly.
+Updates or clears a keyed plugin status notice. May be sent as a notification (without `id`) or as a request (replying `{}`). Omitting `message` or setting it to `null` clears the notice identified by `key`. When `session_id` is set in a multi-session host, the notice (and its disconnect clear) is routed only to that session, subject to workspace isolation for workspace-scoped plugins. Hosts without an attached notice sink ignore `host/notice` cleanly.
 
 Notification:
 
@@ -316,7 +316,8 @@ Notification:
     // Optional (omitting or setting null clears the notice)
     "message": "Evaluating goal criteria...",
     "started_at_ms": 1776038400000,
-    "severity": "info" // "info" (default), "warn", "error", or "accent"
+    "severity": "info", // "info" (default), "warn", "error", or "accent"
+    "session_id": "session-1" // routes to a specific session in multi-session hosts
   }
 }
 ```

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use indoc::{indoc, writedoc};
-use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
+use ox_protocol::sandbox::SandboxSpec;
 use tokio::process::Command;
 
 use super::{
@@ -54,11 +54,7 @@ const LOCAL_UNIX_NETWORK_RULES: &str = indoc! {"
 "};
 
 /// Probes whether `/usr/bin/sandbox-exec` exists and can execute a minimal SBPL profile.
-pub(super) fn probe_backend_for(_: LinuxSandboxBackend) -> SandboxProbe {
-    probe_backend()
-}
-
-fn probe_backend() -> SandboxProbe {
+pub(super) fn probe_backend() -> SandboxProbe {
     if !Path::new(SANDBOX_EXEC_PATH).is_file() {
         return SandboxProbe {
             backend: SandboxBackend::Unavailable {
@@ -105,9 +101,7 @@ pub(super) fn build_sandboxed_command(
     cwd: &Path,
 ) -> Command {
     let mut cmd = Command::new(SANDBOX_EXEC_PATH);
-    for arg in build_seatbelt_argv(spec, OsStr::new(program), args) {
-        cmd.arg(arg);
-    }
+    cmd.args(build_seatbelt_argv(spec, OsStr::new(program), args));
     cmd.current_dir(cwd);
     cmd.stdin(Stdio::null());
     cmd

@@ -301,24 +301,35 @@ pub(super) fn spawn_session_host_notice_forwarder(
     host: Weak<SessionHost>,
     workspace_scope: Option<Weak<WorkspaceHostCallback>>,
 ) -> mpsc::UnboundedSender<PluginNoticeEvent> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::unbounded_channel::<PluginNoticeEvent>();
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             let Some(host) = host.upgrade() else {
                 break;
             };
+            let target_session = event.params.session_id.as_deref();
             match &workspace_scope {
                 Some(scope) => {
                     let Some(callback) = scope.upgrade() else {
                         break;
                     };
                     let session_ids = callback.registered_session_ids();
-                    if !session_ids.is_empty() {
+                    if let Some(target_sid) = target_session {
+                        if session_ids.iter().any(|sid| sid == target_sid) {
+                            let target = [target_sid.to_owned()];
+                            host.publish_plugin_notice(Some(&target), &event);
+                        }
+                    } else if !session_ids.is_empty() {
                         host.publish_plugin_notice(Some(&session_ids), &event);
                     }
                 }
                 None => {
-                    host.publish_plugin_notice(None, &event);
+                    if let Some(target_sid) = target_session {
+                        let target = [target_sid.to_owned()];
+                        host.publish_plugin_notice(Some(&target), &event);
+                    } else {
+                        host.publish_plugin_notice(None, &event);
+                    }
                 }
             }
         }

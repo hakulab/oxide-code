@@ -1027,7 +1027,7 @@
         "type": "array"
       },
       "read_files": {
-        "description": "Sorted file paths read (and not modified) during the compacted prefix and any prior\ncompaction.",
+        "description": "Sorted file paths read without modification during the compacted prefix.",
         "items": {
           "type": "string"
         },
@@ -2618,6 +2618,10 @@
       },
       "message": {
         "description": "Optional human-readable notice text. Omitting or setting `null` clears the notice.",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
         "type": ["string", "null"]
       },
       "severity": {
@@ -6335,7 +6339,7 @@
         "type": "object"
       },
       "TranscriptViewHintsInput": {
-        "description": "Keybinding labels for toggling transcript verbosity modes, shown as a compact hint in Normal\nview.",
+        "description": "Keybinding labels for toggling transcript verbosity modes, shown in Normal view.",
         "properties": {
           "expand": {
             "description": "Compact keybinding label for toggling expanded transcript view (for example `\"Ctrl+O\"`).",
@@ -7429,7 +7433,7 @@
   },
   "TranscriptViewHintsInput": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Keybinding labels for toggling transcript verbosity modes, shown as a compact hint in Normal\nview.",
+    "description": "Keybinding labels for toggling transcript verbosity modes, shown in Normal view.",
     "properties": {
       "expand": {
         "description": "Compact keybinding label for toggling expanded transcript view (for example `\"Ctrl+O\"`).",

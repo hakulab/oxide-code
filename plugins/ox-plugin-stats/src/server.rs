@@ -82,7 +82,7 @@ where
     let mut config = PluginConfig::default();
     let mut store: Option<StatsStore> = None;
 
-    serve_ndjson(reader, writer, async move |_lines, _writer, req| {
+    serve_ndjson(reader, writer, async move |_writer, req| {
         let id = req.id.expect("serve_ndjson filters notifications");
         let params = req.params.unwrap_or(Value::Null);
 

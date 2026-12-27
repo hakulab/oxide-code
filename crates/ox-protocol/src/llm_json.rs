@@ -2,9 +2,90 @@
 //! or surrounding prose.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use serde::de::DeserializeOwned;
+
+/// Error returned by [`parse_llm_json`] and [`parse_llm_json_with_options`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LlmJsonError {
+    /// Input contained only whitespace or a UTF-8 BOM.
+    Empty,
+    /// Input contained only `<thinking>` / `<think>` blocks and no JSON payload.
+    ThinkingOnly,
+    /// Input did not contain a valid JSON object matching the target type.
+    NoValidJson {
+        /// Trimmed text remaining after stripping thinking blocks, suitable for diagnostics.
+        cleaned: String,
+    },
+}
+
+impl fmt::Display for LlmJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("response was empty"),
+            Self::ThinkingOnly => {
+                f.write_str("response contained only thinking blocks without a JSON payload")
+            }
+            Self::NoValidJson { .. } => f.write_str("response did not contain a valid JSON object"),
+        }
+    }
+}
+
+impl std::error::Error for LlmJsonError {}
+
+/// Options controlling [`parse_llm_json_with_options`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LlmJsonOptions {
+    /// When `true` (for example when a completion ended with `stop_reason = "max_tokens"`),
+    /// require the response to be a direct JSON payload (optionally preceded by closed leading
+    /// thinking blocks) and disable fenced or inline prose extraction.
+    pub strict_truncation: bool,
+}
+
+/// Parses a JSON value `T` from an LLM response wrapped in thinking tags, Markdown fences, or
+/// surrounding prose.
+pub fn parse_llm_json<T: DeserializeOwned>(raw: &str) -> Result<T, LlmJsonError> {
+    parse_llm_json_with_options(raw, LlmJsonOptions::default())
+}
+
+/// Parses a JSON value `T` from an LLM response with configurable truncation handling.
+pub fn parse_llm_json_with_options<T: DeserializeOwned>(
+    raw: &str,
+    options: LlmJsonOptions,
+) -> Result<T, LlmJsonError> {
+    let trimmed = strip_bom_and_trim(raw);
+    if trimmed.is_empty() {
+        return Err(LlmJsonError::Empty);
+    }
+
+    if let Some(value) = try_parse_candidate::<T>(trimmed) {
+        return Ok(value);
+    }
+
+    let thinking = strip_thinking_blocks(trimmed);
+    let cleaned = thinking.text.trim();
+    if cleaned.is_empty() && thinking.stripped {
+        return Err(LlmJsonError::ThinkingOnly);
+    }
+
+    if thinking.stripped
+        && (!options.strict_truncation || (thinking.only_leading && !thinking.had_unclosed))
+        && let Some(value) = try_parse_candidate::<T>(cleaned)
+    {
+        return Ok(value);
+    }
+
+    if !options.strict_truncation
+        && let Some(value) = try_extract_payload::<T>(cleaned)
+    {
+        return Ok(value);
+    }
+
+    Err(LlmJsonError::NoValidJson {
+        cleaned: cleaned.to_owned(),
+    })
+}
 
 /// Result of stripping `<thinking>` and `<think>` blocks from a model response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +120,7 @@ pub fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
     serde_json::from_str::<T>(&normalized).ok()
 }
 
-/// Removes `<thinking>...</thinking>` and `<think>...</think>` blocks outside JSON string
-/// literals.
+/// Removes `<thinking>...</thinking>` and `<think>...</think>` blocks outside JSON strings.
 #[must_use]
 pub fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
     let bytes = input.as_bytes();
@@ -343,10 +423,13 @@ fn extract_top_level_objects(text: &str) -> Vec<(usize, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use indoc::indoc;
     use serde::Deserialize;
 
     use super::{
+        LlmJsonError, LlmJsonOptions, parse_llm_json, parse_llm_json_with_options,
         strip_bom_and_trim, strip_thinking_blocks, try_extract_payload, try_parse_candidate,
     };
 
@@ -354,54 +437,227 @@ mod tests {
     struct Sample {
         ok: bool,
         note: Option<String>,
+        #[serde(default)]
+        items: Vec<u32>,
+    }
+
+    #[test]
+    fn parse_llm_json_handles_errors_and_strict_truncation_options() {
+        assert_eq!(
+            parse_llm_json::<Sample>("  \u{feff}  "),
+            Err(LlmJsonError::Empty)
+        );
+        assert_eq!(
+            parse_llm_json::<Sample>("<think>only reasoning</think>"),
+            Err(LlmJsonError::ThinkingOnly)
+        );
+        assert_eq!(
+            parse_llm_json::<Sample>("Prose without JSON <think>hidden</think>"),
+            Err(LlmJsonError::NoValidJson {
+                cleaned: "Prose without JSON".to_owned(),
+            })
+        );
+
+        let strict = LlmJsonOptions {
+            strict_truncation: true,
+        };
+        let plain =
+            parse_llm_json_with_options::<Sample>(r#"{"ok": true, "note": "plain"}"#, strict)
+                .expect("direct JSON without thinking passes strict truncation");
+        assert_eq!(plain.note.as_deref(), Some("plain"));
+
+        let direct = parse_llm_json_with_options::<Sample>(
+            r#"<think>checked</think>{"ok": true, "note": "direct"}"#,
+            strict,
+        )
+        .expect("closed leading think + direct JSON passes strict truncation");
+        assert_eq!(direct.note.as_deref(), Some("direct"));
+
+        let fenced = indoc! {r#"
+            ```json
+            {"ok": true, "note": "fenced"}
+            ```
+        "#};
+        assert!(parse_llm_json::<Sample>(fenced).is_ok());
+        assert!(matches!(
+            parse_llm_json_with_options::<Sample>(fenced, strict),
+            Err(LlmJsonError::NoValidJson { .. })
+        ));
+        assert!(matches!(
+            parse_llm_json_with_options::<Sample>(
+                r#"{"ok": true} <think>afterthought</think>"#,
+                strict
+            ),
+            Err(LlmJsonError::NoValidJson { .. })
+        ));
+        assert!(matches!(
+            parse_llm_json_with_options::<Sample>(r#"{"ok": true} <think>cut off"#, strict),
+            Err(LlmJsonError::NoValidJson { .. })
+        ));
     }
 
     #[test]
     fn strips_bom_thinking_blocks_and_preserves_json_string_tags() {
         assert_eq!(
             strip_bom_and_trim("\u{feff}  {\"ok\": true}  "),
-            "{\"ok\": true}"
+            r#"{"ok": true}"#
         );
 
-        let stripped = strip_thinking_blocks(
-            r#"<think>draft</think>{"ok": true, "note": "<think>literal</think>"}"#,
-        );
-        assert!(stripped.stripped);
-        assert!(stripped.only_leading);
-        assert!(!stripped.had_unclosed);
-        let parsed: Sample = try_parse_candidate(&stripped.text).expect("parse sample");
+        let no_thinking = r#"{"ok": true}"#;
+        let borrowed = strip_thinking_blocks(no_thinking);
+        assert!(matches!(borrowed.text, Cow::Borrowed(s) if s == no_thinking));
+        assert!(!borrowed.stripped);
+        assert!(!borrowed.only_leading);
+        assert!(!borrowed.had_unclosed);
+
+        let cases = [
+            (
+                "leading think with literal tag in JSON string",
+                r#"<think>draft</think>{"ok": true, "note": "<think>literal</think>"}"#,
+                r#"{"ok": true, "note": "<think>literal</think>"}"#,
+                true,
+                false,
+            ),
+            (
+                "case-insensitive THINKING tag",
+                r#"<THINKING>plan</THINKING>{"ok": true}"#,
+                r#"{"ok": true}"#,
+                true,
+                false,
+            ),
+            (
+                "escaped quote before tag inside JSON string",
+                r#"<think>pre</think>{"ok": true, "note": "a \"<thinking>keep</thinking>\" b"}"#,
+                r#"{"ok": true, "note": "a \"<thinking>keep</thinking>\" b"}"#,
+                true,
+                false,
+            ),
+            (
+                "non-leading thinking block",
+                r#"{"ok": true} <think>afterthought</think>"#,
+                r#"{"ok": true} "#,
+                false,
+                false,
+            ),
+            (
+                "unclosed leading thinking block",
+                "<thinking>still reasoning",
+                "",
+                true,
+                true,
+            ),
+            (
+                "unclosed trailing think block",
+                r#"{"ok": true} <think>cut off"#,
+                r#"{"ok": true} "#,
+                false,
+                true,
+            ),
+        ];
+
+        for (label, input, expected_text, expected_only_leading, expected_had_unclosed) in cases {
+            let stripped = strip_thinking_blocks(input);
+            assert!(stripped.stripped, "case `{label}`");
+            assert_eq!(stripped.text.as_ref(), expected_text, "case `{label}`");
+            assert_eq!(
+                stripped.only_leading, expected_only_leading,
+                "case `{label}`"
+            );
+            assert_eq!(
+                stripped.had_unclosed, expected_had_unclosed,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn normalizes_json_candidates_and_rejects_unterminated_strings() {
+        let with_newline = indoc! {r#"
+            {"ok": true, "note": "line1
+            line2",}"#
+        };
+        let parsed: Sample =
+            try_parse_candidate(with_newline).expect("normalize trailing comma and newline");
         assert_eq!(
             parsed,
             Sample {
                 ok: true,
-                note: Some("<think>literal</think>".to_owned()),
+                note: Some("line1\nline2".to_owned()),
+                items: Vec::new(),
             }
+        );
+
+        let with_array_comma_and_controls =
+            "{\"ok\": true, \"note\": \"a\rb\tc\x00d\x1fe\", \"items\": [1, 2, ]}";
+        let parsed_ctrl: Sample = try_parse_candidate(with_array_comma_and_controls)
+            .expect("normalize array trailing comma and control chars");
+        assert_eq!(
+            parsed_ctrl,
+            Sample {
+                ok: true,
+                note: Some("a\rb\tc\x00d\x1fe".to_owned()),
+                items: vec![1, 2],
+            }
+        );
+
+        assert_eq!(
+            try_parse_candidate::<Sample>(r#"{"ok": true, "note": "unterminated"#),
+            None
         );
     }
 
     #[test]
-    fn normalizes_trailing_commas_and_extracts_fenced_or_inline_json() {
-        let with_comma: Sample = try_parse_candidate(
-            r#"{"ok": true, "note": "line1
-line2",}"#,
-        )
-        .expect("normalize trailing comma and newline");
-        assert_eq!(
-            with_comma,
-            Sample {
-                ok: true,
-                note: Some("line1\nline2".to_owned()),
-            }
-        );
+    fn extracts_fenced_tilde_unclosed_inline_and_reverse_fallback_payloads() {
+        let cases = [
+            (
+                "backtick fence beats earlier inline",
+                indoc! {r#"
+                    Example: {"ok": false}
+                    Final:
+                    ```json
+                    {"ok": true, "note": "fenced"}
+                    ```
+                "#},
+                Some("fenced"),
+            ),
+            (
+                "trailing inline beats earlier fenced block",
+                indoc! {r#"
+                    ```json
+                    {"ok": false, "note": "earlier-fenced"}
+                    ```
+                    Final: {"ok": true, "note": "later-inline"}
+                "#},
+                Some("later-inline"),
+            ),
+            (
+                "tilde fence",
+                indoc! {r#"
+                    ~~~json
+                    {"ok": true, "note": "tilde"}
+                    ~~~
+                "#},
+                Some("tilde"),
+            ),
+            (
+                "unclosed fence",
+                indoc! {r#"
+                    ```json
+                    {"ok": true, "note": "unclosed-fence"}
+                "#},
+                Some("unclosed-fence"),
+            ),
+            (
+                "reverse fallback skips trailing non-matching object",
+                r#"Result: {"ok": true, "note": "valid"} Metadata: {"other": 123}"#,
+                Some("valid"),
+            ),
+        ];
 
-        let fenced = indoc! {r#"
-            Example: {"ok": false}
-            Final:
-            ```json
-            {"ok": true, "note": "winner"}
-            ```
-        "#};
-        let extracted: Sample = try_extract_payload(fenced).expect("extract fenced");
-        assert_eq!(extracted.note.as_deref(), Some("winner"));
+        for (label, input, expected_note) in cases {
+            let extracted: Sample = try_extract_payload(input)
+                .unwrap_or_else(|| panic!("case `{label}` should extract payload"));
+            assert_eq!(extracted.note.as_deref(), expected_note, "case `{label}`");
+        }
     }
 }

@@ -83,7 +83,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    serve_ndjson(reader, writer, async move |_lines, _writer, req| {
+    serve_ndjson(reader, writer, async move |_writer, req| {
         dispatch_request(&engine, req, allow_shutdown).await
     })
     .await

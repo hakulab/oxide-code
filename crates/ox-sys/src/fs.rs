@@ -303,8 +303,7 @@ pub fn list_files_with_extension(dir: &Path, ext: &str) -> io::Result<Vec<PathBu
     Ok(files)
 }
 
-/// Lexically normalizes `.` and `..` components without touching the filesystem or following
-/// symlinks.
+/// Lexically normalizes `.` and `..` components without filesystem access or symlink lookup.
 ///
 /// Parent traversal (`..`) pops a preceding normal component, clamps at a root or prefix, and
 /// otherwise stays relative.
@@ -518,6 +517,14 @@ mod tests {
         assert_eq!(actual, expected, "unexpected mode for {}", path.display());
     }
 
+    fn mkfifo(path: &Path) {
+        let status = Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+    }
+
     #[test]
     fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {
         let dir = TempDir::new().expect("tempdir");
@@ -683,71 +690,6 @@ mod tests {
     }
 
     #[test]
-    fn open_regular_nofollow_nonblocking_opens_regular_and_rejects_symlinks_dirs_and_fifo() {
-        let dir = TempDir::new().expect("tempdir");
-
-        let regular = dir.path().join("sample.txt");
-        fs::write(&regular, "hello").expect("write regular");
-        let mut file = open_regular_nofollow_nonblocking(&regular).expect("open regular");
-        let mut buf = String::new();
-        file.read_to_string(&mut buf).expect("read regular");
-        assert_eq!(buf, "hello");
-
-        let link = dir.path().join("link.txt");
-        symlink(&regular, &link).expect("create symlink");
-        let symlink_err = open_regular_nofollow_nonblocking(&link)
-            .expect_err("symlink must be rejected via O_NOFOLLOW");
-        assert_eq!(symlink_err.kind(), ErrorKind::InvalidInput);
-        assert!(
-            symlink_err.to_string().contains("symlink"),
-            "unexpected symlink error message: {symlink_err}"
-        );
-
-        let dir_err =
-            open_regular_nofollow_nonblocking(dir.path()).expect_err("directory must be rejected");
-        assert_eq!(dir_err.kind(), ErrorKind::InvalidInput);
-
-        let fifo = dir.path().join("pipe.fifo");
-        mkfifo(&fifo);
-        let fifo_err = open_regular_nofollow_nonblocking(&fifo)
-            .expect_err("FIFO must be rejected without blocking");
-        assert_eq!(fifo_err.kind(), ErrorKind::InvalidInput);
-
-        let missing_err = open_regular_nofollow_nonblocking(&dir.path().join("missing.txt"))
-            .expect_err("missing path must fail");
-        assert_eq!(missing_err.kind(), ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn open_regular_nonblocking_handles_regular_file_dir_and_fifo() {
-        let dir = TempDir::new().expect("tempdir");
-
-        let regular = dir.path().join("sample.txt");
-        fs::write(&regular, "hello").expect("write regular");
-        let mut file = open_regular_nonblocking(&regular)
-            .expect("open regular")
-            .expect("regular file returns Some");
-        let mut buf = String::new();
-        file.read_to_string(&mut buf).expect("read regular");
-        assert_eq!(buf, "hello");
-
-        assert!(
-            open_regular_nonblocking(dir.path())
-                .expect("open dir")
-                .is_none()
-        );
-
-        let fifo = dir.path().join("pipe.fifo");
-        mkfifo(&fifo);
-
-        assert!(
-            open_regular_nonblocking(&fifo)
-                .expect("open fifo nonblocking")
-                .is_none()
-        );
-    }
-
-    #[test]
     fn open_private_lock_file_creates_tightens_and_rejects_symlinks_dirs_and_fifo() {
         let dir = TempDir::new().expect("tempdir");
 
@@ -832,12 +774,69 @@ mod tests {
         assert_eq!(fifo_err.kind(), ErrorKind::InvalidInput);
     }
 
-    fn mkfifo(path: &Path) {
-        let status = Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .expect("run mkfifo");
-        assert!(status.success(), "mkfifo failed");
+    #[test]
+    fn open_regular_nofollow_nonblocking_opens_regular_and_rejects_symlinks_dirs_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let regular = dir.path().join("sample.txt");
+        fs::write(&regular, "hello").expect("write regular");
+        let mut file = open_regular_nofollow_nonblocking(&regular).expect("open regular");
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).expect("read regular");
+        assert_eq!(buf, "hello");
+
+        let link = dir.path().join("link.txt");
+        symlink(&regular, &link).expect("create symlink");
+        let symlink_err = open_regular_nofollow_nonblocking(&link)
+            .expect_err("symlink must be rejected via O_NOFOLLOW");
+        assert_eq!(symlink_err.kind(), ErrorKind::InvalidInput);
+        assert!(
+            symlink_err.to_string().contains("symlink"),
+            "unexpected symlink error message: {symlink_err}"
+        );
+
+        let dir_err =
+            open_regular_nofollow_nonblocking(dir.path()).expect_err("directory must be rejected");
+        assert_eq!(dir_err.kind(), ErrorKind::InvalidInput);
+
+        let fifo = dir.path().join("pipe.fifo");
+        mkfifo(&fifo);
+        let fifo_err = open_regular_nofollow_nonblocking(&fifo)
+            .expect_err("FIFO must be rejected without blocking");
+        assert_eq!(fifo_err.kind(), ErrorKind::InvalidInput);
+
+        let missing_err = open_regular_nofollow_nonblocking(&dir.path().join("missing.txt"))
+            .expect_err("missing path must fail");
+        assert_eq!(missing_err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn open_regular_nonblocking_handles_regular_file_dir_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let regular = dir.path().join("sample.txt");
+        fs::write(&regular, "hello").expect("write regular");
+        let mut file = open_regular_nonblocking(&regular)
+            .expect("open regular")
+            .expect("regular file returns Some");
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).expect("read regular");
+        assert_eq!(buf, "hello");
+
+        assert!(
+            open_regular_nonblocking(dir.path())
+                .expect("open dir")
+                .is_none()
+        );
+
+        let fifo = dir.path().join("pipe.fifo");
+        mkfifo(&fifo);
+
+        assert!(
+            open_regular_nonblocking(&fifo)
+                .expect("open fifo nonblocking")
+                .is_none()
+        );
     }
 
     #[test]
