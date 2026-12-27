@@ -89,19 +89,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "preflight":
-        payload = run_preflight(
-            sessions_db=resolve_sessions_db(args.sessions_db),
-            stats_db=resolve_stats_db(args.stats_db),
-            cache_dir=resolve_cache_dir(args.cache_dir),
-            days=args.days,
-            project=args.project,
-        )
-        emit_json(payload, args.output)
-        return 0
-
-    if args.command == "aggregate":
-        payload = run_aggregate(
+    if args.command in ("preflight", "aggregate"):
+        handler = run_preflight if args.command == "preflight" else run_aggregate
+        payload = handler(
             sessions_db=resolve_sessions_db(args.sessions_db),
             stats_db=resolve_stats_db(args.stats_db),
             cache_dir=resolve_cache_dir(args.cache_dir),
@@ -210,25 +200,20 @@ def run_preflight(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Scan local databases, compute deterministic metrics, and emit uncached transcripts."""
-    now = now_ms if now_ms is not None else current_time_ms()
-    home_prefixes = collect_home_prefixes()
-    facets_dir = cache_dir / "facets"
-
-    scan = scan_sessions(
+    corpus = prepare_corpus(
         sessions_db=sessions_db,
         stats_db=stats_db,
+        cache_dir=cache_dir,
         days=days,
         project=project,
-        now_ms=now,
-        home_prefixes=home_prefixes,
+        now_ms=now_ms,
         include_transcripts=True,
     )
-
-    sessions_by_id = {s["session_id"]: s for s in scan["sessions"]}
-    valid_facets_by_id, _, _ = load_session_facets(facets_dir, sessions_by_id)
+    home_prefixes = corpus["home_prefixes"]
+    valid_facets_by_id = corpus["valid_by_id"]
 
     uncached_sessions: list[dict[str, Any]] = []
-    for session in scan["sessions"]:
+    for session in corpus["scan"]["sessions"]:
         if session["session_id"] in valid_facets_by_id:
             continue
         uncached_sessions.append(
@@ -250,22 +235,10 @@ def run_preflight(
             }
         )
 
-    metrics = build_corpus_metrics(
-        scan=scan,
-        cached_sessions=len(valid_facets_by_id),
-        uncached_sessions=len(uncached_sessions),
-    )
     return {
-        "schema_version": SCHEMA_VERSION,
-        "generated_at_ms": now,
+        **corpus["base_payload"],
         "cache_dir": redact_text(str(cache_dir), home_prefixes),
-        "facets_dir": redact_text(str(facets_dir), home_prefixes),
-        "filters": {
-            "days": days,
-            "project": redact_text(project, home_prefixes) if project else None,
-        },
-        "stats_available": scan["stats_available"],
-        "metrics": metrics,
+        "facets_dir": redact_text(str(corpus["facets_dir"]), home_prefixes),
         "uncached_sessions": uncached_sessions,
     }
 
@@ -280,46 +253,32 @@ def run_aggregate(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Merge deterministic metrics with all valid cached facet JSON files."""
-    now = now_ms if now_ms is not None else current_time_ms()
-    home_prefixes = collect_home_prefixes()
-    facets_dir = cache_dir / "facets"
-
-    scan = scan_sessions(
+    corpus = prepare_corpus(
         sessions_db=sessions_db,
         stats_db=stats_db,
+        cache_dir=cache_dir,
         days=days,
         project=project,
-        now_ms=now,
-        home_prefixes=home_prefixes,
+        now_ms=now_ms,
         include_transcripts=False,
     )
-
-    sessions_by_id = {s["session_id"]: s for s in scan["sessions"]}
-    valid_by_id, stale_facets, malformed_facets = load_session_facets(facets_dir, sessions_by_id)
-    valid_facets = [valid_by_id[s["session_id"]] for s in scan["sessions"] if s["session_id"] in valid_by_id]
+    valid_by_id = corpus["valid_by_id"]
+    sessions_by_id = corpus["sessions_by_id"]
+    valid_facets = [
+        valid_by_id[s["session_id"]]
+        for s in corpus["scan"]["sessions"]
+        if s["session_id"] in valid_by_id
+    ]
     missing_facets = len(sessions_by_id) - len(valid_by_id)
-
-    metrics = build_corpus_metrics(
-        scan=scan,
-        cached_sessions=len(valid_facets),
-        uncached_sessions=missing_facets,
-    )
-    facets_summary = summarize_facets(valid_facets, sessions_by_id, home_prefixes)
+    facets_summary = summarize_facets(valid_facets, sessions_by_id, corpus["home_prefixes"])
 
     return {
-        "schema_version": SCHEMA_VERSION,
-        "generated_at_ms": now,
-        "filters": {
-            "days": days,
-            "project": redact_text(project, home_prefixes) if project else None,
-        },
-        "stats_available": scan["stats_available"],
-        "metrics": metrics,
+        **corpus["base_payload"],
         "facet_coverage": {
             "valid_facets": len(valid_facets),
             "missing_facets": missing_facets,
-            "stale_facets": stale_facets,
-            "malformed_facets": malformed_facets,
+            "stale_facets": corpus["stale_facets"],
+            "malformed_facets": corpus["malformed_facets"],
         },
         "facets": facets_summary,
     }
@@ -344,6 +303,60 @@ def run_render(
     return {
         "html_path": str(html_path),
         "md_path": str(md_path),
+    }
+
+
+def prepare_corpus(
+    *,
+    sessions_db: Path,
+    stats_db: Path,
+    cache_dir: Path,
+    days: int | None,
+    project: str | None,
+    now_ms: int | None,
+    include_transcripts: bool,
+) -> dict[str, Any]:
+    now = now_ms if now_ms is not None else current_time_ms()
+    home_prefixes = collect_home_prefixes()
+    facets_dir = cache_dir / "facets"
+
+    scan = scan_sessions(
+        sessions_db=sessions_db,
+        stats_db=stats_db,
+        days=days,
+        project=project,
+        now_ms=now,
+        home_prefixes=home_prefixes,
+        include_transcripts=include_transcripts,
+    )
+
+    sessions_by_id = {s["session_id"]: s for s in scan["sessions"]}
+    valid_by_id, stale_facets, malformed_facets = load_session_facets(facets_dir, sessions_by_id)
+    cached_sessions = len(valid_by_id)
+    uncached_sessions = len(sessions_by_id) - cached_sessions
+    metrics = build_corpus_metrics(
+        scan=scan,
+        cached_sessions=cached_sessions,
+        uncached_sessions=uncached_sessions,
+    )
+    return {
+        "home_prefixes": home_prefixes,
+        "facets_dir": facets_dir,
+        "scan": scan,
+        "sessions_by_id": sessions_by_id,
+        "valid_by_id": valid_by_id,
+        "stale_facets": stale_facets,
+        "malformed_facets": malformed_facets,
+        "base_payload": {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at_ms": now,
+            "filters": {
+                "days": days,
+                "project": redact_text(project, home_prefixes) if project else None,
+            },
+            "stats_available": scan["stats_available"],
+            "metrics": metrics,
+        },
     }
 
 
@@ -1263,7 +1276,7 @@ def resolve_sessions_db(override: str | None) -> Path:
     env_path = os.environ.get("OX_SESSION_DB")
     if env_path:
         return Path(env_path).expanduser()
-    return xdg_data_home() / "ox" / "sessions.db"
+    return xdg_dir("XDG_DATA_HOME", Path(".local") / "share") / "ox" / "sessions.db"
 
 
 def resolve_stats_db(override: str | None) -> Path:
@@ -1272,21 +1285,13 @@ def resolve_stats_db(override: str | None) -> Path:
     env_path = os.environ.get("OX_STATS_DB")
     if env_path:
         return Path(env_path).expanduser()
-    return xdg_state_home() / "ox" / "stats.db"
+    return xdg_dir("XDG_STATE_HOME", Path(".local") / "state") / "ox" / "stats.db"
 
 
 def resolve_cache_dir(override: str | None) -> Path:
     if override:
         return Path(override).expanduser()
     return xdg_dir("XDG_CACHE_HOME", Path(".cache")) / "ox" / "insights"
-
-
-def xdg_data_home() -> Path:
-    return xdg_dir("XDG_DATA_HOME", Path(".local") / "share")
-
-
-def xdg_state_home() -> Path:
-    return xdg_dir("XDG_STATE_HOME", Path(".local") / "state")
 
 
 def xdg_dir(env_name: str, fallback_rel: Path) -> Path:
@@ -1460,7 +1465,7 @@ def ensure_private_dir(path: Path) -> None:
 
 
 def write_private_file(path: Path, content: str) -> None:
-    ensure_private_dir(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".insights-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
