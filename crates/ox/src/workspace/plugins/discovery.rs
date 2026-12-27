@@ -86,6 +86,17 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
     },
 ];
 
+pub(crate) fn official_plugin_project_config_files() -> impl Iterator<Item = &'static str> {
+    OFFICIAL_PLUGINS
+        .iter()
+        .flat_map(|spec| match spec.policy {
+            AutoEnablePolicy::Always => &[][..],
+            AutoEnablePolicy::WhenConfigured(files)
+            | AutoEnablePolicy::WhenConfiguredLayered(files) => files,
+        })
+        .copied()
+}
+
 pub(crate) struct PluginDiscoveryContext<'a> {
     pub(crate) workdir: &'a Path,
     pub(crate) trust: TrustDecision,

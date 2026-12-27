@@ -25,7 +25,7 @@ use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use ox_tui::{
     App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PluginReloadOutcome,
     PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, Theme, TrustPromptChoice,
-    prompt_workspace_trust_tui,
+    WorkspaceTrustPrompt, prompt_workspace_trust_tui,
 };
 use tokio::sync::mpsc;
 
@@ -42,8 +42,8 @@ use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, 
 use crate::workspace::{
     AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, InitialSessionMode,
     PluginApplyInputs, PluginChannels, PreparedSinglePlugin, PreparedWorkspacePlugins,
-    ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime, apply_workspace_trust_choice,
-    discover_skills, flatten_plugin_prompt_sections, prepare_workspace_trust_prompt,
+    ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime, discover_skills,
+    flatten_plugin_prompt_sections, persist_workspace_trust, prepare_workspace_trust_prompt,
     resolve_initial_session_mode, shutdown_plugins, start_peer_session_handle,
     update_plugin_prompt_section_cache,
 };
@@ -116,13 +116,17 @@ fn confirm_interactive_workspace_trust(
         return Ok(true);
     }
 
-    let Some(prompt) = prepare_workspace_trust_prompt(workdir, trust_flag) else {
+    let Some(detected_items) = prepare_workspace_trust_prompt(workdir, trust_flag) else {
         return Ok(true);
+    };
+    let prompt = WorkspaceTrustPrompt {
+        workdir: workdir.to_path_buf(),
+        detected_items,
     };
     let theme = resolve_trust_prompt_theme(explicit_config);
     match prompt_workspace_trust_tui(&prompt, &theme)? {
         TrustPromptChoice::Trust => {
-            _ = apply_workspace_trust_choice(workdir, TrustPromptChoice::Trust);
+            persist_workspace_trust(workdir)?;
             Ok(true)
         }
 

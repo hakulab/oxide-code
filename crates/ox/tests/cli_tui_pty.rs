@@ -31,24 +31,7 @@ fn chat_tui_real_pty_smoke() {
     let tmp = TempDir::new().expect("create temp dir");
     let workdir = create_dir(tmp.path(), "workdir");
     let config_path = write_mock_config(tmp.path(), "anthropic", "http://127.0.0.1:1", "");
-
-    let mut cmd = CommandBuilder::new(ox_bin());
-    cmd.args(["chat", "--trust", "--no-session"]);
-    cmd.arg("--config");
-    cmd.arg(&config_path);
-    cmd.arg("-C");
-    cmd.arg(&workdir);
-    for (key, path) in prepare_xdg_sandbox(tmp.path()) {
-        cmd.env(key, path);
-    }
-    if let Some(path) = isolated_path() {
-        cmd.env("PATH", path);
-    }
-    for key in isolated_env_removals() {
-        cmd.env_remove(key);
-    }
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
+    let cmd = build_chat_command(tmp.path(), &workdir, &config_path, &["--trust"]);
 
     let mut pty = PtySession::spawn(cmd, PTY_COLS, PTY_ROWS);
 
@@ -106,6 +89,139 @@ fn chat_tui_real_pty_smoke() {
         contains_bytes(&raw, b"\x1b[?1049l"),
         "expected alternate screen leave sequence (ESC[?1049l) in raw PTY output"
     );
+}
+
+#[test]
+fn chat_tui_trust_modal_real_pty() {
+    let tmp = TempDir::new().expect("create temp dir");
+    let workdir = create_dir(tmp.path(), "workdir");
+    fs::write(workdir.join("AGENTS.md"), "# project instructions\n").expect("write AGENTS.md");
+    let config_path = write_mock_config(tmp.path(), "anthropic", "http://127.0.0.1:1", "");
+    let trusted_toml = tmp.path().join("xdg_state").join("ox").join("trusted.toml");
+
+    // 1. Quit exits cleanly without creating trusted.toml.
+    let mut quit_pty = PtySession::spawn(
+        build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
+        PTY_COLS,
+        PTY_ROWS,
+    );
+    quit_pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
+    quit_pty.wait_for("AGENTS.md", WAIT_TIMEOUT);
+    quit_pty.send(b"q");
+    let status = quit_pty.wait_exit(WAIT_TIMEOUT);
+    let stripped = strip_ansi(&quit_pty.raw_output());
+    assert!(status.success(), "quit exited with {status:?}\n{stripped}");
+    assert!(
+        !trusted_toml.exists(),
+        "Quit must not create trusted.toml at {}",
+        trusted_toml.display()
+    );
+
+    // 2. Default Enter selects "Continue untrusted" (fail-closed) and enters chat without saving.
+    let mut untrusted_pty = PtySession::spawn(
+        build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
+        PTY_COLS,
+        PTY_ROWS,
+    );
+    untrusted_pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
+    untrusted_pty.wait_for("Continue untrusted", WAIT_TIMEOUT);
+    untrusted_pty.send(b"\r");
+    let ready = untrusted_pty.wait_for("Ask anything...", WAIT_TIMEOUT);
+    let ready_frame = untrusted_pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
+    untrusted_pty.send(b"/quit");
+    untrusted_pty.wait_for_since(ready_frame, "/quit", WAIT_TIMEOUT);
+    untrusted_pty.send(b"\r");
+    let status = untrusted_pty.wait_exit(WAIT_TIMEOUT);
+    let stripped = strip_ansi(&untrusted_pty.raw_output());
+    assert!(
+        status.success(),
+        "untrusted session exited with {status:?}\n{stripped}"
+    );
+    assert!(
+        !trusted_toml.exists(),
+        "Continue untrusted must not create trusted.toml at {}",
+        trusted_toml.display()
+    );
+
+    // 3. Trust ('y') persists trusted.toml and opens the chat composer.
+    let mut trust_pty = PtySession::spawn(
+        build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
+        PTY_COLS,
+        PTY_ROWS,
+    );
+    trust_pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
+    trust_pty.send(b"y");
+    let ready = trust_pty.wait_for("Ask anything...", WAIT_TIMEOUT);
+    let ready_frame = trust_pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
+    trust_pty.send(b"/quit");
+    trust_pty.wait_for_since(ready_frame, "/quit", WAIT_TIMEOUT);
+    trust_pty.send(b"\r");
+    let status = trust_pty.wait_exit(WAIT_TIMEOUT);
+    let stripped = strip_ansi(&trust_pty.raw_output());
+    assert!(
+        status.success(),
+        "trusted session exited with {status:?}\n{stripped}"
+    );
+    assert!(
+        trusted_toml.is_file(),
+        "Trust must persist trusted.toml at {}",
+        trusted_toml.display()
+    );
+    let persisted = fs::read_to_string(&trusted_toml).expect("read trusted.toml");
+    let canonical_workdir = fs::canonicalize(&workdir).expect("canonicalize workdir");
+    assert!(
+        persisted.contains(&canonical_workdir.display().to_string()),
+        "trusted.toml should contain canonical workdir:\n{persisted}"
+    );
+
+    // 4. Relaunch skips the trust modal once the workspace is persisted.
+    let mut relaunch_pty = PtySession::spawn(
+        build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
+        PTY_COLS,
+        PTY_ROWS,
+    );
+    let ready = relaunch_pty.wait_for("Ask anything...", WAIT_TIMEOUT);
+    let ready_frame = relaunch_pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
+    relaunch_pty.send(b"/quit");
+    relaunch_pty.wait_for_since(ready_frame, "/quit", WAIT_TIMEOUT);
+    relaunch_pty.send(b"\r");
+    let status = relaunch_pty.wait_exit(WAIT_TIMEOUT);
+    let stripped = strip_ansi(&relaunch_pty.raw_output());
+    assert!(
+        status.success(),
+        "relaunch session exited with {status:?}\n{stripped}"
+    );
+    assert!(
+        !stripped.contains("Workspace Trust"),
+        "relaunch in trusted workspace must skip trust modal:\n{stripped}"
+    );
+}
+
+fn build_chat_command(
+    sandbox_root: &Path,
+    workdir: &Path,
+    config_path: &Path,
+    extra_args: &[&str],
+) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(ox_bin());
+    cmd.args(["chat", "--no-session"]);
+    cmd.args(extra_args);
+    cmd.arg("--config");
+    cmd.arg(config_path);
+    cmd.arg("-C");
+    cmd.arg(workdir);
+    for (key, path) in prepare_xdg_sandbox(sandbox_root) {
+        cmd.env(key, path);
+    }
+    if let Some(path) = isolated_path() {
+        cmd.env("PATH", path);
+    }
+    for key in isolated_env_removals() {
+        cmd.env_remove(key);
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd
 }
 
 fn create_dir(parent: &Path, name: &str) -> PathBuf {

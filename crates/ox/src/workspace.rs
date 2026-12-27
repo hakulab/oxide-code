@@ -27,7 +27,6 @@ use ox_core::subagent::{AgentSpawner, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 use ox_sys::sync::write_unpoisoned;
-use ox_tui::{TrustPromptChoice, WorkspaceTrustPrompt};
 use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
@@ -40,9 +39,9 @@ pub(crate) use self::plugins::{
     SubagentWiring, build_attachment_resolver, build_tool_registry_with_overlay,
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
     fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
-    resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
-    shutdown_plugins, spawn_plugins_and_hooks, spawn_single_plugin,
-    update_plugin_prompt_section_cache,
+    official_plugin_project_config_files, resolve_effective_plugins,
+    resolve_effective_plugins_with_ctx, resolve_official_plugin_binary, shutdown_plugins,
+    spawn_plugins_and_hooks, spawn_single_plugin, update_plugin_prompt_section_cache,
 };
 use self::plugins::{
     attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
@@ -888,7 +887,7 @@ pub(crate) fn resolve_workspace_trust(workdir: &Path, trust_flag: bool) -> Trust
 pub(crate) fn prepare_workspace_trust_prompt(
     workdir: &Path,
     trust_flag: bool,
-) -> Option<WorkspaceTrustPrompt> {
+) -> Option<Vec<String>> {
     if trust_flag {
         return None;
     }
@@ -900,22 +899,16 @@ pub(crate) fn prepare_workspace_trust_prompt(
     prepare_workspace_trust_prompt_in_store(&store, workdir, trust_flag)
 }
 
-pub(crate) fn apply_workspace_trust_choice(
-    workdir: &Path,
-    choice: TrustPromptChoice,
-) -> TrustDecision {
-    let Ok(mut store) = TrustStore::load_default() else {
-        return TrustDecision::Untrusted;
-    };
-
-    apply_workspace_trust_choice_in_store(&mut store, workdir, choice)
+pub(crate) fn persist_workspace_trust(workdir: &Path) -> Result<()> {
+    let mut store = TrustStore::load_default()?;
+    persist_workspace_trust_in_store(&mut store, workdir)
 }
 
 fn prepare_workspace_trust_prompt_in_store(
     store: &TrustStore,
     workdir: &Path,
     trust_flag: bool,
-) -> Option<WorkspaceTrustPrompt> {
+) -> Option<Vec<String>> {
     if trust_flag || matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
         return None;
     }
@@ -925,32 +918,18 @@ fn prepare_workspace_trust_prompt_in_store(
         return None;
     }
 
-    Some(WorkspaceTrustPrompt {
-        workdir: workdir.to_path_buf(),
-        detected_items,
-    })
+    Some(detected_items)
 }
 
-fn apply_workspace_trust_choice_in_store(
-    store: &mut TrustStore,
-    workdir: &Path,
-    choice: TrustPromptChoice,
-) -> TrustDecision {
-    match choice {
-        TrustPromptChoice::Trust => {
-            if store.trust(workdir).is_ok() {
-                _ = store.save();
-            }
-            TrustDecision::Allowed
-        }
-
-        TrustPromptChoice::Untrusted | TrustPromptChoice::Quit => TrustDecision::Untrusted,
-    }
+fn persist_workspace_trust_in_store(store: &mut TrustStore, workdir: &Path) -> Result<()> {
+    store.trust(workdir)?;
+    store.save()?;
+    Ok(())
 }
 
 fn detect_project_local_surfaces(workdir: &Path) -> Vec<String> {
     let dot_ox = workdir.join(".ox");
-    let candidates = [
+    let mut surfaces: Vec<String> = [
         ("AGENTS.md", workdir.join("AGENTS.md").is_file()),
         (
             ".agents/skills/",
@@ -960,17 +939,19 @@ fn detect_project_local_surfaces(workdir: &Path) -> Vec<String> {
         (".ox/profiles/", dot_ox.join("profiles").is_dir()),
         (".ox/prompts/", dot_ox.join("prompts").is_dir()),
         (".ox/models.toml", dot_ox.join("models.toml").is_file()),
-        (".ox/goal.toml", dot_ox.join("goal.toml").is_file()),
-        (".ox/guard.toml", dot_ox.join("guard.toml").is_file()),
-        (".ox/mcp.toml", dot_ox.join("mcp.toml").is_file()),
-        (".ox/mcp.json", dot_ox.join("mcp.json").is_file()),
-    ];
+    ]
+    .into_iter()
+    .filter(|&(_, present)| present)
+    .map(|(label, _)| label.to_owned())
+    .collect();
 
-    candidates
-        .into_iter()
-        .filter(|&(_, present)| present)
-        .map(|(label, _)| label.to_owned())
-        .collect()
+    for filename in official_plugin_project_config_files() {
+        if dot_ox.join(filename).is_file() {
+            surfaces.push(format!(".ox/{filename}"));
+        }
+    }
+
+    surfaces
 }
 
 #[cfg(test)]
@@ -994,13 +975,12 @@ mod tests {
     use ox_core::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL};
     use ox_core::tools::{ToolContext, ToolRegistry};
     use ox_core::trust::{TrustDecision, TrustStore};
-    use ox_tui::TrustPromptChoice;
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::{
         AcpSessionPluginRefresher, SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback,
-        apply_workspace_trust_choice_in_store, prepare_workspace_trust_prompt_in_store,
+        persist_workspace_trust_in_store, prepare_workspace_trust_prompt_in_store,
     };
 
     struct AllowAllPermissions;
@@ -1039,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_trust_prompt_gates_on_surfaces_and_persists_only_on_trust() {
+    fn workspace_trust_prompt_gates_on_surfaces_and_persists_trust() {
         let dir = TempDir::new().expect("create temp workspace");
         let trust_file = dir.path().join("trusted.toml");
         let mut store = TrustStore::load(&trust_file).expect("load empty trust store");
@@ -1055,41 +1035,19 @@ mod tests {
         std::fs::write(dir.path().join(".ox").join("mcp.toml"), "[servers]\n")
             .expect("write mcp.toml");
 
-        let prompt = prepare_workspace_trust_prompt_in_store(&store, dir.path(), false)
+        let detected = prepare_workspace_trust_prompt_in_store(&store, dir.path(), false)
             .expect("untrusted workspace with project-local surfaces should prompt");
-        assert_eq!(prompt.workdir, dir.path());
-        assert_eq!(
-            prompt.detected_items,
-            vec!["AGENTS.md", ".ox/skills/", ".ox/mcp.toml"]
-        );
+        assert_eq!(detected, vec!["AGENTS.md", ".ox/skills/", ".ox/mcp.toml"]);
 
         // Explicit --trust skips the prompt.
         assert_eq!(
             prepare_workspace_trust_prompt_in_store(&store, dir.path(), true),
             None
         );
-
-        // Untrusted and Quit choices do not persist trust.
-        assert_eq!(
-            apply_workspace_trust_choice_in_store(
-                &mut store,
-                dir.path(),
-                TrustPromptChoice::Untrusted,
-            ),
-            TrustDecision::Untrusted
-        );
-        assert_eq!(
-            apply_workspace_trust_choice_in_store(&mut store, dir.path(), TrustPromptChoice::Quit),
-            TrustDecision::Untrusted
-        );
-        assert!(!store.is_trusted(dir.path()).expect("check untrusted"));
         assert!(!trust_file.exists());
 
-        // Trust persists to trusted.toml and suppresses subsequent prompts.
-        assert_eq!(
-            apply_workspace_trust_choice_in_store(&mut store, dir.path(), TrustPromptChoice::Trust),
-            TrustDecision::Allowed
-        );
+        // Persisting trust writes trusted.toml and suppresses subsequent prompts.
+        persist_workspace_trust_in_store(&mut store, dir.path()).expect("persist workspace trust");
         assert!(store.is_trusted(dir.path()).expect("check trusted"));
         assert_eq!(
             prepare_workspace_trust_prompt_in_store(&store, dir.path(), false),
