@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -19,24 +18,10 @@ use crate::plugin::PluginClient;
 /// Margin before `expires_at` at which cached credentials are proactively refreshed.
 pub(crate) const EARLY_REFRESH_WINDOW: Duration = Duration::from_secs(60);
 
-struct AuthPluginRegistryInner {
-    plugins: RwLock<BTreeMap<String, Arc<PluginClient>>>,
-    epoch: AtomicU64,
-}
-
-impl Default for AuthPluginRegistryInner {
-    fn default() -> Self {
-        Self {
-            plugins: RwLock::new(BTreeMap::new()),
-            epoch: AtomicU64::new(0),
-        }
-    }
-}
-
 /// Registry of active plugins advertising `provider_auth`, indexed by plugin manifest name.
 #[derive(Clone, Default)]
 pub struct AuthPluginRegistry {
-    inner: Arc<AuthPluginRegistryInner>,
+    plugins: Arc<RwLock<BTreeMap<String, Arc<PluginClient>>>>,
 }
 
 impl AuthPluginRegistry {
@@ -47,63 +32,21 @@ impl AuthPluginRegistry {
     }
 
     /// Replaces the registry contents with all clients in `clients` whose negotiated protocol
-    /// advertises `provider_auth`, advancing the invalidation epoch.
+    /// advertises `provider_auth`.
     pub fn sync_from_clients(&self, clients: &[Arc<PluginClient>]) {
-        let next = collect_auth_clients(clients);
-        *write_unpoisoned(&self.inner.plugins) = next;
-        _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Replaces the registry contents with `provider_auth` clients from `clients` and advances
-    /// the invalidation epoch only when the registered client set changed.
-    pub fn sync_if_changed(&self, clients: &[Arc<PluginClient>]) {
-        let next = collect_auth_clients(clients);
-        let mut guard = write_unpoisoned(&self.inner.plugins);
-        let unchanged = guard.len() == next.len()
-            && guard
-                .iter()
-                .zip(next.iter())
-                .all(|((k1, c1), (k2, c2))| k1 == k2 && Arc::ptr_eq(c1, c2));
-        if unchanged {
-            return;
-        }
-        *guard = next;
-        drop(guard);
-        _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Advances the invalidation epoch so cached credentials in dependent wires are refreshed on
-    /// the next request (for example after interactive login or logout).
-    pub fn invalidate(&self) {
-        _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
+        *write_unpoisoned(&self.plugins) = collect_auth_clients(clients);
     }
 
     /// Returns the registered provider-auth plugin client for `plugin_name`, if available.
     #[must_use]
     pub fn get(&self, plugin_name: &str) -> Option<Arc<PluginClient>> {
-        read_unpoisoned(&self.inner.plugins)
-            .get(plugin_name)
-            .cloned()
+        read_unpoisoned(&self.plugins).get(plugin_name).cloned()
     }
 
     /// Returns the sorted names of currently registered provider-auth plugins.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
-        read_unpoisoned(&self.inner.plugins)
-            .keys()
-            .cloned()
-            .collect()
-    }
-
-    pub(crate) fn epoch(&self) -> u64 {
-        self.inner.epoch.load(Ordering::Acquire)
-    }
-
-    /// Returns the current invalidation epoch for test assertions.
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn test_epoch(&self) -> u64 {
-        self.epoch()
+        read_unpoisoned(&self.plugins).keys().cloned().collect()
     }
 }
 
@@ -312,7 +255,19 @@ pub(crate) struct CredentialCache {
 struct CacheState {
     entry: Option<ResolvedCredential>,
     generation: u64,
-    registry_epoch: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CredentialSource {
+    Static,
+    AuthPlugin,
+    AuthCommand,
+}
+
+impl CredentialSource {
+    const fn is_dynamic(self) -> bool {
+        matches!(self, Self::AuthPlugin | Self::AuthCommand)
+    }
 }
 
 impl Default for CredentialCache {
@@ -349,14 +304,8 @@ impl CredentialCache {
         }
     }
 
-    fn registry_epoch(&self) -> u64 {
-        self.auth_registry
-            .as_ref()
-            .map_or(0, AuthPluginRegistry::epoch)
-    }
-
     /// Resolves request headers and transport metadata for `config`, reusing a fresh cached
-    /// dynamic credential when available.
+    /// `auth_command` credential when available and delegating `auth_plugin` directly.
     pub(crate) async fn resolve(
         &self,
         config: &ProviderConfig,
@@ -411,9 +360,8 @@ impl CredentialCache {
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let mut guard = self.state.lock().await;
         let now = now();
-        let current_epoch = self.registry_epoch();
-        if failed_generation != Some(guard.generation)
-            && guard.registry_epoch == current_epoch
+        if config.configured_auth_plugin().is_none()
+            && failed_generation != Some(guard.generation)
             && let Some(cached) = &guard.entry
             && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
@@ -431,7 +379,7 @@ impl CredentialCache {
         }
 
         let force_refresh = failed_generation.is_some();
-        if force_refresh || guard.registry_epoch != current_epoch {
+        if force_refresh {
             guard.entry = None;
         }
         self.refresh_locked(&mut guard, config, force_refresh, env_lookup)
@@ -445,20 +393,19 @@ impl CredentialCache {
         force_refresh: bool,
         env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        let resolved_epoch = self.registry_epoch();
         let resolved = self
             .resolve_credential(config, force_refresh, || {
                 env_lookup(config.wire.fallback_env_var())
             })
             .await?;
-        if let Some((credential, from_dynamic_auth)) = resolved {
+        if let Some((credential, source)) = resolved {
+            let from_dynamic_auth = source.is_dynamic();
             let headers = build_request_headers(config, Some((&credential, from_dynamic_auth)))?;
             let base_url = credential.base_url.clone();
             let wire_hints = merge_wire_hints(config.wire_hints, credential.wire_hints);
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
-            guard.registry_epoch = resolved_epoch;
-            guard.entry = from_dynamic_auth.then_some(credential);
+            guard.entry = (source == CredentialSource::AuthCommand).then_some(credential);
             Ok(ResolvedRequestAuth {
                 headers,
                 base_url,
@@ -468,7 +415,6 @@ impl CredentialCache {
             })
         } else {
             let headers = build_request_headers(config, None)?;
-            guard.registry_epoch = resolved_epoch;
             guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
@@ -485,26 +431,29 @@ impl CredentialCache {
         config: &ProviderConfig,
         force_refresh: bool,
         env_fallback: impl FnOnce() -> Option<String>,
-    ) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
+    ) -> Result<Option<(ResolvedCredential, CredentialSource)>, ClientError> {
         if let Some(credential) = config.resolve_static_credential().await? {
-            return Ok(Some((credential, false)));
+            return Ok(Some((credential, CredentialSource::Static)));
         }
 
         if let Some(plugin_name) = config.configured_auth_plugin() {
             let credential = self
                 .resolve_via_auth_plugin(plugin_name, config, force_refresh)
                 .await?;
-            return Ok(Some((credential, true)));
+            return Ok(Some((credential, CredentialSource::AuthPlugin)));
         }
 
         if let Some(credential) = config.resolve_auth_command_credential().await? {
-            return Ok(Some((credential, true)));
+            return Ok(Some((credential, CredentialSource::AuthCommand)));
         }
 
         if let Some(env_key) = env_fallback() {
             let trimmed = env_key.trim();
             if !trimmed.is_empty() {
-                return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
+                return Ok(Some((
+                    ResolvedCredential::from_token(trimmed),
+                    CredentialSource::Static,
+                )));
             }
         }
 
@@ -679,6 +628,7 @@ pub(super) async fn resolve_with_env_fallback(
     CredentialCache::new()
         .resolve_credential(config, false, fallback)
         .await
+        .map(|opt| opt.map(|(cred, source)| (cred, source.is_dynamic())))
 }
 
 #[cfg(test)]
@@ -1106,18 +1056,15 @@ mod tests {
         );
 
         let registry = AuthPluginRegistry::new();
-        assert_eq!(registry.epoch(), 0);
 
         registry.sync_from_clients(&[Arc::clone(&auth_client), plain_client]);
         assert_eq!(registry.names(), vec!["auth-a"]);
         assert!(registry.get("auth-a").is_some());
         assert!(registry.get("plain-b").is_none());
-        assert_eq!(registry.epoch(), 1);
 
         registry.sync_from_clients(&[]);
         assert_eq!(registry.names(), Vec::<String>::new());
         assert!(registry.get("auth-a").is_none());
-        assert_eq!(registry.epoch(), 2);
     }
 
     #[tokio::test]
@@ -1236,10 +1183,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auth_plugin_registry_epoch_invalidates_cached_credentials() {
+    async fn auth_plugin_delegates_every_resolve_and_forwards_force_refresh_on_401() {
+        let observed_force_refresh = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed_for_plugin = Arc::clone(&observed_force_refresh);
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_for_plugin = Arc::clone(&counter);
-        let registry = connect_scripted_auth_plugin("epoch-auth", move |_| {
+        let registry = connect_scripted_auth_plugin("direct-auth", move |params| {
+            observed_for_plugin
+                .lock()
+                .expect("lock observed")
+                .push(params.force_refresh);
             let n = counter_for_plugin.fetch_add(1, Ordering::SeqCst) + 1;
             ScriptedReply::Result(
                 serde_json::to_value(AuthResolveResult {
@@ -1252,42 +1205,44 @@ mod tests {
         .await;
 
         let cfg = ProviderConfig {
-            auth_plugin: Some("epoch-auth".into()),
+            auth_plugin: Some("direct-auth".into()),
             ..test_provider_config(ProviderWire::OpenAi)
         };
-        let cache = CredentialCache::with_auth(Some("p".into()), Some(registry.clone()));
+        let cache = CredentialCache::with_auth(Some("p".into()), Some(registry));
 
         let first = cache.resolve(&cfg).await.unwrap();
+        assert!(first.from_dynamic_auth);
         assert_eq!(
             header_map(&first.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-1")
         );
-        let cached = cache.resolve(&cfg).await.unwrap();
-        assert_eq!(cached.generation, first.generation);
-        assert_eq!(counter.load(Ordering::SeqCst), 1);
 
-        registry.invalidate();
-        let after_invalidate = cache.resolve(&cfg).await.unwrap();
+        let second = cache.resolve(&cfg).await.unwrap();
         assert_eq!(
-            header_map(&after_invalidate.headers)
+            header_map(&second.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-2")
         );
-        assert_eq!(counter.load(Ordering::SeqCst), 2);
 
-        let client = registry.get("epoch-auth").expect("registered client");
-        registry.sync_from_clients(&[client]);
-        let after_sync = cache.resolve(&cfg).await.unwrap();
+        let refreshed = cache
+            .refresh_after_unauthorized(&cfg, second.generation)
+            .await
+            .unwrap();
         assert_eq!(
-            header_map(&after_sync.headers)
+            header_map(&refreshed.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-3")
         );
+
         assert_eq!(counter.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            *observed_force_refresh.lock().expect("lock observed"),
+            vec![false, false, true]
+        );
     }
 
     async fn connect_scripted_auth_plugin<F>(name: &str, on_resolve: F) -> AuthPluginRegistry

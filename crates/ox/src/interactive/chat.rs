@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 use super::WorkspaceDoctorRunner;
 use super::tui_config::{ParsedTuiConfig, parse_tui_config, resolve_theme};
 use crate::ChatArgs;
+use crate::auth::{StandaloneAuthContext, WorkspaceAuthLoginExecutor};
 use crate::daemon::{DaemonClientTargetRequest, DaemonOverrideMode, resolve_daemon_client_target};
 use crate::doctor::DoctorArgs;
 use crate::runtime::{
@@ -200,9 +201,10 @@ pub(crate) fn build_daemon_tui_app(
     load_session_store: bool,
     read_only: bool,
 ) -> Result<App> {
+    let default_config_path = resolve_default_config_path();
     let config_source = resolve_config_source(
         explicit_config.map(Path::to_path_buf),
-        resolve_default_config_path(),
+        default_config_path.clone(),
     );
     let source_path = config_source.as_ref().map(|src| src.path().to_path_buf());
     let loaded_config = config_source.map(|src| src.load()).transpose()?;
@@ -220,14 +222,22 @@ pub(crate) fn build_daemon_tui_app(
         ),
     };
     let parsed_tui = parse_tui_config(raw_tui)?;
-    let mut app = apply_tui_config(
-        App::new(default_model)
-            .with_daemon_mode(true)
-            .with_read_only(read_only),
-        parsed_tui,
-        workdir,
-        max_attachment_bytes,
-    );
+    let (notice_tx, notice_rx) = mpsc::unbounded_channel();
+    let active_model_key = (!default_model.is_empty()).then(|| default_model.clone());
+    let mut app = App::new(default_model)
+        .with_daemon_mode(true)
+        .with_read_only(read_only)
+        .with_plugin_notice_receiver(notice_rx)
+        .with_auth_login_executor(Arc::new(WorkspaceAuthLoginExecutor::for_daemon(
+            explicit_config.map(Path::to_path_buf),
+            default_config_path,
+            workdir.to_path_buf(),
+            notice_tx,
+        )));
+    if let Some(key) = active_model_key {
+        app = app.with_active_model_key(key);
+    }
+    let mut app = apply_tui_config(app, parsed_tui, workdir, max_attachment_bytes);
     if let Some(hint_store) = HintStore::open_default() {
         app = app.with_hint_store(hint_store);
     }
@@ -268,7 +278,7 @@ pub(super) async fn build_chat_agent(
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
     let session_store =
         open_optional_session_store(session_mode.as_ref(), chat.session.storage.session_db)?;
-    let (chat_channels, mut receivers) = init_chat_channels();
+    let (chat_channels, receivers) = init_chat_channels();
     let (mailbox, mailbox_notify) = init_root_mailbox();
     let config_model_resolver = ws
         .runtime
@@ -287,41 +297,29 @@ pub(super) async fn build_chat_agent(
         },
         startup_mode.mode(),
     );
+    let notice_tx = chat_channels.notice.clone();
     assembled
         .host_callback
         .set_notice_sender(Some(chat_channels.notice));
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
-    if assembled.team.is_none() {
-        receivers.team_event = None;
-    }
-    let setup = build_chat_app(
+    let setup = setup_chat_app_and_session(
         &mut ws,
-        config_model_resolver,
-        assembled.plugins.clone(),
-        receivers,
-        &skills,
-        HintStore::open_default(),
-        HistoryStore::open_default(),
-    )
-    .and_then(|app| {
-        let app = configure_chat_app_runtime(
-            app,
-            &assembled.agent,
-            assembled.team.as_ref(),
+        Arc::clone(&config_model_resolver),
+        assembled.agent,
+        assembled.team.as_ref(),
+        &assembled.plugins,
+        ChatRuntimeWiring {
+            receivers,
+            skills: &skills,
             permission_rx,
             permission_cache,
-            Arc::clone(&mailbox),
+            mailbox: Arc::clone(&mailbox),
             mailbox_notify,
-        );
-        attach_chat_session(
-            startup_mode.apply_to_app(app),
-            assembled.agent,
-            session_store.clone(),
-            session_mode.as_ref(),
-            &ws.runtime.model.wire_model,
-            &ws.workdir,
-        )
-    });
+            session_store: session_store.clone(),
+            session_mode: session_mode.as_ref(),
+            startup_mode,
+        },
+    );
     let (app, agent, session_title) = match setup {
         Ok(attached) => attached,
         Err(err) => {
@@ -330,8 +328,20 @@ pub(super) async fn build_chat_agent(
         }
     };
     wire_standalone_enqueue_prompt(&assembled.host_callback, &mailbox, &app);
+    let standalone_auth = StandaloneAuthContext {
+        trust: ws.trust,
+        model_resolver: config_model_resolver,
+        active_plugins: Arc::clone(&active_plugins),
+    };
     let app = finalize_chat_app(app, &mailbox, &ws, session_title, options.register_peer_ipc)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
+        .with_auth_login_executor(Arc::new(WorkspaceAuthLoginExecutor::for_standalone(
+            config_path.clone(),
+            default_config_path.clone(),
+            ws.workdir.clone(),
+            notice_tx,
+            standalone_auth,
+        )))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
             ws,
             config_path,
@@ -351,6 +361,57 @@ pub(super) async fn build_chat_agent(
         }))
         .with_startup_plugin_load(has_plugins);
     Ok((agent, app, active_plugins))
+}
+
+struct ChatRuntimeWiring<'a> {
+    receivers: ChatReceivers,
+    skills: &'a Arc<SkillRegistry>,
+    permission_rx: ox_tui::PermissionRequestReceiver,
+    permission_cache: Arc<ox_core::permissions::SessionPermissionCache>,
+    mailbox: Arc<AgentMailbox>,
+    mailbox_notify: Arc<tokio::sync::Notify>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
+    session_mode: Option<&'a SessionMode>,
+    startup_mode: InitialSessionMode,
+}
+
+fn setup_chat_app_and_session(
+    ws: &mut WorkspaceRuntime,
+    model_resolver: Arc<ConfigModelResolver>,
+    agent: Agent,
+    team: Option<&Arc<TeamHandle>>,
+    plugins: &[Arc<PluginClient>],
+    mut wiring: ChatRuntimeWiring<'_>,
+) -> Result<(App, Agent, Option<String>)> {
+    if team.is_none() {
+        wiring.receivers.team_event = None;
+    }
+    let app = build_chat_app(
+        ws,
+        model_resolver,
+        plugins.to_vec(),
+        wiring.receivers,
+        wiring.skills,
+        HintStore::open_default(),
+        HistoryStore::open_default(),
+    )?;
+    let app = configure_chat_app_runtime(
+        app,
+        &agent,
+        team,
+        wiring.permission_rx,
+        wiring.permission_cache,
+        wiring.mailbox,
+        wiring.mailbox_notify,
+    );
+    attach_chat_session(
+        wiring.startup_mode.apply_to_app(app),
+        agent,
+        wiring.session_store,
+        wiring.session_mode,
+        &ws.runtime.model.wire_model,
+        &ws.workdir,
+    )
 }
 
 async fn resolve_chat_workspace(
@@ -958,6 +1019,8 @@ mod tests {
         assert!(app.is_daemon_mode());
         assert!(app.active_session().is_read_only());
         assert_eq!(app.model(), "test-daemon-model");
+        assert_eq!(app.active_model_key(), Some("test-daemon-model"));
+        assert!(app.auth_login_executor().is_some());
         assert_eq!(app.cwd(), Some(dir.path().to_string_lossy().as_ref()));
     }
 

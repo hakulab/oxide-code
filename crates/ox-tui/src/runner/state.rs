@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use ox_core::agent::{AgentEventStream, CancellationToken, DetachHandle, SteeringSender};
-use ox_core::client::AuthPluginRegistry;
 use ox_core::compaction::CompactionError;
 use ox_core::doctor::DoctorReport;
 use ox_core::hooks::{HookInput, PromptWaitKind};
@@ -381,8 +380,7 @@ pub(super) struct TodayCostOutcome {
 pub(super) struct AuthLoginOutcome {
     pub(super) generation: u64,
     pub(super) provider_name: String,
-    pub(super) auth_registry: Option<AuthPluginRegistry>,
-    pub(super) result: std::result::Result<AuthLoginResult, PluginError>,
+    pub(super) result: std::result::Result<AuthLoginResult, String>,
 }
 
 pub(super) enum BackgroundEvent {

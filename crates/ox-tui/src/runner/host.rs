@@ -13,7 +13,7 @@ use ox_core::agent::{
     Agent, AgentEventStream, CancellationToken, DetachHandle, PreparedCompaction, RunOptions,
     SteeringOrigin, SteeringReceiver,
 };
-use ox_core::client::ReasoningEffort;
+use ox_core::client::{ReasoningEffort, ResolvedAuthProvider};
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::context::compute_agent_context_metadata;
@@ -21,7 +21,7 @@ use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::PluginClient;
+use ox_core::plugin::{AuthLoginResult, PluginClient};
 use ox_core::prompt::PromptSection;
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::{
@@ -90,6 +90,36 @@ impl Default for SinglePluginReloadOutcome {
             error: None,
         }
     }
+}
+
+/// Request parameters for an interactive TUI `/login` flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthLoginRequest {
+    /// Use the headless device-code flow instead of the local browser callback.
+    pub device: bool,
+    /// Do not automatically open a local browser window.
+    pub no_browser: bool,
+}
+
+/// Async executor that runs interactive provider authentication for TUI `/login` in both
+/// standalone and daemon-attached sessions.
+#[async_trait]
+pub trait AuthLoginExecutor: Send + Sync {
+    /// Resolves which configured provider and auth plugin should handle `/login`.
+    fn resolve_target(
+        &self,
+        active_model_key: Option<&str>,
+        requested_provider: Option<&str>,
+    ) -> std::result::Result<ResolvedAuthProvider, String>;
+
+    /// Runs `auth/login` for `target`, forwarding `auth/challenge` notifications to the TUI
+    /// notice channel and honoring `cancel`.
+    async fn login(
+        &self,
+        target: ResolvedAuthProvider,
+        request: AuthLoginRequest,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AuthLoginResult, String>;
 }
 
 /// Two-phase plugin reloader: `prepare` runs off the TUI event loop without borrowing [`Agent`],

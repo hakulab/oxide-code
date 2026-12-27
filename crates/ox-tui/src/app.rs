@@ -106,6 +106,7 @@ use crate::render::statusline::{
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
 };
 use crate::render::transcript_cache::TranscriptRenderCache;
+use crate::runner::AuthLoginExecutor;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
 
@@ -160,6 +161,7 @@ pub struct App {
     model_resolver: Option<DebugOpaque<ConfigModelResolver>>,
     doctor_runner: Option<DebugOpaque<dyn DoctorRunner>>,
     doctor: DoctorInspectorState,
+    auth_login_executor: Option<DebugOpaque<dyn AuthLoginExecutor>>,
     auth_login_plugin: Option<String>,
     permissions: PermissionQueue,
     mailbox: Option<Arc<AgentMailbox>>,
@@ -209,6 +211,7 @@ impl App {
             model_resolver: None,
             doctor_runner: None,
             doctor: DoctorInspectorState::default(),
+            auth_login_executor: None,
             auth_login_plugin: None,
             permissions: PermissionQueue::default(),
             mailbox: None,
@@ -309,6 +312,7 @@ impl App {
     pub fn set_daemon_model(&mut self, model: String) {
         let meta = &mut self.sessions.root_mut().meta;
         meta.model.clone_from(&model);
+        meta.active_model_key = Some(model.clone());
         meta.model_display_name = Some(model);
     }
 
@@ -729,6 +733,19 @@ impl App {
     pub fn with_doctor_runner(mut self, runner: Arc<dyn DoctorRunner>) -> Self {
         self.doctor_runner = Some(DebugOpaque(runner));
         self
+    }
+
+    #[must_use]
+    pub fn with_auth_login_executor(mut self, executor: Arc<dyn AuthLoginExecutor>) -> Self {
+        self.auth_login_executor = Some(DebugOpaque(executor));
+        self
+    }
+
+    #[must_use]
+    pub fn auth_login_executor(&self) -> Option<Arc<dyn AuthLoginExecutor>> {
+        self.auth_login_executor
+            .as_ref()
+            .map(|slot| Arc::clone(&slot.0))
     }
 
     #[must_use]
