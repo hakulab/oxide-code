@@ -26,6 +26,7 @@ use tempfile::TempDir;
 
 use super::super::{App, AppAction, FullscreenMode, PluginLoadKind, TranscriptEntry};
 use super::{alt, ctrl, key, test_app, type_text};
+use crate::input::command::DaemonCommandSpec;
 use crate::input::keymap::{CommandId, KeyChord, KeySequence};
 use crate::input::overlay::Overlay;
 use crate::notices::{NoticeLifetime, NoticeSeverity};
@@ -75,6 +76,45 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
     app.submit_user_message("in flight".into(), Vec::new());
     type_text(&mut app, "/review");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+}
+
+#[test]
+fn with_skills_in_daemon_mode_preserves_skill_count_without_shadowing_daemon_commands() {
+    let temp = TempDir::new().expect("tempdir");
+    write_test_skill(
+        temp.path(),
+        "review",
+        indoc! {"
+            ---
+            name: review
+            description: Review changes
+            ---
+
+            Check error handling.
+        "},
+    );
+
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let mut app = test_app().with_daemon_mode(true).with_skills(&skills);
+    assert_eq!(app.skill_count(), 1);
+
+    app.set_daemon_commands(vec![DaemonCommandSpec {
+        name: "review".to_owned(),
+        description: "Daemon review".to_owned(),
+        usage: None,
+    }]);
+
+    type_text(&mut app, "/review crates/ox-tui");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit {
+            content: vec![ContentBlock::Text {
+                text: "/review crates/ox-tui".into(),
+            }],
+            loaded_skills: Vec::new(),
+            display_content: None,
+        })
+    );
 }
 
 #[test]
