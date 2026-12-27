@@ -93,7 +93,7 @@ Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs
 
 ### `ox auth`
 
-Manages interactive authentication for providers configured with [`auth_plugin`][Configuration]. Accepts `--config <path>` (also read from `OX_CONFIG`) and `-C` / `--cwd <path>` globally. When `[provider]` is omitted, `ox auth` selects the default model's provider if it configures `auth_plugin`, or the sole provider with `auth_plugin` configured.
+Manages interactive authentication for providers configured with [`auth_plugin`][configuration-credentials]. Accepts `--config <path>` (also read from `OX_CONFIG`) and `-C` / `--cwd <path>` globally. When `[provider]` is omitted, `ox auth` selects the default model's provider if it configures `auth_plugin`, or the sole provider with `auth_plugin` configured.
 
 - `ox auth login [provider] [--device] [--no-browser]`: Run interactive authentication via the provider's auth plugin (`--device` requests the headless device-code flow, `--no-browser` skips opening a browser automatically).
 - `ox auth status [provider]`: Print authentication state, account metadata, and expiry without printing tokens or secrets.
@@ -228,6 +228,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md
+[configuration-credentials]: configuration.md#credential-resolution-precedence
 [configuration-sandbox]: configuration.md#sandbox
 [Daemon]: daemon.md
 [daemon-launchd]: ../../../contrib/daemon/com.oxide-code.ox-daemon.plist

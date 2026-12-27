@@ -128,7 +128,7 @@ A message counts as a user turn only when its `role` is `"user"` and its `conten
 - Pass `-c` or `--continue` to `ox`, `ox chat`, or `ox run` to resume the most recently updated active session.
 - Pass `-r <id>`, `--resume <id>`, or `--session <id>` to resume a specific persisted session by identifier.
 - Pass `-r` or `--resume` without an identifier to `ox` or `ox chat` to open the interactive `/resume` picker at startup without inserting a new `sessions` row. On `ox run`, `-r` / `--resume <id>` requires a session identifier.
-- To inspect or re-attach to live sessions hosted by `ox daemon`, use `ox sessions live`, `ox attach <session-id>`, or TUI `/resume` (see [Daemon] and [CLI][cli-attach]).
+- To inspect live sessions hosted by `ox daemon` and find a `<session-id>` for re-attachment, run [`ox daemon status`][cli-daemon] and attach with [`ox attach <session-id>`][cli-attach] or TUI `/resume` (see [Daemon]).
 
 ## Forking Sessions
 
@@ -214,6 +214,7 @@ Session retention, orphan blob cleanup, and database compaction preserve referen
 
 [ACP]: ../extensions/acp.md
 [cli-attach]: cli.md#ox-attach
+[cli-daemon]: cli.md#ox-daemon
 [cli-sessions]: cli.md#ox-sessions
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md

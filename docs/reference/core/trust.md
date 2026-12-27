@@ -71,11 +71,11 @@ trusted_roots = [
 
 `--trust` never modifies `trusted.toml`. Its effect depends on the invocation mode (see [CLI] and [Daemon]):
 
-| Invocation mode                                                           | Effect of `--trust`                                                     |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Standalone `ox chat`, `ox run`, or `ox doctor` (automatic under `"auto"`) | Trusts the current workspace for that invocation only                   |
-| Standalone `ox acp`, `ox daemon start`, or `ox daemon restart`            | Trusts all working directories for sessions created by that server      |
-| Forced daemon client (`--daemon`, `--detach`, or `enabled = true`)        | Rejected so a single client cannot widen trust across the shared daemon |
+| Invocation mode                                                                                             | Effect of `--trust`                                                     |
+| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Standalone `ox chat`, `ox run`, or `ox doctor` (falls back to standalone under `[daemon].enabled = "auto"`) | Trusts the current workspace for that invocation only                   |
+| Standalone `ox acp`, `ox daemon start`, or `ox daemon restart`                                              | Trusts all working directories for sessions created by that server      |
+| Forced daemon client (`--daemon`, `--detach`, or `enabled = true`)                                          | Rejected so a single client cannot widen trust across the shared daemon |
 
 [CLI]: cli.md
 [Compaction]: compaction.md

@@ -20,7 +20,7 @@ Automatic routing is controlled by `[daemon].enabled` in [`config.toml`][configu
 Additional routing rules:
 
 - **CI fallback**: Under `"auto"`, `ox` stays standalone whenever any environment variable in [`CI_ENV_VARS`][ci-env-vars] is enabled.
-- **Opting out**: Pass `--no-daemon` or set `OX_NO_DAEMON=1` (any truthy value, while empty, `0`, `false`, `no`, and `off` disable it) to run standalone under `"auto"` or `true`.
+- **Opting out**: Pass `--no-daemon` or set `OX_NO_DAEMON=1` (any non-empty value except explicit falsy values in [`env.rs`][ci-env-vars]) to run standalone under `"auto"` or `true`.
 - **Forcing daemon mode**: Passing `--daemon` overrides `[daemon].enabled = false` and `OX_NO_DAEMON`. Passing `ox run --detach` also forces daemon mode unless `OX_NO_DAEMON` is enabled without `--daemon`, in which case it returns an error.
 - **Inherited config**: `OX_CONFIG` is allowed in daemon client mode to load `[daemon]`, `[attachments]`, and TUI settings and is inherited when auto-starting the daemon.
 
@@ -44,13 +44,28 @@ Under `[daemon].enabled = "auto"`, passing any flag below falls back to standalo
 3. `[daemon].socket_path` in `config.toml`
 4. `$XDG_RUNTIME_DIR/ox/daemon.sock`, falling back to `$XDG_STATE_HOME/ox/daemon.sock`
 
-If the resolved XDG path exceeds the 100-byte Unix `sun_path` limit (`MAX_SUN_PATH_BYTES`), `ox` falls back to `/tmp/ox-<uid>-<hash>/d.sock`. The listener binds with private `0600` permissions and verifies peer credentials on every accepted connection.
+If the resolved XDG path exceeds the 100-byte Unix `sun_path` limit, `ox` falls back to `/tmp/ox-<uid>-<hash>/d.sock`. The listener binds with private `0600` permissions and verifies peer credentials on every accepted connection.
 
 Background (`ox daemon start`) and auto-started daemons redirect stderr logs to `$XDG_STATE_HOME/ox/daemon.log`.
 
+## Common Workflows
+
+```bash
+# Submit a prompt in the background and print the session ID
+ox run --detach -p "Run the test suite and summarize failures"
+
+# Inspect running daemon status and live session IDs
+ox daemon status
+
+# Re-attach interactively (or pass --observer / --raw)
+ox attach <session-id>
+```
+
+Inside an interactive daemon-backed TUI session, run [`/detach`][commands-detach] to leave the session running in the background and re-attach later via `ox attach <session-id>` or `/resume` (see [Sessions]).
+
 ## Lifecycle and Idle Shutdown
 
-Manage the daemon explicitly with [`ox daemon`][cli-daemon] (`start`, `stop`, `status`, `restart`), attach to live sessions with [`ox attach <session-id>`][cli-attach] (supports `--observer` and `--raw`), and detach from a TUI session without stopping it via [`/detach`][commands-detach].
+Manage the daemon explicitly with [`ox daemon`][cli-daemon], attach to live sessions with [`ox attach <session-id>`][cli-attach] (supports `--observer` and `--raw`), and detach from a TUI session without stopping it via [`/detach`][commands-detach].
 
 Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (default `300`, or `0` to disable idle exit) once the idle predicate holds continuously:
 
@@ -58,11 +73,11 @@ Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (defa
 attached_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
 ```
 
-Plugins declaring `capabilities.standing_hooks` (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals) report active counts via `host/standing_state` so an auto-started daemon stays alive while background work is armed. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
+Plugins with active standing hooks (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals) report active work to the daemon so an auto-started daemon stays alive while background work is armed. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
 
 ## Detached Permission Policy
 
-When a live daemon session has zero interactive clients attached (for example after `/detach` or `ox run --detach`), `[daemon].detached_permission_policy` controls incoming permission and elicitation prompts:
+When a live daemon session has zero interactive clients attached (for example after `/detach` or `ox run --detach`), `[daemon].detached_permission_policy` controls incoming permission and interactive user-input (elicitation) prompts:
 
 | Policy             | Behavior                                                                                                                                                       |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,16 +91,16 @@ When a live daemon session has zero interactive clients attached (for example af
 The daemon splits out-of-process plugins into two hosting tiers:
 
 - **Daemon-global singletons**: Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins (defined in [`discovery.rs`][plugin-discovery]) start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
-- **Workspace-scoped plugin pool**: All other plugins (such as `tools`, `mcp`, `guard`, `goal`, and custom plugins) are pooled and reference-counted in [`WorkspacePool`][workspace-pool]. Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
+- **Workspace-scoped plugin pool**: All other official and custom plugins (see [Official Plugins]) are pooled and reference-counted per workspace ([`workspace_pool.rs`][workspace-pool]). Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
 
 ## Client-Side `/login`
 
-In daemon-attached TUI sessions, `/login` runs client-side in the local terminal process so OAuth loopback callbacks, browser launches, and `auth/challenge` notices stay bound to the user's desktop session. Credentials write atomically to the shared token store (such as `$XDG_STATE_HOME/ox/openai-auth.json`), where the daemon's hosted `auth-*` plugin reads them on the next turn without restarting the daemon.
+In daemon-attached TUI sessions, `/login` runs client-side in the local terminal process (like [`ox auth`][cli-auth]) so OAuth loopback callbacks, browser launches, and login challenge notices stay bound to the user's desktop session. Credentials write atomically to the shared token store (such as `$XDG_STATE_HOME/ox/openai-auth.json` for [`ox-plugin-auth-openai`][OpenAI Auth Plugin]), where the daemon's hosted `auth-*` plugin reads them on the next turn without restarting the daemon.
 
 ## Workspace Trust
 
 - **Interactive TUI**: Opening an untrusted workspace with built-in project-local files in `ox chat` displays the trust confirmation modal in both standalone and daemon-backed sessions, saving approvals to `$XDG_STATE_HOME/ox/trusted.toml`.
-- **Non-interactive sessions**: `ox run`, `ox acp --daemon`, and detached sessions fail closed on untrusted workspaces unless the root is listed in `trusted.toml` or the daemon was started with `ox daemon start --trust` / `ox daemon restart --trust`.
+- **Non-interactive sessions**: `ox run`, `ox acp --daemon`, and detached sessions skip project-local resources on untrusted workspaces unless the root is listed in `trusted.toml` or the daemon was started with `ox daemon start --trust` / `ox daemon restart --trust`.
 - **Client isolation**: Forced daemon client invocations reject `--trust` so one client cannot widen trust for other workspaces served by the shared daemon (see [Project Trust]).
 
 ## Service Supervision
@@ -97,6 +112,7 @@ For persistent background supervision using `ox daemon start --foreground`, copy
 
 [ci-env-vars]: ../../../crates/ox-sys/src/env.rs
 [cli-attach]: cli.md#ox-attach
+[cli-auth]: cli.md#ox-auth
 [cli-daemon]: cli.md#ox-daemon
 [commands-detach]: ../tui/commands.md#slash-commands
 [configuration-daemon]: configuration.md#daemon
@@ -104,7 +120,10 @@ For persistent background supervision using `ox daemon start --foreground`, copy
 [daemon-socket]: ../../../crates/ox-daemon/src/socket.rs
 [daemon-systemd]: ../../../contrib/daemon/ox-daemon.service
 [Goal Plugin]: ../../../plugins/ox-plugin-goal/README.md
+[Official Plugins]: ../plugins/index.md
+[OpenAI Auth Plugin]: ../../../plugins/ox-plugin-auth-openai/README.md
 [plugin-discovery]: ../../../crates/ox/src/workspace/plugins/discovery.rs
 [Project Trust]: trust.md
 [Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
+[Sessions]: sessions.md
 [workspace-pool]: ../../../crates/ox-daemon/src/workspace_pool.rs

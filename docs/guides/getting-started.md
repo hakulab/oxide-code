@@ -109,6 +109,12 @@ provider = "openai-sub"
 model = "gpt-6.3-astra"
 ```
 
+Then run [`ox auth login`][cli-auth] once (or `/login` inside the TUI):
+
+```bash
+ox auth login openai-sub
+```
+
 For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>`, export the provider's fallback environment variable, or set `auth_command` (see [Credential Resolution Precedence]).
 
 See the [Configuration Reference] for all supported wires, credential sources, and provider options.
@@ -134,13 +140,12 @@ ox run -p "Summarize the workspace layout"
 ox complete -p "Explain Rust lifetimes in three sentences"
 ```
 
-`ox` looks for official plugins beside its executable and on `PATH`. See [Official Plugins] for activation requirements.
+Runtime defaults on your first run:
 
-By default (`[daemon].enabled = "auto"`), local `ox` and `ox run` sessions transparently share an on-demand local [daemon][Daemon] that exits automatically after idle timeout. Pass `--no-daemon` (or set `OX_NO_DAEMON=1`) to run standalone.
-
-When you open an untrusted workspace interactively, `ox` asks whether to load project-local resources. It saves approvals in `$XDG_STATE_HOME/ox/trusted.toml` and asks again on the next interactive launch if you decline (see [Project Trust]).
-
-Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `--profile` to select a discovered [profile][Profiles] that specifies a [model][Models].
+- **Plugins**: `ox` looks for official plugins beside its executable and on `PATH` (see [Official Plugins] for activation requirements).
+- **Daemon**: By default (`[daemon].enabled = "auto"`), local `ox` and `ox run` sessions transparently share an on-demand local [daemon][Daemon] that exits automatically after idle timeout. Pass `--no-daemon` (or set `OX_NO_DAEMON=1`) to run standalone.
+- **Workspace trust**: Opening an untrusted workspace interactively prompts whether to load project-local resources, saving approvals in `$XDG_STATE_HOME/ox/trusted.toml` and prompting again on the next interactive launch if declined (see [Project Trust]).
+- **Configless fallback**: Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or `--profile` to select a discovered [profile][Profiles] that specifies a [model][Models].
 
 ## Next Steps
 
@@ -153,6 +158,7 @@ Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `
 - [Official Plugins]: enabling MCP servers, `/stats`, guard hooks, or custom compaction
 
 [CLI Reference]: ../reference/core/cli.md
+[cli-auth]: ../reference/core/cli.md#ox-auth
 [cli-doctor]: ../reference/core/cli.md#ox-doctor
 [Commands]: ../reference/tui/commands.md
 [Comparison & Migration]: migrating/index.md

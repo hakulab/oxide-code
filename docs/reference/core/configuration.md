@@ -240,7 +240,7 @@ Provider credentials are resolved in the following order, trimming surrounding w
 4. `auth_command`
 5. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
 
-When `auth_plugin` supplies a `base_url`, explicit `config.base_url` still takes precedence (`config.base_url` > `auth_plugin` `base_url` > wire default). Example OpenAI subscription provider configuration (authenticate with `ox auth login openai-sub` or TUI `/login`, taking effect immediately on the next turn):
+When `auth_plugin` supplies a `base_url`, explicit `config.base_url` still takes precedence (`config.base_url` > `auth_plugin` `base_url` > wire default). Example OpenAI subscription provider configuration using [`ox-plugin-auth-openai`][OpenAI Auth Plugin] (authenticate with [`ox auth login openai-sub`][cli-auth] or TUI `/login`, taking effect immediately on the next turn):
 
 ```toml title="config.toml"
 [providers.openai-sub]
@@ -448,6 +448,7 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
+[cli-auth]: cli.md#ox-auth
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings

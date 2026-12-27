@@ -47,15 +47,13 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-| Method            | Behavior                                                                                                                                                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`      | Returns manifest `"ox-plugin-tools"` (protocol `1`) advertising `cancellation`, `background_tasks`, `task_detach`, and the eager / deferred tools in [Provided Tools]                                                                       |
-| `tool/call`       | Dispatches each call concurrently on its own task while serializing response and notification frames through one writer task                                                                                                                |
-| `task/*`          | Background `bash` tasks (`run_in_background`, `task/detach`, or 120 s auto-promotion, up to 16 concurrent with 10 MiB log files and 64 KiB tail buffers) emit `task/started`, throttled `task/output` (100 ms / 4 KiB), and `task/finished` |
-| `task/detach`     | Promotes an in-flight foreground `bash` call (`request_id`) into the background task store (preserving output) and replies `{ "detached": true \| false }`                                                                                  |
-| `task/cancel`     | Cancels a running background task by `task_id` (enforcing owning `session_id` when provided), terminates its process group, emits `task/finished` (`"cancelled"`), and replies `{ "cancelled": true \| false }`                             |
-| `$/cancelRequest` | Cancels the matching request, terminates any running `bash` process group (`SIGTERM`, 500 ms grace, then `SIGKILL`), and replies `-32800` (`request cancelled`)                                                                             |
-| `shutdown`        | Cancels and drains all remaining in-flight RPCs and live background tasks, replies `{}`, and exits cleanly (stdin EOF drains the same way)                                                                                                  |
+- **`initialize`**: Returns manifest `"ox-plugin-tools"` (protocol version `1`) advertising `cancellation`, `background_tasks`, and `task_detach` capabilities along with the eager and deferred tools in [Provided Tools].
+- **`tool/call`**: Dispatches each call concurrently on its own task while serializing JSON-RPC response and notification frames through a dedicated writer task, so fast filesystem and search calls do not block behind a long-running `bash` command.
+- **`task/*` notifications**: Background `bash` tasks (`run_in_background: true`, manual `task/detach`, or 120 s auto-promotion) support up to 16 concurrent tasks with pre-created 10 MiB log files and 64 KiB per-stream tail buffers, emitting `task/started`, throttled `task/output` (100 ms / 4 KiB), and `task/finished` notifications.
+- **`task/detach`**: Promotes an in-flight foreground `bash` call (`request_id`) into the background task store (preserving buffered stdout, stderr, and spill output) and replies `{ "detached": true }` (or `{ "detached": false }` if unknown or already finished).
+- **`task/cancel`**: Cancels a running background task by `task_id` (enforcing owning `session_id` when provided, and allowing session-agnostic host cancellations when omitted), terminates its process group, emits `task/finished` with `state: "cancelled"`, and replies `{ "cancelled": true }` (or `{ "cancelled": false }` if unknown, owned by another session, or already finished).
+- **`$/cancelRequest`**: Cancels the matching in-flight request, terminates any running `bash` process group (`SIGTERM`, 500 ms grace period, then `SIGKILL`), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
+- **`shutdown`**: Cancels and drains all remaining in-flight RPCs and live background tasks, replies `{}`, and exits cleanly (stdin EOF drains the same way).
 
 [Configuration]: ../../docs/reference/core/configuration.md#sandbox
 [Official Plugins]: ../../docs/reference/plugins/index.md
