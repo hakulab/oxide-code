@@ -46,6 +46,7 @@ let
   plugins = import ./plugins.nix pkgs.lib;
 
   extraBuildInputs = {
+    ox-plugin-auth-openai = [ pkgs.aws-lc ];
     ox-plugin-mcp = [ pkgs.aws-lc ];
     ox-plugin-stats = [ pkgs.sqlite ];
   };
