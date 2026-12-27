@@ -165,6 +165,15 @@ impl<'a> ToolCallOptions<'a> {
     }
 }
 
+/// Plugin notice update or clear emitted via `host/notice`, attributed to its owning plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginNoticeEvent {
+    /// Host-attributed plugin name.
+    pub plugin_name: String,
+    /// Notice parameters from the `host/notice` notification or request.
+    pub params: HostNoticeParams,
+}
+
 /// Lifecycle or output event emitted by a plugin background task, attributed to its owning plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginTaskEvent {

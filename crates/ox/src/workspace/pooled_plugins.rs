@@ -11,6 +11,7 @@ use ox_core::agent::CancellationToken;
 use ox_core::hooks::HookRunner;
 use ox_core::plugin::{
     EnqueueDelivery, HostEnqueuePromptParams, PluginClient, PluginConfig, PluginLifecycleEvent,
+    PluginNoticeEvent,
 };
 use ox_core::trust::TrustDecision;
 use ox_daemon::{WorkspaceLease, WorkspacePool, WorkspacePoolKey};
@@ -102,12 +103,17 @@ impl PooledWorkspacePlugins {
         *write_unpoisoned(&self.standing_state_sink) = Some((counter, notify));
     }
 
-    /// Attaches a [`SessionHost`]-backed `host/enqueue_prompt` handler to global and subsequently
-    /// pooled workspace plugin callbacks.
-    pub(crate) fn attach_session_host_enqueue(&self, host: &Arc<SessionHost>) {
+    /// Attaches a [`SessionHost`]-backed `host/enqueue_prompt` handler and `host/notice` forwarder
+    /// to global and subsequently pooled workspace plugin callbacks.
+    pub(crate) fn attach_session_host(&self, host: &Arc<SessionHost>) {
         let weak_host = Arc::downgrade(host);
         self.global_cb
             .set_enqueue_prompt_handler(Some(session_host_enqueue_handler(
+                weak_host.clone(),
+                None,
+            )));
+        self.global_cb
+            .set_notice_sender(Some(spawn_session_host_notice_forwarder(
                 weak_host.clone(),
                 None,
             )));
@@ -237,11 +243,14 @@ impl PooledWorkspacePlugins {
                     host_callback.attach_shared_standing_hooks(counter, notify);
                 }
                 if let Some(weak_host) = session_host {
-                    let handler = session_host_enqueue_handler(
-                        weak_host,
-                        Some(Arc::downgrade(&host_callback)),
-                    );
+                    let weak_cb = Arc::downgrade(&host_callback);
+                    let handler =
+                        session_host_enqueue_handler(weak_host.clone(), Some(weak_cb.clone()));
                     host_callback.set_enqueue_prompt_handler(Some(handler));
+                    host_callback.set_notice_sender(Some(spawn_session_host_notice_forwarder(
+                        weak_host,
+                        Some(weak_cb),
+                    )));
                 }
                 Ok(PooledWorkspace {
                     workspace_clients,
@@ -286,6 +295,35 @@ pub(super) fn session_host_enqueue_handler(
             })
         },
     )
+}
+
+pub(super) fn spawn_session_host_notice_forwarder(
+    host: Weak<SessionHost>,
+    workspace_scope: Option<Weak<WorkspaceHostCallback>>,
+) -> mpsc::UnboundedSender<PluginNoticeEvent> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            let Some(host) = host.upgrade() else {
+                break;
+            };
+            match &workspace_scope {
+                Some(scope) => {
+                    let Some(callback) = scope.upgrade() else {
+                        break;
+                    };
+                    let session_ids = callback.registered_session_ids();
+                    if !session_ids.is_empty() {
+                        host.publish_plugin_notice(Some(&session_ids), &event);
+                    }
+                }
+                None => {
+                    host.publish_plugin_notice(None, &event);
+                }
+            }
+        }
+    });
+    tx
 }
 
 /// Splits effective workspace plugins into unchanged process-global singletons and workspace-pooled

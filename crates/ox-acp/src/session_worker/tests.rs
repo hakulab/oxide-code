@@ -15,8 +15,9 @@ use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, Message};
 use ox_core::plugin::{
-    HOST_METHOD_ASK_PERMISSION, HostCallback, NoopHostCallback, PluginClient, PluginCommand,
-    PluginManager, PluginManifest, RpcError as PluginRpcError,
+    HOST_METHOD_ASK_PERMISSION, HostCallback, HostNoticeParams, NoopHostCallback, PluginClient,
+    PluginCommand, PluginManager, PluginManifest, PluginNoticeEvent, PluginNoticeSeverity,
+    RpcError as PluginRpcError,
 };
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::SessionStore;
@@ -2626,4 +2627,69 @@ async fn restrict_to_read_only_survives_plugin_manifest_refresh() {
     );
     assert!(worker.session.agent().tools().get("read").is_some());
     assert!(worker.session.agent().tools().get("write").is_none());
+}
+
+#[tokio::test]
+async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-notice", Vec::new(), None, false);
+    worker.client_session_caps.notices = true;
+
+    let status = worker
+        .handle_shared_command(SessionCommand::PublishPluginNotice(PluginNoticeEvent {
+            plugin_name: "goal".to_owned(),
+            params: HostNoticeParams {
+                key: "active".to_owned(),
+                message: Some("Goal loop active".to_owned()),
+                started_at_ms: Some(1_700_000_000_000),
+                severity: PluginNoticeSeverity::Accent,
+            },
+        }))
+        .await;
+    assert_eq!(status, WriteStatus::Written);
+
+    let msg = recv_json(&mut out_rx, "accent plugin notice").await;
+    let update = &msg["params"]["update"];
+    assert_eq!(update["sessionUpdate"], json!("notice"));
+    assert_eq!(update["key"], json!("plugin.notice.goal.active"));
+    assert_eq!(update["level"], json!("accent"));
+    assert_eq!(update["message"], json!("Goal loop active"));
+    assert_eq!(update["startedAtMs"], json!(1_700_000_000_000_i64));
+
+    let clear_status = worker
+        .handle_shared_command(SessionCommand::PublishPluginNotice(PluginNoticeEvent {
+            plugin_name: "goal".to_owned(),
+            params: HostNoticeParams {
+                key: "active".to_owned(),
+                message: None,
+                started_at_ms: None,
+                severity: PluginNoticeSeverity::Accent,
+            },
+        }))
+        .await;
+    assert_eq!(clear_status, WriteStatus::Written);
+
+    let clear_msg = recv_json(&mut out_rx, "clear plugin notice").await;
+    let clear_update = &clear_msg["params"]["update"];
+    assert_eq!(clear_update["sessionUpdate"], json!("notice"));
+    assert_eq!(clear_update["key"], json!("plugin.notice.goal.active"));
+    assert_eq!(clear_update["level"], json!("accent"));
+    assert!(clear_update.get("message").is_none());
+
+    // Without the `notices` capability, keyed plugin notices are omitted without fallback.
+    worker.client_session_caps.notices = false;
+    let skipped = worker
+        .handle_shared_command(SessionCommand::PublishPluginNotice(PluginNoticeEvent {
+            plugin_name: "goal".to_owned(),
+            params: HostNoticeParams {
+                key: "active".to_owned(),
+                message: Some("Hidden".to_owned()),
+                started_at_ms: None,
+                severity: PluginNoticeSeverity::Accent,
+            },
+        }))
+        .await;
+    assert_eq!(skipped, WriteStatus::Written);
+    assert!(out_rx.try_recv().is_err());
 }

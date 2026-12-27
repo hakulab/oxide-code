@@ -479,3 +479,29 @@ fn fg_only_keeps_foreground_and_strips_background_and_modifiers() {
         Style::default()
     );
 }
+
+#[test]
+fn bundled_themes_define_chrome_accent_and_custom_omission_defaults() {
+    for &name in Theme::builtin_names() {
+        let theme = Theme::by_name(name).expect("built-in theme should load");
+        assert_ne!(
+            theme.chrome.accent,
+            Style::default(),
+            "{name} must define non-default chrome.accent"
+        );
+        assert_eq!(theme.chrome_accent_style(), theme.chrome.accent);
+    }
+
+    let standalone_without_accent = indoc! {r##"
+        [chrome.border]
+        fg = "#45475a"
+
+        [overlay.title]
+        fg = "#89b4fa"
+        bold = true
+    "##};
+    let parsed: Theme =
+        toml::from_str(standalone_without_accent).expect("theme without chrome.accent must parse");
+    assert_eq!(parsed.chrome.accent, Style::default());
+    assert_eq!(parsed.chrome_accent_style(), parsed.overlay.title);
+}

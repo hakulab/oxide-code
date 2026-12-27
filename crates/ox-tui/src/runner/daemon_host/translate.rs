@@ -38,8 +38,10 @@ pub(crate) enum TranslatedSessionUpdate {
     /// Structured notice.
     Notice {
         session_id: String,
+        key: Option<String>,
         level: String,
-        message: String,
+        message: Option<String>,
+        started_at_ms: Option<i64>,
     },
     /// Session mode change.
     ModeUpdated {
@@ -272,6 +274,12 @@ fn translate_text_chunk(
 }
 
 fn translate_notice_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let key = update
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_owned);
     let level = update
         .get("level")
         .and_then(Value::as_str)
@@ -280,15 +288,19 @@ fn translate_notice_update(session_id: &str, update: &Value) -> TranslatedSessio
     let message = update
         .get("message")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    if message.is_empty() {
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
+    let started_at_ms = update.get("startedAtMs").and_then(Value::as_i64);
+    if message.is_none() && key.is_none() {
         TranslatedSessionUpdate::Ignored
     } else {
         TranslatedSessionUpdate::Notice {
             session_id: session_id.to_owned(),
+            key,
             level,
             message,
+            started_at_ms,
         }
     }
 }

@@ -118,7 +118,12 @@ pub(super) enum DaemonHostEvent {
         cost_micros: Option<i64>,
     },
     /// Structured notice emitted by the daemon.
-    Notice { level: String, message: String },
+    Notice {
+        key: Option<String>,
+        level: String,
+        message: Option<String>,
+        started_at_ms: Option<i64>,
+    },
     /// Session mode changed by the daemon or another attached client.
     ModeUpdated { mode: SessionMode },
     /// Session configuration options updated by the daemon.

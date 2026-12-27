@@ -10,6 +10,7 @@ use super::types::{
 use crate::input::keymap::KeyChord;
 use crate::notices::{
     DEFAULT_TOAST_DURATION, Notice, NoticeAction, NoticeCenter, NoticeLifetime, NoticeSeverity,
+    epoch_ms_to_instant,
 };
 
 const QUIT_PENDING_NOTICE_KEY: &str = "quit.pending";
@@ -180,6 +181,25 @@ impl App {
         } else {
             self.upsert_notice(notice);
         }
+    }
+
+    pub(crate) fn apply_keyed_notice(
+        &mut self,
+        key: impl Into<String>,
+        severity: NoticeSeverity,
+        message: Option<&str>,
+        started_at_ms: Option<i64>,
+    ) {
+        let key = key.into();
+        let Some(message) = message.map(str::trim).filter(|msg| !msg.is_empty()) else {
+            self.remove_notice(&key);
+            return;
+        };
+        let started_at = started_at_ms
+            .map(|ms| epoch_ms_to_instant(ms, self.wall_clock_now_ms(), self.task_clock_now()));
+        self.upsert_notice(
+            Notice::new(key, severity, message.to_owned()).with_started_at(started_at),
+        );
     }
 
     pub(crate) fn upsert_notice(&mut self, notice: Notice) {

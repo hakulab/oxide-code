@@ -13,6 +13,9 @@ dim = true
 [chrome.status_bar]
 fg = "reset"
 
+[chrome.accent]
+fg = "magenta"
+
 [message.user_prefix]
 fg = "cyan"
 bold = true

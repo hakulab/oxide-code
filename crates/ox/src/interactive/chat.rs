@@ -11,7 +11,8 @@ use ox_core::hooks::HookEvent;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode as PermissionSessionMode;
 use ox_core::plugin::{
-    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
+    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginNoticeEvent,
+    PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::{INTERACTIVE_PLACEHOLDER_TITLE, SessionStore, generate_session_id};
@@ -233,16 +234,14 @@ pub(super) async fn build_chat_agent(
     let startup_mode = resolve_chat_startup_session_mode(&ws, cli_mode, has_plugins)?;
     let hint_store = HintStore::open_default();
     let history_store = HistoryStore::open_default();
-    let (permission_handler, permission_rx) = ox_tui::permission_channel();
-    let permission_cache = permission_handler.session_cache();
-    let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
+    let (permission_handler, permission_cache, permission_rx) = init_chat_permissions();
     let explicit_system = chat.workspace.provider.system;
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
     let session_store =
         open_optional_session_store(session_mode.as_ref(), chat.session.storage.session_db)?;
-    let (plugin_channels, lifecycle_tx, team_event_tx, mut receivers) = init_chat_channels();
+    let (chat_channels, mut receivers) = init_chat_channels();
     let (mailbox, mailbox_notify) = init_root_mailbox();
     let config_model_resolver = ws
         .runtime
@@ -252,15 +251,18 @@ pub(super) async fn build_chat_agent(
         AssembleAgentInputs {
             agent_cfg,
             skills: Arc::clone(&skills),
-            channels: plugin_channels,
+            channels: chat_channels.plugins,
             model_resolver: Some(Arc::clone(&shared_model_resolver)),
             permission_handler: Some(Arc::clone(&permission_handler)),
             mailbox: Some(Arc::clone(&mailbox)),
             session_store: session_store.clone(),
-            team_event_tx: Some(team_event_tx),
+            team_event_tx: Some(chat_channels.team_event),
         },
         startup_mode.mode(),
     );
+    assembled
+        .host_callback
+        .set_notice_sender(Some(chat_channels.notice));
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
     if assembled.team.is_none() {
         receivers.team_event = None;
@@ -314,7 +316,7 @@ pub(super) async fn build_chat_agent(
             mailbox: Some(mailbox),
             session_store,
             team: assembled.team,
-            lifecycle_tx: Some(lifecycle_tx),
+            lifecycle_tx: Some(chat_channels.lifecycle),
             active_plugins: Arc::clone(&active_plugins),
             manifest_to_config: Mutex::default(),
             plugin_prompt_sections: Mutex::default(),
@@ -394,28 +396,35 @@ fn configure_chat_app_runtime(
     app
 }
 
-fn init_chat_channels() -> (
-    PluginChannels,
-    mpsc::UnboundedSender<PluginLifecycleEvent>,
-    mpsc::UnboundedSender<TeamEvent>,
-    ChatReceivers,
-) {
+struct ChatSenders {
+    plugins: PluginChannels,
+    lifecycle: mpsc::UnboundedSender<PluginLifecycleEvent>,
+    notice: mpsc::UnboundedSender<PluginNoticeEvent>,
+    team_event: mpsc::UnboundedSender<TeamEvent>,
+}
+
+fn init_chat_channels() -> (ChatSenders, ChatReceivers) {
     let (hint_tx, hint_rx) = mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
     let (task_event_tx, task_event_rx) = mpsc::unbounded_channel();
+    let (notice_tx, notice_rx) = mpsc::unbounded_channel();
     let (team_event_tx, team_event_rx) = mpsc::unbounded_channel();
     (
-        PluginChannels {
-            hint: Some(hint_tx),
-            lifecycle: None,
-            task_event: Some(task_event_tx),
+        ChatSenders {
+            plugins: PluginChannels {
+                hint: Some(hint_tx),
+                lifecycle: None,
+                task_event: Some(task_event_tx),
+            },
+            lifecycle: lifecycle_tx,
+            notice: notice_tx,
+            team_event: team_event_tx,
         },
-        lifecycle_tx,
-        team_event_tx,
         ChatReceivers {
             hint: hint_rx,
             lifecycle: lifecycle_rx,
             task_event: task_event_rx,
+            notice: notice_rx,
             team_event: Some(team_event_rx),
         },
     )
@@ -475,6 +484,16 @@ fn attach_peer_session_handle(
     }
 }
 
+fn init_chat_permissions() -> (
+    Arc<dyn PermissionHandler>,
+    Arc<ox_core::permissions::SessionPermissionCache>,
+    ox_tui::PermissionRequestReceiver,
+) {
+    let (handler, rx) = ox_tui::permission_channel();
+    let cache = handler.session_cache();
+    (handler, cache, rx)
+}
+
 fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
@@ -486,6 +505,7 @@ struct ChatReceivers {
     hint: mpsc::UnboundedReceiver<(String, PluginHint)>,
     lifecycle: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
     task_event: mpsc::UnboundedReceiver<PluginTaskEvent>,
+    notice: mpsc::UnboundedReceiver<PluginNoticeEvent>,
     team_event: Option<mpsc::UnboundedReceiver<TeamEvent>>,
 }
 
@@ -519,6 +539,7 @@ fn build_chat_app(
             .with_plugin_hint_receiver(receivers.hint)
             .with_plugin_lifecycle_receiver(receivers.lifecycle)
             .with_plugin_task_event_receiver(receivers.task_event)
+            .with_plugin_notice_receiver(receivers.notice)
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         hint_store,

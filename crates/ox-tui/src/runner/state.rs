@@ -9,7 +9,7 @@ use ox_core::doctor::DoctorReport;
 use ox_core::hooks::{HookInput, PromptWaitKind};
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginLifecycleEvent,
-    PluginTaskEvent, StatsSummaryResult,
+    PluginNoticeEvent, PluginTaskEvent, StatsSummaryResult,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::subagent::TeamEvent;
@@ -447,6 +447,7 @@ pub(super) struct LoopState {
     pub(super) plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     pub(super) plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     pub(super) plugin_task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+    pub(super) plugin_notice_rx: Option<mpsc::UnboundedReceiver<PluginNoticeEvent>>,
     pub(super) team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     pub(super) permission_rx: Option<PermissionRequestReceiver>,
     pub(super) daemon_event_rx: Option<mpsc::UnboundedReceiver<DaemonHostEvent>>,
@@ -507,6 +508,7 @@ impl LoopState {
             plugin_hint_rx: app.take_plugin_hint_receiver(),
             plugin_lifecycle_rx: app.take_plugin_lifecycle_receiver(),
             plugin_task_event_rx: app.take_plugin_task_event_receiver(),
+            plugin_notice_rx: app.take_plugin_notice_receiver(),
             team_event_rx: app.take_team_event_receiver(),
             permission_rx: app.take_permission_receiver(),
             daemon_event_rx: None,

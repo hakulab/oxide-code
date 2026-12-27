@@ -1706,6 +1706,37 @@ fn permission_guard_notice_expiry_deadline_and_handler() {
     assert!(notice_expiry_deadline(&app).is_none());
 }
 
+#[test]
+fn notice_expiry_deadline_schedules_elapsed_tick_for_timed_notice() {
+    let base = std::time::Instant::now();
+    let mut app = App::new(TEST_MODEL);
+    app.set_task_clock_override(Some(base + Duration::from_millis(250)));
+    app.notices_mut().upsert_at(
+        crate::notices::Notice::new(
+            "plugin.notice.goal.loop",
+            crate::notices::NoticeSeverity::Accent,
+            "Goal loop active",
+        )
+        .with_started_at(Some(base)),
+        base,
+    );
+
+    let deadline = notice_expiry_deadline(&app);
+    assert_eq!(
+        deadline.map(|(_, at)| at),
+        Some(base + Duration::from_secs(1))
+    );
+
+    let mut redraw = RedrawState {
+        needs_redraw: false,
+        redraw_pending: false,
+        last_draw: None,
+    };
+    handle_notice_expiry(&mut app, deadline, &mut redraw);
+    assert!(redraw.needs_redraw);
+    assert!(app.notices().get("plugin.notice.goal.loop").is_some());
+}
+
 #[tokio::test]
 async fn prepare_loop_iteration_expires_elapsed_permission_guard_and_redraws() {
     let (mut app, t_open, _rx) = guarded_permission_app();

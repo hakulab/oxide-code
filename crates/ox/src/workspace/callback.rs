@@ -3,7 +3,7 @@
 mod requests;
 mod tasks;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -18,7 +18,8 @@ use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     EnqueueDelivery, HostCallback, HostEmitHintResult, HostEnqueuePromptParams, HostLogLevel,
-    HostLogParams, HostNoticeParams, HostRequest, PluginHint, PluginTaskEvent, RpcError,
+    HostLogParams, HostNoticeParams, HostRequest, PluginHint, PluginNoticeEvent,
+    PluginNoticeSeverity, PluginTaskEvent, RpcError,
 };
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamHandle};
 use ox_core::tools::ToolRegistry;
@@ -38,13 +39,6 @@ pub(crate) type EnqueuePromptHandler =
 
 const MAX_PLUGIN_STANDING_HOOKS: usize = 65_535;
 
-/// Plugin notice update or clear emitted via `host/notice`, attributed to its owning plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PluginNoticeEvent {
-    pub(crate) plugin_name: String,
-    pub(crate) params: HostNoticeParams,
-}
-
 struct WorkspaceState {
     workdir: PathBuf,
     trusted: Option<bool>,
@@ -59,6 +53,7 @@ struct WorkspaceState {
     model: String,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     active_tasks: BTreeMap<(String, String), ActivePluginTask>,
+    active_notice_keys: HashMap<String, BTreeSet<String>>,
     standing_counts: HashMap<String, usize>,
     last_standing_total: usize,
     workspace_standing_hooks: Option<Arc<AtomicUsize>>,
@@ -213,6 +208,7 @@ impl WorkspaceHostCallback {
                 model,
                 model_resolver,
                 active_tasks: BTreeMap::new(),
+                active_notice_keys: HashMap::new(),
                 standing_counts: HashMap::new(),
                 last_standing_total: 0,
                 workspace_standing_hooks: None,
@@ -329,6 +325,16 @@ impl WorkspaceHostCallback {
             || self.current_session_id().as_deref() == Some(session_id)
     }
 
+    pub(crate) fn registered_session_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.read_sessions().keys().cloned().collect();
+        if let Some(current) = self.current_session_id()
+            && !ids.iter().any(|existing| existing == &current)
+        {
+            ids.push(current);
+        }
+        ids
+    }
+
     pub(crate) fn update_standing_state(&self, plugin_name: &str, active_count: usize) {
         let clamped = active_count.min(MAX_PLUGIN_STANDING_HOOKS);
         let mut state = self.write_state();
@@ -366,26 +372,76 @@ impl WorkspaceHostCallback {
         self.write_state().enqueue_prompt_handler = handler;
     }
 
-    #[cfg(test)]
     pub(crate) fn set_notice_sender(&self, tx: Option<mpsc::UnboundedSender<PluginNoticeEvent>>) {
         self.write_state().notice_tx = tx;
     }
 
-    pub(super) fn emit_notice(&self, plugin_name: &str, params: HostNoticeParams) -> bool {
-        if params.key.trim().is_empty() {
+    pub(super) fn emit_notice(&self, plugin_name: &str, mut params: HostNoticeParams) -> bool {
+        params.key.truncate(params.key.trim_end().len());
+        let leading_ws = params.key.len() - params.key.trim_start().len();
+        if leading_ws > 0 {
+            params.key.drain(..leading_ws);
+        }
+        if params.key.is_empty() {
             tracing::debug!(
                 plugin = plugin_name,
                 "ignoring host/notice notification with empty key"
             );
             return false;
         }
-        if let Some(tx) = &self.read_state().notice_tx {
+        let is_active = params
+            .message
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|msg| !msg.is_empty());
+        let notice_tx = {
+            let mut state = self.write_state();
+            if is_active {
+                state
+                    .active_notice_keys
+                    .entry(plugin_name.to_owned())
+                    .or_default()
+                    .insert(params.key.clone());
+            } else if let Some(keys) = state.active_notice_keys.get_mut(plugin_name) {
+                keys.remove(&params.key);
+                if keys.is_empty() {
+                    state.active_notice_keys.remove(plugin_name);
+                }
+            }
+            state.notice_tx.clone()
+        };
+        if let Some(tx) = notice_tx {
             _ = tx.send(PluginNoticeEvent {
                 plugin_name: plugin_name.to_owned(),
                 params,
             });
         }
         true
+    }
+
+    pub(super) fn clear_plugin_notices(&self, plugin_name: &str) {
+        let (keys, notice_tx) = {
+            let mut state = self.write_state();
+            let keys = state
+                .active_notice_keys
+                .remove(plugin_name)
+                .unwrap_or_default();
+            (keys, state.notice_tx.clone())
+        };
+        let Some(tx) = notice_tx else {
+            return;
+        };
+        for key in keys {
+            _ = tx.send(PluginNoticeEvent {
+                plugin_name: plugin_name.to_owned(),
+                params: HostNoticeParams {
+                    key,
+                    message: None,
+                    started_at_ms: None,
+                    severity: PluginNoticeSeverity::Info,
+                },
+            });
+        }
     }
 
     pub(super) fn update_reloaded_runtime(&self, update: ReloadedRuntimeUpdate) {
@@ -619,6 +675,7 @@ impl HostCallback for WorkspaceHostCallback {
     async fn handle_disconnect(&self) {
         self.update_standing_state("plugin", 0);
         self.fail_plugin_tasks("plugin", "plugin process disconnected");
+        self.clear_plugin_notices("plugin");
     }
 }
 
@@ -685,9 +742,11 @@ impl HostCallback for ScopedHostCallback {
     }
 
     async fn handle_disconnect(&self) {
+        let effective = self.effective_plugin_name();
         self.inner.update_standing_state(&self.plugin_name, 0);
         self.inner
-            .fail_plugin_tasks(self.effective_plugin_name(), "plugin process disconnected");
+            .fail_plugin_tasks(effective, "plugin process disconnected");
+        self.inner.clear_plugin_notices(effective);
     }
 }
 

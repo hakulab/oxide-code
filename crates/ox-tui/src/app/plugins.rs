@@ -8,8 +8,8 @@ use std::sync::Arc;
 use ox_core::context::accumulate_messages_into_snapshot;
 use ox_core::message::ContentBlock;
 use ox_core::plugin::{
-    PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
-    SessionContextSnapshot,
+    PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginNoticeEvent,
+    PluginNoticeSeverity, PluginTaskEvent, SessionContextSnapshot,
 };
 use ox_protocol::plugin::PluginServiceState;
 use tokio::sync::mpsc;
@@ -23,6 +23,7 @@ const PLUGINS_LOADING_NOTICE_KEY: &str = "plugins.loading";
 const PLUGIN_UNAVAILABLE_NOTICE_KEY: &str = "plugin.unavailable";
 const PLUGIN_RESTARTING_NOTICE_PREFIX: &str = "plugin.restarting.";
 const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
+const PLUGIN_NOTICE_PREFIX: &str = "plugin.notice.";
 
 impl App {
     #[must_use]
@@ -68,6 +69,15 @@ impl App {
         self
     }
 
+    #[must_use]
+    pub fn with_plugin_notice_receiver(
+        mut self,
+        rx: mpsc::UnboundedReceiver<PluginNoticeEvent>,
+    ) -> Self {
+        self.plugins.notice_rx = Some(rx);
+        self
+    }
+
     pub fn take_plugin_hint_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
@@ -84,6 +94,32 @@ impl App {
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<PluginTaskEvent>> {
         self.plugins.task_event_rx.take()
+    }
+
+    pub(crate) fn take_plugin_notice_receiver(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<PluginNoticeEvent>> {
+        self.plugins.notice_rx.take()
+    }
+
+    pub fn apply_plugin_notice_event(&mut self, event: &PluginNoticeEvent) {
+        let key = format!(
+            "{PLUGIN_NOTICE_PREFIX}{}.{}",
+            event.plugin_name,
+            event.params.key.trim()
+        );
+        let severity = match event.params.severity {
+            PluginNoticeSeverity::Info => NoticeSeverity::Info,
+            PluginNoticeSeverity::Warn => NoticeSeverity::Warn,
+            PluginNoticeSeverity::Error => NoticeSeverity::Error,
+            PluginNoticeSeverity::Accent => NoticeSeverity::Accent,
+        };
+        self.apply_keyed_notice(
+            key,
+            severity,
+            event.params.message.as_deref(),
+            event.params.started_at_ms,
+        );
     }
 
     #[must_use]
@@ -194,11 +230,16 @@ impl App {
         &self.env.plugins
     }
 
+    pub(crate) fn clear_plugin_notices(&mut self) {
+        self.remove_notice_prefix(PLUGIN_NOTICE_PREFIX);
+    }
+
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
         self.plugins.restarting.clear();
         self.plugins.reloading.clear();
         self.plugins.restarting_services.clear();
         self.remove_notice_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
+        self.clear_plugin_notices();
         self.plugins.unavailable = plugins
             .iter()
             .filter(|client| client.is_unavailable())
@@ -305,9 +346,13 @@ impl App {
             .restarting_services
             .retain(|(p, _)| p != target);
         self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{target}"));
+        self.remove_notice_prefix(&format!("{PLUGIN_NOTICE_PREFIX}{target}."));
 
         if let Some(new_client) = client {
             let new_name = new_client.manifest().name.clone();
+            if new_name != target {
+                self.remove_notice_prefix(&format!("{PLUGIN_NOTICE_PREFIX}{new_name}."));
+            }
             if let Some(slot) = self.env.plugins.iter_mut().find(|existing| {
                 let existing_name = existing.manifest().name.clone();
                 existing_name == target || existing_name == new_name
@@ -407,6 +452,7 @@ impl App {
         self.plugins.restarting.retain(|entry| entry.plugin != name);
         self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
         self.remove_notice_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
+        self.remove_notice_prefix(&format!("{PLUGIN_NOTICE_PREFIX}{name}."));
     }
 
     pub fn clear_restarting_plugins(&mut self) {
@@ -422,6 +468,7 @@ impl App {
                 attempt,
                 max_attempts,
             } => {
+                self.remove_notice_prefix(&format!("{PLUGIN_NOTICE_PREFIX}{plugin}."));
                 if let Some(existing) = self
                     .plugins
                     .restarting

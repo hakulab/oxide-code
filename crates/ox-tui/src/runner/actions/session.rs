@@ -492,6 +492,7 @@ fn apply_switch_session_result(
             app.clear_pending_compact();
             app.clear_permission_cache();
             app.reset_usage_context();
+            app.clear_plugin_notices();
             app.set_session_cost_micros(restored_cost);
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages_with_compaction(messages, has_summary);

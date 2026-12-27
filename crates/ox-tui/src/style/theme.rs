@@ -81,6 +81,8 @@ pub struct ChromeTheme {
     pub muted: Style,
     #[serde(deserialize_with = "deserialize_style")]
     pub status_bar: Style,
+    #[serde(deserialize_with = "deserialize_style")]
+    pub accent: Style,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -205,6 +207,15 @@ impl Theme {
             style = style.bg(bg);
         }
         style
+    }
+
+    #[must_use]
+    pub fn chrome_accent_style(&self) -> Style {
+        if self.chrome.accent == Style::default() {
+            self.overlay.title
+        } else {
+            self.chrome.accent
+        }
     }
 
     pub const fn builtin_names() -> &'static [&'static str] {

@@ -34,6 +34,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
     match event {
         DaemonHostEvent::SnapshotReset => {
             app.reset_transcript_for_snapshot();
+            app.clear_plugin_notices();
         }
 
         DaemonHostEvent::ReplayComplete { is_busy } => {
@@ -63,13 +64,19 @@ pub(in crate::runner) fn apply_daemon_host_event(
             app.set_daemon_usage(used_tokens, cost_micros);
         }
 
-        DaemonHostEvent::Notice { level, message } => {
-            let severity = match level.as_str() {
-                "error" => NoticeSeverity::Error,
-                "warning" | "warn" => NoticeSeverity::Warn,
-                _ => NoticeSeverity::Info,
-            };
-            app.push_notice(DAEMON_NOTICE_KEY, severity, message);
+        DaemonHostEvent::Notice {
+            key,
+            level,
+            message,
+            started_at_ms,
+        } => {
+            apply_daemon_notice(
+                app,
+                key.as_deref(),
+                &level,
+                message.as_deref(),
+                started_at_ms,
+            );
         }
 
         DaemonHostEvent::ModeUpdated { mode } => {
@@ -131,4 +138,31 @@ pub(in crate::runner) fn apply_daemon_host_event(
         }
     }
     LoopControl::Continue
+}
+
+fn apply_daemon_notice(
+    app: &mut App,
+    key: Option<&str>,
+    level: &str,
+    message: Option<&str>,
+    started_at_ms: Option<i64>,
+) {
+    let severity = match level {
+        "error" => NoticeSeverity::Error,
+        "warning" | "warn" => NoticeSeverity::Warn,
+        "accent" => NoticeSeverity::Accent,
+        _ => NoticeSeverity::Info,
+    };
+    if key.is_some() || started_at_ms.is_some() {
+        app.apply_keyed_notice(
+            key.unwrap_or(DAEMON_NOTICE_KEY),
+            severity,
+            message,
+            started_at_ms,
+        );
+    } else if let Some(msg) = message.map(str::trim).filter(|msg| !msg.is_empty()) {
+        app.push_notice(DAEMON_NOTICE_KEY, severity, msg.to_owned());
+    } else {
+        app.remove_notice(DAEMON_NOTICE_KEY);
+    }
 }
