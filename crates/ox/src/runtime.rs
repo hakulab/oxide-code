@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS};
 use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
-use ox_core::client::{ReasoningEffort, Wire};
+use ox_core::client::{AuthPluginRegistry, ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
     ModelConfig, ProviderConfig, ProviderWire, SandboxConfig, default_bundled_package_dirs,
@@ -42,6 +42,7 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) max_stop_blocks: Option<usize>,
     pub(crate) session_mode: Option<SessionMode>,
     pub(crate) configured_plugins: Vec<PluginConfig>,
+    pub(crate) referenced_auth_plugins: Vec<String>,
     pub(crate) plugins: Vec<PluginConfig>,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
@@ -68,11 +69,15 @@ impl WorkspaceExtensions {
                     None => "invalid inline plugin configuration in bundled packages".to_owned(),
                 })?;
 
+        let referenced_auth_plugins =
+            crate::workspace::collect_referenced_auth_plugins(&cfg.providers);
+
         Ok(Self {
             hooks: std::mem::take(&mut cfg.hooks),
             max_stop_blocks: cfg.max_stop_blocks,
             session_mode: cfg.session_mode,
             configured_plugins: plugins.clone(),
+            referenced_auth_plugins,
             plugins,
             attachments: std::mem::take(&mut cfg.attachments),
             compaction: std::mem::take(&mut cfg.compaction),
@@ -128,6 +133,7 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) tui: RawTuiConfig,
     pub(crate) acp: toml::Table,
     pub(crate) subagent: SubagentRuntimeConfig,
+    pub(crate) auth_registry: AuthPluginRegistry,
 }
 
 impl ResolvedRuntime {
@@ -209,15 +215,18 @@ impl ResolvedRuntime {
             catalog_model,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         };
-        Arc::new(ConfigModelResolver::new(
-            live_wire,
-            active_provider,
-            default_target,
-            self.subagent.providers.clone(),
-            self.subagent.models.clone(),
-            self.subagent.profiles.clone(),
-            self.subagent.catalog.clone(),
-        ))
+        Arc::new(
+            ConfigModelResolver::new(
+                live_wire,
+                active_provider,
+                default_target,
+                self.subagent.providers.clone(),
+                self.subagent.models.clone(),
+                self.subagent.profiles.clone(),
+                self.subagent.catalog.clone(),
+            )
+            .with_auth_registry(self.auth_registry.clone()),
+        )
     }
 
     pub(crate) fn build_config_model_resolver(
@@ -262,7 +271,8 @@ impl ResolvedRuntime {
                 profiles,
                 catalog,
             )
-            .with_default_model_key(self.model.config_key.clone()),
+            .with_default_model_key(self.model.config_key.clone())
+            .with_auth_registry(self.auth_registry.clone()),
         )
     }
 }
@@ -400,6 +410,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             catalog,
             ..SubagentRuntimeConfig::default()
         },
+        auth_registry: AuthPluginRegistry::new(),
     })
 }
 
@@ -520,6 +531,7 @@ fn resolve_runtime_from_config(
             active_provider: Some(active_provider),
             catalog,
         },
+        auth_registry: AuthPluginRegistry::new(),
     })
 }
 

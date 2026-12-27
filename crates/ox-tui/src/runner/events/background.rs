@@ -12,9 +12,10 @@ use super::today_cost::{
 use super::{drain_unbounded_events, schedule_agent_redraw};
 use crate::app::App;
 use crate::runner::actions::{
-    apply_clipboard_paste_outcome, apply_compact_outcome, apply_plugin_command_outcome,
-    apply_plugin_load_outcome, apply_recap_outcome, apply_service_restart_outcome,
-    apply_single_plugin_task_outcome, spawn_diff_refresh, spawn_plugin_view_resize_refresh,
+    apply_auth_login_outcome, apply_clipboard_paste_outcome, apply_compact_outcome,
+    apply_plugin_command_outcome, apply_plugin_load_outcome, apply_recap_outcome,
+    apply_service_restart_outcome, apply_single_plugin_task_outcome, spawn_diff_refresh,
+    spawn_plugin_view_resize_refresh,
 };
 use crate::runner::{BackgroundEvent, LoopState, RunnerHost, ShellCommandOutcome, TurnPersistence};
 
@@ -48,6 +49,9 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         }
         BackgroundEvent::ServiceRestart(outcome) => {
             apply_service_restart_outcome(app, outcome, host, &state.background_tx);
+        }
+        BackgroundEvent::AuthLogin(outcome) => {
+            apply_auth_login_outcome(app, outcome, &mut state.active_auth_login);
         }
         BackgroundEvent::ShellCommand(outcome) => {
             if outcome.session_generation != state.session_generation {

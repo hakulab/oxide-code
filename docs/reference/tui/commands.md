@@ -26,6 +26,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/fork [turn]`                           | [Fork][Sessions] the active session, optionally up to a 1-based user turn number                                                                             |
 | `/help [query]`                          | Open the searchable inline help overlay covering slash commands, skills, and keybindings (optionally prefilled with `query`)                                 |
 | `/history [clear [--all]]`               | Open reverse history search (`Tab` toggles current project / all projects), or clear history for the current project or all projects                         |
+| `/login [provider] [--device]`           | Authenticate a configured `auth_plugin` provider interactively (surfaces `auth/challenge` notices, cancels on `Esc`, and refreshes cached credentials)       |
 | `/mode [auto \| plan \| manual \| yolo]` | Switch [session mode][Permissions] directly or open the interactive mode selector with Auto-mode classifier status (use `/doctor` for hooks and guard rules) |
 | `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                                        |
 | `/mouse [on \| off \| toggle]`           | Toggle or set terminal [mouse capture][mouse] for the current session without modifying `config.toml`, restoring native text selection when off              |

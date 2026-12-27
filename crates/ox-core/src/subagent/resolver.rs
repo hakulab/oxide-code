@@ -252,6 +252,24 @@ impl ConfigModelResolver {
         &self.models
     }
 
+    /// Returns configured `[providers.<name>]` entries in deterministic alphabetical order.
+    #[must_use]
+    pub const fn providers(&self) -> &BTreeMap<String, ProviderConfig> {
+        &self.providers
+    }
+
+    /// Returns the currently active `[providers.<name>]` alias for the session, if known.
+    #[must_use]
+    pub fn active_provider_alias(&self) -> Option<String> {
+        read_unpoisoned(&self.default_target).provider_alias.clone()
+    }
+
+    /// Returns the attached [`AuthPluginRegistry`], if any.
+    #[must_use]
+    pub const fn auth_registry(&self) -> Option<&AuthPluginRegistry> {
+        self.auth_registry.as_ref()
+    }
+
     /// Returns the configured default reasoning effort for a `[models.<target>]` entry, if any.
     #[must_use]
     pub fn configured_reasoning_effort(&self, target: &str) -> Option<ReasoningEffort> {

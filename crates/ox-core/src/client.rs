@@ -29,7 +29,7 @@ use crate::message::{AttachmentSource, Message, ToolSpec};
 
 pub use ox_protocol::plugin::ReasoningEffort;
 
-pub use self::auth::AuthPluginRegistry;
+pub use self::auth::{AuthPluginRegistry, ResolvedAuthProvider, resolve_auth_provider};
 
 /// Formats a user-facing message when `model` does not support configurable reasoning effort.
 #[must_use]

@@ -593,6 +593,9 @@ impl App {
             _ = self.dismiss_active_hint();
             return DismissOutcome::Consumed(None);
         }
+        if self.is_auth_logging_in() {
+            return DismissOutcome::Consumed(Some(AppAction::CancelAuthLogin));
+        }
         if self.is_manual_compacting() {
             self.interrupt_active_turn();
             return DismissOutcome::Consumed(Some(AppAction::InterruptTurn));

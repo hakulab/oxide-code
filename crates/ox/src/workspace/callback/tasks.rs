@@ -7,10 +7,11 @@ use std::time::Instant;
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID, peer_name_from_agent_id};
 use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
-    HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HostLogParams,
-    HostNoticeParams, HostStandingStateParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
-    METHOD_TASK_STARTED, PluginClient, PluginTaskEvent, TaskFinalState, TaskFinishedParams,
-    TaskOutputParams, TaskStartedParams,
+    AuthChallengeParams, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE,
+    HostLogParams, HostNoticeParams, HostStandingStateParams, METHOD_AUTH_CHALLENGE,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, PluginClient,
+    PluginNoticeSeverity, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskStartedParams,
 };
 use serde_json::Value;
 
@@ -110,6 +111,30 @@ impl WorkspaceHostCallback {
                         plugin = plugin_name,
                         error = %err,
                         "ignoring malformed host/notice notification"
+                    );
+                }
+            },
+
+            METHOD_AUTH_CHALLENGE => match serde_json::from_value::<AuthChallengeParams>(params) {
+                Ok(challenge) => {
+                    let message = format_auth_challenge_notice(&challenge);
+                    _ = self.emit_notice(
+                        instance_id,
+                        plugin_name,
+                        HostNoticeParams {
+                            key: "auth.challenge".to_owned(),
+                            message: Some(message),
+                            started_at_ms: None,
+                            severity: PluginNoticeSeverity::Accent,
+                            session_id: None,
+                        },
+                    );
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        plugin = plugin_name,
+                        error = %err,
+                        "ignoring malformed auth/challenge notification"
                     );
                 }
             },
@@ -321,6 +346,37 @@ fn build_task_notification(
         output_path: task
             .and_then(|entry| entry.output_path.as_deref())
             .map(|path| path.display().to_string()),
+    }
+}
+
+pub(crate) fn format_auth_challenge_notice(challenge: &AuthChallengeParams) -> String {
+    let mut parts = Vec::with_capacity(3);
+    let msg = challenge.message.trim();
+    if !msg.is_empty() {
+        parts.push(msg.to_owned());
+    }
+    if let Some(url) = challenge
+        .verification_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        && !msg.contains(url)
+    {
+        parts.push(format!("URL: {url}"));
+    }
+    if let Some(code) = challenge
+        .user_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        && !msg.contains(code)
+    {
+        parts.push(format!("Code: {code}"));
+    }
+    if parts.is_empty() {
+        "Provider authentication requires action.".to_owned()
+    } else {
+        parts.join(" | ")
     }
 }
 

@@ -113,6 +113,7 @@ Response:
       "task_detach": false,
       "service_restart": false,
       "permission_classifier": false,
+      "provider_auth": false,
       "stats_summary": false,
       "standing_hooks": false
     },
@@ -216,6 +217,7 @@ On version mismatch, `ox` terminates the child process and reports an incompatib
 | `task_detach`             | Handles `task/detach` requests to promote foreground `tool/call` runs to background tasks |
 | `service_restart`         | Supports restarting individual sub-services via `service/restart`                         |
 | `permission_classifier`   | Acts as a permission classifier and unlocks [`Auto` session mode][Permissions]            |
+| `provider_auth`           | Resolves dynamic provider credentials and handles interactive login via `auth/*` RPCs     |
 | `stats_summary`           | Supports querying aggregated usage and spend via `stats/summary`                          |
 | `standing_hooks`          | Maintains standing hooks and reports liveness via `host/standing_state`                   |
 
@@ -272,6 +274,10 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`task/detach`][task-detach]               | Promote an in-flight foreground `tool/call` request to a background task by `request_id`    |
 | [`service/restart`][service-restart]       | Restart a single named sub-service managed by the plugin without restarting siblings        |
 | [`stats/summary`][stats-summary]           | Query aggregated usage and spend totals over a time window with optional filters            |
+| [`auth/resolve`][auth-resolve]             | Resolve dynamic provider credentials, headers, base URL override, and wire hints            |
+| [`auth/login`][auth-login]                 | Run interactive provider authentication (cancellable via `$/cancelRequest`)                 |
+| [`auth/status`][auth-status]               | Query stored provider authentication state and account metadata                             |
+| [`auth/logout`][auth-logout]               | Clear stored provider credentials                                                           |
 
 ## Plugin-to-Host Callbacks
 
@@ -296,6 +302,7 @@ Standardized `host/*` callback methods (see [Plugin Callbacks] for full request 
 | [`task/started`][task-started]               | Notify the host that a plugin background task has started              |
 | [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task       |
 | [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated           |
+| [`auth/challenge`][auth-challenge]           | Emit interactive login URLs or device codes during `auth/login`        |
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 
@@ -344,6 +351,11 @@ Target resolution checks, in order:
 The harness stubs `host/*` callbacks offline (no network or LLM calls) and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
 
 [attachment-convert]: methods.md#attachmentconvert
+[auth-challenge]: methods.md#authchallenge-notification
+[auth-login]: methods.md#authlogin
+[auth-logout]: methods.md#authlogout
+[auth-resolve]: methods.md#authresolve
+[auth-status]: methods.md#authstatus
 [command-invoke]: methods.md#commandinvoke
 [command-list]: methods.md#commandlist
 [Commands]: ../tui/commands.md#plugin-commands

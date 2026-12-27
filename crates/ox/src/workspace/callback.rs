@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
 use self::tasks::ActivePluginTask;
+pub(crate) use self::tasks::format_auth_challenge_notice;
 
 /// Boxed future returned by an [`EnqueuePromptHandler`].
 pub(crate) type EnqueuePromptFuture =

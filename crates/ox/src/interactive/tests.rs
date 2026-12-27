@@ -2100,6 +2100,7 @@ fn test_resolved_runtime() -> ResolvedRuntime {
         tui: RawTuiConfig::default(),
         acp: toml::Table::new(),
         subagent: SubagentRuntimeConfig::default(),
+        auth_registry: ox_core::client::AuthPluginRegistry::new(),
     }
 }
 

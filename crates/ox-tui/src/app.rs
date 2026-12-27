@@ -159,6 +159,7 @@ pub struct App {
     model_resolver: Option<DebugOpaque<ConfigModelResolver>>,
     doctor_runner: Option<DebugOpaque<dyn DoctorRunner>>,
     doctor: DoctorInspectorState,
+    auth_login_plugin: Option<String>,
     permissions: PermissionQueue,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
@@ -207,6 +208,7 @@ impl App {
             model_resolver: None,
             doctor_runner: None,
             doctor: DoctorInspectorState::default(),
+            auth_login_plugin: None,
             permissions: PermissionQueue::default(),
             mailbox: None,
             mailbox_notify: None,
@@ -235,6 +237,23 @@ impl App {
     #[must_use]
     pub const fn is_daemon_mode(&self) -> bool {
         self.daemon_mode
+    }
+
+    #[must_use]
+    pub const fn is_auth_logging_in(&self) -> bool {
+        self.auth_login_plugin.is_some()
+    }
+
+    pub(crate) fn begin_auth_login(&mut self, plugin_name: String) {
+        self.auth_login_plugin = Some(plugin_name);
+    }
+
+    pub(crate) fn finish_auth_login(&mut self) {
+        self.remove_notice("auth.login");
+        if let Some(plugin_name) = self.auth_login_plugin.take() {
+            let challenge_key = format!("plugin.notice.{plugin_name}.auth.challenge");
+            self.remove_notice(&challenge_key);
+        }
     }
 
     #[must_use]

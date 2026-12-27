@@ -20,6 +20,10 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`task/detach`][task-detach]               | Promote an in-flight foreground `tool/call` to a background task          |
 | [`service/restart`][service-restart]       | Restart a single managed sub-service without reloading the owning plugin  |
 | [`stats/summary`][stats-summary]           | Query aggregated usage and spend totals over a time window                |
+| [`auth/resolve`][auth-resolve]             | Resolve dynamic provider credentials, headers, base URL, and wire hints   |
+| [`auth/login`][auth-login]                 | Start interactive provider authentication (cancellable)                   |
+| [`auth/status`][auth-status]               | Inspect stored provider authentication status                             |
+| [`auth/logout`][auth-logout]               | Clear stored provider credentials                                         |
 
 ## `tool/call`
 
@@ -558,7 +562,180 @@ Response:
 }
 ```
 
+## `auth/resolve`
+
+Resolves provider credentials, optional HTTP headers, dynamic `base_url` override, and [`ProviderWireHints`][auth-dto] for a configured `[providers.<name>]` entry. Plugins advertise support by setting `"provider_auth": true` in their manifest `capabilities`.
+
+When interactive login is required before credentials can be resolved, the plugin returns JSON-RPC error code `-32010` (`AUTH_REQUIRED`). Requests with `force_refresh: true` are never replayed after a crash to avoid double-spending rotating refresh tokens.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "method": "auth/resolve",
+  "params": {
+    "provider": "openai-sub",
+    "wire": "openai",
+    // Optional (defaults to false / omitted)
+    "force_refresh": false,
+    "account": "work"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "result": {
+    // All fields are optional (omitted when unset)
+    "token": "<bearer-token>",
+    "headers": {
+      "X-Account-Id": "acct_123"
+    },
+    "base_url": "https://api.example.com/v1",
+    "expires_at": 1776038400,
+    "wire_hints": {
+      "omit_max_output_tokens": true,
+      "require_instructions": true
+    }
+  }
+}
+```
+
+`wire_hints` (`ProviderWireHints`) carries generic wire-shaping booleans (`omit_max_output_tokens`, `require_instructions`) that merge with static `[providers.<name>.wire_hints]` configuration.
+
+## `auth/login`
+
+Starts interactive authentication for a provider (for example browser OAuth PKCE or headless device-code login). Hosts disable the default short RPC timeout for `auth/login`, forbid crash replay, and forward user cancellation via `$/cancelRequest`.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "method": "auth/login",
+  "params": {
+    // All fields are optional
+    "provider": "openai-sub",
+    "account": "work",
+    "method": "device",
+    "no_browser": false
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "result": {
+    "authenticated": true,
+    // Optional metadata (never secrets)
+    "account_id": "acct_123",
+    "account_label": "user@example.com",
+    "expires_at": 1776038400,
+    "message": "Authenticated with OpenAI."
+  }
+}
+```
+
+### `auth/challenge` Notification
+
+While `auth/login` is in flight, the plugin may emit `auth/challenge` notifications to surface verification URLs and one-time device codes to the host (falling back to `host/notice` on older hosts):
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "auth/challenge",
+  "params": {
+    "message": "Open https://auth.example.com/device and enter code ABCD-1234.",
+    // Optional
+    "verification_url": "https://auth.example.com/device",
+    "user_code": "ABCD-1234",
+    "expires_in_secs": 900
+  }
+}
+```
+
+## `auth/status`
+
+Queries stored authentication status for a provider and optional account without triggering interactive login.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 15,
+  "method": "auth/status",
+  "params": {
+    "provider": "openai-sub",
+    "account": "work"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 15,
+  "result": {
+    "authenticated": true,
+    "account_id": "acct_123",
+    "account_label": "user@example.com",
+    "expires_at": 1776038400,
+    "detail": "active"
+  }
+}
+```
+
+## `auth/logout`
+
+Clears stored credentials for a provider and optional account. Crash replay is forbidden.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 16,
+  "method": "auth/logout",
+  "params": {
+    "provider": "openai-sub",
+    "account": "work"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 16,
+  "result": {
+    "logged_out": true,
+    "message": "Cleared stored credentials."
+  }
+}
+```
+
 [attachment-convert]: #attachmentconvert
+[auth-dto]: ../../../crates/ox-protocol/src/plugin/auth.rs
+[auth-login]: #authlogin
+[auth-logout]: #authlogout
+[auth-resolve]: #authresolve
+[auth-status]: #authstatus
 [command-invoke]: #commandinvoke
 [command-list]: #commandlist
 [Compaction]: ../core/compaction.md

@@ -2051,3 +2051,38 @@ fn inline_skill_pending_submit_preserves_raw_shorthand_across_merges_and_cancel(
     assert!(app.cancel_pending_submit());
     assert_eq!(app.input(), "queued $review one\n\nand two");
 }
+
+#[test]
+fn login_command_dispatches_respects_read_only_guard_and_cancels_on_esc() {
+    let mut app = test_app();
+    type_text(&mut app, "/login openai-sub --device");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::AuthLogin {
+            provider: Some("openai-sub".to_owned()),
+            device: true,
+            no_browser: false,
+        })
+    );
+
+    // Active login blocks duplicate /login and cancels cleanly on Esc.
+    app.begin_auth_login("auth-openai".to_owned());
+    type_text(&mut app, "/login");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc)),
+        Some(AppAction::CancelAuthLogin)
+    );
+    app.finish_auth_login();
+
+    // Read-only observer mode blocks /login with a warning notice.
+    let mut ro_app = test_app().with_read_only(true);
+    type_text(&mut ro_app, "/login");
+    assert_eq!(ro_app.handle_key(key(KeyCode::Enter)), None);
+    let notice = ro_app
+        .notices()
+        .get(crate::app::BUSY_COMMAND_NOTICE_KEY)
+        .expect("read-only warning notice");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert!(notice.message.contains("read-only"));
+}

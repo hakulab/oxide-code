@@ -78,6 +78,10 @@ impl PooledWorkspacePlugins {
                 task_event_tx: None,
             })
             .await?;
+        base_ws
+            .runtime
+            .auth_registry
+            .sync_from_clients(&global_clients);
         let base_global_plugins = global_plugin_configs
             .into_iter()
             .zip(global_clients)
@@ -162,6 +166,9 @@ impl PooledWorkspacePlugins {
             Vec::with_capacity(shared_globals.len() + lease.get().workspace_clients.len());
         combined_clients.extend(shared_globals.iter().cloned());
         combined_clients.extend(lease.get().workspace_clients.iter().cloned());
+        ws.runtime
+            .auth_registry
+            .sync_from_clients(&combined_clients);
         let hook_runner = HookRunner::new(ws.runtime.extensions.hooks.clone())
             .with_plugins(combined_clients.clone());
         let host_callbacks = if shared_globals.is_empty() {

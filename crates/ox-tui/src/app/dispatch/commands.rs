@@ -111,6 +111,12 @@ impl App {
 
             CommandEffect::OpenDoctor => Some(self.open_doctor_overlay()),
 
+            CommandEffect::Login {
+                provider,
+                device,
+                no_browser,
+            } => self.guard_writable(|this| this.apply_login_command(provider, device, no_browser)),
+
             CommandEffect::Plugin(cmd) => self.apply_plugin_command(cmd),
 
             CommandEffect::Compact(focus) => {
@@ -419,6 +425,28 @@ impl App {
         }
     }
 
+    fn apply_login_command(
+        &mut self,
+        provider: Option<String>,
+        device: bool,
+        no_browser: bool,
+    ) -> Option<AppAction> {
+        if self.is_auth_logging_in() {
+            self.push_notice(
+                "auth.login",
+                NoticeSeverity::Warn,
+                "Provider login is already in progress. Press Esc to cancel.",
+            );
+            None
+        } else {
+            Some(AppAction::AuthLogin {
+                provider,
+                device,
+                no_browser,
+            })
+        }
+    }
+
     fn apply_compact_command(&mut self, focus: Option<String>) -> Option<AppAction> {
         if self.is_manual_compacting() {
             self.push_notice(
@@ -633,6 +661,7 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
         | CommandEffect::SideChat(_)
         | CommandEffect::DiffPane(_)
         | CommandEffect::OpenDoctor
+        | CommandEffect::Login { .. }
         | CommandEffect::Plugin(_)
         | CommandEffect::Compact(_)
         | CommandEffect::Recap

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::{
-    PluginDiscoveryContext, inject_tools_sandbox_config, merge_inline_plugin_tables,
-    resolve_effective_plugins_with_ctx,
+    PluginDiscoveryContext, inject_tools_sandbox_config, is_daemon_global_plugin,
+    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
 };
 use super::plugin_entry;
 use crate::test_support::write_executable;
@@ -27,6 +27,7 @@ fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_ove
         exe_dir: Some(exe_dir.path()),
         path_env: None,
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
 
     let mcp: toml::Table = toml::from_str(indoc! {r#"
@@ -129,6 +130,7 @@ fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing
         exe_dir: Some(exe_dir.path()),
         path_env: Some(path_dir.path().as_os_str()),
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
 
     let resolved = resolve_effective_plugins_with_ctx(&[], &ctx);
@@ -151,6 +153,7 @@ fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing
         exe_dir: None,
         path_env: None,
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
     assert_eq!(resolve_effective_plugins_with_ctx(&[], &empty_ctx), []);
 
@@ -163,6 +166,7 @@ fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing
         exe_dir: None,
         path_env: Some(relative_path_env.as_os_str()),
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
     assert_eq!(resolve_effective_plugins_with_ctx(&[], &relative_ctx), []);
 
@@ -191,6 +195,7 @@ fn resolve_effective_plugins_supports_opt_out_config_only_and_explicit_command()
         exe_dir: Some(exe_dir.path()),
         path_env: None,
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
 
     let configured = vec![
@@ -254,6 +259,7 @@ fn resolve_effective_plugins_gates_mcp_on_trust_config_files_inline_config_and_e
         exe_dir: Some(exe_dir.path()),
         path_env: None,
         xdg_config_home: Some(xdg_dir.path()),
+        referenced_auth_plugins: &[],
     };
 
     assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
@@ -351,6 +357,7 @@ fn resolve_effective_plugins_auto_enables_tools_with_unbounded_default_timeout()
         exe_dir: Some(exe_dir.path()),
         path_env: None,
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
 
     let auto = resolve_effective_plugins_with_ctx(&[], &ctx);
@@ -427,6 +434,7 @@ fn assert_layered_plugin_gating(
         exe_dir: Some(exe_dir.path()),
         path_env: None,
         xdg_config_home: Some(xdg_dir.path()),
+        referenced_auth_plugins: &[],
     };
     assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
 
@@ -539,6 +547,7 @@ fn resolve_effective_plugins_applies_and_folds_startup_timeout_defaults() {
         exe_dir: Some(exe_dir.path()),
         path_env: None,
         xdg_config_home: None,
+        referenced_auth_plugins: &[],
     };
 
     let defaults = resolve_effective_plugins_with_ctx(&[], &ctx);
@@ -601,6 +610,56 @@ fn resolve_effective_plugins_applies_and_folds_startup_timeout_defaults() {
         by_name(&resolved, "mcp").env.get("A").map(String::as_str),
         Some("1")
     );
+}
+
+#[test]
+fn resolve_effective_plugins_gates_auth_openai_on_provider_reference_and_explicit_config() {
+    let workdir = TempDir::new().expect("workdir");
+    let exe_dir = TempDir::new().expect("exe dir");
+    let auth_bin = write_executable(exe_dir.path(), "ox-plugin-auth-openai");
+
+    let unreferenced_ctx = PluginDiscoveryContext {
+        workdir: workdir.path(),
+        trust: TrustDecision::Untrusted,
+        exe_dir: Some(exe_dir.path()),
+        path_env: None,
+        xdg_config_home: None,
+        referenced_auth_plugins: &[],
+    };
+    assert_eq!(
+        resolve_effective_plugins_with_ctx(&[], &unreferenced_ctx),
+        []
+    );
+
+    let refs = vec!["auth-openai".to_owned()];
+    let referenced_ctx = PluginDiscoveryContext {
+        referenced_auth_plugins: &refs,
+        ..unreferenced_ctx
+    };
+    let auto_enabled = resolve_effective_plugins_with_ctx(&[], &referenced_ctx);
+    assert_eq!(auto_enabled.len(), 1);
+    assert_eq!(auto_enabled[0].name, "auth-openai");
+    assert_eq!(
+        auto_enabled[0].command,
+        vec![auth_bin.to_string_lossy().into_owned()]
+    );
+
+    let disabled = vec![PluginConfig {
+        enabled: Some(false),
+        ..plugin_entry("auth-openai")
+    }];
+    assert_eq!(
+        resolve_effective_plugins_with_ctx(&disabled, &referenced_ctx),
+        []
+    );
+
+    let explicit = vec![plugin_entry("auth-openai")];
+    let explicitly_enabled = resolve_effective_plugins_with_ctx(&explicit, &unreferenced_ctx);
+    assert_eq!(explicitly_enabled.len(), 1);
+    assert_eq!(explicitly_enabled[0].name, "auth-openai");
+
+    assert!(is_daemon_global_plugin("auth-openai"));
+    assert!(is_daemon_global_plugin("auth-custom"));
 }
 
 #[test]

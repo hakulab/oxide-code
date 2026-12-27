@@ -1577,6 +1577,7 @@ mod tests {
                 tui: RawTuiConfig::default(),
                 acp: toml::Table::new(),
                 subagent: SubagentRuntimeConfig::default(),
+                auth_registry: ox_core::client::AuthPluginRegistry::new(),
             },
             wire,
         }
