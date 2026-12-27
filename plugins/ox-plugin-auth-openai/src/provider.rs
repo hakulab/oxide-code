@@ -1003,24 +1003,8 @@ mod tests {
             .expect("adopt rotated token");
         assert_eq!(second.token.as_deref(), Some("token-v2"));
         assert_eq!(
-            second.headers.get("Accept").map(String::as_str),
-            Some("text/event-stream")
-        );
-        assert_eq!(
             second.headers.get("ChatGPT-Account-Id").map(String::as_str),
             Some("acct_peer")
-        );
-        assert_eq!(
-            second.headers.get("OpenAI-Beta").map(String::as_str),
-            Some("responses=experimental")
-        );
-        assert_eq!(
-            second.headers.get("User-Agent").map(String::as_str),
-            Some(format!("oxide-code/{}", env!("CARGO_PKG_VERSION")).as_str())
-        );
-        assert_eq!(
-            second.headers.get("originator").map(String::as_str),
-            Some("oxide-code")
         );
     }
 

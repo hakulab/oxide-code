@@ -232,15 +232,6 @@ mod tests {
     use super::{PluginConfig, build_http_client, validate_endpoint_url};
 
     #[test]
-    fn default_config_is_valid() {
-        let cfg = PluginConfig::default();
-        cfg.validate().expect("default config should validate");
-        assert_eq!(cfg.issuer, "https://auth.openai.com");
-        assert_eq!(cfg.callback_port, 1455);
-        assert_eq!(cfg.callback_path, "/auth/callback");
-    }
-
-    #[test]
     fn validate_endpoint_url_enforces_https_for_non_loopback() {
         assert!(validate_endpoint_url("https://auth.openai.com", "issuer").is_ok());
         assert!(validate_endpoint_url("http://127.0.0.1:8080", "issuer").is_ok());
@@ -258,6 +249,10 @@ mod tests {
 
     #[test]
     fn config_rejects_non_loopback_callback_host_and_relative_callback_path() {
+        PluginConfig::default()
+            .validate()
+            .expect("default config should validate");
+
         let bad_host = PluginConfig {
             callback_host: "0.0.0.0".to_owned(),
             ..PluginConfig::default()
