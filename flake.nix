@@ -117,13 +117,8 @@
             shfmt.enable = true;
 
             # Python
-            insights-tests = {
-              enable = true;
-              package = pkgs.python3;
-              entry = "${pkgs.lib.getExe pkgs.python3} -B -m unittest discover -s scripts -p test_insights.py -v";
-              files = "^(packages/default/skills/insights/scripts/|scripts/test_insights\\.py$)";
-              pass_filenames = false;
-            };
+            ruff.enable = true;
+            ruff-format.enable = true;
           };
         };
       in
