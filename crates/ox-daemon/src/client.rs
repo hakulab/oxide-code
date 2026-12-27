@@ -47,6 +47,32 @@ pub enum DaemonFrame {
     Notification(RpcNotification),
 }
 
+impl DaemonFrame {
+    /// Parses a single newline-delimited JSON-RPC 2.0 line into a [`DaemonFrame`].
+    pub fn parse_line(line: &str) -> Result<Self> {
+        match ox_jsonrpc::parse_frame(line) {
+            Ok(ParsedFrame::Response(resp)) => Ok(Self::Response(resp)),
+            Ok(ParsedFrame::Request(req)) => {
+                if req.id.is_some() {
+                    Ok(Self::Request(req))
+                } else {
+                    Ok(Self::Notification(RpcNotification {
+                        jsonrpc: req.jsonrpc,
+                        method: req.method,
+                        params: req.params,
+                    }))
+                }
+            }
+            Err(err_resp) => {
+                let detail = err_resp
+                    .error
+                    .map_or_else(|| "invalid JSON-RPC frame".to_owned(), |err| err.message);
+                bail!("malformed JSON-RPC frame from daemon: {detail}");
+            }
+        }
+    }
+}
+
 /// Async NDJSON-RPC 2.0 client connected to a local `ox daemon` Unix domain socket.
 pub struct DaemonClient {
     reader: LineReader<OwnedReadHalf>,
@@ -76,6 +102,19 @@ impl DaemonClient {
             next_id: 1,
             buffered_frames: VecDeque::new(),
         }
+    }
+
+    /// Consumes this client and returns its underlying read/write halves, next request ID, and
+    /// any frames buffered during synchronous handshake calls.
+    pub fn into_parts(
+        self,
+    ) -> (
+        LineReader<OwnedReadHalf>,
+        OwnedWriteHalf,
+        u64,
+        VecDeque<DaemonFrame>,
+    ) {
+        (self.reader, self.writer, self.next_id, self.buffered_frames)
     }
 
     /// Connects a verified [`UnixStream`] to `socket_path`, transparently auto-starting a detached
@@ -341,26 +380,7 @@ impl DaemonClient {
         let Some(line) = self.reader.read_line().await? else {
             return Ok(None);
         };
-        match ox_jsonrpc::parse_frame(&line) {
-            Ok(ParsedFrame::Response(resp)) => Ok(Some(DaemonFrame::Response(resp))),
-            Ok(ParsedFrame::Request(req)) => {
-                if req.id.is_some() {
-                    Ok(Some(DaemonFrame::Request(req)))
-                } else {
-                    Ok(Some(DaemonFrame::Notification(RpcNotification {
-                        jsonrpc: req.jsonrpc,
-                        method: req.method,
-                        params: req.params,
-                    })))
-                }
-            }
-            Err(err_resp) => {
-                let detail = err_resp
-                    .error
-                    .map_or_else(|| "invalid JSON-RPC frame".to_owned(), |err| err.message);
-                bail!("malformed JSON-RPC frame from daemon: {detail}");
-            }
-        }
+        DaemonFrame::parse_line(&line).map(Some)
     }
 }
 

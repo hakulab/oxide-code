@@ -1944,7 +1944,8 @@ async fn agent_host_deferred_session_lifecycle_and_fork_behaviors() {
     assert!(ephemeral.agent.session().is_none());
     assert!(
         ephemeral
-            .fork_session(None, ForkPoint::Head, None)
+            .fork_session(None, ForkPoint::Head, None, false)
+            .await
             .expect("ephemeral fork_session")
             .is_none()
     );
@@ -1969,12 +1970,14 @@ async fn agent_host_deferred_session_lifecycle_and_fork_behaviors() {
     let mut host = test_agent_host(dir.path(), Some(Arc::clone(&store)));
 
     let err = host
-        .fork_session(None, ForkPoint::Head, None)
+        .fork_session(None, ForkPoint::Head, None, false)
+        .await
         .expect_err("forking unpersisted draft should fail");
     assert_eq!(err.to_string(), "nothing to fork yet, send a message first");
 
     let forked = host
-        .fork_session(Some("existing-1"), ForkPoint::Head, Some("Side"))
+        .fork_session(Some("existing-1"), ForkPoint::Head, Some("Side"), false)
+        .await
         .expect("forking existing session from draft should succeed")
         .expect("forked session record");
     assert_eq!(forked.messages, saved);
@@ -2013,6 +2016,7 @@ async fn agent_host_deferred_session_lifecycle_and_fork_behaviors() {
 
     let (switched_msgs, has_summary) = host
         .switch_session("existing-1")
+        .await
         .expect("switching from draft to existing session should succeed");
     assert_eq!(switched_msgs, saved);
     assert!(!has_summary);

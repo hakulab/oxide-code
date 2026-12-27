@@ -13,6 +13,30 @@ where
     B: Backend,
     H: RunnerHost<B>,
 {
+    if let Some(daemon_res) = ctx.host.switch_daemon_model(target) {
+        match daemon_res {
+            Ok(()) => {
+                ctx.app.set_daemon_model(target.to_owned());
+                ctx.host.sync_context_metadata(ctx.app);
+                upsert_model_notice(
+                    ctx.app,
+                    MODEL_SWITCH_NOTICE_KEY,
+                    NoticeSeverity::Info,
+                    format!("Model: {target}"),
+                );
+            }
+            Err(err) => {
+                upsert_model_notice(
+                    ctx.app,
+                    MODEL_SWITCH_NOTICE_KEY,
+                    NoticeSeverity::Error,
+                    format!("Failed to switch model: {err}"),
+                );
+            }
+        }
+        return;
+    }
+
     let current_effort = ctx.app.reasoning_effort();
     match ctx.host.switch_model(target, current_effort) {
         Ok(outcome) => {

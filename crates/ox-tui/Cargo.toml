@@ -19,6 +19,7 @@ crossterm.workspace = true
 futures-util.workspace = true
 indoc.workspace = true
 ox-core.workspace = true
+ox-daemon = { workspace = true, default-features = false, features = ["client"] }
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
 ox-sys.workspace = true

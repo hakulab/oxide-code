@@ -1,0 +1,950 @@
+//! Async Unix-socket daemon [`RunnerHost`] implementation and ACP frame translation.
+
+mod handshake;
+mod pump;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_pump;
+mod translate;
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow};
+use ox_core::agent::{
+    AgentEvent, AgentEventStream, CancellationToken, DetachHandle, SteeringMessage, SteeringMode,
+    SteeringOrigin, SteeringReceiver,
+};
+use ox_core::client::ReasoningEffort;
+use ox_core::compaction::{
+    CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
+};
+use ox_core::context::AgentContextMetadata;
+use ox_core::doctor::DoctorRunner;
+use ox_core::hooks::HookInput;
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+use ox_core::permissions::SessionMode;
+use ox_core::session::{ForkPoint, SessionRecord};
+use ox_core::subagent::{ForkedSession, ModelResolution, SpawnRun, TeamEvent};
+use ox_daemon::{
+    AcpPromptBlock, DaemonAttachMode, DaemonClient, DaemonSessionInfo, SessionCompactResult,
+    SessionForkParams, SessionForkResult, SessionRewindParams, SessionRewindResult,
+    encode_prompt_blocks,
+};
+use ox_sys::sync::lock_unpoisoned;
+use ratatui::Terminal;
+use ratatui::backend::{Backend, CrosstermBackend};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use self::handshake::{StartupReplay, apply_initial_session_options, perform_startup_session};
+use self::pump::{DaemonPump, DaemonPumpStartup};
+use super::actions::copy_to_system_clipboard;
+use super::host::{
+    CompactPrepared, DetachedCompactFuture, EditorOutcome, ForkSessionFuture, RewindFuture,
+    RunnerHost, SwitchSessionFuture,
+};
+use super::state::BackgroundEvent;
+use super::terminal::{
+    resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
+};
+use crate::app::App;
+use crate::clipboard::CopySummary;
+use crate::permissions::PendingPermissionRequest;
+
+const ACP_CONFIG_ID_MODEL: &str = "model";
+const ACP_CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
+const ACP_CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
+const DETACH_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+const READ_ONLY_ERROR: &str = "Session is attached in read-only observer mode.";
+
+/// Startup action for [`run_tui_daemon`](super::run_tui_daemon).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonSessionStartup {
+    /// Create a brand-new daemon-hosted session (`session/new`).
+    New,
+    /// Attach to an already-live daemon session (`daemon/attach`).
+    Attach {
+        session_id: String,
+        mode: DaemonAttachMode,
+    },
+    /// Attach if live in daemon, otherwise load from SQLite (`session/load`).
+    Resume(String),
+    /// Resume the most recently updated session for `cwd`, or create a new one if none exists.
+    Continue,
+    /// Fork an existing session (`session/fork`), or the latest session when `None`.
+    Fork(Option<String>),
+    /// Open the interactive `/resume` picker without creating a session immediately.
+    Pick,
+}
+
+/// Configuration for launching the interactive TUI backed by `ox daemon`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonTuiOptions {
+    pub cwd: PathBuf,
+    pub startup: DaemonSessionStartup,
+    pub initial_model: Option<String>,
+    pub initial_effort: Option<ReasoningEffort>,
+    pub initial_mode: Option<SessionMode>,
+}
+
+/// Outcome returned when [`run_tui_daemon`](super::run_tui_daemon) exits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DaemonTuiExit {
+    /// Session ID detached cleanly without stopping the daemon session.
+    pub detached_session_id: Option<String>,
+}
+
+/// Out-of-band events delivered from the daemon socket-pump task to the TUI event loop.
+#[derive(Debug)]
+pub(super) enum DaemonHostEvent {
+    /// Clears the active session transcript before applying snapshot replay frames.
+    SnapshotReset,
+    /// Signals that history replay finished and reports whether the session is currently busy.
+    ReplayComplete { is_busy: bool },
+    /// Replayed or peer-submitted user message text chunk.
+    UserMessageChunk { text: String },
+    /// Agent event received while no local turn stream is active.
+    OutOfBandAgentEvent { event: AgentEvent },
+    /// Usage and cumulative cost update from the daemon.
+    UsageUpdate {
+        used_tokens: u64,
+        context_window: Option<u64>,
+        cost_micros: Option<i64>,
+    },
+    /// Structured notice emitted by the daemon.
+    Notice { level: String, message: String },
+    /// Session mode changed by the daemon or another attached client.
+    ModeUpdated { mode: SessionMode },
+    /// Session configuration options updated by the daemon.
+    ConfigOptionsUpdated {
+        model: Option<String>,
+        effort: Option<ReasoningEffort>,
+        mode: Option<SessionMode>,
+    },
+    /// Background subagent or team event emitted by the daemon.
+    TeamEvent(TeamEvent),
+    /// Session was rewound on the daemon.
+    SessionRewound { turn_index: usize, files_only: bool },
+    /// Static context metadata refreshed from `_session/context_metadata`.
+    ContextMetadata(AgentContextMetadata),
+    /// Tool permission prompt delivered in FIFO order with cancellation notifications.
+    PermissionRequest(PendingPermissionRequest),
+    /// Another attached client resolved a pending permission (`$/cancel_request`).
+    CancelPermissionRequest { request_id: String },
+    /// Active session ID changed after `session/new` or `session/fork`.
+    SessionBound { session_id: String },
+    /// Daemon socket closed or errored.
+    Disconnected(String),
+}
+
+/// Commands sent from [`DaemonRunnerHost`] to the dedicated socket-pump task.
+pub(super) enum DaemonCommand {
+    StartPrompt {
+        session_id: Option<String>,
+        cwd: String,
+        prompt: Vec<Value>,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    },
+    SendSteering {
+        session_id: String,
+        message: SteeringMessage,
+        mode: SteeringMode,
+    },
+    CancelTurn {
+        session_id: Option<String>,
+    },
+    DetachTask {
+        session_id: String,
+    },
+    SetMode {
+        session_id: String,
+        mode: SessionMode,
+    },
+    SetConfigOption {
+        session_id: String,
+        config_id: String,
+        value: Value,
+    },
+    StartBtw {
+        session_id: String,
+        prompt: String,
+        btw_id: String,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    },
+    CancelBtw {
+        btw_id: String,
+    },
+    StartCompact {
+        session_id: String,
+        focus: Option<String>,
+        reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
+    },
+    Rewind {
+        params: SessionRewindParams,
+        reply_tx: oneshot::Sender<std::result::Result<SessionRewindResult, String>>,
+    },
+    ForkSession {
+        params: SessionForkParams,
+        reply_tx: oneshot::Sender<std::result::Result<SessionForkResult, String>>,
+    },
+    StartSideTurn {
+        session_id: Option<String>,
+        source_session_id: Option<String>,
+        cwd: String,
+        prompt: String,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    },
+    CancelSideTurn {
+        session_id: Option<String>,
+    },
+    SwitchSession {
+        old_session_id: Option<String>,
+        new_session_id: String,
+        cwd: String,
+        reply_tx: oneshot::Sender<std::result::Result<(), String>>,
+    },
+    DetachSession {
+        session_id: Option<String>,
+    },
+    ListSessions {
+        cwd: Option<PathBuf>,
+        reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
+    },
+    PermissionResponse {
+        rpc_id: Value,
+        option_id: String,
+    },
+    QueryContextMetadata {
+        session_id: String,
+    },
+    DetachAndClose {
+        session_id: Option<String>,
+        ack_tx: oneshot::Sender<()>,
+    },
+}
+
+/// [`RunnerHost`] implementation backed by an `ox daemon` Unix-socket connection.
+pub(super) struct DaemonRunnerHost {
+    cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
+    daemon_rx: Option<mpsc::UnboundedReceiver<DaemonHostEvent>>,
+    session_id: Arc<Mutex<Option<String>>>,
+    cwd: PathBuf,
+    read_only: bool,
+    detached: Arc<AtomicBool>,
+    disconnected: Arc<AtomicBool>,
+    detached_session_id: Option<String>,
+    detach_ack_rx: Option<oneshot::Receiver<()>>,
+    pump_task: Option<JoinHandle<()>>,
+    btw_counter: AtomicU64,
+    doctor_runner: Option<Arc<dyn DoctorRunner>>,
+    keyboard_enhancement: bool,
+}
+
+pub(super) struct DaemonHandshakeResult {
+    pub(super) host: DaemonRunnerHost,
+    pub(super) initial_session_id: Option<String>,
+    pub(super) initial_read_only: bool,
+    pub(super) initial_mode: Option<SessionMode>,
+    pub(super) initial_model: Option<String>,
+    pub(super) initial_effort: Option<ReasoningEffort>,
+    pub(super) context_metadata: Option<AgentContextMetadata>,
+}
+
+impl DaemonRunnerHost {
+    /// Performs the ACP `initialize` handshake and startup session attach/create/load on `client`,
+    /// then spawns the background socket-pump task.
+    pub(super) async fn connect(
+        mut client: DaemonClient,
+        options: DaemonTuiOptions,
+        doctor_runner: Option<Arc<dyn DoctorRunner>>,
+        keyboard_enhancement: bool,
+    ) -> Result<DaemonHandshakeResult> {
+        let caps = json!({
+            "session": {
+                "notices": true,
+                "compaction": true,
+                "team": true,
+            }
+        });
+        _ = client
+            .initialize(Some(caps))
+            .await
+            .context("daemon initialize handshake failed")?;
+
+        let cwd_str = options.cwd.display().to_string();
+        let mut startup = perform_startup_session(&mut client, options.startup, &cwd_str).await?;
+        if !startup.read_only
+            && let Some(sid) = startup.session_id.clone()
+        {
+            apply_initial_session_options(
+                &mut client,
+                &sid,
+                options.initial_model,
+                options.initial_effort,
+                options.initial_mode,
+                &mut startup,
+            )
+            .await;
+        }
+        let context_metadata = match startup.session_id.as_deref() {
+            Some(sid) => client.session_context_metadata(sid).await.ok(),
+            None => None,
+        };
+
+        let (reader, writer, next_id, buffered_frames) = client.into_parts();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (daemon_tx, daemon_rx) = mpsc::unbounded_channel();
+        let shared_session_id = Arc::new(Mutex::new(startup.session_id.clone()));
+        let disconnected = Arc::new(AtomicBool::new(false));
+        let read_only = startup.read_only;
+
+        let pump_startup = match startup.replay {
+            StartupReplay::None => DaemonPumpStartup {
+                replayed_from_snapshot: false,
+                replay_expected: false,
+                is_busy: false,
+            },
+            StartupReplay::Expected {
+                replayed_from_snapshot,
+                is_busy,
+            } => DaemonPumpStartup {
+                replayed_from_snapshot,
+                replay_expected: true,
+                is_busy,
+            },
+        };
+        let mut pump = DaemonPump::new(
+            reader,
+            writer,
+            next_id,
+            buffered_frames,
+            cmd_tx.clone(),
+            daemon_tx,
+            Arc::clone(&shared_session_id),
+            Arc::clone(&disconnected),
+            startup.session_id.clone(),
+            read_only,
+            pump_startup,
+        );
+        let pump_task = tokio::spawn(async move {
+            pump.run(cmd_rx).await;
+        });
+
+        let host = Self {
+            cmd_tx,
+            daemon_rx: Some(daemon_rx),
+            session_id: shared_session_id,
+            cwd: options.cwd,
+            read_only,
+            detached: Arc::new(AtomicBool::new(false)),
+            disconnected,
+            detached_session_id: None,
+            detach_ack_rx: None,
+            pump_task: Some(pump_task),
+            btw_counter: AtomicU64::new(1),
+            doctor_runner,
+            keyboard_enhancement,
+        };
+
+        Ok(DaemonHandshakeResult {
+            host,
+            initial_session_id: startup.session_id,
+            initial_read_only: read_only,
+            initial_mode: startup.mode,
+            initial_model: startup.model,
+            initial_effort: startup.effort,
+            context_metadata,
+        })
+    }
+
+    fn current_session_id(&self) -> Option<String> {
+        lock_unpoisoned(&self.session_id).clone()
+    }
+
+    fn detach_inner(&mut self) -> bool {
+        if self.detached.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        if self.disconnected.load(Ordering::Acquire) {
+            return true;
+        }
+        let sid = self.current_session_id();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(DaemonCommand::DetachAndClose {
+                session_id: sid.clone(),
+                ack_tx,
+            })
+            .is_ok()
+        {
+            self.detached_session_id = sid;
+            self.detach_ack_rx = Some(ack_rx);
+        }
+        true
+    }
+
+    /// Waits briefly for the background pump to flush `daemon/detach` + `shutdown` and returns
+    /// the detached session ID if a clean detach occurred.
+    pub(super) async fn finish(mut self) -> DaemonTuiExit {
+        if !self.detached.load(Ordering::Acquire) && !self.disconnected.load(Ordering::Acquire) {
+            _ = self.detach_inner();
+        }
+        if let Some(ack_rx) = self.detach_ack_rx.take() {
+            _ = tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await;
+        }
+        if let Some(task) = self.pump_task.take() {
+            task.abort();
+        }
+        let detached_session_id = if self.disconnected.load(Ordering::Acquire) {
+            None
+        } else {
+            self.detached_session_id
+        };
+        DaemonTuiExit {
+            detached_session_id,
+        }
+    }
+}
+
+impl<B: Backend> RunnerHost<B> for DaemonRunnerHost
+where
+    B: DaemonTerminalBackend,
+{
+    fn is_daemon_mode(&self) -> bool {
+        true
+    }
+
+    fn detach_from_daemon(&mut self) -> bool {
+        self.detach_inner()
+    }
+
+    fn detach_session(&mut self) {
+        let old_id = lock_unpoisoned(&self.session_id).take();
+        _ = self
+            .cmd_tx
+            .send(DaemonCommand::DetachSession { session_id: old_id });
+    }
+
+    fn send_daemon_steering(&mut self, message: SteeringMessage, mode: SteeringMode) -> bool {
+        if self.read_only {
+            return true;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self.cmd_tx.send(DaemonCommand::SendSteering {
+                session_id,
+                message,
+                mode,
+            });
+        }
+        true
+    }
+
+    fn detach_daemon_task(&mut self) -> bool {
+        if self.read_only {
+            return true;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self.cmd_tx.send(DaemonCommand::DetachTask { session_id });
+        }
+        true
+    }
+
+    fn switch_daemon_model(&mut self, target: &str) -> Option<std::result::Result<(), String>> {
+        if self.read_only {
+            return Some(Err(READ_ONLY_ERROR.to_owned()));
+        }
+        if let Some(session_id) = self.current_session_id()
+            && self
+                .cmd_tx
+                .send(DaemonCommand::SetConfigOption {
+                    session_id,
+                    config_id: ACP_CONFIG_ID_MODEL.to_owned(),
+                    value: Value::String(target.to_owned()),
+                })
+                .is_err()
+        {
+            return Some(Err("daemon connection closed".to_owned()));
+        }
+        Some(Ok(()))
+    }
+
+    fn take_daemon_event_rx(&mut self) -> Option<mpsc::UnboundedReceiver<DaemonHostEvent>> {
+        self.daemon_rx.take()
+    }
+
+    fn fetch_daemon_sessions(
+        &self,
+        cwd: Option<PathBuf>,
+        tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    ) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(DaemonCommand::ListSessions { cwd, reply_tx })
+            .is_err()
+        {
+            return;
+        }
+        let bg_tx = tx.clone();
+        tokio::spawn(async move {
+            if let Ok(Ok(sessions)) = reply_rx.await {
+                _ = bg_tx.send(BackgroundEvent::DaemonSessionsLoaded(sessions));
+            }
+        });
+    }
+
+    fn start_turn(
+        &mut self,
+        messages: Vec<Message>,
+        _steering: SteeringReceiver,
+        cancel: CancellationToken,
+        _detach: DetachHandle,
+        _prompt_origin: SteeringOrigin,
+    ) -> AgentEventStream {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        if self.read_only {
+            _ = event_tx.send(AgentEvent::Error(READ_ONLY_ERROR.to_owned()));
+            return Box::pin(unbounded_receiver_stream(event_rx));
+        }
+        let prompt_blocks = encode_last_user_prompt(&messages);
+        let session_id = self.current_session_id();
+        let cwd = self.cwd.display().to_string();
+
+        if self
+            .cmd_tx
+            .send(DaemonCommand::StartPrompt {
+                session_id: session_id.clone(),
+                cwd,
+                prompt: prompt_blocks,
+                event_tx: event_tx.clone(),
+            })
+            .is_err()
+        {
+            _ = event_tx.send(AgentEvent::Error(
+                "daemon connection closed before prompt could be sent".to_owned(),
+            ));
+        }
+
+        let cancel_cmd = self.cmd_tx.clone();
+        let detached_flag = Arc::clone(&self.detached);
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            if !detached_flag.load(Ordering::Acquire) {
+                _ = cancel_cmd.send(DaemonCommand::CancelTurn { session_id });
+            }
+        });
+
+        Box::pin(unbounded_receiver_stream(event_rx))
+    }
+
+    fn start_ephemeral_fork(
+        &mut self,
+        _history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.to_owned());
+        }
+        let Some(session_id) = self.current_session_id() else {
+            return Err("no active daemon session for /btw".to_owned());
+        };
+        let btw_num = self.btw_counter.fetch_add(1, Ordering::Relaxed);
+        let btw_id = format!("btw-{btw_num}");
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        self.cmd_tx
+            .send(DaemonCommand::StartBtw {
+                session_id,
+                prompt,
+                btw_id: btw_id.clone(),
+                event_tx,
+            })
+            .map_err(|_| "daemon connection closed".to_owned())?;
+
+        let cancel_cmd = self.cmd_tx.clone();
+        let detached_flag = Arc::clone(&self.detached);
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            if !detached_flag.load(Ordering::Acquire) {
+                _ = cancel_cmd.send(DaemonCommand::CancelBtw { btw_id });
+            }
+        });
+
+        Ok(Box::pin(unbounded_receiver_stream(event_rx)))
+    }
+
+    fn start_side_turn(
+        &mut self,
+        _history: Vec<Message>,
+        prompt: String,
+        session_id: Option<String>,
+        cancel: CancellationToken,
+    ) -> std::result::Result<SpawnRun, String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.to_owned());
+        }
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        self.cmd_tx
+            .send(DaemonCommand::StartSideTurn {
+                session_id: session_id.clone(),
+                source_session_id: self.current_session_id(),
+                cwd: self.cwd.display().to_string(),
+                prompt,
+                event_tx,
+            })
+            .map_err(|_| "daemon connection closed".to_owned())?;
+
+        let cancel_cmd = self.cmd_tx.clone();
+        let detached_flag = Arc::clone(&self.detached);
+        let cancel_sid = session_id.clone();
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            if !detached_flag.load(Ordering::Acquire) {
+                _ = cancel_cmd.send(DaemonCommand::CancelSideTurn {
+                    session_id: cancel_sid,
+                });
+            }
+        });
+
+        Ok(SpawnRun {
+            session_id,
+            stream: Box::pin(unbounded_receiver_stream(event_rx)),
+            model: String::new(),
+            pricing: None,
+            provider: None,
+            resolution: ModelResolution::Inherited,
+        })
+    }
+
+    fn persist_turn_messages(
+        &mut self,
+        _messages: &[Message],
+        _persisted_prefix_len: usize,
+        _compacted: bool,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn persist_side_messages(
+        &mut self,
+        _session_id: Option<&str>,
+        _messages: &[Message],
+        _prefix_len: usize,
+        _compacted: bool,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_> {
+        Box::pin(async move {
+            if self.read_only {
+                return Err(READ_ONLY_ERROR.to_owned());
+            }
+            let Some(session_id) = self.current_session_id() else {
+                return Ok(());
+            };
+            let params = SessionRewindParams {
+                session_id,
+                turn_index,
+                restore_files: Some(false),
+                files_only: false,
+                force_overwrite: false,
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.cmd_tx
+                .send(DaemonCommand::Rewind { params, reply_tx })
+                .map_err(|_| "daemon connection closed".to_owned())?;
+            reply_rx
+                .await
+                .map_err(|_| "daemon connection closed during rewind".to_owned())?
+                .map(|_| ())
+        })
+    }
+
+    fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome> {
+        B::open_editor(terminal, initial, self.keyboard_enhancement)
+    }
+
+    fn fork_session<'a>(
+        &'a mut self,
+        source_id: Option<&'a str>,
+        _at: ForkPoint,
+        title: Option<&'a str>,
+        read_only: bool,
+    ) -> ForkSessionFuture<'a> {
+        Box::pin(async move {
+            if self.read_only {
+                return Err(anyhow!(READ_ONLY_ERROR));
+            }
+            let current = self.current_session_id();
+            let Some(source) = source_id.or(current.as_deref()) else {
+                return Err(anyhow!("nothing to fork yet, send a message first"));
+            };
+            let params = SessionForkParams {
+                session_id: source.to_owned(),
+                cwd: Some(self.cwd.clone()),
+                mcp_servers: None,
+                read_only,
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.cmd_tx
+                .send(DaemonCommand::ForkSession { params, reply_tx })
+                .map_err(|_| anyhow!("daemon connection closed"))?;
+            let result = reply_rx
+                .await
+                .map_err(|_| anyhow!("daemon connection closed during fork"))?
+                .map_err(anyhow::Error::msg)?;
+            let now = ox_core::sqlite::now_millis();
+            Ok(Some(ForkedSession {
+                record: SessionRecord {
+                    id: result.session_id,
+                    title: title.unwrap_or("Forked session").to_owned(),
+                    model: String::new(),
+                    working_dir: self.cwd.display().to_string(),
+                    parent_session_id: Some(source.to_owned()),
+                    forked_from_seq: None,
+                    created_at: now,
+                    updated_at: now,
+                    archived_at: None,
+                    cost_micros: None,
+                },
+                messages: Vec::new(),
+            }))
+        })
+    }
+
+    fn switch_session<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a> {
+        Box::pin(async move {
+            let old_session_id = self.current_session_id();
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.cmd_tx
+                .send(DaemonCommand::SwitchSession {
+                    old_session_id,
+                    new_session_id: session_id.to_owned(),
+                    cwd: self.cwd.display().to_string(),
+                    reply_tx,
+                })
+                .map_err(|_| anyhow!("daemon connection closed"))?;
+            reply_rx
+                .await
+                .map_err(|_| anyhow!("daemon connection closed during switch"))?
+                .map_err(anyhow::Error::msg)?;
+            Ok((Vec::new(), false))
+        })
+    }
+
+    fn start_compact(
+        &mut self,
+        _messages: Vec<Message>,
+        trigger: CompactionTrigger,
+        focus: Option<String>,
+        _cancel: CancellationToken,
+    ) -> Option<DetachedCompactFuture> {
+        if self.read_only {
+            return None;
+        }
+        let session_id = self.current_session_id()?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DaemonCommand::StartCompact {
+                session_id,
+                focus,
+                reply_tx,
+            })
+            .ok()?;
+        Some(Box::pin(async move {
+            let outcome = match reply_rx.await {
+                Ok(Ok(res)) if res.compacted => Ok(CompactPrepared::Daemon {
+                    outcome: CompactionOutcome {
+                        before_messages: res.before_messages.unwrap_or(0),
+                        after_messages: res.after_messages.unwrap_or(0),
+                        summary: String::new(),
+                        metadata: CompactionMetadata::default(),
+                        trigger,
+                        compacted_prefix_len: 0,
+                        active_skills: Vec::new(),
+                    },
+                }),
+                Ok(Ok(_)) => Err(CompactionError::NothingToCompact),
+                Ok(Err(_)) => Err(CompactionError::Unavailable),
+                Err(_) => return None,
+            };
+            Some(outcome)
+        }))
+    }
+
+    fn commit_compact(
+        &mut self,
+        prepared: CompactPrepared,
+        _messages: &mut Vec<Message>,
+    ) -> std::result::Result<CompactionOutcome, CompactionError> {
+        match prepared {
+            CompactPrepared::Daemon { outcome } => Ok(outcome),
+            CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
+            #[cfg(test)]
+            CompactPrepared::Mock { .. } => Err(CompactionError::NothingToCompact),
+        }
+    }
+
+    fn set_reasoning_effort(
+        &mut self,
+        requested: ReasoningEffort,
+        _active_model_key: Option<&str>,
+    ) -> Option<ReasoningEffort> {
+        if self.read_only {
+            return None;
+        }
+        if let Some(session_id) = self.current_session_id()
+            && let Ok(val) = serde_json::to_value(requested)
+        {
+            _ = self.cmd_tx.send(DaemonCommand::SetConfigOption {
+                session_id,
+                config_id: ACP_CONFIG_ID_THOUGHT_LEVEL.to_owned(),
+                value: val,
+            });
+        }
+        Some(requested)
+    }
+
+    fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
+        self.doctor_runner.clone()
+    }
+
+    fn sync_context_metadata(&self, _app: &mut App) {
+        if let Some(session_id) = self.current_session_id() {
+            _ = self
+                .cmd_tx
+                .send(DaemonCommand::QueryContextMetadata { session_id });
+        }
+    }
+
+    fn set_session_mode(&mut self, mode: SessionMode) {
+        if self.read_only {
+            return;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self
+                .cmd_tx
+                .send(DaemonCommand::SetMode { session_id, mode });
+        }
+    }
+
+    fn set_mouse_capture(&mut self, terminal: &mut Terminal<B>, enabled: bool) -> Result<()> {
+        B::set_mouse_capture(terminal, enabled)
+    }
+
+    fn copy_to_clipboard(&mut self, text: &str) -> io::Result<CopySummary> {
+        copy_to_system_clipboard(text)
+    }
+
+    fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()> {
+        B::on_suspend(terminal, self.keyboard_enhancement)
+    }
+
+    fn on_resume(&mut self, terminal: &mut Terminal<B>) -> Result<()> {
+        B::on_resume(terminal, self.keyboard_enhancement)
+    }
+
+    fn on_prompt_wait(&mut self, _input: HookInput) {}
+}
+
+/// Terminal control hooks abstracted over `CrosstermBackend` and `TestBackend`.
+pub(super) trait DaemonTerminalBackend: Backend + Sized {
+    fn open_editor(
+        terminal: &mut Terminal<Self>,
+        initial: &str,
+        keyboard_enhancement: bool,
+    ) -> Result<EditorOutcome>;
+
+    fn set_mouse_capture(terminal: &mut Terminal<Self>, enabled: bool) -> Result<()>;
+
+    fn on_suspend(terminal: &mut Terminal<Self>, keyboard_enhancement: bool) -> Result<()>;
+
+    fn on_resume(terminal: &mut Terminal<Self>, keyboard_enhancement: bool) -> Result<()>;
+}
+
+impl DaemonTerminalBackend for CrosstermBackend<io::Stdout> {
+    fn open_editor(
+        terminal: &mut Terminal<Self>,
+        initial: &str,
+        keyboard_enhancement: bool,
+    ) -> Result<EditorOutcome> {
+        suspend_and_edit(terminal, initial, keyboard_enhancement)
+    }
+
+    fn set_mouse_capture(terminal: &mut Terminal<Self>, enabled: bool) -> Result<()> {
+        set_terminal_mouse_capture(terminal, enabled).map_err(Into::into)
+    }
+
+    fn on_suspend(terminal: &mut Terminal<Self>, keyboard_enhancement: bool) -> Result<()> {
+        suspend_and_resume(terminal, keyboard_enhancement)
+    }
+
+    fn on_resume(terminal: &mut Terminal<Self>, keyboard_enhancement: bool) -> Result<()> {
+        resume_terminal(terminal, keyboard_enhancement)
+    }
+}
+
+impl DaemonTerminalBackend for ratatui::backend::TestBackend {
+    fn open_editor(
+        _terminal: &mut Terminal<Self>,
+        initial: &str,
+        _keyboard_enhancement: bool,
+    ) -> Result<EditorOutcome> {
+        Ok(EditorOutcome::Updated(initial.to_owned()))
+    }
+
+    fn set_mouse_capture(_terminal: &mut Terminal<Self>, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn on_suspend(_terminal: &mut Terminal<Self>, _keyboard_enhancement: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn on_resume(_terminal: &mut Terminal<Self>, _keyboard_enhancement: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) fn encode_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
+    let acp_blocks: Vec<AcpPromptBlock> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } if !text.is_empty() => {
+                Some(AcpPromptBlock::Text { text: text.clone() })
+            }
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                source: AttachmentSource::Base64 { data },
+            } => Some(AcpPromptBlock::Base64Attachment {
+                media_type: media_type.clone(),
+                filename: filename.clone(),
+                data: data.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    encode_prompt_blocks(&acp_blocks)
+}
+
+fn encode_last_user_prompt(messages: &[Message]) -> Vec<Value> {
+    let Some(last_user) = messages.iter().rev().find(|m| m.role == Role::User) else {
+        return Vec::new();
+    };
+    encode_content_blocks(&last_user.content)
+}
+
+fn unbounded_receiver_stream(
+    mut rx: mpsc::UnboundedReceiver<AgentEvent>,
+) -> impl futures_util::Stream<Item = AgentEvent> + Send + 'static {
+    futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
+}

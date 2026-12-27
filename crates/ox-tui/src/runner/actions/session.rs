@@ -29,11 +29,19 @@ const SESSION_REWIND_NOTICE_KEY: &str = "session.rewind";
 
 const MAX_SUMMARY_DETAIL_PATHS: usize = 4;
 
-pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: usize,
     prefill: bool,
 ) {
+    if ctx.app.active_session().is_read_only() {
+        ctx.app.push_notice(
+            SESSION_REWIND_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "Read-only observer mode: cannot rewind session.",
+        );
+        return;
+    }
     if !guard_no_active_turn(ctx, "rewind") {
         return;
     }
@@ -58,7 +66,8 @@ pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
             prefill,
             RewindMode::ChatOnly,
             ConflictPolicy::SkipConflicting,
-        );
+        )
+        .await;
         if bash_count > 0 {
             let phrase = crate::pluralize(bash_count, "bash command was", "bash commands were");
             ctx.app.push_system_message(format!(
@@ -70,13 +79,21 @@ pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: usize,
     prefill: bool,
     mode: RewindMode,
     conflict_policy: ConflictPolicy,
 ) {
+    if ctx.app.active_session().is_read_only() {
+        ctx.app.push_notice(
+            SESSION_REWIND_NOTICE_KEY,
+            NoticeSeverity::Warn,
+            "Read-only observer mode: cannot rewind session.",
+        );
+        return;
+    }
     if !guard_no_active_turn(ctx, "rewind") {
         return;
     }
@@ -100,7 +117,7 @@ pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
     if mode != RewindMode::FilesOnly {
         let needs_store_rewind = rewind_needs_store_update(ctx, turn_index);
         if needs_store_rewind {
-            if let Err(err) = ctx.host.on_rewind(turn_index) {
+            if let Err(err) = ctx.host.on_rewind(turn_index).await {
                 ctx.app.push_notice(
                     SESSION_REWIND_NOTICE_KEY,
                     NoticeSeverity::Error,
@@ -108,8 +125,8 @@ pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
                 );
                 return;
             }
-        } else if let (Some(store), Some(session_id)) =
-            (ctx.app.session_store(), ctx.app.session_id())
+        } else if !ctx.host.is_daemon_mode()
+            && let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id())
         {
             _ = with_session_store(store, |s| s.discard_unlinked_file_snapshots(session_id));
         }
@@ -133,6 +150,9 @@ fn plan_rewind_files<B: Backend, H: RunnerHost<B>>(
     ctx: &LoopContext<'_, B, H>,
     turn_index: usize,
 ) -> std::result::Result<FileRestorePlan, String> {
+    if ctx.host.is_daemon_mode() {
+        return Ok(FileRestorePlan::default());
+    }
     let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id()) else {
         return Ok(FileRestorePlan::default());
     };
@@ -147,6 +167,9 @@ fn execute_rewind_file_restore<B: Backend, H: RunnerHost<B>>(
     turn_index: usize,
     conflict_policy: ConflictPolicy,
 ) -> std::result::Result<FileRestoreReport, String> {
+    if ctx.host.is_daemon_mode() {
+        return Ok(FileRestoreReport::default());
+    }
     let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id()) else {
         return Ok(FileRestoreReport::default());
     };
@@ -305,7 +328,7 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
     ctx.host.sync_context_metadata(ctx.app);
 }
 
-pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: Option<usize>,
     prefill: Option<Vec<ContentBlock>>,
@@ -323,7 +346,9 @@ pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
         None,
         turn_index.is_some(),
         ctx.host,
-    ) {
+    )
+    .await
+    {
         ctx.on_session_transition();
         ctx.state.turn_persistence.reset(len);
         if let Some(blocks) = prefill {
@@ -382,7 +407,7 @@ fn reset_to_fresh_persisted_session<B: Backend, H: RunnerHost<B>>(ctx: &mut Loop
     update_peer_session_handle(ctx.app, &generate_session_id(), None);
 }
 
-pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     session_id: &str,
 ) {
@@ -408,7 +433,8 @@ pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     }
     let resumed_updated_at =
         load_session_record(ctx.app, session_id).map(|record| record.updated_at);
-    if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
+    let switch_result = ctx.host.switch_session(session_id).await;
+    if !apply_switch_session_result(ctx.app, session_id, switch_result) {
         return;
     }
     ctx.on_session_transition();
@@ -442,6 +468,7 @@ fn load_session_record(app: &App, session_id: &str) -> Option<SessionRecord> {
     .flatten()
 }
 
+#[cfg(test)]
 pub(in crate::runner) fn handle_switch_session<W>(
     app: &mut App,
     session_id: &str,
@@ -450,7 +477,15 @@ pub(in crate::runner) fn handle_switch_session<W>(
 where
     W: FnMut(&str) -> Result<(Vec<Message>, bool)>,
 {
-    match switch_session(session_id) {
+    apply_switch_session_result(app, session_id, switch_session(session_id))
+}
+
+fn apply_switch_session_result(
+    app: &mut App,
+    session_id: &str,
+    result: Result<(Vec<Message>, bool)>,
+) -> bool {
+    match result {
         Ok((messages, has_summary)) => {
             let restored_cost =
                 load_session_record(app, session_id).and_then(|record| record.cost_micros);
@@ -515,7 +550,7 @@ pub(in crate::runner) fn switch_agent_session(
     Ok(history)
 }
 
-pub(super) fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     session_id: &str,
     at: ForkPoint,
@@ -527,12 +562,15 @@ pub(super) fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
         return;
     }
-    if let Some(len) = handle_fork_session(ctx.app, session_id, at, title, ctx.host) {
+    if let Some(len) =
+        fork_and_switch_session(ctx.app, Some(session_id), at, title, true, ctx.host).await
+    {
         ctx.on_session_transition();
         ctx.state.turn_persistence.reset(len);
     }
 }
 
+#[cfg(test)]
 pub(in crate::runner) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     source_id: &str,
@@ -540,10 +578,18 @@ pub(in crate::runner) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     title: Option<&str>,
     host: &mut H,
 ) -> Option<usize> {
-    fork_and_switch_session(app, Some(source_id), at, title, true, host)
+    futures_util::FutureExt::now_or_never(fork_and_switch_session(
+        app,
+        Some(source_id),
+        at,
+        title,
+        true,
+        host,
+    ))
+    .expect("sync test host future is immediately ready")
 }
 
-fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
+async fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     source_id: Option<&str>,
     at: ForkPoint,
@@ -551,47 +597,8 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
     replace_messages: bool,
     host: &mut H,
 ) -> Option<usize> {
-    match host.fork_session(source_id, at, title) {
-        Ok(Some(forked)) => {
-            let new_id = forked.record.id;
-            let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
-            match host.switch_session(&new_id) {
-                Ok((messages, has_summary)) => {
-                    let persisted_len = messages.len();
-                    app.clear_pending_compact();
-                    app.clear_permission_cache();
-                    app.set_session_id(&new_id);
-                    app.set_session_cost_micros(forked.record.cost_micros);
-                    if replace_messages {
-                        app.reset_usage_context();
-                        app.replace_transcript_from_messages_with_compaction(messages, has_summary);
-                    } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
-                        app.refresh_leading_compaction_summary(parent_id, &new_id);
-                    }
-                    sync_peer_session_metadata(app, &new_id, new_title);
-                    host.sync_context_metadata(app);
-                    let notice = match (source_id, title, at) {
-                        (Some(_), Some(fork_title), ForkPoint::BeforeCompaction(_)) => {
-                            format!("Forked '{fork_title}' -> {new_id}")
-                        }
-                        (Some(source_id), _, _) => {
-                            format!("Forked session {source_id} -> {new_id}")
-                        }
-                        (None, _, _) => format!("Forked session -> {new_id}"),
-                    };
-                    app.push_system_message(notice);
-                    Some(persisted_len)
-                }
-
-                Err(err) => {
-                    app.push_system_message(format!(
-                        "forked session {new_id}, but failed to switch: {err}"
-                    ));
-                    None
-                }
-            }
-        }
-
+    let forked = match host.fork_session(source_id, at, title, false).await {
+        Ok(Some(forked)) => forked,
         Ok(None) => {
             let notice = match source_id {
                 Some(source_id) => {
@@ -600,11 +607,47 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                 None => "Session persistence is disabled, cannot fork.".to_owned(),
             };
             app.push_system_message(notice);
-            None
+            return None;
+        }
+        Err(err) => {
+            app.push_system_message(format_fork_error(source_id, &err));
+            return None;
+        }
+    };
+    let new_id = forked.record.id;
+    let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
+    match host.switch_session(&new_id).await {
+        Ok((messages, has_summary)) => {
+            let persisted_len = messages.len();
+            app.clear_pending_compact();
+            app.clear_permission_cache();
+            app.set_session_id(&new_id);
+            app.set_session_cost_micros(forked.record.cost_micros);
+            if replace_messages {
+                app.reset_usage_context();
+                app.replace_transcript_from_messages_with_compaction(messages, has_summary);
+            } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
+                app.refresh_leading_compaction_summary(parent_id, &new_id);
+            }
+            sync_peer_session_metadata(app, &new_id, new_title);
+            host.sync_context_metadata(app);
+            let notice = match (source_id, title, at) {
+                (Some(_), Some(fork_title), ForkPoint::BeforeCompaction(_)) => {
+                    format!("Forked '{fork_title}' -> {new_id}")
+                }
+                (Some(source_id), _, _) => {
+                    format!("Forked session {source_id} -> {new_id}")
+                }
+                (None, _, _) => format!("Forked session -> {new_id}"),
+            };
+            app.push_system_message(notice);
+            Some(persisted_len)
         }
 
         Err(err) => {
-            app.push_system_message(format_fork_error(source_id, &err));
+            app.push_system_message(format!(
+                "forked session {new_id}, but failed to switch: {err}"
+            ));
             None
         }
     }

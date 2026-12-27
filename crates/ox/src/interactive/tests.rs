@@ -780,10 +780,10 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
                     reasoning_effort: Some(ReasoningEffort::Low),
                     ..ProviderArgs::default()
                 },
-                cwd: None,
                 ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
+            ..ChatArgs::default()
         },
         None,
         ChatBuildOptions::isolated_for_test(),
@@ -844,6 +844,7 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
                 mode: None,
             },
             session: ephemeral_session_args(),
+            ..ChatArgs::default()
         },
         None,
         ChatBuildOptions::isolated_for_test(),
@@ -929,6 +930,7 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
                     mode: None,
                 },
                 session: ephemeral_session_args(),
+                ..ChatArgs::default()
             },
             None,
             ChatBuildOptions::isolated_for_test(),
@@ -953,6 +955,7 @@ async fn build_chat_agent_rejects_missing_model() {
                 ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
+            ..ChatArgs::default()
         },
         None,
         ChatBuildOptions::isolated_for_test(),
@@ -992,6 +995,7 @@ async fn build_chat_agent_resolves_cli_and_config_session_mode_precedence() {
             ..WorkspaceArgs::default()
         },
         session: ephemeral_session_args(),
+        ..ChatArgs::default()
     };
     std::fs::write(&cfg_path, &base_toml).expect("write config");
     let Err(err) = build_chat_agent(
@@ -1054,6 +1058,7 @@ async fn build_chat_agent_defers_plugin_startup_until_reloader_prepare_and_apply
                 mode: None,
             },
             session: ephemeral_session_args(),
+            ..ChatArgs::default()
         },
         None,
         ChatBuildOptions::isolated_for_test(),
@@ -1121,6 +1126,7 @@ async fn build_chat_agent_skips_plugin_spawn_when_session_attach_fails() {
                 },
                 ..Default::default()
             },
+            ..ChatArgs::default()
         },
         None,
         ChatBuildOptions::isolated_for_test(),
@@ -1506,6 +1512,7 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
                 mode: None,
             },
             session: ephemeral_session_args(),
+            ..ChatArgs::default()
         },
         None,
         ChatBuildOptions::isolated_for_test(),
@@ -1615,6 +1622,7 @@ async fn write_two_plugin_chat_config(
             },
         },
         session: ephemeral_session_args(),
+        ..ChatArgs::default()
     };
     (shutdown_a, shutdown_b, chat)
 }
@@ -2166,6 +2174,7 @@ async fn build_chat_agent_attaches_model_resolver_and_keeps_config_toml_read_onl
             mode: None,
         },
         session: ephemeral_session_args(),
+        ..ChatArgs::default()
     };
 
     let (mut agent, mut app, _plugins) =

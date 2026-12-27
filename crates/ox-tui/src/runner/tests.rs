@@ -151,7 +151,7 @@ type BoxedSetMouseCapture<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, bool) -> anyhow::Result<()> + 'a>;
 type BoxedCopyToClipboard<'a> = Box<dyn FnMut(&str) -> io::Result<CopySummary> + 'a>;
 
-struct TestHost<'a, B: Backend> {
+pub(super) struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
     start_ephemeral_fork: BoxedEphemeralFork<'a>,
     start_side_turn: BoxedSideTurn<'a>,
@@ -278,8 +278,9 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.persist_side_messages)(session_id, messages, prefix_len, compacted)
     }
 
-    fn on_rewind(&mut self, turn_index: usize) -> Result<(), String> {
-        (self.on_rewind)(turn_index)
+    fn on_rewind(&mut self, turn_index: usize) -> super::host::RewindFuture<'_> {
+        let result = (self.on_rewind)(turn_index);
+        Box::pin(std::future::ready(result))
     }
 
     fn sync_context_metadata(&self, app: &mut App) {
@@ -315,17 +316,23 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.open_editor)(terminal, initial)
     }
 
-    fn fork_session(
-        &mut self,
-        source_id: Option<&str>,
+    fn fork_session<'a>(
+        &'a mut self,
+        source_id: Option<&'a str>,
         at: ForkPoint,
-        title: Option<&str>,
-    ) -> anyhow::Result<Option<ForkedSession>> {
-        (self.fork_session)(source_id, at, title)
+        title: Option<&'a str>,
+        _read_only: bool,
+    ) -> super::host::ForkSessionFuture<'a> {
+        let result = (self.fork_session)(source_id, at, title);
+        Box::pin(std::future::ready(result))
     }
 
-    fn switch_session(&mut self, session_id: &str) -> anyhow::Result<(Vec<Message>, bool)> {
-        (self.switch_session)(session_id)
+    fn switch_session<'a>(
+        &'a mut self,
+        session_id: &'a str,
+    ) -> super::host::SwitchSessionFuture<'a> {
+        let result = (self.switch_session)(session_id);
+        Box::pin(std::future::ready(result))
     }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
@@ -357,6 +364,7 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
                 Ok(outcome)
             }
             CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
+            CompactPrepared::Daemon { outcome } => Ok(outcome),
         }
     }
 

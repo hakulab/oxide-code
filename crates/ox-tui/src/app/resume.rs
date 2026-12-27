@@ -16,7 +16,8 @@ use ox_core::sqlite::now_millis;
 use super::events::messages_to_transcript_entries;
 use super::{
     ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode,
-    LocalNotice, ResumePreviewTarget, ResumeState, TopScrollState, TranscriptEntry,
+    LiveSessionBadge, LocalNotice, ResumePreviewTarget, ResumeState, TopScrollState,
+    TranscriptEntry,
 };
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 use crate::notices::NoticeSeverity;
@@ -86,6 +87,7 @@ impl ResumeState {
         let cwd_scope = cwd.map(|dir| (dir.to_owned(), SessionStore::normalize_working_dir(dir)));
         Self {
             sessions,
+            live_sessions: HashMap::new(),
             query: String::new(),
             query_cursor: 0,
             selected: 0,
@@ -103,6 +105,53 @@ impl ResumeState {
             renaming: None,
             rename_cursor: 0,
             notice: None,
+        }
+    }
+
+    /// Merges live daemon sessions into this picker, updating [`Self::live_sessions`] badges and
+    /// appending synthetic entries for ephemeral live sessions not present in SQLite.
+    pub fn merge_live_sessions(&mut self, live: Vec<ox_daemon::DaemonSessionInfo>) {
+        self.live_sessions.clear();
+        let now = now_millis();
+        for info in live {
+            self.live_sessions.insert(
+                info.session_id.clone(),
+                LiveSessionBadge {
+                    state: info.state,
+                    attached_clients: info.attached_clients,
+                },
+            );
+            if let Some(existing) = self.sessions.iter_mut().find(|s| s.id == info.session_id) {
+                if let Some(title) = info.title.filter(|t| !t.trim().is_empty()) {
+                    existing.title = title;
+                }
+                if !info.model.is_empty() {
+                    existing.model = info.model;
+                }
+                continue;
+            }
+            let title = info
+                .title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "(live session)".to_owned());
+            self.sessions.push(SessionSummary {
+                id: info.session_id,
+                title,
+                model: info.model,
+                working_dir: SessionStore::normalize_working_dir(&info.cwd),
+                parent_session_id: None,
+                created_at: now,
+                updated_at: now,
+                archived_at: None,
+                message_count: 0,
+                compaction_count: 0,
+            });
+        }
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(rows.len() - 1);
         }
     }
 
@@ -1238,6 +1287,14 @@ impl App {
         self.set_fullscreen(FullscreenMode::Resume(state));
     }
 
+    /// Merges live daemon sessions into an open `/resume` picker, adding ephemeral live sessions
+    /// that are not yet persisted in SQLite and updating live state badges.
+    pub fn merge_daemon_sessions(&mut self, live: Vec<ox_daemon::DaemonSessionInfo>) {
+        if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() {
+            state.merge_live_sessions(live);
+        }
+    }
+
     #[must_use]
     pub const fn is_resume_picker_open(&self) -> bool {
         matches!(self.fullscreen, Some(FullscreenMode::Resume(_)))
@@ -1252,17 +1309,28 @@ impl App {
             );
             return;
         }
-        let Some(store) = self.env.session_store.as_ref() else {
-            self.push_system_message(
-                "Session history is unavailable (no session store configured).",
-            );
-            return;
+        let sessions = match self.env.session_store.as_ref() {
+            Some(store) => match with_session_store(store, |s| {
+                s.list_session_summaries(SessionArchiveFilter::All)
+            }) {
+                Ok(sessions) => sessions,
+                Err(err) => {
+                    self.push_system_message(format!("failed to load sessions: {err}"));
+                    return;
+                }
+            },
+            None if self.daemon_mode => Vec::new(),
+            None => {
+                self.push_system_message(
+                    "Session history is unavailable (no session store configured).",
+                );
+                return;
+            }
         };
-        match with_session_store(store, |s| {
-            s.list_session_summaries(SessionArchiveFilter::All)
-        }) {
-            Ok(sessions) => self.open_resume_picker(sessions),
-            Err(err) => self.push_system_message(format!("failed to load sessions: {err}")),
+        self.open_resume_picker(sessions);
+        if self.daemon_mode {
+            self.pending_actions
+                .push_back(AppAction::FetchDaemonSessions);
         }
     }
 

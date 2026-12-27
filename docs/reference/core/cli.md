@@ -59,6 +59,14 @@ On `ox run`, `-r` / `--resume <id>` requires a session identifier. Passing `--fo
 
 Launches the interactive terminal UI. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags. See [Commands] and [Keybindings] for interactive slash commands and keyboard shortcuts.
 
+| Flag              | Description                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `--daemon`        | Host the session in the local `ox daemon` (auto-starting if needed)                  |
+| `--no-daemon`     | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true` |
+| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
+
+In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox chat` rejects `--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
+
 ### `ox acp`
 
 Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags, plus `--no-session` and `--session-db <path>` from [Session][session-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
@@ -73,12 +81,13 @@ The daemon bridge forwards ACP requests unchanged. In daemon client mode (`--dae
 
 ### `ox attach`
 
-Attaches to a live session hosted by `ox daemon` and streams its updates until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
+Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs (unless `--raw` is passed), it launches the interactive TUI attached to the session. Otherwise it streams text updates to stdout until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
 
 | Flag              | Description                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------ |
 | `<session-id>`    | Identifier of the live daemon session to attach to (required)                        |
 | `--observer`      | Attach as a read-only observer without receiving permission or elicitation prompts   |
+| `--raw`           | Stream raw text output to stdout instead of launching the interactive TUI            |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
 | `--config <path>` | Path to a TOML configuration file (also read from `OX_CONFIG`)                       |
 

@@ -14,6 +14,7 @@ use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::input::plain_char;
 use crate::input::trigger::parse_shell_prefix;
+use crate::notices::NoticeSeverity;
 
 pub(in crate::app) enum ChordStep {
     Exact(CommandId),
@@ -515,7 +516,7 @@ impl App {
                 None
             }
             CommandId::CycleEffort => self.cycle_reasoning_effort(),
-            CommandId::CycleSessionMode => Some(self.cycle_session_mode()),
+            CommandId::CycleSessionMode => self.cycle_session_mode(),
             other => {
                 self.execute_input_command_at(other, now);
                 None
@@ -523,12 +524,20 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn cycle_session_mode(&mut self) -> AppAction {
+    pub(in crate::app) fn cycle_session_mode(&mut self) -> Option<AppAction> {
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                "read-only",
+                NoticeSeverity::Warn,
+                "Read-only observer mode: cannot change session mode.",
+            );
+            return None;
+        }
         let meta = &self.active_session().meta;
         let next = meta
             .session_mode
             .next_for_classifier(meta.has_permission_classifier);
-        self.select_session_mode(next)
+        Some(self.select_session_mode(next))
     }
 
     fn handle_delete_or_eof_key(

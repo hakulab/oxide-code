@@ -20,16 +20,20 @@ use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandl
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::lock_unpoisoned;
 use ox_tui::{
-    App, HintStore, HistoryStore, PluginReloadOutcome, PluginReloader, PreparedPlugins,
-    SinglePluginReloadOutcome,
+    App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PluginReloadOutcome,
+    PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
 };
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
 use super::tui_config::parse_tui_config;
 use crate::ChatArgs;
+use crate::daemon::{DaemonOverrideMode, load_daemon_config, validate_daemon_client_overrides};
 use crate::doctor::DoctorArgs;
-use crate::runtime::{ModelRuntime, resolve_default_config_path};
+use crate::runtime::{
+    ModelRuntime, resolve_config_source, resolve_default_config_path, resolve_tui_from_loaded,
+    resolve_workdir,
+};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, InitialSessionMode, PluginApplyInputs, PluginChannels,
@@ -67,7 +71,21 @@ impl ChatBuildOptions {
     }
 }
 
-pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
+pub(crate) const fn resolve_chat_daemon_mode(
+    daemon_flag: bool,
+    no_daemon_flag: bool,
+    config_enabled: bool,
+) -> bool {
+    daemon_flag || (!no_daemon_flag && config_enabled)
+}
+
+pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()> {
+    let daemon_cfg = load_daemon_config(chat.workspace.provider.config.as_deref())?;
+    let use_daemon = resolve_chat_daemon_mode(chat.daemon, chat.no_daemon, daemon_cfg.enabled);
+    if use_daemon {
+        return Box::pin(run_chat_via_daemon(chat, daemon_cfg, config_from_cli)).await;
+    }
+
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
         chat,
         resolve_default_config_path(),
@@ -79,6 +97,119 @@ pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
     let latest_plugins = std::mem::take(&mut *lock_unpoisoned(&active_plugins));
     shutdown_team_and_plugins(team.as_ref(), &latest_plugins).await;
     result
+}
+
+async fn run_chat_via_daemon(
+    chat: ChatArgs,
+    daemon_cfg: ox_daemon::DaemonConfig,
+    config_from_cli: bool,
+) -> Result<()> {
+    validate_daemon_client_overrides(
+        &chat.workspace,
+        &chat.session.storage,
+        config_from_cli,
+        DaemonOverrideMode::Chat,
+    )?;
+
+    let socket_path =
+        ox_daemon::resolve_socket_path(chat.socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
+    let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
+    let session_mode = chat.session.to_mode()?;
+    let startup = match session_mode.as_ref() {
+        Some(SessionMode::Resume(id)) => DaemonSessionStartup::Resume(id.clone()),
+        Some(SessionMode::Continue) => DaemonSessionStartup::Continue,
+        Some(SessionMode::Fork(id)) => DaemonSessionStartup::Fork(Some(id.clone())),
+        Some(SessionMode::ForkLatest) => DaemonSessionStartup::Fork(None),
+        Some(SessionMode::Pick) => DaemonSessionStartup::Pick,
+        Some(SessionMode::New) | None => DaemonSessionStartup::New,
+    };
+
+    let client = ox_daemon::DaemonClient::connect_or_autostart(&socket_path, None, &[]).await?;
+    let mut app = build_daemon_tui_app(
+        chat.workspace.provider.config.as_deref(),
+        &workdir,
+        chat.session.storage.session_db.clone(),
+        session_mode.is_some(),
+        false,
+    )?;
+    let doctor_args = DoctorArgs {
+        config: chat.workspace.provider.config.clone(),
+        cwd: Some(workdir.clone()),
+        trust: false,
+        session_db: chat.session.storage.session_db.clone(),
+        stats_db: None,
+        json: false,
+    };
+    app = app.with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)));
+
+    let options = DaemonTuiOptions {
+        cwd: workdir,
+        startup,
+        initial_model: chat.workspace.provider.model,
+        initial_effort: chat.workspace.provider.reasoning_effort,
+        initial_mode: chat.workspace.mode,
+    };
+    let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
+    if let Some(session_id) = exit.detached_session_id {
+        eprintln!("[daemon] detached from {session_id} (re-attach with: ox attach {session_id})");
+    }
+    Ok(())
+}
+
+/// Builds a lightweight [`App`] for daemon-backed TUI sessions (`ox --daemon` and TTY `ox attach`)
+/// without instantiating `Agent`, `Wire`, or core plugins in the client process.
+pub(crate) fn build_daemon_tui_app(
+    explicit_config: Option<&Path>,
+    workdir: &Path,
+    session_db: Option<PathBuf>,
+    load_session_store: bool,
+    read_only: bool,
+) -> Result<App> {
+    let config_source = resolve_config_source(
+        explicit_config.map(Path::to_path_buf),
+        resolve_default_config_path(),
+    );
+    let source_path = config_source.as_ref().map(|src| src.path().to_path_buf());
+    let loaded_config = config_source.map(|src| src.load()).transpose()?;
+    let (raw_tui, default_model, max_attachment_bytes) = match loaded_config {
+        Some(mut loaded) => {
+            let default_model = loaded.config.default_model.clone().unwrap_or_default();
+            let max_bytes = loaded.config.attachments.max_bytes;
+            let raw_tui = resolve_tui_from_loaded(&mut loaded, source_path.as_deref());
+            (raw_tui, default_model, max_bytes)
+        }
+        None => (
+            crate::runtime::RawTuiConfig::default(),
+            String::new(),
+            ox_core::config::DEFAULT_MAX_ATTACHMENT_BYTES,
+        ),
+    };
+    let parsed_tui = parse_tui_config(raw_tui)?;
+    let mut app = App::new(default_model)
+        .with_daemon_mode(true)
+        .with_read_only(read_only)
+        .with_theme(parsed_tui.theme)
+        .with_theme_name(parsed_tui.theme_name)
+        .with_themes_dir(parsed_tui.themes_dir)
+        .with_themes_dir_config_local(parsed_tui.themes_dir_is_config_local)
+        .with_tui_config(parsed_tui.tui_config)
+        .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
+        .with_keymap(parsed_tui.keymap)
+        .with_cwd(workdir.display().to_string())
+        .with_statusline(parsed_tui.statusline)
+        .with_attachment_max_bytes(max_attachment_bytes);
+    if let Some(hint_store) = HintStore::open_default() {
+        app = app.with_hint_store(hint_store);
+    }
+    if let Some(history_store) = HistoryStore::open_default() {
+        app = app.with_history_store(history_store);
+    }
+    if load_session_store
+        && let Ok(Some(store)) = open_optional_session_store(Some(&SessionMode::New), session_db)
+    {
+        app = app.with_session_store(store);
+    }
+    Ok(app)
 }
 
 async fn shutdown_team_and_plugins(team: Option<&Arc<TeamHandle>>, plugins: &[Arc<PluginClient>]) {
@@ -691,5 +822,44 @@ impl PluginReloader for WorkspacePluginReloader {
         };
         self.ws
             .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::indoc;
+    use tempfile::TempDir;
+
+    use super::{build_daemon_tui_app, resolve_chat_daemon_mode};
+
+    #[test]
+    fn resolve_chat_daemon_mode_respects_flag_and_config_precedence() {
+        assert!(!resolve_chat_daemon_mode(false, false, false));
+        assert!(resolve_chat_daemon_mode(false, false, true));
+        assert!(resolve_chat_daemon_mode(true, false, false));
+        assert!(resolve_chat_daemon_mode(true, false, true));
+        assert!(!resolve_chat_daemon_mode(false, true, true));
+        assert!(!resolve_chat_daemon_mode(false, true, false));
+    }
+
+    #[test]
+    fn build_daemon_tui_app_loads_config_and_sets_daemon_and_read_only_flags() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_path = dir.path().join("ox.toml");
+        std::fs::write(
+            &cfg_path,
+            indoc! {r#"
+                default_model = "test-daemon-model"
+                theme = "catppuccin-mocha"
+            "#},
+        )
+        .expect("write config");
+
+        let app = build_daemon_tui_app(Some(&cfg_path), dir.path(), None, false, true)
+            .expect("build_daemon_tui_app");
+        assert!(app.is_daemon_mode());
+        assert!(app.active_session().is_read_only());
+        assert_eq!(app.model(), "test-daemon-model");
+        assert_eq!(app.cwd(), Some(dir.path().to_string_lossy().as_ref()));
     }
 }

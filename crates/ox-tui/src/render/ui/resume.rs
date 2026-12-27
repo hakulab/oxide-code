@@ -6,7 +6,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::UnicodeWidthStr;
 
 use super::hint_bar::{
     HintItem, hint_separator, nav_horizontal_key, nav_vertical_key, render_interactive_hint_bar,
@@ -565,7 +565,10 @@ fn build_session_title_line(
         view.render.theme.overlay.title
     };
 
-    let badges_width = usize::from(is_current) * " [current]".width()
+    let live_badge = view.state.live_sessions.get(&session.id);
+    let live_label = live_badge.map(|badge| format!(" {}", badge.label(ascii)));
+    let badges_width = live_label.as_deref().map_or(0, UnicodeWidthStr::width)
+        + usize::from(is_current) * " [current]".width()
         + usize::from(is_fork) * " [fork]".width()
         + usize::from(is_archived) * " [archived]".width();
     let mut row1 = Vec::new();
@@ -594,6 +597,14 @@ fn build_session_title_line(
         false
     };
     if show_badges {
+        if let (Some(badge), Some(label)) = (live_badge, live_label) {
+            let style = match badge.state.as_str() {
+                "waiting_permission" | "waiting_elicitation" => view.render.theme.tool.running,
+                "running" => view.render.theme.overlay.title,
+                _ => view.render.theme.tool.ok,
+            };
+            row1.push(Span::styled(label, style));
+        }
         if is_current {
             row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
         }

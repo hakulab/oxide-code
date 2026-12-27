@@ -785,7 +785,7 @@ impl App {
                 self.active_session().transcript.scroll.scroll_to_bottom();
             }
             Some(HitTarget::SessionModeBadge) => {
-                return Some(self.cycle_session_mode());
+                return self.cycle_session_mode();
             }
             Some(HitTarget::WelcomeSession(idx)) if self.is_welcome_visible() => {
                 return self
@@ -869,7 +869,7 @@ impl App {
             return self.dispatch_slash_input(command);
         }
         match action {
-            WelcomeAction::Mode => Some(self.cycle_session_mode()),
+            WelcomeAction::Mode => self.cycle_session_mode(),
             WelcomeAction::ShellHint => {
                 if self.input().is_empty() {
                     self.set_input(self.tui_config.input.triggers.shell.to_string());

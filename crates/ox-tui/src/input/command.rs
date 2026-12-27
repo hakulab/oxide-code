@@ -87,6 +87,7 @@ pub enum LocalEffect {
 pub enum CommandEffect {
     Local(LocalEffect),
     Quit,
+    Detach,
     ArchiveSession,
     ClearTranscript,
     /// Hides earlier turns without clearing history, keeping an optional number of recent turns.

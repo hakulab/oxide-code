@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use ox_core::agent::{PermissionHandler, PermissionRequest};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{
-    PermissionCacheTarget, SessionPermissionCache, classify_permission_target,
+    PermissionCacheTarget, PermissionDecisionScope, SessionPermissionCache,
+    classify_permission_target,
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -17,15 +18,16 @@ use crate::app::SessionTarget;
 #[derive(Debug)]
 pub struct PendingPermissionRequest {
     pub target: SessionTarget,
+    pub request_id: Option<String>,
     pub tool_name: String,
     pub arguments: Value,
     pub reason: Option<String>,
     pub cache_target: PermissionCacheTarget,
     reply_tx: oneshot::Sender<PermissionDecision>,
+    scope_reply_tx: Option<oneshot::Sender<PermissionDecisionScope>>,
 }
 
 impl PendingPermissionRequest {
-    #[cfg(test)]
     pub(crate) fn new(
         tool_name: impl Into<String>,
         arguments: Value,
@@ -37,17 +39,37 @@ impl PendingPermissionRequest {
             classify_permission_target(&PermissionRequest::new(&tool_name, &arguments));
         Self {
             target: SessionTarget::Root,
+            request_id: None,
             tool_name,
             arguments,
             reason,
             cache_target,
             reply_tx,
+            scope_reply_tx: None,
         }
     }
 
     #[must_use]
     pub fn with_target(mut self, target: SessionTarget) -> Self {
         self.target = target;
+        self
+    }
+
+    #[must_use]
+    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(request_id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_cache_target(mut self, cache_target: PermissionCacheTarget) -> Self {
+        self.cache_target = cache_target;
+        self
+    }
+
+    #[must_use]
+    pub fn with_scope_reply(mut self, scope_tx: oneshot::Sender<PermissionDecisionScope>) -> Self {
+        self.scope_reply_tx = Some(scope_tx);
         self
     }
 
@@ -60,6 +82,13 @@ impl PendingPermissionRequest {
     }
 
     pub fn respond(self, decision: PermissionDecision) {
+        _ = self.reply_tx.send(decision);
+    }
+
+    pub fn respond_with_scope(self, decision: PermissionDecision, scope: PermissionDecisionScope) {
+        if let Some(scope_tx) = self.scope_reply_tx {
+            _ = scope_tx.send(scope);
+        }
         _ = self.reply_tx.send(decision);
     }
 }
@@ -99,11 +128,13 @@ impl PermissionHandler for TuiPermissionHandler {
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingPermissionRequest {
             target: SessionTarget::Root,
+            request_id: None,
             tool_name: request.tool_name.to_owned(),
             arguments: request.arguments.clone(),
             reason: request.reason.map(str::to_owned),
             cache_target,
             reply_tx,
+            scope_reply_tx: None,
         };
         if self.tx.send(pending).is_err() {
             return PermissionDecision::Deny;

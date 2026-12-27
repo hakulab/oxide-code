@@ -88,6 +88,9 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         BackgroundEvent::TodayCost(outcome) => {
             apply_today_cost_outcome(app, state, outcome);
         }
+        BackgroundEvent::DaemonSessionsLoaded(sessions) => {
+            app.merge_daemon_sessions(sessions);
+        }
     }
 }
 

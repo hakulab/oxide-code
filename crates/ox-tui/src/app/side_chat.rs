@@ -153,7 +153,9 @@ impl SideChatState {
                 messages,
             }) => {
                 finalize_running_tool_calls_on_done(&mut self.entries, now);
-                self.messages = messages;
+                if !messages.is_empty() {
+                    self.messages = messages;
+                }
                 self.turn_started_at = None;
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
                     self.entries.push(TranscriptEntry::System(format!(

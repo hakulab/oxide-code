@@ -2,6 +2,7 @@
 
 mod agent;
 mod background;
+mod daemon;
 mod side;
 mod team;
 mod terminal;
@@ -31,6 +32,9 @@ pub(super) use self::background::{
     handle_plugin_hint_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
     maybe_spawn_diff_refresh,
 };
+#[cfg(test)]
+pub(super) use self::daemon::apply_daemon_host_event;
+pub(super) use self::daemon::handle_daemon_select;
 pub(super) use self::side::{drain_btw_events, handle_side_select};
 pub(super) use self::team::{handle_mailbox_notify, handle_team_select, wait_for_mailbox_notify};
 use self::terminal::drain_pending_app_actions;

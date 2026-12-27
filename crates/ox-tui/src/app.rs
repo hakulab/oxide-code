@@ -76,9 +76,9 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
-    LocalNotice, NormalFocus, PendingSubmit, PluginRestartStatus, PluginViewState,
-    ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId, TaskPreviewState,
-    TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
+    LiveSessionBadge, LocalNotice, NormalFocus, PendingSubmit, PluginRestartStatus,
+    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
+    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
 };
 #[cfg(test)]
 pub use self::types::{
@@ -168,6 +168,7 @@ pub struct App {
     screen_snapshot: RefCell<Buffer>,
     mouse_gesture: MouseGesture,
     last_click: Option<LastClick>,
+    daemon_mode: bool,
     should_quit: bool,
 }
 
@@ -213,8 +214,76 @@ impl App {
             screen_snapshot: RefCell::new(Buffer::empty(Rect::ZERO)),
             mouse_gesture: MouseGesture::Idle,
             last_click: None,
+            daemon_mode: false,
             should_quit: false,
         }
+    }
+
+    #[must_use]
+    pub const fn with_daemon_mode(mut self, enabled: bool) -> Self {
+        self.daemon_mode = enabled;
+        self
+    }
+
+    pub const fn set_daemon_mode(&mut self, enabled: bool) {
+        self.daemon_mode = enabled;
+    }
+
+    #[must_use]
+    pub const fn is_daemon_mode(&self) -> bool {
+        self.daemon_mode
+    }
+
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.sessions.active_mut().set_read_only(read_only);
+        self
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.sessions.active_mut().set_read_only(read_only);
+    }
+
+    /// Clears the active session's busy status (used after daemon replay finishes for an idle
+    /// session so replayed assistant chunks do not leave the status bar stuck in `Streaming`).
+    pub fn clear_busy_status(&mut self) {
+        self.active_session_mut().activity.clear_busy();
+    }
+
+    /// Clears the active session transcript before applying snapshot replay frames from
+    /// `daemon/attach` (`replayed_from == "snapshot"`) so replayed messages are never duplicated.
+    pub fn reset_transcript_for_snapshot(&mut self) {
+        self.sessions.active_mut().transcript.clear();
+    }
+
+    /// Appends a replayed or peer-submitted user message to the active session transcript without
+    /// modifying composer state or transitioning to busy.
+    pub fn append_replayed_user_message(&mut self, message: Message) {
+        let user_msg = UserMessage::from_blocks(message.display_content());
+        let session = self.sessions.active_mut();
+        session.transcript.messages.push(message);
+        session
+            .transcript
+            .entries
+            .push(TranscriptEntry::User(user_msg));
+    }
+
+    pub fn set_context_window(&mut self, window: Option<u64>) {
+        self.sessions.active_mut().usage.context_window = window;
+    }
+
+    pub fn set_daemon_usage(&mut self, used_tokens: u64, cost_micros: Option<i64>) {
+        let usage = &mut self.sessions.active_mut().usage;
+        usage.latest_context_tokens = used_tokens;
+        if let Some(cost) = cost_micros {
+            usage.session_cost_micros = Some(cost);
+        }
+    }
+
+    pub fn set_daemon_model(&mut self, model: String) {
+        let meta = &mut self.sessions.active_mut().meta;
+        meta.model.clone_from(&model);
+        meta.model_display_name = Some(model);
     }
 
     #[must_use]

@@ -1,6 +1,7 @@
 //! Async terminal runner driving [`App`] with Crossterm events and [`Agent`].
 
 mod actions;
+mod daemon_host;
 mod events;
 mod host;
 mod recap;
@@ -32,16 +33,18 @@ use self::actions::{
     run_local_shell_command, run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
     spawn_plugin_command, start_mailbox_turn, switch_agent_session, write_file_and_report,
 };
+use self::daemon_host::{DaemonHandshakeResult, DaemonRunnerHost};
+pub use self::daemon_host::{DaemonSessionStartup, DaemonTuiExit, DaemonTuiOptions};
 #[cfg(test)]
 use self::events::{FRAME_INTERVAL, handle_agent_event, handle_plugin_lifecycle_event};
 use self::events::{
     apply_statusline_result, drain_btw_events, flush_pending_injected_shells,
     flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event,
-    handle_mailbox_notify, handle_notice_expiry, handle_optional_event, handle_plugin_hint_event,
-    handle_plugin_lifecycle_select, handle_plugin_task_select, handle_side_select,
-    handle_signal_event, handle_team_select, handle_terminal_select, handle_today_cost_rollover,
-    idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
-    notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
+    handle_daemon_select, handle_mailbox_notify, handle_notice_expiry, handle_optional_event,
+    handle_plugin_hint_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
+    handle_side_select, handle_signal_event, handle_team_select, handle_terminal_select,
+    handle_today_cost_rollover, idle_compaction_deadline, next_agent_event, next_from_rx,
+    next_spinner_tick, notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
     reconcile_persisted_history_after_incomplete_turn, schedule_agent_redraw, sleep_until_optional,
     today_rollover_deadline, wait_for_mailbox_notify,
 };
@@ -89,7 +92,6 @@ impl<W: io::Write> SyncOutputBackend for CrosstermBackend<W> {
     }
 }
 
-#[cfg(test)]
 impl SyncOutputBackend for ratatui::backend::TestBackend {}
 
 fn draw_synchronized<B: SyncOutputBackend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<()>
@@ -150,6 +152,103 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     result
 }
 
+/// Runs the interactive terminal UI backed by a connected [`ox_daemon::DaemonClient`].
+pub async fn run_tui_daemon(
+    client: ox_daemon::DaemonClient,
+    options: DaemonTuiOptions,
+    mut app: App,
+) -> Result<DaemonTuiExit> {
+    let pick_on_start = matches!(options.startup, DaemonSessionStartup::Pick);
+    let doctor_runner = app.take_doctor_runner();
+    let mut guard = TerminalGuard::enter(app.mouse_capture())?;
+    let keyboard_enhancement = guard.keyboard_enhancement();
+    let handshake =
+        DaemonRunnerHost::connect(client, options, doctor_runner, keyboard_enhancement).await?;
+    let mut host = apply_daemon_handshake(handshake, &mut app, pick_on_start);
+    let mut events = EventStream::new();
+    let mut signals = unix_signal_stream()?;
+    let result = run_loop_with_host(
+        guard.terminal_mut(),
+        &mut app,
+        &mut events,
+        &mut signals,
+        &mut host,
+    )
+    .await;
+    let exit = host.finish().await;
+    result?;
+    Ok(exit)
+}
+
+/// Drives the daemon-backed TUI runner against a [`ratatui::backend::TestBackend`] and synthetic
+/// terminal events for offline integration tests.
+#[doc(hidden)]
+pub async fn run_tui_daemon_with_test_backend(
+    terminal: &mut Terminal<ratatui::backend::TestBackend>,
+    mut event_rx: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    client: ox_daemon::DaemonClient,
+    options: DaemonTuiOptions,
+    app: &mut App,
+    mut on_iteration: impl FnMut(&App),
+) -> Result<DaemonTuiExit> {
+    let pick_on_start = matches!(options.startup, DaemonSessionStartup::Pick);
+    let doctor_runner = app.take_doctor_runner();
+    let handshake = DaemonRunnerHost::connect(client, options, doctor_runner, false).await?;
+    let mut host = apply_daemon_handshake(handshake, app, pick_on_start);
+    let mut events =
+        futures_util::stream::poll_fn(move |cx| event_rx.poll_recv(cx).map(|opt| opt.map(Ok)));
+    let mut signals = futures_util::stream::pending::<SignalEvent>();
+    let result = run_loop_with_host_observed(
+        terminal,
+        app,
+        &mut events,
+        &mut signals,
+        &mut host,
+        Some(&mut on_iteration),
+    )
+    .await;
+    let exit = host.finish().await;
+    result?;
+    Ok(exit)
+}
+
+fn apply_daemon_handshake(
+    handshake: DaemonHandshakeResult,
+    app: &mut App,
+    pick_on_start: bool,
+) -> DaemonRunnerHost {
+    let DaemonHandshakeResult {
+        host,
+        initial_session_id,
+        initial_read_only,
+        initial_mode,
+        initial_model,
+        initial_effort,
+        context_metadata,
+    } = handshake;
+    app.set_daemon_mode(true);
+    app.set_read_only(initial_read_only);
+    if let Some(sid) = initial_session_id {
+        app.set_session_id(sid);
+    }
+    if let Some(mode) = initial_mode {
+        app.set_session_mode_silent(mode);
+    }
+    if let Some(model) = initial_model {
+        app.set_daemon_model(model);
+    }
+    if let Some(effort) = initial_effort {
+        app.set_reasoning_effort(Some(effort));
+    }
+    if let Some(meta) = context_metadata {
+        app.set_context_metadata(meta);
+    }
+    if pick_on_start {
+        app.open_resume_from_store();
+    }
+    host
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SignalEvent {
     Terminate,
@@ -197,38 +296,80 @@ where
     Sig: Stream<Item = SignalEvent> + Unpin,
     H: RunnerHost<B>,
 {
+    run_loop_with_host(terminal, app, events, signals, &mut host).await
+}
+
+async fn run_loop_with_host<B, S, Sig, H>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    signals: &mut Sig,
+    host: &mut H,
+) -> Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    Sig: Stream<Item = SignalEvent> + Unpin,
+    H: RunnerHost<B>,
+{
+    run_loop_with_host_observed(terminal, app, events, signals, host, None).await
+}
+
+fn notify_observer(observer: &mut Option<&mut dyn FnMut(&App)>, app: &App) {
+    if let Some(cb) = observer.as_deref_mut() {
+        cb(app);
+    }
+}
+
+async fn run_loop_with_host_observed<B, S, Sig, H>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    signals: &mut Sig,
+    host: &mut H,
+    mut on_iteration: Option<&mut dyn FnMut(&App)>,
+) -> Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    Sig: Stream<Item = SignalEvent> + Unpin,
+    H: RunnerHost<B>,
+{
     let size = terminal.size()?;
-    let mut state = LoopState::new((size.width, size.height), app, &host);
+    let mut state = LoopState::new((size.width, size.height), app, host);
+    state.daemon_event_rx = host.take_daemon_event_rx();
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(redraw_timer);
 
     loop {
         if matches!(
-            prepare_loop_iteration(terminal, app, &mut state, &mut host).await?,
+            prepare_loop_iteration(terminal, app, &mut state, host).await?,
             LoopControl::Break
         ) {
             break;
         }
-
+        notify_observer(&mut on_iteration, app);
         let statusline_debounce = state.refresher.debounce_deadline();
         let notice_deadline = notice_expiry_deadline(app);
-        let idle_compact_deadline = idle_compaction_deadline(app, &state, &host);
+        let idle_compact_deadline = idle_compaction_deadline(app, &state, host);
         let today_rollover = today_rollover_deadline(app, &state.today_cost);
         tokio::select! {
             maybe_signal = signals.next(), if !state.signals_closed => {
-                if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, &mut host)?, LoopControl::Break) {
+                if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, host)?, LoopControl::Break) {
                     break;
                 }
             }
 
             maybe_event = events.next() => {
-                if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, &mut host).await?, LoopControl::Break) {
+                if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, host).await?, LoopControl::Break) {
                     break;
                 }
             }
 
             maybe_agent = next_agent_event(&mut state.active_turn.stream), if state.active_turn.stream.is_some() => {
-                handle_agent_select(maybe_agent, terminal, app, &mut state, &mut host, redraw_timer.as_mut()).await?;
+                handle_agent_select(maybe_agent, terminal, app, &mut state, host, redraw_timer.as_mut()).await?;
             }
 
             maybe_btw = next_agent_event(&mut state.active_btw.stream), if state.active_btw.stream.is_some() => {
@@ -237,7 +378,13 @@ where
             }
 
             maybe_side = next_agent_event(&mut state.active_side.stream), if state.active_side.stream.is_some() => {
-                handle_side_select(maybe_side, app, &mut state, &mut host, redraw_timer.as_mut());
+                handle_side_select(maybe_side, app, &mut state, host, redraw_timer.as_mut());
+            }
+
+            maybe_daemon = next_from_rx(&mut state.daemon_event_rx), if state.daemon_event_rx.is_some() => {
+                if matches!(handle_daemon_select(maybe_daemon, app, &mut state, host), LoopControl::Break) {
+                    break;
+                }
             }
 
             () = &mut redraw_timer, if state.redraw.redraw_pending => {
@@ -251,7 +398,7 @@ where
             }
 
             Some(event) = state.background_rx.recv() => {
-                handle_background_event(event, app, &mut state, &mut host);
+                handle_background_event(event, app, &mut state, host);
                 state.redraw.needs_redraw = true;
             }
 
@@ -261,7 +408,7 @@ where
             }
 
             maybe_lifecycle = next_from_rx(&mut state.plugin_lifecycle_rx), if state.plugin_lifecycle_rx.is_some() => {
-                handle_plugin_lifecycle_select(maybe_lifecycle, app, &mut state, &mut host);
+                handle_plugin_lifecycle_select(maybe_lifecycle, app, &mut state, host);
             }
 
             maybe_task = next_from_rx(&mut state.plugin_task_event_rx), if state.plugin_task_event_rx.is_some() => {
@@ -277,7 +424,7 @@ where
             }
 
             () = wait_for_mailbox_notify(state.mailbox_notify.as_deref()), if state.mailbox_notify.is_some() && state.active_turn.stream.is_none() && !state.active_manual_compact.is_active() && !app.is_loading_plugins() => {
-                handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, &mut host, &mut state.redraw);
+                handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, host, &mut state.redraw);
             }
 
             Some(rendered) = state.refresher.result_rx.recv(), if state.refresher.in_flight => {
@@ -298,7 +445,7 @@ where
             }
 
             () = sleep_until_optional(idle_compact_deadline), if idle_compact_deadline.is_some() => {
-                spawn_idle_compact(app, &mut state.active_idle_compact, &mut host, &state.background_tx);
+                spawn_idle_compact(app, &mut state.active_idle_compact, host, &state.background_tx);
             }
 
             () = sleep_until_optional(today_rollover), if today_rollover.is_some() => {
@@ -307,9 +454,15 @@ where
         }
     }
 
-    app.cancel_pending_permissions();
-    app.clear_permission_cache();
+    finalize_run_loop(app, host);
     Ok(())
+}
+
+fn finalize_run_loop<B: Backend, H: RunnerHost<B>>(app: &mut App, host: &H) {
+    if !host.is_daemon_mode() {
+        app.cancel_pending_permissions();
+    }
+    app.clear_permission_cache();
 }
 
 #[cfg(test)]

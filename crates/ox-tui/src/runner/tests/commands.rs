@@ -2308,8 +2308,8 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         Ok(())
     }
 
-    fn on_rewind(&mut self, _turn_index: usize) -> std::result::Result<(), String> {
-        Ok(())
+    fn on_rewind(&mut self, _turn_index: usize) -> super::super::host::RewindFuture<'_> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn copy_to_clipboard(&mut self, text: &str) -> std::io::Result<crate::clipboard::CopySummary> {
@@ -2324,20 +2324,21 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         Ok(super::super::EditorOutcome::Updated(initial.to_owned()))
     }
 
-    fn fork_session(
-        &mut self,
-        _source_id: Option<&str>,
+    fn fork_session<'a>(
+        &'a mut self,
+        _source_id: Option<&'a str>,
         _at: ox_core::session::ForkPoint,
-        _title: Option<&str>,
-    ) -> anyhow::Result<Option<ox_core::subagent::ForkedSession>> {
-        Ok(None)
+        _title: Option<&'a str>,
+        _read_only: bool,
+    ) -> super::super::host::ForkSessionFuture<'a> {
+        Box::pin(std::future::ready(Ok(None)))
     }
 
-    fn switch_session(
-        &mut self,
-        _session_id: &str,
-    ) -> anyhow::Result<(Vec<ox_core::message::Message>, bool)> {
-        Ok((Vec::new(), false))
+    fn switch_session<'a>(
+        &'a mut self,
+        _session_id: &'a str,
+    ) -> super::super::host::SwitchSessionFuture<'a> {
+        Box::pin(std::future::ready(Ok((Vec::new(), false))))
     }
 
     fn switch_model(

@@ -43,6 +43,7 @@ flowchart TB
   ox --> ox_core["crates/ox-core"]
   ox_daemon -. "server feature" .-> ox_acp
   ox_daemon -. "server feature" .-> ox_core
+  ox_tui -. "client feature" .-> ox_daemon
   ox_tui --> ox_core
   ox_acp --> ox_core
 
@@ -79,7 +80,7 @@ flowchart TB
 ```
 
 - [`ox`][ox] owns CLI parsing and runtime startup.
-- [`ox-tui`][ox-tui] renders `ox-core` sessions and communicates with TUI plugins over JSON-RPC. It leaves network requests to the core and CLI parsing to `ox`.
+- [`ox-tui`][ox-tui] renders `ox-core` sessions (and daemon-hosted sessions via `ox-daemon`'s `client` feature, with zero `ox-acp` dependency) and communicates with TUI plugins over JSON-RPC. It leaves network requests to the core and CLI parsing to `ox`.
 - [`ox-tui-previews`][ox-tui-previews] depends on the TUI for preview generation and stays outside the runtime dependency graph.
 - [`ox-acp`][ox-acp] exposes `ox-core` sessions through a multi-client `SessionHost` and stdio JSON-RPC 2.0 wrapper without CLI parsing or terminal rendering.
 - [`ox-daemon`][ox-daemon] provides the local Unix-socket daemon client (`client` feature, decoupled from `ox-acp`) and optional multi-client daemon server (`server` feature) with workspace plugin pooling.

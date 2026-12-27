@@ -1,7 +1,7 @@
 //! `ox daemon`, `ox attach`, `ox run --daemon`, and `ox acp --daemon` CLI handlers and runtime
 //! wiring.
 
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -124,6 +124,9 @@ pub(crate) struct AttachArgs {
     /// Attach as a read-only observer (do not receive permission or elicitation prompts).
     #[arg(long)]
     pub(crate) observer: bool,
+    /// Stream raw text output to stdout instead of launching the interactive TUI.
+    #[arg(long)]
+    pub(crate) raw: bool,
     /// Path to the daemon Unix domain socket.
     #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
     pub(crate) socket: Option<PathBuf>,
@@ -193,7 +196,8 @@ pub(crate) async fn run_daemon_command(
     }
 }
 
-/// Attaches to an existing live daemon session and streams updates until Ctrl-C or session close.
+/// Attaches to an existing live daemon session, launching the interactive TUI when stdin and
+/// stdout are TTYs (unless `--raw` is passed) or streaming raw updates otherwise.
 pub(crate) async fn run_attach(
     args: AttachArgs,
     mut stdout: impl Write,
@@ -208,13 +212,44 @@ pub(crate) async fn run_attach(
             socket_path.display()
         )
     })?;
-    _ = client.initialize(None).await?;
 
     let mode = if args.observer {
         DaemonAttachMode::Observer
     } else {
         DaemonAttachMode::Interactive
     };
+
+    if !args.raw && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        let workdir = resolve_workdir(None)?;
+        let app = crate::interactive::build_daemon_tui_app(
+            args.config.as_deref(),
+            &workdir,
+            None,
+            true,
+            args.observer,
+        )?;
+        let options = ox_tui::DaemonTuiOptions {
+            cwd: workdir,
+            startup: ox_tui::DaemonSessionStartup::Attach {
+                session_id: args.session_id.clone(),
+                mode,
+            },
+            initial_model: None,
+            initial_effort: None,
+            initial_mode: None,
+        };
+        let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
+        if let Some(session_id) = exit.detached_session_id {
+            writeln!(
+                stderr,
+                "[daemon] detached from {session_id} (re-attach with: ox attach {session_id})"
+            )?;
+        }
+        return Ok(());
+    }
+
+    _ = client.initialize(None).await?;
+
     let attached = client.attach(&args.session_id, mode, None).await?;
     writeln!(
         stderr,
@@ -372,6 +407,7 @@ pub(crate) async fn run_headless_via_daemon(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DaemonOverrideMode {
+    Chat,
     Run,
     AcpBridge,
 }
@@ -383,6 +419,7 @@ pub(crate) fn validate_daemon_client_overrides(
     mode: DaemonOverrideMode,
 ) -> Result<()> {
     let context = match mode {
+        DaemonOverrideMode::Chat => "in interactive daemon mode",
         DaemonOverrideMode::Run => "per run in daemon mode",
         DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
     };
@@ -1200,9 +1237,13 @@ mod tests {
         assert!(acp_msg.contains("--model"));
         assert!(acp_msg.contains("--mode"));
 
-        // `--trust` is rejected in both run and ACP bridge modes to avoid widening daemon trust.
+        // `--trust` is rejected in run, chat, and ACP bridge modes to avoid widening daemon trust.
         ws.trust = true;
-        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+        for mode in [
+            DaemonOverrideMode::Run,
+            DaemonOverrideMode::Chat,
+            DaemonOverrideMode::AcpBridge,
+        ] {
             let err = validate_daemon_client_overrides(&ws, &storage, false, mode)
                 .expect_err("daemon client mode must reject --trust");
             let msg = err.to_string();
@@ -1216,7 +1257,11 @@ mod tests {
         // and `--no-session` are daemon-startup-only flags.
         let mut cfg_ws = WorkspaceArgs::default();
         cfg_ws.provider.config = Some(PathBuf::from("/tmp/ox.toml"));
-        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+        for mode in [
+            DaemonOverrideMode::Run,
+            DaemonOverrideMode::Chat,
+            DaemonOverrideMode::AcpBridge,
+        ] {
             validate_daemon_client_overrides(&cfg_ws, &storage, false, mode)
                 .expect("OX_CONFIG env var must be allowed in daemon client mode");
         }
@@ -1225,7 +1270,11 @@ mod tests {
             no_session: true,
             session_db: Some(PathBuf::from("/tmp/sessions.db")),
         };
-        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+        for mode in [
+            DaemonOverrideMode::Run,
+            DaemonOverrideMode::Chat,
+            DaemonOverrideMode::AcpBridge,
+        ] {
             let err = validate_daemon_client_overrides(&cfg_ws, &custom_storage, true, mode)
                 .expect_err("daemon client mode must reject startup-only overrides");
             let msg = err.to_string();
