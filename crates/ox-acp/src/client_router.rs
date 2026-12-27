@@ -372,24 +372,11 @@ impl AttachedClientRouter {
     pub fn detach(self: &Arc<Self>, client_id: ClientId) {
         let (denied_perms, cancelled_elicits) = {
             let mut guard = lock_unpoisoned(&self.state);
-            guard.clients.remove(&client_id);
-
-            for entry in guard.pending_permissions.values_mut() {
-                entry.delivered_to.remove(&client_id);
-            }
-            for entry in guard.pending_elicitations.values_mut() {
-                entry.delivered_to.remove(&client_id);
-            }
-
+            remove_clients(&mut guard, &[client_id]);
             self.apply_detached_policy_transitions(&mut guard)
         };
 
-        for pending in denied_perms {
-            pending.respond(PermissionDecision::Deny);
-        }
-        for tx in cancelled_elicits {
-            _ = tx.send(Err(ElicitationError::Cancelled));
-        }
+        resolve_detached_transitions(denied_perms, cancelled_elicits);
     }
 
     fn apply_detached_policy_transitions(
@@ -601,23 +588,36 @@ impl AttachedClientRouter {
     ) -> Result<Option<String>, ()> {
         let (any_written, failed_clients, evicted_clients) =
             broadcast_to_targets(&rpc_req, targets, self.drop_on_full).await;
-        let should_deny = {
+        let (denied_perms, cancelled_elicits, denied_by_transition, should_deny) = {
             let mut guard = lock_unpoisoned(&self.state);
-            evict_clients(&mut guard, &evicted_clients);
-            let Some(entry) = guard.pending_permissions.get_mut(&req_id) else {
-                return Ok(Some(req_id));
+            let was_present = guard.pending_permissions.contains_key(&req_id);
+            let (denied_perms, cancelled_elicits) = if evicted_clients.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                remove_clients(&mut guard, &evicted_clients);
+                self.apply_detached_policy_transitions(&mut guard)
             };
-            for cid in failed_clients {
-                entry.delivered_to.remove(&cid);
+            if let Some(entry) = guard.pending_permissions.get_mut(&req_id) {
+                for cid in failed_clients {
+                    entry.delivered_to.remove(&cid);
+                }
+                let should_deny = !any_written
+                    && resolve_detached_after_broadcast(
+                        self.detached_policy,
+                        &entry.delivered_to,
+                        &mut entry.timeout_task,
+                        |dur| spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur),
+                    );
+                (denied_perms, cancelled_elicits, false, should_deny)
+            } else {
+                let denied_by_transition = was_present && !denied_perms.is_empty();
+                (denied_perms, cancelled_elicits, denied_by_transition, false)
             }
-            !any_written
-                && resolve_detached_after_broadcast(
-                    self.detached_policy,
-                    &entry.delivered_to,
-                    &mut entry.timeout_task,
-                    |dur| spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur),
-                )
         };
+        resolve_detached_transitions(denied_perms, cancelled_elicits);
+        if denied_by_transition {
+            return Err(());
+        }
         if should_deny {
             self.deny_permission(&req_id).await;
             return Err(());
@@ -873,23 +873,41 @@ impl AttachedClientRouter {
         }
         let (any_written, failed_clients, evicted_clients) =
             broadcast_to_targets(rpc_req, targets, self.drop_on_full).await;
-        let should_cancel = {
+        let (denied_perms, cancelled_elicits, cancelled_by_transition, should_cancel) = {
             let mut guard = lock_unpoisoned(&self.state);
-            evict_clients(&mut guard, &evicted_clients);
-            let Some(entry) = guard.pending_elicitations.get_mut(req_id) else {
-                return true;
+            let was_present = guard.pending_elicitations.contains_key(req_id);
+            let (denied_perms, cancelled_elicits) = if evicted_clients.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                remove_clients(&mut guard, &evicted_clients);
+                self.apply_detached_policy_transitions(&mut guard)
             };
-            for cid in failed_clients {
-                entry.delivered_to.remove(&cid);
-            }
-            !any_written
-                && resolve_detached_after_broadcast(
-                    self.detached_policy,
-                    &entry.delivered_to,
-                    &mut entry.timeout_task,
-                    |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
+            if let Some(entry) = guard.pending_elicitations.get_mut(req_id) {
+                for cid in failed_clients {
+                    entry.delivered_to.remove(&cid);
+                }
+                let should_cancel = !any_written
+                    && resolve_detached_after_broadcast(
+                        self.detached_policy,
+                        &entry.delivered_to,
+                        &mut entry.timeout_task,
+                        |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
+                    );
+                (denied_perms, cancelled_elicits, false, should_cancel)
+            } else {
+                let cancelled_by_transition = was_present && !cancelled_elicits.is_empty();
+                (
+                    denied_perms,
+                    cancelled_elicits,
+                    cancelled_by_transition,
+                    false,
                 )
+            }
         };
+        resolve_detached_transitions(denied_perms, cancelled_elicits);
+        if cancelled_by_transition {
+            return false;
+        }
         if should_cancel {
             self.cancel_elicitation(req_id).await;
             return false;
@@ -1063,8 +1081,8 @@ async fn broadcast_to_targets(
     (any_written, failed_clients, evicted_clients)
 }
 
-fn evict_clients(guard: &mut RouterState, evicted_clients: &[ClientId]) {
-    for &cid in evicted_clients {
+fn remove_clients(guard: &mut RouterState, client_ids: &[ClientId]) {
+    for &cid in client_ids {
         guard.clients.remove(&cid);
         for entry in guard.pending_permissions.values_mut() {
             entry.delivered_to.remove(&cid);
@@ -1072,6 +1090,18 @@ fn evict_clients(guard: &mut RouterState, evicted_clients: &[ClientId]) {
         for entry in guard.pending_elicitations.values_mut() {
             entry.delivered_to.remove(&cid);
         }
+    }
+}
+
+fn resolve_detached_transitions(
+    denied_perms: Vec<PendingAcpPermission>,
+    cancelled_elicits: Vec<oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>>,
+) {
+    for pending in denied_perms {
+        pending.respond(PermissionDecision::Deny);
+    }
+    for tx in cancelled_elicits {
+        _ = tx.send(Err(ElicitationError::Cancelled));
     }
 }
 
@@ -1243,6 +1273,7 @@ mod tests {
     use crate::ACP_CANCEL_REQUEST_METHOD;
     use crate::permissions::permission_channel;
     use crate::server::protocol::{AcpClientCapabilities, ClientElicitationCapabilities};
+    use crate::session_worker::ClientSessionCapabilities;
     use crate::writer::OutboundWriter;
 
     fn new_router(policy: DetachedPermissionPolicy) -> Arc<AttachedClientRouter> {
@@ -2077,5 +2108,117 @@ mod tests {
         );
         assert!(router.resolve_permission_response(2, &allow_resp).await);
         assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn evicting_stalled_client_applies_detached_policy_to_earlier_pending_prompt() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        let caps = AcpClientCapabilities::default();
+
+        // Client 1 has capacity 1: P1 fills its channel, then P2 hits Full and evicts client 1.
+        let (w1, _rx1, _c1) = OutboundWriter::channel_with_capacity(1);
+        router.attach(1, AttachMode::Interactive, w1, caps).await;
+
+        let (perm_handler, mut perm_rx) = permission_channel();
+        let h1 = perm_handler.clone();
+        let p1_task = tokio::spawn(async move {
+            h1.check(&PermissionRequest {
+                tool_name: "bash",
+                arguments: &json!({ "command": "echo p1" }),
+                tool_call_id: None,
+                summary: Some("p1"),
+                reason: None,
+                read_only: Some(false),
+                agent_id: None,
+                bypass_session_cache: false,
+            })
+            .await
+        });
+        let p1_pending = perm_rx.recv().await.expect("p1 pending");
+        let p1_id = router
+            .request_permission(p1_pending, Path::new("/work"), true)
+            .await
+            .expect("p1 delivered")
+            .expect("p1 id");
+        assert_ne!(p1_id, "");
+
+        let p2_task = tokio::spawn(async move {
+            perm_handler
+                .check(&PermissionRequest {
+                    tool_name: "bash",
+                    arguments: &json!({ "command": "echo p2" }),
+                    tool_call_id: None,
+                    summary: Some("p2"),
+                    reason: None,
+                    read_only: Some(false),
+                    agent_id: None,
+                    bypass_session_cache: false,
+                })
+                .await
+        });
+        let p2_pending = perm_rx.recv().await.expect("p2 pending");
+        let p2_res = router
+            .request_permission(p2_pending, Path::new("/work"), true)
+            .await;
+        assert_eq!(
+            p2_res,
+            Err(()),
+            "p2 must fail closed when sole client is evicted"
+        );
+        assert_eq!(router.attached_client_count(), 0);
+        assert_eq!(
+            p1_task.await.expect("join p1"),
+            PermissionDecision::Deny,
+            "evicting sole client during P2 must deny earlier pending P1 under Deny policy"
+        );
+        assert_eq!(p2_task.await.expect("join p2"), PermissionDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn attached_session_capabilities_unions_live_clients_and_skips_closed() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        assert_eq!(router.attached_session_capabilities(), None);
+
+        let (w1, _rx1, _c1) = OutboundWriter::channel();
+        let caps1 = AcpClientCapabilities {
+            session: ClientSessionCapabilities {
+                notices: true,
+                compaction: false,
+                team: false,
+            },
+            ..AcpClientCapabilities::default()
+        };
+        router.attach(1, AttachMode::Observer, w1, caps1).await;
+
+        let (w2, rx2, _c2) = OutboundWriter::channel();
+        let caps2 = AcpClientCapabilities {
+            session: ClientSessionCapabilities {
+                notices: false,
+                compaction: true,
+                team: true,
+            },
+            ..AcpClientCapabilities::default()
+        };
+        router.attach(2, AttachMode::Interactive, w2, caps2).await;
+
+        assert_eq!(
+            router.attached_session_capabilities(),
+            Some(ClientSessionCapabilities {
+                notices: true,
+                compaction: true,
+                team: true,
+            })
+        );
+
+        // Dropping rx2 closes writer 2, so its capabilities are excluded from the union.
+        drop(rx2);
+        assert_eq!(
+            router.attached_session_capabilities(),
+            Some(ClientSessionCapabilities {
+                notices: true,
+                compaction: false,
+                team: false,
+            })
+        );
     }
 }

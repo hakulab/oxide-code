@@ -1191,7 +1191,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 return Ok(());
             }
             let Some(lease) = self
-                .acquire_lease_or_shutdown(&mut session, &store, &session_id, id.clone(), true)
+                .acquire_session_lease(&mut session, &store, &session_id, id.clone(), true)
                 .await?
             else {
                 return Ok(());
@@ -1400,7 +1400,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         }
 
         let Some(session_lease) = self
-            .acquire_lease_or_shutdown(&mut session, &store, &forked.id, id.clone(), true)
+            .acquire_session_lease(&mut session, &store, &forked.id, id.clone(), true)
             .await?
         else {
             return Ok(());
@@ -1942,7 +1942,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
 
         let Some(session_lease) = self
-            .acquire_lease_or_shutdown(&mut session, store, &session_id, id.clone(), false)
+            .acquire_session_lease(&mut session, store, &session_id, id.clone(), false)
             .await?
         else {
             return Ok(());
@@ -2038,6 +2038,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
     async fn acquire_session_lease(
         &mut self,
+        session: &mut AcpSession,
         store: &Mutex<SessionStore>,
         session_id: &str,
         id: Option<Value>,
@@ -2050,6 +2051,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 if delete_on_err {
                     _ = lock_unpoisoned(store).delete_session(session_id);
                 }
+                session.run_shutdown().await;
                 _ = self
                     .writer
                     .send_error(
@@ -2179,7 +2181,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             session_lease,
             initial_cost_micros,
             client_session_caps: self.client_caps.session,
-            dynamic_session_caps: !self.host.config.single_connection_mode,
             on_exit: Some(on_exit),
         });
 
@@ -2382,30 +2383,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 }),
             )
             .await;
-    }
-
-    async fn acquire_lease_or_shutdown(
-        &mut self,
-        session: &mut AcpSession,
-        store: &Arc<Mutex<SessionStore>>,
-        session_id: &str,
-        id: Option<Value>,
-        delete_session_on_failure: bool,
-    ) -> Result<Option<Option<SessionLease>>> {
-        match self
-            .acquire_session_lease(store, session_id, id, delete_session_on_failure)
-            .await
-        {
-            Ok(Some(lease)) => Ok(Some(lease)),
-            Ok(None) => {
-                session.run_shutdown().await;
-                Ok(None)
-            }
-            Err(err) => {
-                session.run_shutdown().await;
-                Err(err)
-            }
-        }
     }
 
     async fn parse_params<T: DeserializeOwned>(
@@ -2631,7 +2608,7 @@ mod tests {
         NoopHostCallback, PluginClient, PluginConfig, PluginLifecycleEvent, PluginManager,
         PluginManifest, PluginNoticeEvent,
     };
-    use ox_core::session::SessionStore;
+    use ox_core::session::{SessionLeaseDir, SessionStore};
     use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
     use ox_core::test_support::{
         AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
@@ -3679,10 +3656,10 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let db_path = dir.path().join("sessions.db");
         let store = Arc::new(Mutex::new(
-            ox_core::session::SessionStore::open(&db_path).expect("open store"),
+            SessionStore::open(&db_path).expect("open store"),
         ));
         // Obstruct the lease directory with a regular file so SessionLeaseDir::acquire fails.
-        let lease_dir = ox_core::session::SessionLeaseDir::for_db(&db_path);
+        let lease_dir = SessionLeaseDir::for_db(&db_path);
         std::fs::write(lease_dir.dir(), b"not a directory").expect("obstruct lease dir");
 
         let shutdown_called = Arc::new(AtomicBool::new(false));

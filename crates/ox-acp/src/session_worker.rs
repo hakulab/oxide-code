@@ -255,7 +255,6 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
-    pub(crate) dynamic_session_caps: bool,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -287,7 +286,6 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
-        dynamic_session_caps: init.dynamic_session_caps,
         cleaned_up: false,
         on_exit: init.on_exit,
     };
@@ -320,20 +318,15 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
-    dynamic_session_caps: bool,
     cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl SessionWorker {
     pub(super) fn effective_session_caps(&self) -> ClientSessionCapabilities {
-        if self.dynamic_session_caps {
-            self.client_router
-                .attached_session_capabilities()
-                .unwrap_or(self.client_session_caps)
-        } else {
-            self.client_session_caps
-        }
+        self.client_router
+            .attached_session_capabilities()
+            .unwrap_or(self.client_session_caps)
     }
 
     pub(super) fn is_worker_closed(&self) -> bool {

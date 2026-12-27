@@ -291,7 +291,7 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
     let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
         &dir,
         None,
-        DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_millis(300))),
+        DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(10))),
         false,
         None,
         move |req, workdir| {
@@ -375,6 +375,12 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
     c1.detach(&session_id).await.expect("detach c1");
 
     wait_for_session_state(&mut c_obs, &session_id, "waiting_permission").await;
+
+    // Switch to virtual time once the parked prompt is visible so the timeout fires
+    // deterministically without relying on wall-clock sleeps.
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
 
     assert_replayed_text(&mut c_obs, "after tool 2").await;
     assert_eq!(
@@ -1010,7 +1016,7 @@ async fn assert_monotonic_turn_completion(client: &mut DaemonClient, expected_te
 }
 
 async fn wait_for_session_state(client: &mut DaemonClient, session_id: &str, expected_state: &str) {
-    let poll_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+    let poll_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while tokio::time::Instant::now() < poll_deadline {
         let listed = client.list_sessions(None).await.expect("list_sessions");
         if listed

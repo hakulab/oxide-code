@@ -430,11 +430,11 @@ async fn workspace_host_callback_rejects_unknown_methods() {
 async fn workspace_host_callback_standing_state_accumulates_clamps_and_resets_on_disconnect() {
     let dir = TempDir::new().expect("create temp dir");
     let callback = Arc::new(test_callback(dir.path()));
-    let workspace_counter = Arc::new(AtomicUsize::new(0));
+    let workspace_hooks = ox_daemon::WorkspaceStandingHooks::new();
     let daemon_counter = Arc::new(AtomicUsize::new(0));
     let notify = Arc::new(Notify::new());
 
-    callback.attach_workspace_standing_hooks(Arc::clone(&workspace_counter));
+    callback.attach_workspace_standing_hooks(workspace_hooks.clone());
     callback.attach_shared_standing_hooks(Arc::clone(&daemon_counter), Arc::clone(&notify));
 
     let goal_cb = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
@@ -451,7 +451,7 @@ async fn workspace_host_callback_standing_state_accumulates_clamps_and_resets_on
 
     goal_cb.set_manifest_name("goal-renamed-manifest".to_owned());
     assert_eq!(callback.active_standing_hooks(), 2);
-    assert_eq!(workspace_counter.load(Ordering::Acquire), 2);
+    assert_eq!(workspace_hooks.load(), 2);
     assert_eq!(daemon_counter.load(Ordering::Acquire), 2);
 
     schedule_cb
@@ -461,19 +461,19 @@ async fn workspace_host_callback_standing_state_accumulates_clamps_and_resets_on
         )
         .await;
     assert_eq!(callback.active_standing_hooks(), 65_537);
-    assert_eq!(workspace_counter.load(Ordering::Acquire), 65_537);
+    assert_eq!(workspace_hooks.load(), 65_537);
     assert_eq!(daemon_counter.load(Ordering::Acquire), 65_537);
 
     goal_cb.handle_disconnect().await;
     assert_eq!(callback.active_standing_hooks(), 65_535);
-    assert_eq!(workspace_counter.load(Ordering::Acquire), 65_535);
+    assert_eq!(workspace_hooks.load(), 65_535);
     assert_eq!(daemon_counter.load(Ordering::Acquire), 65_535);
 
     schedule_cb
         .handle_notification(HOST_METHOD_STANDING_STATE, json!({ "active_count": 0 }))
         .await;
     assert_eq!(callback.active_standing_hooks(), 0);
-    assert_eq!(workspace_counter.load(Ordering::Acquire), 0);
+    assert_eq!(workspace_hooks.load(), 0);
     assert_eq!(daemon_counter.load(Ordering::Acquire), 0);
 }
 

@@ -23,6 +23,7 @@ use ox_core::plugin::{
 };
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamHandle};
 use ox_core::tools::ToolRegistry;
+use ox_daemon::WorkspaceStandingHooks;
 use ox_sys::sync::{read_unpoisoned, write_unpoisoned};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -56,7 +57,7 @@ struct WorkspaceState {
     active_notice_keys: HashMap<String, BTreeSet<(String, Option<String>)>>,
     standing_counts: HashMap<String, usize>,
     last_standing_total: usize,
-    workspace_standing_hooks: Option<Arc<AtomicUsize>>,
+    workspace_standing_hooks: Option<WorkspaceStandingHooks>,
     shared_standing_hooks: Option<(Arc<AtomicUsize>, Arc<Notify>)>,
     enqueue_prompt_handler: Option<EnqueuePromptHandler>,
     notice_tx: Option<mpsc::UnboundedSender<PluginNoticeEvent>>,
@@ -289,10 +290,12 @@ impl WorkspaceHostCallback {
         self.write_state().permission_handler = Some(handler);
     }
 
-    pub(crate) fn attach_workspace_standing_hooks(&self, counter: Arc<AtomicUsize>) {
+    pub(crate) fn attach_workspace_standing_hooks(&self, hooks: WorkspaceStandingHooks) {
         let mut state = self.write_state();
-        counter.store(state.last_standing_total, Ordering::Release);
-        state.workspace_standing_hooks = Some(counter);
+        if state.last_standing_total > 0 {
+            hooks.store(state.last_standing_total);
+        }
+        state.workspace_standing_hooks = Some(hooks);
     }
 
     pub(crate) fn attach_shared_standing_hooks(
@@ -355,8 +358,8 @@ impl WorkspaceHostCallback {
             return;
         }
         state.last_standing_total = new_total;
-        if let Some(workspace_counter) = &state.workspace_standing_hooks {
-            workspace_counter.store(new_total, Ordering::Release);
+        if let Some(workspace_hooks) = &state.workspace_standing_hooks {
+            workspace_hooks.store(new_total);
         }
         if let Some((shared_counter, notify)) = &state.shared_standing_hooks {
             if new_total > old_total {
@@ -648,8 +651,8 @@ impl Drop for WorkspaceHostCallback {
         let remaining = state.last_standing_total;
         if remaining > 0 {
             state.last_standing_total = 0;
-            if let Some(workspace_counter) = &state.workspace_standing_hooks {
-                workspace_counter.store(0, Ordering::Release);
+            if let Some(workspace_hooks) = &state.workspace_standing_hooks {
+                workspace_hooks.store(0);
             }
             if let Some((shared_counter, notify)) = &state.shared_standing_hooks {
                 shared_counter.fetch_sub(remaining, Ordering::AcqRel);

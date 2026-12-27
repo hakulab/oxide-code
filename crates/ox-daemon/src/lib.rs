@@ -41,4 +41,6 @@ pub use socket::{
     resolve_socket_path_from,
 };
 #[cfg(feature = "server")]
-pub use workspace_pool::{WorkspaceLease, WorkspacePool, WorkspacePoolKey, hash_serializable};
+pub use workspace_pool::{
+    WorkspaceLease, WorkspacePool, WorkspacePoolKey, WorkspaceStandingHooks, hash_serializable,
+};
