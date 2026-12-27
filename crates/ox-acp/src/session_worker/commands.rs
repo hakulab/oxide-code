@@ -297,13 +297,7 @@ impl SessionWorker {
             tokio::select! {
                 biased;
 
-                () = async {
-                    if let Some(token) = &output_closed {
-                        token.cancelled().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
+                () = super::cancelled_or_pending(output_closed.as_ref()) => {
                     break WorkerControl::OutputClosed;
                 }
 
@@ -652,45 +646,7 @@ impl SessionWorker {
         });
         self.write_status()
     }
-}
 
-async fn enqueue_plugin_prompt_result(
-    mut queued: QueuedPrompt,
-    content: String,
-    session_id: &str,
-    cmd_tx: &mpsc::WeakUnboundedSender<SessionCommand>,
-    task_cancel: &CancellationToken,
-) {
-    if task_cancel.is_cancelled() {
-        if let Some(id) = queued.id {
-            _ = send_cancelled_result_with_writer(&queued.reply_to, session_id, id).await;
-        }
-        return;
-    }
-    replace_leading_text(&mut queued.user_message, content);
-    let reply_to = queued.reply_to.clone();
-    let unsent = match cmd_tx.upgrade() {
-        Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
-            queued,
-            cancel: task_cancel.clone(),
-            steer_if_busy: false,
-            wake_if_idle: true,
-            delivery_tx: None,
-        }) {
-            Ok(()) => None,
-            Err(mpsc::error::SendError(SessionCommand::EnqueuePrompt { queued, .. })) => {
-                Some(queued.id)
-            }
-            Err(_) => unreachable!("only EnqueuePrompt is sent here"),
-        },
-        None => Some(queued.id),
-    };
-    if let Some(Some(id)) = unsent {
-        _ = send_cancelled_result_with_writer(&reply_to, session_id, id).await;
-    }
-}
-
-impl SessionWorker {
     pub(super) async fn run_compact(
         &mut self,
         client_id: ClientId,
@@ -1177,6 +1133,42 @@ impl SessionWorker {
         } else {
             WriteStatus::Written
         }
+    }
+}
+
+async fn enqueue_plugin_prompt_result(
+    mut queued: QueuedPrompt,
+    content: String,
+    session_id: &str,
+    cmd_tx: &mpsc::WeakUnboundedSender<SessionCommand>,
+    task_cancel: &CancellationToken,
+) {
+    if task_cancel.is_cancelled() {
+        if let Some(id) = queued.id {
+            _ = send_cancelled_result_with_writer(&queued.reply_to, session_id, id).await;
+        }
+        return;
+    }
+    replace_leading_text(&mut queued.user_message, content);
+    let reply_to = queued.reply_to.clone();
+    let unsent = match cmd_tx.upgrade() {
+        Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
+            queued,
+            cancel: task_cancel.clone(),
+            steer_if_busy: false,
+            wake_if_idle: true,
+            delivery_tx: None,
+        }) {
+            Ok(()) => None,
+            Err(mpsc::error::SendError(SessionCommand::EnqueuePrompt { queued, .. })) => {
+                Some(queued.id)
+            }
+            Err(_) => unreachable!("only EnqueuePrompt is sent here"),
+        },
+        None => Some(queued.id),
+    };
+    if let Some(Some(id)) = unsent {
+        _ = send_cancelled_result_with_writer(&reply_to, session_id, id).await;
     }
 }
 

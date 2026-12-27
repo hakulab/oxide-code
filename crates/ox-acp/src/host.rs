@@ -56,7 +56,10 @@ use crate::session_worker::{
     QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta, SessionWorkerInit,
     spawn_session_worker,
 };
-use crate::writer::{OutboundWriter, WriteStatus, parse_required_params, run_writer_loop_until};
+use crate::writer::{
+    OutboundWriter, WriteStatus, parse_optional_params, parse_required_params,
+    run_writer_loop_until,
+};
 use crate::{ACP_CANCEL_REQUEST_METHOD, AcpMcpServer, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
@@ -1125,14 +1128,16 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     }
 
     async fn handle_session_new(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
-        let parsed: SessionNewParams =
-            match ox_jsonrpc::parse_optional_params("session/new", params.unwrap_or(Value::Null)) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    _ = self.writer.send_error(id, err).await?;
-                    return Ok(());
-                }
-            };
+        let Some(parsed) = parse_optional_params::<SessionNewParams>(
+            &self.writer,
+            "session/new",
+            id.as_ref(),
+            params,
+        )
+        .await?
+        else {
+            return Ok(());
+        };
 
         if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
             _ = self.writer.send_error(id, err).await?;
@@ -1175,6 +1180,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 &workdir,
             );
             if let Err(err) = created {
+                session.run_shutdown().await;
                 _ = self
                     .writer
                     .send_error(
@@ -1185,7 +1191,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 return Ok(());
             }
             let Some(lease) = self
-                .acquire_session_lease(&store, &session_id, id.clone(), true)
+                .acquire_session_lease(&mut session, &store, &session_id, id.clone(), true)
                 .await?
             else {
                 return Ok(());
@@ -1229,15 +1235,15 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Ok(());
         };
 
-        let parsed: SessionListParams = match ox_jsonrpc::parse_optional_params(
+        let Some(parsed) = parse_optional_params::<SessionListParams>(
+            &self.writer,
             "session/list",
-            params.unwrap_or(Value::Null),
-        ) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                _ = self.writer.send_error(id, err).await?;
-                return Ok(());
-            }
+            id.as_ref(),
+            params,
+        )
+        .await?
+        else {
+            return Ok(());
         };
 
         let cursor = if let Some(token) = parsed.cursor.as_deref() {
@@ -1394,7 +1400,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         }
 
         let Some(session_lease) = self
-            .acquire_session_lease(&store, &forked.id, id.clone(), true)
+            .acquire_session_lease(&mut session, &store, &forked.id, id.clone(), true)
             .await?
         else {
             return Ok(());
@@ -1936,7 +1942,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
 
         let Some(session_lease) = self
-            .acquire_session_lease(store, &session_id, id.clone(), false)
+            .acquire_session_lease(&mut session, store, &session_id, id.clone(), false)
             .await?
         else {
             return Ok(());
@@ -1948,11 +1954,18 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         if replay_history {
             let tools = Arc::clone(session.agent().tools());
             let workdir = session.agent().workdir().to_path_buf();
-            if replay_session_history(&self.writer, &session_id, &tools, &workdir, &messages)
-                .await?
-                == WriteStatus::Closed
+            match replay_session_history(&self.writer, &session_id, &tools, &workdir, &messages)
+                .await
             {
-                return Ok(());
+                Ok(WriteStatus::Written) => {}
+                Ok(WriteStatus::Closed) => {
+                    session.run_shutdown().await;
+                    return Ok(());
+                }
+                Err(err) => {
+                    session.run_shutdown().await;
+                    return Err(err);
+                }
             }
         }
 
@@ -2025,6 +2038,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
     async fn acquire_session_lease(
         &mut self,
+        session: &mut AcpSession,
         store: &Mutex<SessionStore>,
         session_id: &str,
         id: Option<Value>,
@@ -2037,6 +2051,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 if delete_on_err {
                     _ = lock_unpoisoned(store).delete_session(session_id);
                 }
+                session.run_shutdown().await;
                 _ = self
                     .writer
                     .send_error(
@@ -2211,7 +2226,8 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 Arc::clone(&self.host.perm_id_counter),
                 Arc::clone(&self.host.elicit_id_counter),
             )
-            .with_cancel_on_deny(!self.host.config.single_connection_mode),
+            .with_cancel_on_deny(!self.host.config.single_connection_mode)
+            .with_drop_on_full(!self.host.config.single_connection_mode),
         );
         client_router
             .attach(
@@ -2251,22 +2267,16 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
         let (tool_overrides, _terminal_registry) = capability_router.build_dynamic_tools(mask);
 
-        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> =
-            if effective.elicitation.form || effective.elicitation.url {
-                Some(Arc::new(SessionElicitationHandler::new(
+        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> = (effective.elicitation.form
+            || effective.elicitation.url
+            || !self.host.config.single_connection_mode)
+            .then(|| {
+                Arc::new(SessionElicitationHandler::new(
                     Arc::clone(&client_router),
                     effective.elicitation.form,
                     effective.elicitation.url,
-                )))
-            } else if !self.host.config.single_connection_mode {
-                Some(Arc::new(SessionElicitationHandler::new(
-                    Arc::clone(&client_router),
-                    false,
-                    false,
-                )))
-            } else {
-                None
-            };
+                )) as Arc<dyn ElicitationHandler>
+            });
 
         let req = AcpSessionRequest {
             session_id,
@@ -2579,7 +2589,7 @@ fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord
 mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -2596,9 +2606,9 @@ mod tests {
     use ox_core::permissions::SessionMode;
     use ox_core::plugin::{
         NoopHostCallback, PluginClient, PluginConfig, PluginLifecycleEvent, PluginManager,
-        PluginManifest,
+        PluginManifest, PluginNoticeEvent,
     };
-    use ox_core::session::SessionStore;
+    use ox_core::session::{SessionLeaseDir, SessionStore};
     use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
     use ox_core::test_support::{
         AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
@@ -2614,9 +2624,13 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::{
-        AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode,
-        SessionFactory, SessionHost, SessionHostConfig,
+        AttachClientArgs, AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome,
+        ReplayMode, SessionFactory, SessionHost, SessionHostConfig,
     };
+    use crate::client_rpc::PendingClientRpcRegistry;
+    use crate::server::protocol::AcpClientCapabilities;
+    use crate::session_worker::ClientSessionCapabilities;
+    use crate::writer::OutboundWriter;
     use crate::{AcpSession, AcpSessionRequest};
 
     struct SimpleFactory {
@@ -3634,6 +3648,172 @@ mod tests {
                     panic!("timed out waiting for broadcast turn updates (expected={expected:?}, seen={seen:?})");
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn session_shutdown_runs_when_lease_acquisition_fails() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open store"),
+        ));
+        // Obstruct the lease directory with a regular file so SessionLeaseDir::acquire fails.
+        let lease_dir = SessionLeaseDir::for_db(&db_path);
+        std::fs::write(lease_dir.dir(), b"not a directory").expect("obstruct lease dir");
+
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let shutdown_flag = Arc::clone(&shutdown_called);
+        let workdir = dir.path().to_path_buf();
+        let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+            let flag = Arc::clone(&shutdown_flag);
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(Arc::new(ScriptedWire::new(vec![])))
+                .build();
+            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+                flag.store(true, Ordering::Release);
+            }))
+        }));
+
+        let mut config = SessionHostConfig::stdio(1024 * 1024);
+        config.session_store = Some(store);
+        let host = Arc::new(SessionHost::new(config, factory));
+        let (mut writer, mut reader, conn_task) = spawn_test_connection(&host, None);
+
+        write_test_rpc(
+            &mut writer,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        )
+        .await;
+        _ = read_test_frame(&mut reader).await;
+
+        write_test_rpc(
+            &mut writer,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }),
+        )
+        .await;
+        let resp = read_test_frame(&mut reader).await;
+        assert_eq!(resp["id"], 2);
+        assert!(
+            resp["error"].is_object(),
+            "obstructed lease dir must return an RPC error: {resp}"
+        );
+        assert!(
+            shutdown_called.load(Ordering::Acquire),
+            "on_shutdown must run when lease acquisition fails"
+        );
+
+        drop(writer);
+        conn_task.await.expect("join").expect("ok");
+        host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn late_attaching_notices_client_receives_notice_updates() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().to_path_buf();
+        let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(Arc::new(ScriptedWire::new(vec![])))
+                .build();
+            Ok(AcpSession::new(agent))
+        }));
+
+        let config = SessionHostConfig::daemon(1024 * 1024);
+        let host = Arc::new(SessionHost::new(config, factory));
+
+        // Client 1 creates the session with `session.notices = false`.
+        let (mut w1, mut r1, conn1) = spawn_test_connection(&host, None);
+        write_test_rpc(
+            &mut w1,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientCapabilities": {
+                        "_meta": { "session": { "notices": false } }
+                    }
+                }
+            }),
+        )
+        .await;
+        _ = read_test_frame(&mut r1).await;
+
+        write_test_rpc(
+            &mut w1,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }),
+        )
+        .await;
+        let new_resp = read_test_frame(&mut r1).await;
+        let session_id = new_resp["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+        // Drain initial `available_commands_update`.
+        _ = read_test_frame(&mut r1).await;
+
+        // Client 2 attaches later with `session.notices = true`.
+        let (c2_writer, mut c2_rx, _c2_closed) = OutboundWriter::channel();
+        let c2_rpc = Arc::new(PendingClientRpcRegistry::new());
+        let c2_caps = AcpClientCapabilities {
+            session: ClientSessionCapabilities {
+                notices: true,
+                ..ClientSessionCapabilities::default()
+            },
+            ..AcpClientCapabilities::default()
+        };
+        host.attach_client(AttachClientArgs {
+            client_id: 99,
+            session_id: &session_id,
+            mode: AttachMode::Observer,
+            replay: ReplayMode::None,
+            writer: &c2_writer,
+            caps: c2_caps,
+            client_rpc: &c2_rpc,
+        })
+        .await
+        .expect("attach client 2");
+
+        // Publish a plugin notice: worker must query attached capabilities dynamically and emit it.
+        host.publish_plugin_notice(
+            Some(std::slice::from_ref(&session_id)),
+            &PluginNoticeEvent {
+                plugin_name: "demo".to_owned(),
+                params: ox_protocol::plugin::HostNoticeParams {
+                    key: "status".to_owned(),
+                    severity: ox_core::plugin::PluginNoticeSeverity::Info,
+                    message: Some("late notice".to_owned()),
+                    session_id: Some(session_id.clone()),
+                    started_at_ms: None,
+                },
+            },
+        );
+
+        let raw = tokio::time::timeout(Duration::from_secs(2), c2_rx.recv())
+            .await
+            .expect("client 2 receives notice before timeout")
+            .expect("notice frame");
+        let frame: Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(frame["params"]["update"]["sessionUpdate"], "notice");
+        assert_eq!(frame["params"]["update"]["message"], "late notice");
+
+        drop(w1);
+        conn1.await.expect("join").expect("ok");
+        host.shutdown_all().await;
+    }
+
+    struct ClosureSessionFactory<F>(F);
+
+    #[async_trait]
+    impl<F> SessionFactory for ClosureSessionFactory<F>
+    where
+        F: Fn(AcpSessionRequest) -> Result<AcpSession> + Send + Sync + 'static,
+    {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            (self.0)(req)
         }
     }
 }

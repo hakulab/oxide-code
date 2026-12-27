@@ -319,7 +319,7 @@ async fn session_cancel_persists_completed_turns_and_submitted_prompt_dropping_p
     assert_eq!(prompt_resp["id"], 3);
     assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
-    // Persisted history matches TUI Esc: completed turn + submitted prompt, no partial assistant chunk.
+    // Persisted history matches TUI Esc: completed turn + submitted prompt, no partial assistant.
     let persisted = store
         .lock()
         .expect("lock store")
@@ -1138,21 +1138,16 @@ async fn multi_session_leases_track_new_fork_close_and_load_independently() -> R
     let close_resp = harness.read().await?;
     assert_eq!(close_resp["id"], 3);
 
-    // Closing session A releases A's lease once its worker exits while keeping session B leased.
-    let mut released_a = false;
-    for _ in 0..50 {
-        let live = lease_dir.probe_live_readonly()?;
-        if !live.contains(&session_a) {
-            assert!(
-                live.contains(&session_b),
-                "closing session A must not drop session B's lease"
-            );
-            released_a = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(released_a, "closed session A should release its lease");
+    // Closing session A releases A's lease before responding while keeping session B leased.
+    let live = lease_dir.probe_live_readonly()?;
+    assert!(
+        !live.contains(&session_a),
+        "closed session A should release its lease before responding"
+    );
+    assert!(
+        live.contains(&session_b),
+        "closing session A must not drop session B's lease"
+    );
 
     // Reloading session A re-acquires its lease alongside session B.
     harness

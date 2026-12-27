@@ -891,39 +891,31 @@ async fn auto_compact_cancel_during_retry_backoff_aborts_immediately() {
     assert_eq!(wire.recorded_requests().len(), 1);
 }
 
-#[test]
-fn auto_compaction_guard_trips_on_high_water_and_resets_below_threshold() {
-    let mut guard = AutoCompactionGuard::default();
-    assert!(guard.can_attempt());
-
-    guard.record_compacted();
-    assert!(!guard.observe_turn_usage(4_000, 8_000));
-    assert!(guard.can_attempt());
-
-    guard.record_compacted();
-    assert!(guard.observe_turn_usage(8_500, 8_000));
-    assert!(!guard.can_attempt());
-    assert!(!guard.observe_turn_usage(9_000, 8_000));
-    assert!(!guard.can_attempt());
-
-    assert!(!guard.observe_turn_usage(5_000, 8_000));
-    assert!(guard.can_attempt());
-
-    guard.trip_high_water();
-    assert!(!guard.can_attempt());
-    assert!(!guard.observe_turn_usage(5_000, 8_000));
-    assert!(guard.can_attempt());
-}
-
 #[tokio::test]
 async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compaction() {
     let dir = tempdir().expect("create tempdir");
+    let low_usage_write_turn = events_turn([
+        ResponseEvent::ToolCall {
+            id: "c_low".into(),
+            name: "write".into(),
+            arguments: json!({ "path": "low.txt", "content": "hi\n" }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            ..Usage::default()
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ]);
     let wire = Arc::new(ScriptedWire::from_turns([
         high_usage_write_turn("f1.txt"),
         high_usage_write_turn("f2.txt"),
         high_usage_write_turn("f3.txt"),
         high_usage_write_turn("f4.txt"),
         high_usage_write_turn("f5.txt"),
+        low_usage_write_turn,
+        high_usage_write_turn("f6.txt"),
         text_turn("Done."),
     ]));
 
@@ -959,8 +951,8 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
         })
         .count();
     assert_eq!(
-        compact_count, 1,
-        "high-water breaker should prevent repeated auto-compaction when usage stays above threshold"
+        compact_count, 2,
+        "high-water breaker should suppress repeated compaction until a below-threshold turn resets it"
     );
     let warnings: Vec<&str> = events
         .iter()
@@ -972,7 +964,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("remains at or above the threshold"));
     assert!(warnings[0].contains("/compact"));
-    assert_eq!(wire.recorded_requests().len(), 6);
+    assert_eq!(wire.recorded_requests().len(), 8);
 }
 
 #[tokio::test]

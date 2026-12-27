@@ -639,4 +639,60 @@ mod tests {
             ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
         }
     }
+
+    #[tokio::test]
+    async fn ring_evicts_by_byte_budget_and_retains_single_oversized_frame() {
+        // Measure one serialized frame to choose a tight byte budget that holds at most 2 frames.
+        let probe = SessionEventBus::with_limits(true, false, 16, 1024);
+        let payload = "x".repeat(60);
+        probe
+            .publish_update(
+                "s1",
+                json!({ "sessionUpdate": "agent_message_chunk", "text": format!("{payload}-0") }),
+            )
+            .await;
+        let single_frame_bytes = super::lock_unpoisoned(&probe.state).ring_bytes;
+
+        let bus = SessionEventBus::with_limits(true, false, 16, single_frame_bytes * 2);
+        for i in 1..=3 {
+            bus.publish_update(
+                "s1",
+                json!({ "sessionUpdate": "agent_message_chunk", "text": format!("{payload}-{i}") }),
+            )
+            .await;
+        }
+        // Frame 1 must have been evicted by byte budget while frames 2 and 3 remain.
+        let plan_evicted = bus.subscribe_and_plan_replay(1, ReplayMode::AfterSeq(0));
+        assert!(
+            matches!(plan_evicted.strategy, ReplayStrategy::Snapshot { .. }),
+            "after_seq=0 must fall back to snapshot once seq 1 is evicted by byte budget"
+        );
+        let plan_kept = bus.subscribe_and_plan_replay(2, ReplayMode::AfterSeq(1));
+        match plan_kept.strategy {
+            ReplayStrategy::Delta { frames } => {
+                let sequences: Vec<u64> = frames.iter().map(|(seq, _)| *seq).collect();
+                assert_eq!(sequences, vec![2, 3]);
+            }
+            ReplayStrategy::Snapshot { .. } => panic!("expected delta for sequences 2..=3"),
+        }
+
+        // A single frame larger than max_bytes must still be retained (ring never becomes empty).
+        let huge = "y".repeat(single_frame_bytes * 4);
+        bus.publish_update(
+            "s1",
+            json!({ "sessionUpdate": "agent_message_chunk", "text": huge }),
+        )
+        .await;
+        let plan_oversized = bus.subscribe_and_plan_replay(3, ReplayMode::AfterSeq(3));
+        match plan_oversized.strategy {
+            ReplayStrategy::Delta { frames } => {
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0].0, 4);
+                assert!(frames[0].1.contains(&huge));
+            }
+            ReplayStrategy::Snapshot { .. } => {
+                panic!("single oversized frame must remain retained in ring buffer")
+            }
+        }
+    }
 }

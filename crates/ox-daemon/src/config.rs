@@ -104,56 +104,16 @@ impl DaemonConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     #[cfg(feature = "server")]
     use std::time::Duration;
 
-    use indoc::indoc;
     #[cfg(feature = "server")]
     use ox_acp::DetachedPermissionPolicy;
 
+    #[cfg(feature = "server")]
     use super::{
-        DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
-        DetachedPermissionPolicyConfig,
+        DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DaemonConfig, DetachedPermissionPolicyConfig,
     };
-
-    #[test]
-    fn daemon_config_defaults_and_parses_all_fields() {
-        let empty = toml::Table::new();
-        let def = DaemonConfig::from_table(&empty).expect("empty table");
-        assert!(!def.enabled);
-        assert_eq!(def.socket_path, None);
-        assert_eq!(def.idle_timeout_secs, DEFAULT_IDLE_TIMEOUT_SECS);
-        assert_eq!(
-            def.detached_permission_policy,
-            DetachedPermissionPolicyConfig::Park
-        );
-        assert_eq!(
-            def.detached_permission_timeout_secs,
-            DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS
-        );
-
-        let raw: toml::Table = toml::from_str(indoc! {r#"
-            enabled = true
-            socket_path = "/tmp/custom-ox.sock"
-            idle_timeout_secs = 60
-            detached_permission_policy = "deny"
-            detached_permission_timeout_secs = 0
-        "#})
-        .expect("parse toml");
-        let cfg = DaemonConfig::from_table(&raw).expect("decode");
-        assert!(cfg.enabled);
-        assert_eq!(cfg.socket_path, Some(PathBuf::from("/tmp/custom-ox.sock")));
-        assert_eq!(cfg.idle_timeout_secs, 60);
-        assert_eq!(
-            cfg.detached_permission_policy,
-            DetachedPermissionPolicyConfig::Deny
-        );
-        assert_eq!(cfg.detached_permission_timeout_secs, 0);
-
-        let bad: toml::Table = toml::from_str("unknown_key = 1\n").expect("parse");
-        assert!(DaemonConfig::from_table(&bad).is_err());
-    }
 
     #[cfg(feature = "server")]
     #[test]

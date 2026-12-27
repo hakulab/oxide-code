@@ -125,12 +125,6 @@ impl TurnAccumulator {
         }
     }
 
-    fn record_first_token(&mut self) {
-        if self.ttft_ms.is_none() {
-            self.ttft_ms = Some(elapsed_ms(self.started));
-        }
-    }
-
     fn apply_event(
         &mut self,
         event: ResponseEvent,
@@ -219,11 +213,9 @@ impl TurnAccumulator {
         }
     }
 
-    fn flush_text(&mut self) {
-        if !self.text_buf.is_empty() {
-            self.assistant_blocks.push(ContentBlock::Text {
-                text: std::mem::take(&mut self.text_buf),
-            });
+    fn record_first_token(&mut self) {
+        if self.ttft_ms.is_none() {
+            self.ttft_ms = Some(elapsed_ms(self.started));
         }
     }
 
@@ -232,6 +224,14 @@ impl TurnAccumulator {
             self.assistant_blocks.push(ContentBlock::Reasoning {
                 text: std::mem::take(&mut self.reasoning_buf),
                 signature: self.reasoning_sig.take(),
+            });
+        }
+    }
+
+    fn flush_text(&mut self) {
+        if !self.text_buf.is_empty() {
+            self.assistant_blocks.push(ContentBlock::Text {
+                text: std::mem::take(&mut self.text_buf),
             });
         }
     }

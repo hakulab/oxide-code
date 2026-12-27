@@ -49,7 +49,7 @@ use crate::tools::{
 };
 
 pub use self::compaction::PreparedCompaction;
-pub use self::complete::{HostCompleteError, run_host_complete, run_host_complete_cancellable};
+pub use self::complete::{HostCompleteError, run_host_complete_cancellable};
 pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringOrigin, SteeringReceiver, SteeringSender,
     steering_channel,

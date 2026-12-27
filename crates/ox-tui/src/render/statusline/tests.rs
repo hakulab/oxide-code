@@ -7,7 +7,6 @@ use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::CompactionTrigger;
-use ox_core::context::effective_context_tokens;
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommand, PluginManifest};
 use ox_core::subagent::TeammateState;
@@ -429,7 +428,7 @@ fn statusline_input_falls_back_to_estimated_tokens_after_compaction_on_non_empty
     assert_eq!(app.latest_context_tokens(), 0);
     let snapshot = app.session_context_snapshot();
     assert!(snapshot.compaction_summary_tokens > 0);
-    let expected = effective_context_tokens(&snapshot);
+    let expected = snapshot.reconcile().used;
     assert!(expected > 0);
     assert_eq!(app.statusline_input(80).context.used_tokens, expected);
 }

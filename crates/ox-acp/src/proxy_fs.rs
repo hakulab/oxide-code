@@ -46,7 +46,7 @@ impl ContentFingerprint {
     }
 }
 
-/// Per-session read/write stamp tracker and mutation lock for ACP-proxied filesystem tools.
+/// Per-session read / write stamp tracker and mutation lock for ACP-proxied filesystem tools.
 #[derive(Default)]
 pub(crate) struct ProxiedFileTracker {
     stamps: Mutex<HashMap<PathBuf, Option<ContentFingerprint>>>,

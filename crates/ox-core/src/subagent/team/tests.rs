@@ -108,7 +108,7 @@ async fn teammates_exchange_messages_and_wake_idle_peer() {
     );
 
     let mailbox = Arc::clone(team.mailbox());
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots.len(), 2);
     assert_eq!(final_snapshots[0].name, "alice");
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
@@ -159,7 +159,7 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
             .any(|m| message_text(m).contains("[Message from coordinator]: second task"))
     );
 
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots.len(), 1);
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
     assert_eq!(final_snapshots[0].turns, 2);
@@ -241,7 +241,7 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         assert!(!next.tools.iter().any(|tool| tool.name == "write"));
         assert!(initial.system.as_deref().unwrap().contains(heading));
         assert_eq!(initial.system, next.system);
-        _ = team.shutdown().await;
+        _ = team.shutdown_all().await;
     }
 }
 
@@ -286,7 +286,7 @@ async fn teammate_wake_preserves_session_start_and_active_schemas() {
     assert_ne!(peer.prompt_cache_key, wake.prompt_cache_key);
     assert!(peer.system.as_deref().unwrap().contains("START_2"));
     assert!(!peer.tools.iter().any(|spec| spec.name == "search"));
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -319,7 +319,7 @@ async fn spawn_teammate_rejects_invalid_and_duplicate_names() {
         Err(SpawnError::DuplicateTeammate("alice".to_owned()))
     );
 
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots.len(), 1);
     assert_eq!(final_snapshots[0].name, "alice");
 }
@@ -348,7 +348,7 @@ async fn teammate_wire_error_transitions_to_failed_and_unregisters() {
     ));
     assert_eq!(team.mailbox().list_peers(), Vec::<String>::new());
 
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots, vec![failed]);
 }
 
@@ -412,7 +412,7 @@ async fn mid_turn_steering_deduplicates_without_losing_follow_up_mail() {
             .any(|m| message_text(m).contains("[Message from lead]: after idle"))
     );
 
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots.len(), 1);
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
     assert_eq!(final_snapshots[0].turns, 3);
@@ -457,7 +457,7 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
     .await;
     assert_eq!(second_idle.session_id.as_deref(), Some(session_id.as_str()));
 
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots.len(), 1);
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
     assert_eq!(
@@ -548,7 +548,7 @@ async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagen
         ))
     );
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 
     let mut events = Vec::new();
     while let Ok(event) = event_rx.try_recv() {
@@ -636,7 +636,7 @@ async fn cancel_agent_cancels_single_agent_without_stopping_siblings_and_set_spa
     .await;
     assert_eq!(sibling.turns, 2);
 
-    let final_snapshots = team.shutdown().await;
+    let final_snapshots = team.shutdown_all().await;
     assert_eq!(final_snapshots.len(), 2);
     assert_eq!(final_snapshots[0].name, "sibling");
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
@@ -721,7 +721,7 @@ async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
         assert_eq!(inbox.len(), 1, "case `{label}` must deliver peer message");
         assert_eq!(inbox[0].body, format!("report from {label}"));
 
-        _ = team.shutdown().await;
+        _ = team.shutdown_all().await;
     }
 }
 
@@ -827,7 +827,7 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
         "write_file must succeed after exiting Plan mode"
     );
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 fn spawn_teammate(
@@ -1027,7 +1027,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         Some(TEST_MODEL)
     );
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -1131,7 +1131,7 @@ async fn foreground_subagent_promotes_to_background_and_lazily_persists_session(
     assert_eq!(inbox.len(), 1);
     assert!(inbox[0].body.contains("working... done!"));
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -1198,7 +1198,7 @@ async fn foreground_subagent_promote_after_finish_is_race_free_and_leaves_no_ses
         "non-promoted foreground subagent must not create a session row"
     );
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -1271,7 +1271,7 @@ async fn cancelled_background_subagent_flushes_partial_progress_to_session_store
         saved[1]
     );
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 struct PromoteGatedWire {
@@ -1448,7 +1448,7 @@ async fn promoted_foreground_subagent_persists_wire_model_id_for_cataloged_model
         .expect("promoted child session must exist");
     assert_eq!(record.model, TEST_MODEL_ALT);
 
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -1513,7 +1513,7 @@ async fn assert_forked_oneshot_persists(
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0], Message::user("oneshot prompt"));
     assert_eq!(msgs[1], Message::assistant("oneshot reply"));
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 async fn assert_forked_persistent_persists(
@@ -1565,7 +1565,7 @@ async fn assert_forked_persistent_persists(
     assert_eq!(msgs[0], Message::user("persistent turn 1"));
     assert_eq!(msgs[1], Message::assistant("turn 1 reply"));
     assert_eq!(msgs[3], Message::assistant("turn 2 reply"));
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 async fn assert_forked_persistent_compacted_followup_persists(
@@ -1667,7 +1667,7 @@ async fn assert_forked_persistent_compacted_followup_persists(
         msgs.last(),
         Some(&Message::assistant("post-compaction turn 2 reply"))
     );
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 async fn assert_forked_promoted_persists(
@@ -1715,7 +1715,7 @@ async fn assert_forked_promoted_persists(
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0], Message::user("promoted fork prompt"));
     assert_eq!(msgs[1], Message::assistant("working... done!"));
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -1770,5 +1770,5 @@ async fn teammate_snapshot_populates_effort_context_window_and_accumulates_usage
         Some(crate::client::ReasoningEffort::High)
     );
     assert_eq!(after_turn_two.context_window, Some(128_000));
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }

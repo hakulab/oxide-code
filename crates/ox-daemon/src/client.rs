@@ -104,7 +104,7 @@ impl DaemonClient {
         }
     }
 
-    /// Consumes this client and returns its underlying read/write halves, next request ID, and
+    /// Consumes this client and returns its underlying read / write halves, next request ID, and
     /// any frames buffered during synchronous handshake calls.
     pub fn into_parts(
         self,
@@ -488,5 +488,37 @@ fn open_daemon_log_stdio() -> Stdio {
     match ox_sys::fs::open_private_append(&log_path) {
         Ok(file) => Stdio::from(file),
         Err(_) => Stdio::null(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::DaemonFrame;
+
+    #[test]
+    fn parse_line_distinguishes_response_request_notification_and_malformed() {
+        let resp = DaemonFrame::parse_line(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#)
+            .expect("response");
+        assert!(matches!(resp, DaemonFrame::Response(r) if r.id == json!(1)));
+
+        let req = DaemonFrame::parse_line(
+            r#"{"jsonrpc":"2.0","id":"ox-perm-1","method":"session/request_permission","params":{}}"#,
+        )
+        .expect("request");
+        assert!(
+            matches!(req, DaemonFrame::Request(r) if r.id == Some(json!("ox-perm-1")) && r.method == "session/request_permission")
+        );
+
+        let notification = DaemonFrame::parse_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1"}}"#,
+        )
+        .expect("notification");
+        assert!(
+            matches!(notification, DaemonFrame::Notification(n) if n.method == "session/update")
+        );
+
+        assert!(DaemonFrame::parse_line("not valid json").is_err());
     }
 }

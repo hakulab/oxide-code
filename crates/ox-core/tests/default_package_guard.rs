@@ -1,4 +1,4 @@
-//! Guards verifying that the bundled default package manifest and skills parse cleanly and stay compatible.
+//! Guards verifying the bundled default package manifest and skills parse cleanly.
 
 use std::fs;
 use std::path::{Path, PathBuf};

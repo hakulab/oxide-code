@@ -255,18 +255,11 @@ pub fn parse_profile_content(
 
     let max_turns = match optional_trimmed(&parsed, "max_turns") {
         Some(raw) => {
-            let parsed_i64 =
-                raw.parse::<i64>()
-                    .map_err(|_| ProfileError::MalformedFrontmatter {
-                        path: path.to_path_buf(),
-                        reason: format!(
-                            "invalid max_turns `{raw}`: expected an integer in 1..={}",
-                            i64::MAX
-                        ),
-                    })?;
-            let parsed_turns = usize::try_from(parsed_i64)
+            let parsed_turns = raw
+                .parse::<i64>()
                 .ok()
-                .filter(|&turns| turns >= 1)
+                .and_then(|v| usize::try_from(v).ok())
+                .filter(|&v| v >= 1)
                 .ok_or_else(|| ProfileError::MalformedFrontmatter {
                     path: path.to_path_buf(),
                     reason: format!(

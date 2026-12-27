@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -62,10 +62,60 @@ pub fn hash_serializable<T: Serialize>(value: &T) -> Result<String> {
     Ok(hex)
 }
 
+/// Shared standing-hook liveness counter and activity generation for a pooled workspace entry.
+///
+/// Every count mutation atomically bumps `generation` so [`WorkspacePool::drain_idle`] grants a
+/// full `max_idle` grace period even when a standing hook starts and ends between drain ticks.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceStandingHooks {
+    active: Arc<AtomicUsize>,
+    generation: Arc<AtomicU64>,
+}
+
+impl WorkspaceStandingHooks {
+    /// Creates a new zero-initialized standing-hooks tracker.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the current number of active standing hooks.
+    #[must_use]
+    pub fn load(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Stores `count` as the current active standing-hooks total and bumps the activity
+    /// generation.
+    pub fn store(&self, count: usize) {
+        self.active.store(count, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Increments the active standing-hooks count by `delta` and bumps the activity generation.
+    pub fn fetch_add(&self, delta: usize) -> usize {
+        let prev = self.active.fetch_add(delta, Ordering::AcqRel);
+        self.generation.fetch_add(1, Ordering::Release);
+        prev
+    }
+
+    /// Decrements the active standing-hooks count by `delta` and bumps the activity generation.
+    pub fn fetch_sub(&self, delta: usize) -> usize {
+        let prev = self.active.fetch_sub(delta, Ordering::AcqRel);
+        self.generation.fetch_add(1, Ordering::Release);
+        prev
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
 struct PoolEntry<V> {
     value: Arc<V>,
     ref_count: usize,
-    standing_hooks: Arc<AtomicUsize>,
+    standing_hooks: WorkspaceStandingHooks,
+    last_seen_generation: u64,
     idle_since: Option<Instant>,
 }
 
@@ -120,7 +170,7 @@ impl<V> WorkspacePool<V> {
         builder: F,
     ) -> Result<WorkspaceLease<V>>
     where
-        F: FnOnce(Arc<AtomicUsize>) -> Fut,
+        F: FnOnce(WorkspaceStandingHooks) -> Fut,
         Fut: Future<Output = Result<V>>,
     {
         if let Some((value, standing_hooks)) = self.try_checkout(&key) {
@@ -151,8 +201,9 @@ impl<V> WorkspacePool<V> {
             });
         }
 
-        let standing_hooks = Arc::new(AtomicUsize::new(0));
-        let created = Arc::new(builder(Arc::clone(&standing_hooks)).await?);
+        let standing_hooks = WorkspaceStandingHooks::new();
+        let created = Arc::new(builder(standing_hooks.clone()).await?);
+        let initial_generation = standing_hooks.generation();
         {
             let mut entries = lock_unpoisoned(&self.entries);
             entries.insert(
@@ -160,7 +211,8 @@ impl<V> WorkspacePool<V> {
                 PoolEntry {
                     value: Arc::clone(&created),
                     ref_count: 1,
-                    standing_hooks: Arc::clone(&standing_hooks),
+                    standing_hooks: standing_hooks.clone(),
+                    last_seen_generation: initial_generation,
                     idle_since: None,
                 },
             );
@@ -174,12 +226,13 @@ impl<V> WorkspacePool<V> {
         })
     }
 
-    fn try_checkout(&self, key: &WorkspacePoolKey) -> Option<(Arc<V>, Arc<AtomicUsize>)> {
+    fn try_checkout(&self, key: &WorkspacePoolKey) -> Option<(Arc<V>, WorkspaceStandingHooks)> {
         let mut entries = lock_unpoisoned(&self.entries);
         let entry = entries.get_mut(key)?;
         entry.ref_count = entry.ref_count.saturating_add(1);
+        entry.last_seen_generation = entry.standing_hooks.generation();
         entry.idle_since = None;
-        Some((Arc::clone(&entry.value), Arc::clone(&entry.standing_hooks)))
+        Some((Arc::clone(&entry.value), entry.standing_hooks.clone()))
     }
 
     /// Returns the number of entries currently held in the pool (active + idle).
@@ -200,8 +253,15 @@ impl<V> WorkspacePool<V> {
         let mut entries = lock_unpoisoned(&self.entries);
         let mut expired_keys = Vec::new();
         for (key, entry) in entries.iter_mut() {
-            if entry.standing_hooks.load(Ordering::Acquire) > 0 {
+            let generation = entry.standing_hooks.generation();
+            if entry.standing_hooks.load() > 0 {
+                entry.last_seen_generation = generation;
                 entry.idle_since = None;
+                continue;
+            }
+            if generation != entry.last_seen_generation {
+                entry.last_seen_generation = generation;
+                entry.idle_since = (entry.ref_count == 0).then_some(now);
                 continue;
             }
             if entry.ref_count == 0 {
@@ -242,7 +302,7 @@ impl<V> WorkspacePool<V> {
 pub struct WorkspaceLease<V> {
     key: WorkspacePoolKey,
     value: Arc<V>,
-    standing_hooks: Arc<AtomicUsize>,
+    standing_hooks: WorkspaceStandingHooks,
     entries: Arc<Mutex<HashMap<WorkspacePoolKey, PoolEntry<V>>>>,
 }
 
@@ -257,9 +317,9 @@ impl<V> WorkspaceLease<V> {
         Arc::clone(&self.value)
     }
 
-    /// Returns the standing-hooks liveness counter associated with this pooled workspace entry.
-    pub fn standing_hooks(&self) -> Arc<AtomicUsize> {
-        Arc::clone(&self.standing_hooks)
+    /// Returns the standing-hooks liveness and generation handle for this pooled workspace entry.
+    pub fn standing_hooks(&self) -> WorkspaceStandingHooks {
+        self.standing_hooks.clone()
     }
 }
 
@@ -270,7 +330,8 @@ impl<V> Drop for WorkspaceLease<V> {
             && Arc::ptr_eq(&entry.value, &self.value)
         {
             entry.ref_count = entry.ref_count.saturating_sub(1);
-            if entry.ref_count == 0 && entry.standing_hooks.load(Ordering::Acquire) == 0 {
+            entry.last_seen_generation = entry.standing_hooks.generation();
+            if entry.ref_count == 0 && entry.standing_hooks.load() == 0 {
                 entry.idle_since = Some(Instant::now());
             }
         }
@@ -515,13 +576,13 @@ mod tests {
 
         let lease = pool
             .acquire_with_standing_hooks(key, |counter| async move {
-                counter.store(1, Ordering::Release);
+                counter.store(1);
                 Ok(42)
             })
             .await
             .expect("acquire");
         let standing_counter = lease.standing_hooks();
-        assert_eq!(standing_counter.load(Ordering::Acquire), 1);
+        assert_eq!(standing_counter.load(), 1);
 
         drop(lease);
         tokio::time::advance(Duration::from_secs(120)).await;
@@ -532,7 +593,7 @@ mod tests {
         );
         assert_eq!(pool.len(), 1);
 
-        standing_counter.store(0, Ordering::Release);
+        standing_counter.store(0);
         assert_eq!(
             pool.drain_idle(Duration::from_secs(60)).len(),
             0,
@@ -546,6 +607,46 @@ mod tests {
         let evicted = pool.drain_idle(Duration::from_secs(60));
         assert_eq!(evicted.len(), 1);
         assert_eq!(*evicted[0], 42);
+        assert!(pool.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspace_pool_standing_hook_between_drain_ticks_resets_idle_grace() {
+        let pool: WorkspacePool<usize> = WorkspacePool::new();
+        let key = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/between-ticks"),
+            TrustDecision::Allowed,
+            &"s",
+            &"p",
+            &"h",
+        )
+        .expect("key");
+
+        let lease = pool
+            .acquire_with_standing_hooks(key, |_| async { Ok(7) })
+            .await
+            .expect("acquire");
+        let standing = lease.standing_hooks();
+        drop(lease);
+
+        // Advance near max_idle, then run a standing hook that starts and ends before drain_idle.
+        tokio::time::advance(Duration::from_secs(50)).await;
+        standing.fetch_add(1);
+        tokio::time::advance(Duration::from_secs(15)).await;
+        standing.fetch_sub(1);
+
+        // Total time since lease drop is 65s >= 60s, but the standing-hook transition must grant
+        // a full new 60s grace period rather than evicting immediately.
+        assert_eq!(pool.drain_idle(Duration::from_secs(60)).len(), 0);
+        assert_eq!(pool.len(), 1);
+
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(pool.drain_idle(Duration::from_secs(60)).len(), 0);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let evicted = pool.drain_idle(Duration::from_secs(60));
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(*evicted[0], 7);
         assert!(pool.is_empty());
     }
 }

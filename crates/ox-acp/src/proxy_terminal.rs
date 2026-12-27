@@ -1034,8 +1034,8 @@ mod tests {
             ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
         let term_registry = test_terminal_registry("session-term", rpc);
 
-        // 1. ctx.detach promotes to background without killing, keeping the terminal tracked for
-        //    release_all.
+        // ctx.detach promotes to background without killing, keeping the terminal tracked for
+        // release_all.
         let detach_token = CancellationToken::new();
         let bash_detach = AcpBashTool::new(Arc::clone(&term_registry));
         let ctx_detach = ToolContext::new("/workspace").with_detach(detach_token.clone());
@@ -1074,7 +1074,7 @@ mod tests {
         assert!(rpc_registry.resolve(RpcResponse::ok(ra_rel["id"].clone(), json!({}))));
         release_all_task.await.expect("join release_all");
 
-        // 3. ctx.cancel kills and releases the foreground terminal and returns [cancelled].
+        // ctx.cancel kills and releases the foreground terminal and returns [cancelled].
         let cancel_token = CancellationToken::new();
         let bash_cancel = AcpBashTool::new(Arc::clone(&term_registry));
         let ctx_cancel = ToolContext::new("/workspace").with_cancel(cancel_token.clone());

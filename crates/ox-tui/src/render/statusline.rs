@@ -6,7 +6,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::context::effective_context_tokens;
 pub use ox_protocol::tui::{
     ContextInput, HitRegionAction, MAX_HIT_REGIONS, ModelInput, StatusLineInput, StatusLineOutput,
     SurfaceHitRegion, ThemeInput, TranscriptViewHintsInput,
@@ -119,7 +118,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
     let used_tokens = if app.latest_context_tokens() > 0 {
         app.latest_context_tokens()
     } else if !app.messages().is_empty() {
-        effective_context_tokens(&app.session_context_snapshot())
+        app.session_context_snapshot().reconcile().used
     } else {
         0
     };

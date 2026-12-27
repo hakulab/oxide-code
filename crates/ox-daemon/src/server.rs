@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
-    parse_required_params,
+    parse_optional_params, parse_required_params,
 };
 use ox_jsonrpc::unix::{accept_verified, bind_private_unix_listener};
 use serde_json::{Value, json};
@@ -250,6 +250,26 @@ struct DaemonExtraMethodHandler {
     shutdown_force: Arc<AtomicBool>,
 }
 
+#[async_trait]
+impl ExtraMethodHandler for DaemonExtraMethodHandler {
+    async fn handle_method(
+        &self,
+        ctx: &ConnectionContext<'_>,
+        method: &str,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<ExtraMethodOutcome> {
+        match method {
+            DAEMON_STATUS_METHOD => self.handle_status(ctx, id).await,
+            DAEMON_LIST_SESSIONS_METHOD => self.handle_list_sessions(ctx, id, params).await,
+            DAEMON_ATTACH_METHOD => self.handle_attach(ctx, id, params).await,
+            DAEMON_DETACH_METHOD => self.handle_detach(ctx, id, params).await,
+            DAEMON_SHUTDOWN_METHOD => self.handle_shutdown(ctx, id, params).await,
+            _ => Ok(ExtraMethodOutcome::NotFound),
+        }
+    }
+}
+
 impl DaemonExtraMethodHandler {
     async fn handle_status(
         &self,
@@ -282,15 +302,15 @@ impl DaemonExtraMethodHandler {
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
-        let parsed: DaemonListSessionsParams = match ox_jsonrpc::parse_optional_params(
+        let Some(parsed) = parse_optional_params::<DaemonListSessionsParams>(
+            ctx.writer,
             DAEMON_LIST_SESSIONS_METHOD,
-            params.unwrap_or(Value::Null),
-        ) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                _ = ctx.writer.send_error(id, err).await?;
-                return Ok(ExtraMethodOutcome::Handled);
-            }
+            id.as_ref(),
+            params,
+        )
+        .await?
+        else {
+            return Ok(ExtraMethodOutcome::Handled);
         };
         if let Some(id) = id {
             let live = ctx.host.list_live_sessions(parsed.cwd.as_deref());
@@ -399,15 +419,15 @@ impl DaemonExtraMethodHandler {
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
-        let parsed: DaemonShutdownParams = match ox_jsonrpc::parse_optional_params(
+        let Some(parsed) = parse_optional_params::<DaemonShutdownParams>(
+            ctx.writer,
             DAEMON_SHUTDOWN_METHOD,
-            params.unwrap_or(Value::Null),
-        ) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                _ = ctx.writer.send_error(id, err).await?;
-                return Ok(ExtraMethodOutcome::Handled);
-            }
+            id.as_ref(),
+            params,
+        )
+        .await?
+        else {
+            return Ok(ExtraMethodOutcome::Handled);
         };
         if parsed.force {
             self.shutdown_force.store(true, Ordering::Release);
@@ -417,25 +437,5 @@ impl DaemonExtraMethodHandler {
             _ = ctx.writer.send_result(id, json!({ "ok": true })).await;
         }
         Ok(ExtraMethodOutcome::CloseConnection(None))
-    }
-}
-
-#[async_trait]
-impl ExtraMethodHandler for DaemonExtraMethodHandler {
-    async fn handle_method(
-        &self,
-        ctx: &ConnectionContext<'_>,
-        method: &str,
-        id: Option<Value>,
-        params: Option<Value>,
-    ) -> Result<ExtraMethodOutcome> {
-        match method {
-            DAEMON_STATUS_METHOD => self.handle_status(ctx, id).await,
-            DAEMON_LIST_SESSIONS_METHOD => self.handle_list_sessions(ctx, id, params).await,
-            DAEMON_ATTACH_METHOD => self.handle_attach(ctx, id, params).await,
-            DAEMON_DETACH_METHOD => self.handle_detach(ctx, id, params).await,
-            DAEMON_SHUTDOWN_METHOD => self.handle_shutdown(ctx, id, params).await,
-            _ => Ok(ExtraMethodOutcome::NotFound),
-        }
     }
 }

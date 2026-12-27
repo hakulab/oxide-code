@@ -860,3 +860,40 @@ async fn premature_eof_without_finish_reason_emits_stream_parse_error() {
             if msg.contains("stream ended unexpectedly before completion")
     ));
 }
+
+#[test]
+fn endpoint_validates_model_identifier_and_rejects_url_injection() {
+    let wire = GoogleWire::new(ProviderConfig {
+        base_url: Some("https://example.test/v1beta/".into()),
+        api_key: Some("test-key".into()),
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Google)
+    })
+    .expect("create wire");
+
+    for valid in ["gemini-helium", "model_v1.2@20260101", "a.b-c_d"] {
+        let url = wire.endpoint(valid).expect("valid model id");
+        assert_eq!(
+            url,
+            format!("https://example.test/v1beta/models/{valid}:streamGenerateContent?alt=sse"),
+            "valid model `{valid}`"
+        );
+    }
+
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "../v1beta/files#",
+        "a/b",
+        "a?x=1",
+        "a#frag",
+        "model name",
+    ] {
+        let err = wire.endpoint(invalid).expect_err("invalid model id");
+        assert!(
+            matches!(err, ClientError::InvalidModel(ref got) if got == invalid),
+            "expected InvalidModel for `{invalid}`, got {err:?}"
+        );
+    }
+}

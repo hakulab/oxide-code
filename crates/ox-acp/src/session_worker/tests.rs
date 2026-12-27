@@ -75,11 +75,19 @@ fn make_worker(
         Arc::new(AtomicU64::new(1)),
         Arc::new(AtomicU64::new(1)),
     ));
+    let session_caps = ClientSessionCapabilities {
+        compaction: compaction_cap,
+        notices: false,
+        team: false,
+    };
     client_router.attach_initial(
         1,
         AttachMode::Interactive,
         outbound.clone(),
-        AcpClientCapabilities::default(),
+        AcpClientCapabilities {
+            session: session_caps,
+            ..AcpClientCapabilities::default()
+        },
     );
     let agent = AgentTestBuilder::new(workdir).build();
     let session = AcpSession::new(agent);
@@ -120,12 +128,9 @@ fn make_worker(
         runtime_meta,
         client_rpc: Some(Arc::new(crate::client_rpc::PendingClientRpcRegistry::new())),
         session_store,
-        _session_lease: None,
-        client_session_caps: ClientSessionCapabilities {
-            compaction: compaction_cap,
-            notices: false,
-            team: false,
-        },
+        session_lease: None,
+        client_session_caps: session_caps,
+        cleaned_up: false,
         on_exit: None,
     };
     (
@@ -2257,12 +2262,20 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
 async fn steering_rejected_emits_notice_or_thought_chunk_fallback() {
     let dir = TempDir::new().expect("tempdir");
     for notices_cap in [true, false] {
-        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        let (mut worker, _cmd_tx, mut out_rx, (outbound, client_router), _) =
             make_worker(dir.path(), "s-steer-reject", Vec::new(), None, false);
-        worker.client_session_caps = ClientSessionCapabilities {
-            notices: notices_cap,
-            ..ClientSessionCapabilities::default()
-        };
+        client_router.attach_initial(
+            1,
+            AttachMode::Interactive,
+            outbound,
+            AcpClientCapabilities {
+                session: ClientSessionCapabilities {
+                    notices: notices_cap,
+                    ..ClientSessionCapabilities::default()
+                },
+                ..AcpClientCapabilities::default()
+            },
+        );
 
         let status = worker
             .write_agent_update(
@@ -2635,9 +2648,20 @@ async fn restrict_to_read_only_survives_plugin_manifest_refresh() {
 #[tokio::test]
 async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+    let (mut worker, _cmd_tx, mut out_rx, (outbound, client_router), _) =
         make_worker(dir.path(), "s-notice", Vec::new(), None, false);
-    worker.client_session_caps.notices = true;
+    client_router.attach_initial(
+        1,
+        AttachMode::Interactive,
+        outbound.clone(),
+        AcpClientCapabilities {
+            session: ClientSessionCapabilities {
+                notices: true,
+                ..ClientSessionCapabilities::default()
+            },
+            ..AcpClientCapabilities::default()
+        },
+    );
 
     let status = worker
         .handle_shared_command(SessionCommand::PublishPluginNotice(PluginNoticeEvent {
@@ -2683,7 +2707,12 @@ async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
     assert!(clear_update.get("message").is_none());
 
     // Without the `notices` capability, keyed plugin notices are omitted without fallback.
-    worker.client_session_caps.notices = false;
+    client_router.attach_initial(
+        1,
+        AttachMode::Interactive,
+        outbound,
+        AcpClientCapabilities::default(),
+    );
     let skipped = worker
         .handle_shared_command(SessionCommand::PublishPluginNotice(PluginNoticeEvent {
             plugin_name: "goal".to_owned(),

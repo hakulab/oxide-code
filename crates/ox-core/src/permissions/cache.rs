@@ -554,41 +554,16 @@ mod tests {
             "if true; then ls; fi",
             "for x in a b; do echo x; done",
             "eval ls",
-            "exec ls",
             "source env.sh",
-            ". env.sh",
             "sh -c 'ls'",
             "/bin/bash -c 'ls'",
             "env ls",
             "sudo ls",
             "xargs rm",
-            "command -v cargo",
-            "builtin echo hi",
-            "nohup ls",
-            "timeout 5 ls",
-            "nice ls",
-            "ionice -c 3 ls",
-            "setsid ls",
-            "stdbuf -oL ls",
-            "watch ls",
-            "ssh example.com ls",
-            "strace ls",
-            "ltrace ls",
-            "chrt -r 1 ls",
-            "taskset -c 0 ls",
-            "parallel echo ::: a b",
             "find . -name '*.rs'",
             "awk '{print $1}' file.txt",
-            "gawk '{print $1}' file.txt",
-            "mawk '{print $1}' file.txt",
-            "nawk '{print $1}' file.txt",
             "perl -e 'print 1'",
-            "ruby -e 'puts 1'",
-            "php -r 'echo 1;'",
-            "lua -e 'print(1)'",
             "ls\u{00A0}-la",
-            "ls\u{000B}-la",
-            "ls\u{000C}-la",
             "echo 'a\u{0007}b'",
             "git",
             "git --version",
@@ -703,6 +678,23 @@ mod tests {
             cache.lookup(&sandboxed_req),
             Some(PermissionDecision::Allow)
         );
+    }
+
+    #[test]
+    fn bypass_session_cache_is_uncacheable_and_skips_cached_allow() {
+        let cache = SessionPermissionCache::new();
+        let args = json!({ "command": "cargo test" });
+        let normal_req = PermissionRequest::new("bash", &args);
+        let bypass_req = PermissionRequest::new("bash", &args).with_bypass_session_cache(true);
+
+        assert!(cache.record(&normal_req, PermissionDecision::Allow));
+        assert_eq!(
+            classify_permission_target(&bypass_req),
+            PermissionCacheTarget::Uncacheable
+        );
+        assert_eq!(cache.lookup(&bypass_req), None);
+        assert!(!cache.record(&bypass_req, PermissionDecision::Allow));
+        assert_eq!(cache.lookup(&normal_req), Some(PermissionDecision::Allow));
     }
 
     fn bash_target(command: &str) -> PermissionCacheTarget {

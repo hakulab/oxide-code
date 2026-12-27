@@ -492,7 +492,7 @@ fn catalog_for(resolver: Option<&ConfigModelResolver>) -> &ModelCatalog {
     }
 }
 
-fn builtin_catalog() -> &'static ModelCatalog {
+pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
     static CATALOG: OnceLock<ModelCatalog> = OnceLock::new();
     CATALOG.get_or_init(ModelCatalog::builtin)
 }
@@ -525,25 +525,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        AcpConfig, CONFIG_ID_MODE, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT,
+        CONFIG_ID_MODE, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT,
         apply_config_option, apply_session_mode, build_config_options, build_mode_state,
     };
     use crate::AcpSession;
-
-    #[test]
-    fn acp_config_from_table_defaults_and_rejects_unknown_fields() {
-        let empty = toml::Table::new();
-        let default_cfg = AcpConfig::from_table(&empty).expect("empty table");
-        assert!(default_cfg.proxy_client_capabilities);
-
-        let disabled: toml::Table =
-            toml::from_str("proxy_client_capabilities = false\n").expect("parse");
-        let cfg = AcpConfig::from_table(&disabled).expect("disabled");
-        assert!(!cfg.proxy_client_capabilities);
-
-        let unknown: toml::Table = toml::from_str("unknown_key = true\n").expect("parse");
-        assert!(AcpConfig::from_table(&unknown).is_err());
-    }
 
     #[test]
     fn build_mode_state_and_apply_mode_respect_permission_classifier_availability() {

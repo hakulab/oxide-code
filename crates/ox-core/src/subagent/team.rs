@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use futures_util::StreamExt as _;
 use ox_protocol::display::sanitize_single_line_checked;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+#[cfg(test)]
+use tokio::sync::watch;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -318,14 +320,17 @@ impl AgentEntry {
 
 struct AgentRegistry {
     entries: Mutex<BTreeMap<String, AgentEntry>>,
+    #[cfg(test)]
     changed: watch::Sender<u64>,
 }
 
 impl AgentRegistry {
     fn new() -> Self {
+        #[cfg(test)]
         let (changed, _) = watch::channel(0);
         Self {
             entries: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
             changed,
         }
     }
@@ -340,6 +345,7 @@ impl AgentRegistry {
             let mut entries = lock_unpoisoned(&self.entries);
             f(&mut entries)
         };
+        #[cfg(test)]
         self.changed.send_modify(|rev| *rev = rev.wrapping_add(1));
         result
     }
@@ -784,11 +790,6 @@ impl TeamHandle {
             _ = handle.await;
         }
         self.snapshots()
-    }
-
-    /// Cancels all agents, awaits clean task completion, and returns their final snapshots.
-    pub async fn shutdown(self) -> Vec<TeammateSnapshot> {
-        self.shutdown_all().await
     }
 }
 
@@ -1316,10 +1317,7 @@ fn forward_stream_event(
     event: &AgentEvent,
     progress: &mut Option<SubagentProgressTracker>,
 ) {
-    let name = &ctx.name;
-    let event_tx = ctx.event_tx.as_ref();
-    let foreground_bridge = ctx.foreground_bridge();
-    let still_foreground = if let Some(bridge) = foreground_bridge {
+    let still_foreground = ctx.foreground_bridge().is_some_and(|bridge| {
         let mut guard = lock_unpoisoned(bridge);
         match &mut guard.mode {
             BridgeMode::Foreground {
@@ -1331,25 +1329,9 @@ fn forward_stream_event(
                 buffered_events.push_back(event.clone());
                 true
             }
-            BridgeMode::Background { .. } => {
-                if let Some(tx) = event_tx {
-                    _ = tx.send(TeamEvent::AgentEvent {
-                        name: name.to_owned(),
-                        event: event.clone(),
-                    });
-                }
-                false
-            }
+            BridgeMode::Background { .. } => false,
         }
-    } else {
-        if let Some(tx) = event_tx {
-            _ = tx.send(TeamEvent::AgentEvent {
-                name: name.to_owned(),
-                event: event.clone(),
-            });
-        }
-        false
-    };
+    });
 
     if still_foreground {
         if let Some(tracker) = progress.as_mut() {
@@ -1357,6 +1339,13 @@ fn forward_stream_event(
         }
     } else {
         *progress = None;
+        emit_event(
+            ctx.event_tx.as_ref(),
+            TeamEvent::AgentEvent {
+                name: ctx.name.clone(),
+                event: event.clone(),
+            },
+        );
     }
 }
 

@@ -291,7 +291,7 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
     let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
         &dir,
         None,
-        DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_millis(120))),
+        DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(10))),
         false,
         None,
         move |req, workdir| {
@@ -362,8 +362,8 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
 
     assert_cancel_and_end_turn(&mut c1, &req_c1, &p1_id).await;
 
-    // 2. Detach both interactive clients, trigger turn 2 -> parks in `waiting_permission`, then
-    //    times out and fails closed (`Deny`).
+    // Detach both interactive clients, trigger turn 2 -> parks in `waiting_permission`, then
+    // times out and fails closed (`Deny`).
     c2.detach(&session_id).await.expect("detach c2");
     _ = c1
         .send_request(
@@ -373,6 +373,15 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
         .await
         .expect("send prompt 2");
     c1.detach(&session_id).await.expect("detach c1");
+
+    wait_for_session_state(&mut c_obs, &session_id, "waiting_permission").await;
+
+    // Switch to virtual time once the parked prompt is visible so the timeout fires
+    // deterministically without relying on wall-clock sleeps.
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+
     assert_replayed_text(&mut c_obs, "after tool 2").await;
     assert_eq!(
         executions.load(Ordering::Acquire),
@@ -1006,18 +1015,40 @@ async fn assert_monotonic_turn_completion(client: &mut DaemonClient, expected_te
     }
 }
 
+async fn wait_for_session_state(client: &mut DaemonClient, session_id: &str, expected_state: &str) {
+    let poll_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < poll_deadline {
+        let listed = client.list_sessions(None).await.expect("list_sessions");
+        if listed
+            .sessions
+            .iter()
+            .any(|s| s.session_id == session_id && s.state == expected_state)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("session `{session_id}` did not reach state `{expected_state}` before timeout");
+}
+
 async fn assert_replayed_text(client: &mut DaemonClient, expected_text: &str) {
     let mut saw_text = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while tokio::time::Instant::now() < deadline && !saw_text {
-        if let Ok(Ok(Some(DaemonFrame::Notification(n)))) =
-            tokio::time::timeout(Duration::from_millis(500), client.next_frame()).await
-            && n.method == "session/update"
-            && let Some(params) = n.params
-            && params["update"]["sessionUpdate"] == "agent_message_chunk"
-            && params["update"]["content"]["text"] == expected_text
-        {
-            saw_text = true;
+        match tokio::time::timeout(Duration::from_millis(500), client.next_frame()).await {
+            Ok(Ok(Some(DaemonFrame::Request(req)))) => {
+                panic!("observer client must not receive server request: {req:?}");
+            }
+            Ok(Ok(Some(DaemonFrame::Notification(n))))
+                if n.method == "session/update"
+                    && n.params.as_ref().is_some_and(|params| {
+                        params["update"]["sessionUpdate"] == "agent_message_chunk"
+                            && params["update"]["content"]["text"] == expected_text
+                    }) =>
+            {
+                saw_text = true;
+            }
+            _ => {}
         }
     }
     assert!(saw_text, "expected `{expected_text}` from daemon stream");
