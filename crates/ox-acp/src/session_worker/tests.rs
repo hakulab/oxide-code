@@ -422,6 +422,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
                     summary: Some("pwd"),
                     read_only: Some(false),
                     reason: None,
+                    agent_id: None,
                     bypass_session_cache: false,
                 })
                 .await
@@ -443,6 +444,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
                     summary: Some("ls"),
                     read_only: Some(false),
                     reason: Some("needs approval"),
+                    agent_id: None,
                     bypass_session_cache: false,
                 })
                 .await
@@ -717,6 +719,7 @@ impl HostCallback for PermissionBridgingCallback {
                 summary: None,
                 read_only: Some(false),
                 reason: params["reason"].as_str(),
+                agent_id: None,
                 bypass_session_cache: false,
             })
             .await;

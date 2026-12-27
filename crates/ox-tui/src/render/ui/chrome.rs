@@ -15,7 +15,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::hint_separator;
 use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
 use crate::app::{
-    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
+    App, AppStatus, SessionTarget, SideChatState, TaskId, TaskState, ToolCallStatus,
+    TranscriptEntry, format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
@@ -84,26 +85,7 @@ pub(super) fn render_header(
     let ox_w = "ox".width();
 
     let side_badge = show_side_badge
-        .then(|| {
-            let bullet = if ascii { " * " } else { " • " };
-            if let Some(diff) = app.diff_pane() {
-                if diff.loading {
-                    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-                    Some(format!("{bullet}{spinner} Diff"))
-                } else {
-                    Some(format!("{bullet}Diff"))
-                }
-            } else {
-                app.side_chat().map(|side| {
-                    if side.is_streaming() {
-                        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-                        format!("{bullet}{spinner} Side")
-                    } else {
-                        format!("{bullet}Side")
-                    }
-                })
-            }
-        })
+        .then(|| build_header_side_badge(app, config, ascii))
         .flatten();
     let show_mode_in_header = config.input.border == InputBorderStyle::None
         || !config.layout.slots.contains(&LayoutSlot::Input);
@@ -113,6 +95,10 @@ pub(super) fn render_header(
         .map(|mode| format_session_mode_badge(mode, ctx, ascii));
     let mode_badge_w = mode_badge.map_or(0, |(text, _)| 1 + text.width());
     let side_badge_w = side_badge.as_deref().map_or(0, str::width);
+    let perm_badge = (*app.focused_target() == SessionTarget::Root)
+        .then(|| build_unfocused_permission_badge(app, ascii))
+        .flatten();
+    let perm_badge_w = perm_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
 
     if ox_w + sep.width() >= width {
         let fitted = truncate_to_width("ox", width, ascii);
@@ -129,10 +115,13 @@ pub(super) fn render_header(
     ];
     let reserve_mode = mode_badge_w > 0 && ox_w + sep.width() + mode_badge_w <= width;
     let mode_reserved = if reserve_mode { mode_badge_w } else { 0 };
-    let reserve_side =
-        side_badge_w > 0 && ox_w + sep.width() + mode_reserved + side_badge_w + 4 <= width;
+    let reserve_perm =
+        perm_badge_w > 0 && ox_w + sep.width() + mode_reserved + perm_badge_w + 4 <= width;
+    let perm_reserved = if reserve_perm { perm_badge_w } else { 0 };
+    let reserve_side = side_badge_w > 0
+        && ox_w + sep.width() + mode_reserved + perm_reserved + side_badge_w + 4 <= width;
     let side_reserved = if reserve_side { side_badge_w } else { 0 };
-    let after_ox = width - ox_w - sep.width() - mode_reserved - side_reserved;
+    let after_ox = width - ox_w - sep.width() - mode_reserved - perm_reserved - side_reserved;
     let cwd = app.cwd().map(crate::sanitize_body_line);
     if let Some(cwd) = cwd.as_deref()
         && (model.width() + sep.width() + cwd.width() <= after_ox
@@ -159,6 +148,10 @@ pub(super) fn render_header(
         };
         spans.push(Span::styled(badge, badge_style));
     }
+    if reserve_perm && let Some((text, target)) = perm_badge {
+        spans.push(Span::raw(" "));
+        push_unfocused_permission_badge(&mut spans, text, target, ctx, area, hits);
+    }
     if reserve_mode && let Some((text, style)) = mode_badge {
         spans.push(Span::raw(" "));
         let col_offset: usize = spans.iter().map(Span::width).sum();
@@ -167,6 +160,215 @@ pub(super) fn render_header(
         hits.push_row_span(area, 0, col_offset, pill_w, HitTarget::SessionModeBadge);
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn build_header_side_badge(app: &App, config: &TuiConfig, ascii: bool) -> Option<String> {
+    let bullet = if ascii { " * " } else { " • " };
+    if let Some(diff) = app.diff_pane() {
+        if diff.loading {
+            let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+            Some(format!("{bullet}{spinner} Diff"))
+        } else {
+            Some(format!("{bullet}Diff"))
+        }
+    } else {
+        app.side_chat().map(|side| {
+            if side.is_streaming() {
+                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                format!("{bullet}{spinner} Side")
+            } else {
+                format!("{bullet}Side")
+            }
+        })
+    }
+}
+
+pub(super) fn render_session_breadcrumb(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+    let ascii = config.glyphs.is_ascii();
+    let root_label = if ascii { "<- Root" } else { "← Root" };
+    let chevron = if ascii { " > " } else { " › " };
+    let esc_label = "[Esc back]";
+
+    let target_label = match app.focused_target() {
+        SessionTarget::Root => {
+            render_root_permission_banner(app, ctx, ascii, width, frame, area, hits);
+            return;
+        }
+        SessionTarget::Subagent(name) => {
+            let clean_name = crate::sanitize_body_line(name);
+            let state_text = format_subagent_breadcrumb_state(app, name, config);
+            format!("subagent: {clean_name} ({state_text})")
+        }
+        SessionTarget::Attached(id) => {
+            let clean_id = crate::sanitize_body_line(id);
+            format!("session: {clean_id}")
+        }
+    };
+
+    let perm_badge = build_unfocused_permission_badge(app, ascii);
+    let esc_w = esc_label.width();
+    let perm_w = perm_badge.as_ref().map_or(0, |(text, _)| text.width() + 2);
+    let right_w = esc_w + perm_w;
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let root_w = root_label.width();
+    if root_w > width {
+        let fitted = truncate_to_width(root_label, width, ascii);
+        let fitted_w = fitted.width();
+        spans.push(Span::styled(fitted, ctx.theme.overlay.title));
+        hits.push_row_span(area, 0, 0, fitted_w, HitTarget::SessionBreadcrumbRoot);
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        return;
+    }
+    spans.push(Span::styled(root_label.to_owned(), ctx.theme.overlay.title));
+    hits.push_row_span(area, 0, 0, root_w, HitTarget::SessionBreadcrumbRoot);
+
+    let show_right = root_w + chevron.width() + 4 + right_w + 2 <= width;
+    let show_esc_only = !show_right && root_w + chevron.width() + 4 + esc_w + 2 <= width;
+    let right_reserved = if show_right {
+        right_w + 2
+    } else if show_esc_only {
+        esc_w + 2
+    } else {
+        0
+    };
+    let left_budget = width.saturating_sub(root_w + right_reserved);
+    if left_budget > chevron.width() {
+        spans.push(Span::styled(chevron.to_owned(), ctx.theme.chrome.muted));
+        let label_budget = left_budget.saturating_sub(chevron.width());
+        spans.push(Span::styled(
+            truncate_to_width(&target_label, label_budget, ascii),
+            ctx.theme.overlay.item,
+        ));
+    }
+
+    let used_left: usize = spans.iter().map(Span::width).sum();
+    if show_right || show_esc_only {
+        let needed = if show_right { right_w } else { esc_w };
+        let gap = width.saturating_sub(used_left + needed);
+        if gap > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+        }
+        if show_right && let Some((text, target)) = perm_badge {
+            push_unfocused_permission_badge(&mut spans, text, target, ctx, area, hits);
+            spans.push(Span::raw("  "));
+        }
+        let esc_col: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::styled(esc_label.to_owned(), ctx.theme.chrome.muted));
+        hits.push_row_span(area, 0, esc_col, esc_w, HitTarget::SessionBreadcrumbRoot);
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_root_permission_banner(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    width: usize,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let Some((text, target)) = build_unfocused_permission_badge(app, ascii) else {
+        return;
+    };
+    let fitted = truncate_to_width(&text, width, ascii);
+    let badge_w = fitted.width();
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            fitted,
+            ctx.theme.tool.running.add_modifier(Modifier::BOLD),
+        ))),
+        area,
+    );
+    hits.push_row_span(
+        area,
+        0,
+        0,
+        badge_w,
+        HitTarget::FocusPendingPermission(target),
+    );
+}
+
+fn push_unfocused_permission_badge(
+    spans: &mut Vec<Span<'static>>,
+    text: String,
+    target: SessionTarget,
+    ctx: RenderCtx<'_>,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let col_offset: usize = spans.iter().map(Span::width).sum();
+    let badge_w = text.width();
+    spans.push(Span::styled(
+        text,
+        ctx.theme.tool.running.add_modifier(Modifier::BOLD),
+    ));
+    hits.push_row_span(
+        area,
+        0,
+        col_offset,
+        badge_w,
+        HitTarget::FocusPendingPermission(target),
+    );
+}
+
+fn format_subagent_breadcrumb_state(app: &App, name: &str, config: &TuiConfig) -> String {
+    let record = app
+        .background_tasks()
+        .iter()
+        .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name));
+    match record.map(|r| &r.state) {
+        Some(TaskState::Running(_)) => {
+            let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+            format!("{spinner} running")
+        }
+        Some(TaskState::Waiting) => "waiting".to_owned(),
+        Some(TaskState::Completed) => "completed".to_owned(),
+        Some(TaskState::Cancelled) => "cancelled".to_owned(),
+        Some(TaskState::Failed(_)) => "failed".to_owned(),
+        None => {
+            if app.active_session().is_busy() {
+                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                format!("{spinner} running")
+            } else {
+                "completed".to_owned()
+            }
+        }
+    }
+}
+
+fn build_unfocused_permission_badge(app: &App, ascii: bool) -> Option<(String, SessionTarget)> {
+    let count = app.unfocused_pending_permission_count();
+    if count == 0 {
+        return None;
+    }
+    let targets = app.unfocused_pending_permission_targets();
+    let first = targets.into_iter().next()?;
+    let icon = if ascii { "!" } else { "⚠" };
+    let text = if count == 1 {
+        let label = match &first {
+            SessionTarget::Root => Cow::Borrowed("Root"),
+            SessionTarget::Subagent(name) => crate::sanitize_body_line(name),
+            SessionTarget::Attached(id) => crate::sanitize_body_line(id),
+        };
+        format!("{icon} {label} needs permission")
+    } else {
+        format!("{icon} {count} permissions pending")
+    };
+    Some((text, first))
 }
 
 pub(super) fn prepare_contextual_hint(

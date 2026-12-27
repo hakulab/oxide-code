@@ -59,7 +59,7 @@ struct TranscriptCtx<'a> {
     show_expand_hint: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct EntriesView<'a> {
     pub(super) tracked: &'a TrackedEntries,
     pub(super) slice_start: usize,

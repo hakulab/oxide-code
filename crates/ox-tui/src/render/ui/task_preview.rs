@@ -1,6 +1,5 @@
 //! Fullscreen live output preview for background subagents, teammates, and plugin tasks.
 
-use std::borrow::Cow;
 use std::time::Instant;
 
 use ratatui::Frame;
@@ -12,8 +11,8 @@ use super::hint_bar::{
     HintItem, hint_separator, nav_horizontal_key, nav_vertical_key, render_interactive_hint_bar,
 };
 use super::primitives::{
-    InlineDraftFooter, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
-    render_notice_footer_message, render_split_header, split_fullscreen_content,
+    render_divider, render_fullscreen_notice_footer, render_notice_footer_message,
+    render_split_header, split_fullscreen_content,
 };
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{
@@ -51,8 +50,19 @@ pub(super) fn render_task_preview(
     let (header_area, top_divider, body_area, bottom_divider) =
         split_fullscreen_content(content_area);
 
-    let total = view.app.background_tasks().len();
-    let Some((index, record)) = view.app.task_preview_record(view.state) else {
+    let plugin_tasks: Vec<(usize, &BackgroundTaskRecord)> = view
+        .app
+        .background_tasks()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.is_subagent())
+        .collect();
+    let total = plugin_tasks.len();
+    let Some((index, (_, record))) = plugin_tasks
+        .iter()
+        .enumerate()
+        .find(|(_, (_, record))| record.id == view.state.task_id)
+    else {
         let line = Line::from(Span::styled(
             truncate_to_width(
                 "No active task selected.",
@@ -245,26 +255,6 @@ fn render_footer(
     }
     let ascii = view.ascii();
 
-    if let Some(draft) = &view.state.message_draft {
-        let recipient = record.map_or(Cow::Borrowed("agent"), |r| {
-            crate::sanitize_body_line(&r.name)
-        });
-        let prefix = format!("Message {recipient}: ");
-        render_inline_draft_footer(
-            InlineDraftFooter {
-                prefix: &prefix,
-                draft,
-                cursor: view.state.message_cursor,
-                submit_verb: "send",
-            },
-            view.render,
-            ascii,
-            frame,
-            area,
-        );
-        return;
-    }
-
     if let Some(notice) = &view.state.notice {
         render_notice_footer_message(
             notice.severity,
@@ -283,7 +273,6 @@ fn render_footer(
     }
 
     let is_active = record.is_some_and(BackgroundTaskRecord::is_active);
-    let can_message = record.is_some_and(|r| r.is_active() && r.is_subagent());
     let expand_verb = if view.state.expand.default_expanded() {
         "collapse"
     } else {
@@ -299,7 +288,7 @@ fn render_footer(
     let switch_label = format!("{h_nav} switch");
     let scroll_label = format!("{v_nav} scroll");
 
-    let mut items = Vec::with_capacity(6);
+    let mut items = Vec::with_capacity(5);
     if total > 1 {
         items.push((
             HintItem::new(&switch_label, 1),
@@ -314,14 +303,6 @@ fn render_footer(
             HintItem::new(label, 3),
             Some(HitTarget::TaskPreviewAction(
                 TaskPreviewFooterAction::ToggleExpand,
-            )),
-        ));
-    }
-    if can_message {
-        items.push((
-            HintItem::new("m message", 2),
-            Some(HitTarget::TaskPreviewAction(
-                TaskPreviewFooterAction::Message,
             )),
         ));
     }

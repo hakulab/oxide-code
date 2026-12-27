@@ -55,6 +55,7 @@ use super::terminal::{
 };
 use crate::app::App;
 use crate::clipboard::CopySummary;
+use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
 
 const ACP_CONFIG_ID_MODEL: &str = "model";
@@ -424,6 +425,18 @@ where
 {
     fn is_daemon_mode(&self) -> bool {
         true
+    }
+
+    fn supports_subagent_messaging(&self) -> bool {
+        false
+    }
+
+    fn send_subagent_message(&mut self, app: &mut App, _to: &str, _body: &str) {
+        app.push_notice(
+            "subagent.message",
+            NoticeSeverity::Info,
+            "Subagent messaging is read-only in daemon mode.",
+        );
     }
 
     fn detach_from_daemon(&mut self) -> bool {

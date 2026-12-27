@@ -2,7 +2,7 @@
 
 use ratatui::layout::{Position, Rect};
 
-use crate::app::CodeBlockId;
+use crate::app::{CodeBlockId, SessionTarget};
 use crate::input::overlay::PermissionChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,6 @@ pub(crate) enum PluginViewFooterAction {
 pub(crate) enum TaskPreviewFooterAction {
     SwitchNext,
     ToggleExpand,
-    Message,
     Kill,
     Close,
 }
@@ -113,7 +112,7 @@ impl WelcomeAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HitTarget {
     OverlaySurface,
     ConfirmButton(bool),
@@ -151,10 +150,12 @@ pub(crate) enum HitTarget {
     TaskFinishedToggle,
     NoticeBar,
     SessionModeBadge,
+    SessionBreadcrumbRoot,
+    FocusPendingPermission(SessionTarget),
     StatuslineCommand(StatuslineSlashCommand),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HitRegion {
     pub(crate) area: Rect,
     pub(crate) target: HitTarget,
@@ -267,7 +268,7 @@ impl HitMap {
             .iter()
             .rev()
             .find(|region| region.area.contains(pos) && predicate(&region.target))
-            .map(|region| region.target)
+            .map(|region| region.target.clone())
     }
 }
 

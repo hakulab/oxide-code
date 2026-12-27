@@ -487,11 +487,36 @@ impl App {
     /// currently focused one.
     #[must_use]
     pub fn has_unfocused_pending_permission(&self) -> bool {
+        self.unfocused_pending_permission_count() > 0
+    }
+
+    /// Returns deduplicated session targets (in queue order) with at least one non-cancelled
+    /// pending permission other than the currently focused session.
+    #[must_use]
+    pub fn unfocused_pending_permission_targets(&self) -> Vec<SessionTarget> {
+        let focused = self.sessions.focused();
+        let mut targets = Vec::new();
+        for req in &self.permissions.queued {
+            if req.is_cancelled() || req.target == *focused {
+                continue;
+            }
+            if !targets.contains(&req.target) {
+                targets.push(req.target.clone());
+            }
+        }
+        targets
+    }
+
+    /// Returns the number of non-cancelled queued permissions targeting sessions other than the
+    /// currently focused session.
+    #[must_use]
+    pub fn unfocused_pending_permission_count(&self) -> usize {
         let focused = self.sessions.focused();
         self.permissions
             .queued
             .iter()
-            .any(|req| req.target != *focused && !req.is_cancelled())
+            .filter(|req| !req.is_cancelled() && req.target != *focused)
+            .count()
     }
 
     /// Denies and clears all active and queued permission requests across all sessions.

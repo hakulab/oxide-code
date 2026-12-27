@@ -64,6 +64,8 @@ pub struct PermissionRequest<'a> {
     pub summary: Option<&'a str>,
     /// Whether the tool is declared read-only, when known.
     pub read_only: Option<bool>,
+    /// Optional agent identifier (such as `"subagent:<name>"` or `"teammate:<name>"`).
+    pub agent_id: Option<&'a str>,
     /// When `true`, skips session permission cache lookup and marks the prompt uncacheable.
     pub bypass_session_cache: bool,
 }
@@ -79,6 +81,7 @@ impl<'a> PermissionRequest<'a> {
             tool_call_id: None,
             summary: None,
             read_only: None,
+            agent_id: None,
             bypass_session_cache: false,
         }
     }
@@ -108,6 +111,13 @@ impl<'a> PermissionRequest<'a> {
     #[must_use]
     pub const fn with_read_only(mut self, read_only: Option<bool>) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// Attaches an optional agent identifier for target-scoped permission routing.
+    #[must_use]
+    pub const fn with_agent_id(mut self, agent_id: Option<&'a str>) -> Self {
+        self.agent_id = agent_id;
         self
     }
 

@@ -3,13 +3,17 @@
 use ox_core::agent::{SteeringMessage, SteeringMode, SteeringSender};
 use ox_core::message::{ContentBlock, MessageDisplay};
 
-use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY};
+use crate::app::{
+    App, AppAction, BUSY_COMMAND_NOTICE_KEY, SessionTarget, TaskId, TaskState, TranscriptEntry,
+    UserMessage,
+};
 use crate::hints::HINT_ID_SHELL_PREFIX;
 use crate::input::command::{CommandEffect, LocalEffect};
 use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
 use crate::notices::NoticeSeverity;
 
 const READ_ONLY_SESSION_NOTICE_KEY: &str = "session.read_only";
+const SUBAGENT_ATTACHMENT_NOTICE_KEY: &str = "subagent.attachments";
 
 impl App {
     pub(super) fn handle_submit(&mut self) -> Option<AppAction> {
@@ -30,6 +34,22 @@ impl App {
             parse_shell_prefix(self.active_session().composer.input.as_str(), triggers)
         {
             if parsed.body.trim().is_empty() {
+                return None;
+            }
+            if parsed.inject && self.is_focused_on_subagent() {
+                let prefix = triggers.shell;
+                let non_inject_hint = if triggers.shell_inject_default {
+                    format!("{prefix}{prefix}cmd")
+                } else {
+                    format!("{prefix}cmd")
+                };
+                self.push_notice(
+                    "session.root_only",
+                    NoticeSeverity::Info,
+                    format!(
+                        "Injected shell commands are only available in Root (use {non_inject_hint} for local shell or Esc to return)."
+                    ),
+                );
                 return None;
             }
             if parsed.inject && self.active_session().is_read_only() {
@@ -62,6 +82,10 @@ impl App {
         let trimmed_start = self.active_session().composer.input.as_str().trim_start();
         if trimmed_start.starts_with(triggers.command) {
             return self.handle_command_submit();
+        }
+
+        if let SessionTarget::Subagent(name) = self.focused_target().clone() {
+            return self.handle_subagent_submit(name);
         }
 
         if self.active_session().is_read_only() {
@@ -121,9 +145,34 @@ impl App {
     }
 
     pub(super) fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
+        if let SessionTarget::Subagent(name) = self.focused_target().clone() {
+            if self.active_session().is_read_only() {
+                self.push_notice(
+                    READ_ONLY_SESSION_NOTICE_KEY,
+                    NoticeSeverity::Info,
+                    "Subagent is read-only. Press Esc to return to Root.",
+                );
+                return None;
+            }
+            if self
+                .active_session()
+                .composer
+                .input
+                .as_str()
+                .trim()
+                .is_empty()
+            {
+                return None;
+            }
+            return self.handle_subagent_submit(name);
+        }
         if !self.is_busy() || self.is_manual_compacting() {
             return None;
         }
+        if let SessionTarget::Subagent(name) = self.focused_target().clone() {
+            return self.handle_subagent_submit(name);
+        }
+
         if self.active_session().is_read_only() {
             self.push_notice(
                 READ_ONLY_SESSION_NOTICE_KEY,
@@ -158,6 +207,55 @@ impl App {
             message: submission.into_steering_message(),
             mode: SteeringMode::Interrupt,
         })
+    }
+
+    fn handle_subagent_submit(&mut self, name: String) -> Option<AppAction> {
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                READ_ONLY_SESSION_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Subagent is read-only. Press Esc to return to Root.",
+            );
+            return None;
+        }
+        if self.active_session().composer.has_non_text_attachments() {
+            self.push_notice(
+                SUBAGENT_ATTACHMENT_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Attachments are not supported when messaging a subagent.",
+            );
+            return None;
+        }
+        let submission = self.take_composer_submission();
+        let body = submission
+            .content
+            .into_iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = body.trim().to_owned();
+        if body.is_empty() {
+            return None;
+        }
+        let is_running = self
+            .background_tasks()
+            .iter()
+            .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == &name))
+            .map_or_else(
+                || self.active_session().is_busy(),
+                |r| matches!(r.state, TaskState::Running(_)),
+            );
+        if !is_running {
+            let transcript = &mut self.active_session_mut().transcript;
+            transcript
+                .entries
+                .push(TranscriptEntry::User(UserMessage::from_text(body.clone())));
+            transcript.scroll.reset();
+        }
+        Some(AppAction::SendSubagentMessage { to: name, body })
     }
 
     fn take_composer_submission(&mut self) -> ComposerSubmission {

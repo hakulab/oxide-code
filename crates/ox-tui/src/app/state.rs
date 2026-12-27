@@ -935,13 +935,24 @@ impl TranscriptState {
         has_leading_compaction_summary: bool,
     ) {
         let has_leading_compaction_summary = has_leading_compaction_summary && !messages.is_empty();
-        self.entries.replace_all(messages_to_transcript_entries(
-            &messages,
-            has_leading_compaction_summary,
-        ));
+        let entries = messages_to_transcript_entries(&messages, has_leading_compaction_summary);
+        self.replace_entries_and_messages(entries, messages, has_leading_compaction_summary, true);
+    }
+
+    pub(super) fn replace_entries_and_messages(
+        &mut self,
+        entries: Vec<TranscriptEntry>,
+        messages: Vec<Message>,
+        has_leading_compaction_summary: bool,
+        reset_scroll: bool,
+    ) {
+        let has_leading_compaction_summary = has_leading_compaction_summary && !messages.is_empty();
+        self.entries.replace_all(entries);
         self.visible_start = 0;
         self.hidden_turns = 0;
-        self.scroll.reset();
+        if reset_scroll {
+            self.scroll.reset();
+        }
         self.expand.clear_overrides();
         self.markdown_caches.borrow_mut().clear();
         self.messages = messages;
@@ -1157,6 +1168,13 @@ impl ComposerState {
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
         self.clear_trigger();
+    }
+
+    pub(super) fn has_non_text_attachments(&self) -> bool {
+        resolve_composer_blocks(self.input.as_str(), &self.attachment_store)
+            .content
+            .iter()
+            .any(|block| !matches!(block, ContentBlock::Text { .. }))
     }
 
     pub(super) fn take_submission(&mut self) -> ResolvedSubmission {

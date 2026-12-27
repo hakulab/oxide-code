@@ -43,7 +43,7 @@ fn render_plugin_view_draws_chrome_ansi_lines_and_registers_hits() {
     let find_target = |target: HitTarget| -> Option<(u16, u16)> {
         for row in 0..12 {
             for col in 0..90 {
-                if app.hit_map().borrow().hit_test(col, row) == Some(target) {
+                if app.hit_map().borrow().hit_test(col, row).as_ref() == Some(&target) {
                     return Some((col, row));
                 }
             }

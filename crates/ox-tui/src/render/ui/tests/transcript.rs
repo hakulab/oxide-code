@@ -23,7 +23,7 @@ use crate::render::hit_map::HitTarget;
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
 };
-use crate::test_support::{shift, spawn_subagent_event};
+use crate::test_support::{plugin_task_started, shift, spawn_subagent_event};
 
 #[test]
 fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
@@ -1545,30 +1545,37 @@ fn transcript_render_cache_invalidates_on_style_changes_and_mutations() {
     assert!(!rejected.contains("ephemeral prompt") && rejected.contains("Blocked by hook: policy"));
 
     let mut task_app = test_app();
-    task_app.apply_team_event(spawn_subagent_event(
+    task_app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-cache",
+        "shell",
         "worker",
-        "running task",
-        TeammateState::Running,
+        Some("running task"),
     ));
     assert!(task_app.open_task_preview(0));
-    task_app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
-        name: "worker".into(),
-        event: AgentEvent::Error("initial-warm".into()),
+    task_app.apply_plugin_task_event(ox_core::plugin::PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskOutputParams {
+            task_id: "job-cache".into(),
+            stream: ox_core::plugin::TaskOutputStream::Stdout,
+            chunk: "initial-warm\n".into(),
+            session_id: None,
+        },
     });
     _ = render_buffer(&task_app, 90, 16);
-    for i in 0..(crate::app::MAX_TASK_PREVIEW_ENTRIES + 5) {
-        task_app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
-            name: "worker".into(),
-            event: AgentEvent::Error(format!("task-msg-{i}")),
-        });
-    }
+    task_app.apply_plugin_task_event(ox_core::plugin::PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskOutputParams {
+            task_id: "job-cache".into(),
+            stream: ox_core::plugin::TaskOutputStream::Stdout,
+            chunk: "task-msg-final\n".into(),
+            session_id: None,
+        },
+    });
     let task_view = render_to_string(&task_app, 90, 16);
     assert!(
-        task_view.contains(&format!(
-            "task-msg-{}",
-            crate::app::MAX_TASK_PREVIEW_ENTRIES + 4
-        )),
-        "task preview cache must stay in sync after enforce_preview_bounds:\n{task_view}"
+        task_view.contains("task-msg-final"),
+        "task preview cache must stay in sync after output mutation:\n{task_view}"
     );
 }
 

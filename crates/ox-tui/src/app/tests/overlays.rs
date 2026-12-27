@@ -28,7 +28,7 @@ use crate::input::keymap::{CommandId, KeyChord, KeybindingsConfig, Keymap};
 use crate::input::overlay::{HelpSource, Overlay, OverlayOutcome, PermissionChoice};
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
-use crate::permissions::permission_channel;
+use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::style::config::{InputBorderStyle, TuiConfig};
 use crate::style::theme::Theme;
@@ -1066,11 +1066,11 @@ fn permission_typing_guard_non_empty_shell_submit_clears_recency() {
 }
 
 #[test]
-fn permission_typing_guard_covers_task_preview_draft_typing_and_submit() {
+fn permission_typing_guard_covers_subagent_composer_typing_and_submit() {
     let t0 = Instant::now();
     let t_open = t0 + Duration::from_millis(100);
 
-    let make_preview_app = || {
+    let make_subagent_app = || {
         let mut app = test_app();
         app.set_task_clock_override(Some(t0));
         app.apply_team_event(spawn_subagent_event(
@@ -1078,21 +1078,34 @@ fn permission_typing_guard_covers_task_preview_draft_typing_and_submit() {
             "run task",
             TeammateState::Running,
         ));
-        assert!(app.open_task_preview(0));
-        assert_eq!(app.handle_key_at(key('m'), t0), None);
+        assert!(app.focus_subagent("worker"));
         app
     };
 
-    let mut typed_app = make_preview_app();
+    let enqueue_worker_perm = |app: &mut App, cmd: &str| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.enqueue_permission_request(
+            PendingPermissionRequest::new(
+                "bash",
+                serde_json::json!({ "command": cmd }),
+                Some("allow bash".into()),
+                tx,
+            )
+            .with_target(crate::app::SessionTarget::Subagent("worker".into())),
+        );
+        rx
+    };
+
+    let mut typed_app = make_subagent_app();
     assert_eq!(typed_app.handle_key_at(key('h'), t0), None);
     typed_app.set_task_clock_override(Some(t_open));
-    let _rx = enqueue_bash_permission(&mut typed_app, "echo preview-typed");
+    let _rx = enqueue_worker_perm(&mut typed_app, "echo subagent-typed");
     assert!(
         typed_app.is_permission_guard_active(t_open),
-        "typing in TaskPreview message draft must arm permission guard"
+        "typing in subagent composer must arm permission guard"
     );
 
-    let mut empty_submit_app = make_preview_app();
+    let mut empty_submit_app = make_subagent_app();
     _ = empty_submit_app.handle_key_at(key('h'), t0);
     _ = empty_submit_app.handle_key_at(key(KeyCode::Backspace), t0 + Duration::from_millis(20));
     assert_eq!(
@@ -1100,13 +1113,13 @@ fn permission_typing_guard_covers_task_preview_draft_typing_and_submit() {
         None
     );
     empty_submit_app.set_task_clock_override(Some(t_open));
-    let _rx = enqueue_bash_permission(&mut empty_submit_app, "echo preview-empty-enter");
+    let _rx = enqueue_worker_perm(&mut empty_submit_app, "echo subagent-empty-enter");
     assert!(
         empty_submit_app.is_permission_guard_active(t_open),
-        "submitting an empty TaskPreview draft must preserve typing recency"
+        "submitting an empty subagent composer must preserve typing recency"
     );
 
-    let mut submitted_app = make_preview_app();
+    let mut submitted_app = make_subagent_app();
     _ = submitted_app.handle_key_at(key('h'), t0);
     _ = submitted_app.handle_key_at(key('i'), t0 + Duration::from_millis(10));
     assert_eq!(
@@ -1117,7 +1130,7 @@ fn permission_typing_guard_covers_task_preview_draft_typing_and_submit() {
         })
     );
     submitted_app.set_task_clock_override(Some(t_open));
-    let _rx = enqueue_bash_permission(&mut submitted_app, "echo preview-submitted");
+    let _rx = enqueue_worker_perm(&mut submitted_app, "echo subagent-submitted");
     assert!(
         !submitted_app.is_permission_guard_active(t_open),
         "submitting a non-empty TaskPreview message must clear typing recency"
@@ -1215,18 +1228,6 @@ fn permission_typing_guard_handles_paste_across_focus_targets() {
             name: "side_chat",
             setup: |app, _| {
                 app.open_side_chat(None, "Side".into(), Vec::new(), 0);
-            },
-        },
-        PasteArmCase {
-            name: "task_preview_draft",
-            setup: |app, t| {
-                app.apply_team_event(spawn_subagent_event(
-                    "worker",
-                    "run task",
-                    TeammateState::Running,
-                ));
-                assert!(app.open_task_preview(0));
-                assert_eq!(app.handle_key_at(key('m'), t), None);
             },
         },
     ];

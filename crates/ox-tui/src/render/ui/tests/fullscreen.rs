@@ -3,8 +3,10 @@ use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::plugin::{
+    PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+};
 use ox_core::session::ForkPoint;
-use ox_core::subagent::{TeamEvent, TeammateState};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::layout::Position;
@@ -16,8 +18,8 @@ use super::{
     type_text,
 };
 use crate::app::{
-    App, EntryViewerSource, FullscreenMode, MAX_TASK_PREVIEW_ENTRIES, ResumeState, TaskId,
-    ToolCallStatus, TranscriptEntry, entry_viewer_copy_text,
+    App, EntryViewerSource, FullscreenMode, ResumeState, TaskId, ToolCallStatus, TranscriptEntry,
+    entry_viewer_copy_text,
 };
 use crate::input::keymap::{CommandId, KeySequence, Keymap};
 use crate::render::ui::entry_viewer::build_entry_viewer_lines;
@@ -26,7 +28,7 @@ use crate::style::config::{
 };
 use crate::style::theme::Theme;
 use crate::test_support::{
-    TEST_WALL_CLOCK_MS, enqueue_bash_permission, find_text, line_text, spawn_subagent_event,
+    TEST_WALL_CLOCK_MS, enqueue_bash_permission, find_text, line_text, plugin_task_started,
 };
 
 #[test]
@@ -344,6 +346,9 @@ fn fullscreen_subagent_preview_snapshot() {
             description: "Check diff for race conditions".into(),
             profile: Some("explorer".into()),
             model: "Test Display Model".into(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: ox_core::client::Usage::default(),
             lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
             state: ox_core::subagent::TeammateState::Running,
             turns: 2,
@@ -356,6 +361,9 @@ fn fullscreen_subagent_preview_snapshot() {
             description: "Run test suite".into(),
             profile: None,
             model: ox_core::test_support::TEST_MODEL.into(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: ox_core::client::Usage::default(),
             lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
             state: ox_core::subagent::TeammateState::Completed,
             turns: 1,
@@ -388,96 +396,104 @@ fn fullscreen_subagent_preview_snapshot() {
 
     let strip_frame = render_snapshot(&app, 80, 12);
 
-    assert!(app.open_task_preview(0));
-    let preview_frame = render_snapshot(&app, 80, 14);
+    assert!(app.focus_subagent("reviewer"));
+    let focused_frame = render_snapshot(&app, 80, 14);
 
-    app.handle_key(key(KeyCode::Char('m')));
     type_text(&mut app, "Also check error paths");
-    let message_frame = render_snapshot(&app, 80, 14);
+    let draft_frame = render_snapshot(&app, 80, 14);
 
     assert_snapshot!(render_snapshot_matrix([
         ("strip_with_model", strip_frame),
-        ("preview", preview_frame),
-        ("inline_message", message_frame),
+        ("focused_subagent", focused_frame),
+        ("subagent_draft", draft_frame),
     ]));
 }
 
 #[test]
-fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
+fn plugin_task_preview_renders_empty_states_notices_and_ascii() {
     let mut app = test_app();
-    let cases = [
-        ("running-empty", ox_core::subagent::TeammateState::Running),
-        ("waiting-empty", ox_core::subagent::TeammateState::Waiting),
-        ("done-empty", ox_core::subagent::TeammateState::Completed),
-        (
-            "cancelled-empty",
-            ox_core::subagent::TeammateState::Cancelled,
-        ),
-        (
-            "failed-empty",
-            ox_core::subagent::TeammateState::Failed("timeout".into()),
-        ),
-    ];
-    for (name, state) in cases {
-        app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
-            ox_core::subagent::TeammateSnapshot {
-                name: name.into(),
-                description: String::new(),
-                profile: None,
-                model: ox_core::test_support::TEST_MODEL.into(),
-                lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
-                state,
-                turns: 1,
-                session_id: None,
-            },
-        ));
-    }
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-running",
+        "shell",
+        "running-empty",
+        None,
+    ));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-done",
+        "shell",
+        "done-empty",
+        None,
+    ));
+    app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: TaskFinishedParams {
+            task_id: "job-done".into(),
+            state: TaskFinalState::Completed,
+            exit_code: Some(0),
+            summary: None,
+            session_id: None,
+        },
+    });
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-failed",
+        "shell",
+        "failed-empty",
+        None,
+    ));
+    app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: TaskFinishedParams {
+            task_id: "job-failed".into(),
+            state: TaskFinalState::Failed,
+            exit_code: Some(1),
+            summary: Some("timeout".into()),
+            session_id: None,
+        },
+    });
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-cancelled",
+        "shell",
+        "cancelled-empty",
+        None,
+    ));
+    app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: TaskFinishedParams {
+            task_id: "job-cancelled".into(),
+            state: TaskFinalState::Cancelled,
+            exit_code: None,
+            summary: None,
+            session_id: None,
+        },
+    });
 
     assert!(app.open_task_preview(0));
     let running_frame = render_to_string(&app, 80, 10);
     assert!(running_frame.contains("Waiting for output..."));
-    assert!(running_frame.contains("1 turn"));
 
     app.set_task_preview_notice(
         crate::notices::NoticeSeverity::Info,
-        "Sent message to running-empty",
+        "Cancelled running-empty",
     );
     let notice_frame = render_to_string(&app, 80, 10);
-    assert!(notice_frame.contains("Sent message to running-empty"));
+    assert!(notice_frame.contains("Cancelled running-empty"));
 
-    app.handle_key(key(KeyCode::Char('m')));
-    app.handle_paste("tab\x1b[31m\tdraft".into());
-    let tab_draft_frame = render_to_string(&app, 80, 10);
-    assert!(
-        !tab_draft_frame.chars().any(|c| c.is_control() && c != '\n'),
-        "draft footer must not emit control chars:\n{tab_draft_frame}"
-    );
-    assert!(
-        tab_draft_frame.contains("tab    draft_"),
-        "draft footer must expand tabs to four spaces:\n{tab_draft_frame}"
-    );
-    app.handle_key(key(KeyCode::Esc));
-
-    app.handle_key(key(KeyCode::Char('m')));
-    type_text(
-        &mut app,
-        "this is a very long follow-up message ending in TAIL_MARKER",
-    );
-    let narrow_draft_frame = render_to_string(&app, 42, 10);
-    assert!(
-        narrow_draft_frame.contains("TAIL_MARKER_"),
-        "expected trailing cursor window in narrow draft footer:\n{narrow_draft_frame}"
-    );
-    app.handle_key(key(KeyCode::Esc));
-
-    for expected in ["waiting", "failed: timeout", "cancelled", "completed"] {
+    for (expected, expect_empty_placeholder) in [
+        ("cancelled", true),
+        ("failed: timeout", false),
+        ("completed", true),
+    ] {
         app.handle_key(key(KeyCode::Right));
         let frame = render_to_string(&app, 80, 10);
         assert!(
             frame.contains(expected),
             "missing `{expected}` in:\n{frame}"
         );
-        if expected != "waiting" {
+        if expect_empty_placeholder {
             assert!(frame.contains("No output captured."));
         }
     }
@@ -1030,43 +1046,23 @@ fn entry_viewer_lifecycle_guards_reject_invalid_sources_and_permissions() {
 #[test]
 fn entry_viewer_task_preview_eviction_opens_and_resyncs_on_close() {
     let mut tp_app = test_app();
-    tp_app.apply_team_event(spawn_subagent_event(
-        "worker",
-        "evicting task",
-        TeammateState::Running,
+    tp_app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-ev", "shell", "job-ev", None,
     ));
-    for i in 0..=MAX_TASK_PREVIEW_ENTRIES {
-        tp_app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker".into(),
-            event: AgentEvent::Error(format!("old-msg-{i}")),
-        });
-    }
     let lines_25: String = (1..=25)
         .map(|i| format!("evicted-tool-row-{i:02}"))
         .collect::<Vec<_>>()
         .join("\n");
-    tp_app.apply_team_event(TeamEvent::AgentEvent {
-        name: "worker".into(),
-        event: AgentEvent::ToolCallStart {
-            id: "tp_ev".into(),
-            name: "read_evicted".into(),
-            arguments: serde_json::json!({"path": "ev.txt"}),
-            summary: Some("ev.txt".into()),
+    tp_app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: TaskOutputParams {
+            task_id: "job-ev".into(),
+            stream: TaskOutputStream::Stdout,
+            chunk: lines_25,
+            session_id: None,
         },
     });
-    tp_app.apply_team_event(TeamEvent::AgentEvent {
-        name: "worker".into(),
-        event: AgentEvent::ToolResult {
-            call_id: "tp_ev".into(),
-            name: "read_evicted".into(),
-            content: lines_25,
-            is_error: false,
-            display: None,
-        },
-    });
-    assert!(tp_app.background_tasks()[0].evicted_entries() > 0);
     assert!(tp_app.open_task_preview(0));
-    tp_app.handle_key(ctrl('o'));
 
     let tp_buf = render_buffer(&tp_app, 90, 28);
     let (col, row) = find_text(&tp_buf, "[Show all 25 lines]");
@@ -1094,26 +1090,41 @@ fn entry_viewer_task_preview_eviction_opens_and_resyncs_on_close() {
     ));
     assert!(render_to_string(&tp_app, 90, 14).contains("evicted-tool-row-01"));
 
-    tp_app.apply_team_event(TeamEvent::StateChanged {
-        name: "worker".into(),
-        model: TEST_MODEL.to_owned(),
-        state: TeammateState::Completed,
-        turns: 1,
-        session_id: None,
+    tp_app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: TaskFinishedParams {
+            task_id: "job-ev".into(),
+            state: TaskFinalState::Completed,
+            exit_code: Some(0),
+            summary: None,
+            session_id: None,
+        },
     });
     for idx in 0..7 {
-        tp_app.apply_team_event(spawn_subagent_event(
-            &format!("finished-{idx}"),
-            "done",
-            TeammateState::Completed,
+        let task_id = format!("finished-{idx}");
+        tp_app.apply_plugin_task_event(plugin_task_started(
+            "tools", &task_id, "shell", &task_id, None,
         ));
+        tp_app.apply_plugin_task_event(PluginTaskEvent::Finished {
+            plugin_name: "tools".into(),
+            params: TaskFinishedParams {
+                task_id,
+                state: TaskFinalState::Completed,
+                exit_code: Some(0),
+                summary: None,
+                session_id: None,
+            },
+        });
     }
     tp_app.close_entry_viewer();
     match tp_app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
             assert_ne!(
                 state.task_id,
-                TaskId::Subagent("worker".into()),
+                TaskId::Plugin {
+                    plugin_name: "tools".into(),
+                    task_id: "job-ev".into(),
+                },
                 "closing EntryViewer must resync TaskPreview away from pruned task"
             );
         }
@@ -1124,14 +1135,21 @@ fn entry_viewer_task_preview_eviction_opens_and_resyncs_on_close() {
 #[test]
 fn entry_viewer_preemption_wrapping_task_preview_clears_preview_cache() {
     let mut preempt_app = test_app();
-    preempt_app.apply_team_event(spawn_subagent_event(
-        "w2",
-        "running",
-        TeammateState::Running,
+    preempt_app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-preempt",
+        "shell",
+        "job-preempt",
+        None,
     ));
-    preempt_app.apply_team_event(TeamEvent::AgentEvent {
-        name: "w2".into(),
-        event: AgentEvent::Error("preview-line".into()),
+    preempt_app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: TaskOutputParams {
+            task_id: "job-preempt".into(),
+            stream: TaskOutputStream::Stdout,
+            chunk: "preview-line".into(),
+            session_id: None,
+        },
     });
     assert!(preempt_app.open_task_preview(0));
     _ = render_buffer(&preempt_app, 90, 16);
@@ -1243,16 +1261,14 @@ fn dynamic_toggle_expand_keybind_updates_hints_rewind_and_task_preview_footers()
     assert!(render_to_string(&app, 110, 16).contains("Ctrl+T collapse"));
     app.handle_key(key(KeyCode::Esc));
 
-    // Task preview footer: rebound `Ctrl+T expand` flips to `Ctrl+T collapse`.
-    app.apply_team_event(spawn_subagent_event(
-        "worker",
-        "checking",
-        TeammateState::Running,
+    // Task preview footer: rebound `Ctrl+T collapse` flips to `Ctrl+T expand`.
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-1", "shell", "checking", None,
     ));
     assert!(app.open_task_preview(0));
-    assert!(render_to_string(&app, 110, 16).contains("Ctrl+T expand"));
-    app.handle_key(ctrl('t'));
     assert!(render_to_string(&app, 110, 16).contains("Ctrl+T collapse"));
+    app.handle_key(ctrl('t'));
+    assert!(render_to_string(&app, 110, 16).contains("Ctrl+T expand"));
     app.handle_key(key(KeyCode::Esc));
 
     // Unbound ToggleExpand omits the expand/collapse hint in both Rewind and TaskPreview.
@@ -1271,10 +1287,8 @@ fn dynamic_toggle_expand_keybind_updates_hints_rewind_and_task_preview_footers()
     assert!(!unbound_rewind.contains("expand") && !unbound_rewind.contains("collapse"));
     unbound_app.handle_key(key(KeyCode::Esc));
 
-    unbound_app.apply_team_event(spawn_subagent_event(
-        "worker",
-        "checking",
-        TeammateState::Running,
+    unbound_app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-1", "shell", "checking", None,
     ));
     assert!(unbound_app.open_task_preview(0));
     let unbound_preview = render_to_string(&unbound_app, 110, 16);

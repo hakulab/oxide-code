@@ -805,6 +805,12 @@ async fn assert_denying_queued_subagent_permission(case: DenyCase) {
         .with_session_id("session-subagent-perm")
         .with_permission_cache(permission_handler.session_cache())
         .with_permission_receiver(permission_rx);
+    for worker in ["denied-worker", "denied-worker-2", "allowed-worker"] {
+        _ = app.ensure_session(
+            crate::app::SessionTarget::Subagent(worker.to_owned()),
+            crate::app::SessionViewState::new(ox_core::test_support::TEST_MODEL),
+        );
+    }
 
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
     let mut terminal =
@@ -824,32 +830,12 @@ async fn assert_denying_queued_subagent_permission(case: DenyCase) {
     };
 
     let driver = tokio::spawn(async move {
-        wait_for_workers_completed(&mut team_rx, &["readonly-worker"], case.label).await;
-
-        wait_for_permission_prompt_frame(&mut frames_rx, "tool_denied", "denied-1", case.label)
-            .await;
-        event_tx
-            .send(Ok(Event::Key(case.key)))
-            .expect("send deny key");
-
-        if !case.caches_session_denial {
-            wait_for_permission_prompt_frame(&mut frames_rx, "tool_denied", "denied-2", case.label)
-                .await;
-            event_tx
-                .send(Ok(Event::Key(case.key)))
-                .expect("send second deny key");
-        }
-
-        wait_for_permission_prompt_frame(&mut frames_rx, "tool_allowed", "allowed", case.label)
-            .await;
-        event_tx
-            .send(Ok(Event::Key(key('y'))))
-            .expect("send allow key");
-
-        wait_for_workers_completed(
+        drive_sibling_permission_resolutions(
             &mut team_rx,
-            &["denied-worker", "denied-worker-2", "allowed-worker"],
-            case.label,
+            &mut frames_rx,
+            &event_tx,
+            case.key,
+            case_label,
         )
         .await;
         drop(event_tx);
@@ -866,6 +852,99 @@ async fn assert_denying_queued_subagent_permission(case: DenyCase) {
 
     let snapshots = team.shutdown_all().await;
     assert_sibling_permission_outcomes(&app, &wire, &recorded, &runs, &snapshots, case);
+}
+
+async fn drive_sibling_permission_resolutions(
+    team_rx: &mut mpsc::UnboundedReceiver<TeamEvent>,
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+    event_tx: &mpsc::UnboundedSender<io::Result<Event>>,
+    deny_key: KeyEvent,
+    case_label: &str,
+) {
+    wait_for_workers_completed(team_rx, &["readonly-worker"], case_label).await;
+
+    let frame = wait_for_frame(
+        frames_rx,
+        |frame| frame.contains("3 permissions pending"),
+        &format!("{case_label}: unfocused permission badge (3)"),
+    )
+    .await;
+    send_click_on_text(event_tx, &frame, "3 permissions pending", case_label);
+
+    wait_for_permission_prompt_frame(frames_rx, "tool_denied", "denied-1", case_label).await;
+    event_tx
+        .send(Ok(Event::Key(deny_key)))
+        .expect("send deny key");
+
+    let frame = wait_for_frame(
+        frames_rx,
+        |frame| !frame.contains("Permission Required") && frame.contains("2 permissions pending"),
+        &format!("{case_label}: unfocused permission badge (2)"),
+    )
+    .await;
+    send_click_on_text(event_tx, &frame, "2 permissions pending", case_label);
+
+    wait_for_permission_prompt_frame(frames_rx, "tool_denied", "denied-2", case_label).await;
+    event_tx
+        .send(Ok(Event::Key(deny_key)))
+        .expect("send second deny key");
+
+    let frame = wait_for_frame(
+        frames_rx,
+        |frame| {
+            !frame.contains("Permission Required")
+                && frame.contains("allowed-worker needs permission")
+        },
+        &format!("{case_label}: unfocused permission badge (allowed-worker)"),
+    )
+    .await;
+    send_click_on_text(
+        event_tx,
+        &frame,
+        "allowed-worker needs permission",
+        case_label,
+    );
+
+    wait_for_permission_prompt_frame(frames_rx, "tool_allowed", "allowed", case_label).await;
+    event_tx
+        .send(Ok(Event::Key(key('y'))))
+        .expect("send allow key");
+
+    wait_for_workers_completed(
+        team_rx,
+        &["denied-worker", "denied-worker-2", "allowed-worker"],
+        case_label,
+    )
+    .await;
+}
+
+fn send_click_on_text(
+    event_tx: &mpsc::UnboundedSender<io::Result<Event>>,
+    frame: &str,
+    needle: &str,
+    case_label: &str,
+) {
+    let (row, line) = frame
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(needle))
+        .unwrap_or_else(|| panic!("{case_label}: missing `{needle}` in frame:\n{frame}"));
+    let col = unicode_width::UnicodeWidthStr::width(line.split(needle).next().expect("prefix"));
+    let col = u16::try_from(col).expect("col u16");
+    let row = u16::try_from(row).expect("row u16");
+    for kind in [
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+    ] {
+        event_tx
+            .send(Ok(Event::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: col,
+                row,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            })))
+            .expect("send click event");
+    }
 }
 
 struct SiblingToolRuns {
@@ -1150,11 +1229,8 @@ fn assert_sibling_permission_outcomes(
 
 fn assert_sibling_prompt_wait_hooks(fired: &[HookInput], case: DenyCase) {
     let case_label = case.label;
-    let expected_tools: &[&str] = if case.caches_session_denial {
-        &["tool_denied", "tool_allowed"]
-    } else {
-        &["tool_denied", "tool_denied", "tool_allowed"]
-    };
+    _ = case.caches_session_denial;
+    let expected_tools: &[&str] = &["tool_denied", "tool_denied", "tool_allowed"];
     let expected_len = expected_tools.len();
     assert_eq!(
         fired.len(),

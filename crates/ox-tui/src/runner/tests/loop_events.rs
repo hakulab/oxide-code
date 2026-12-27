@@ -977,16 +977,18 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
             description: "check diff".into(),
             profile: None,
             model: ox_core::test_support::TEST_MODEL.into(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: ox_core::client::Usage::default(),
             lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
             state: ox_core::subagent::TeammateState::Waiting,
             turns: 1,
             session_id: None,
         },
     ));
-    assert!(app.open_task_preview(0));
+    assert!(app.focus_subagent("worker-1"));
 
-    let mut raw_events = vec![Ok(Event::Key(key('m')))];
-    raw_events.extend(line_events("focus on tests"));
+    let raw_events = line_events("focus on tests");
 
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = Box::pin(stream::iter(raw_events));
@@ -999,39 +1001,20 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     assert_eq!(inbox[0].from, ox_core::mailbox::ROOT_PEER_ID);
     assert_eq!(inbox[0].to, "worker-1");
     assert_eq!(inbox[0].body, "focus on tests");
-    match app.fullscreen() {
-        Some(crate::app::FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(
-                state.notice,
-                Some(crate::app::LocalNotice::new(
-                    crate::notices::NoticeSeverity::Info,
-                    "Sent message to worker-1",
-                ))
-            );
-        }
-        other => panic!("expected TaskPreview, got {other:?}"),
-    }
 
     mailbox.unregister("worker-1");
-    let mut err_events = vec![Ok(Event::Key(key('m')))];
-    err_events.extend(line_events("after exit"));
+    let err_events = line_events("after exit");
     let mut events = Box::pin(stream::iter(err_events));
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
         .await
         .expect("run_loop should report unknown peer error");
-    match app.fullscreen() {
-        Some(crate::app::FullscreenMode::TaskPreview(state)) => {
-            assert!(
-                state.notice.as_ref().is_some_and(|n| {
-                    n.severity == crate::notices::NoticeSeverity::Error
-                        && n.message.starts_with("Failed to send message:")
-                }),
-                "unexpected notice: {:?}",
-                state.notice
-            );
-        }
-        other => panic!("expected TaskPreview, got {other:?}"),
-    }
+    let notice = app.notices().primary().expect("unknown peer notice");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Error);
+    assert!(
+        notice.message.starts_with("Failed to send message:"),
+        "unexpected notice: {:?}",
+        notice.message
+    );
 
     let mut no_mailbox_app = test_app();
     no_mailbox_app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
@@ -1040,31 +1023,30 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
             description: "check".into(),
             profile: None,
             model: ox_core::test_support::TEST_MODEL.into(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: ox_core::client::Usage::default(),
             lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
             state: ox_core::subagent::TeammateState::Running,
             turns: 0,
             session_id: None,
         },
     ));
-    assert!(no_mailbox_app.open_task_preview(0));
-    let mut unavail_events = vec![Ok(Event::Key(key('m')))];
-    unavail_events.extend(line_events("ping"));
+    assert!(no_mailbox_app.focus_subagent("worker-2"));
+    let unavail_events = line_events("ping");
     let mut events = Box::pin(stream::iter(unavail_events));
     run_loop_with_noop_handlers(&mut terminal, &mut no_mailbox_app, &mut events)
         .await
         .expect("run_loop should report mailbox unavailable");
-    match no_mailbox_app.fullscreen() {
-        Some(crate::app::FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(
-                state.notice,
-                Some(crate::app::LocalNotice::new(
-                    crate::notices::NoticeSeverity::Error,
-                    "mailbox unavailable",
-                ))
-            );
-        }
-        other => panic!("expected TaskPreview, got {other:?}"),
-    }
+    let unavail_notice = no_mailbox_app
+        .notices()
+        .primary()
+        .expect("mailbox unavailable notice");
+    assert_eq!(
+        unavail_notice.severity,
+        crate::notices::NoticeSeverity::Error
+    );
+    assert_eq!(unavail_notice.message, "Mailbox unavailable.");
 }
 
 #[tokio::test]

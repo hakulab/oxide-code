@@ -176,16 +176,16 @@ When a permission prompt opens while you are actively typing in the composer, si
 
 When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
 
-| Key        | Description                                                                                               |
-| ---------- | --------------------------------------------------------------------------------------------------------- |
-| `Up`       | Move to the previous background task row (or return to composer on the first row)                         |
-| `Down`     | Move to the next background task row                                                                      |
-| `Right`    | Expand the selected collapsed finished-tasks summary row                                                  |
-| `Left`     | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)      |
-| `Enter`    | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row          |
-| `k`        | Cancel the selected active background task                                                                |
-| `x`        | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row |
-| `Esc`, `q` | Return keyboard focus to the composer                                                                     |
+| Key        | Description                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `Up`       | Move to the previous background task row (or return to composer on the first row)                                       |
+| `Down`     | Move to the next background task row                                                                                    |
+| `Right`    | Expand the selected collapsed finished-tasks summary row                                                                |
+| `Left`     | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)                    |
+| `Enter`    | Focus a subagent in place, open the fullscreen live preview for a plugin task, or toggle the finished-tasks summary row |
+| `k`        | Cancel the selected active background task                                                                              |
+| `x`        | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row               |
+| `Esc`, `q` | Return keyboard focus to the composer                                                                                   |
 
 ## Diff Side Pane
 
@@ -246,14 +246,14 @@ Opened with `/resume`.
 
 ### Task Preview
 
-Open this overlay by clicking a background task row or pressing `Enter` on a focused row to inspect live streamed output alongside task state, elapsed duration, and metadata.
+Open this overlay by clicking a background plugin task row or pressing `Enter` on a focused plugin task row to inspect live streamed output alongside task state, elapsed duration, and metadata. Background subagents and teammates focus in place inside the main transcript and composer, with a breadcrumb bar above the transcript (`Esc` on an empty composer returns to Root).
 
 Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
 | Key        | Description                                                                                                      |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| `Left`     | Switch to the previous background task                                                                           |
-| `Right`    | Switch to the next background task                                                                               |
+| `Left`     | Switch to the previous plugin task                                                                               |
+| `Right`    | Switch to the next plugin task                                                                                   |
 | `Up`       | Scroll the preview output up by 1 line                                                                           |
 | `Down`     | Scroll the preview output down by 1 line                                                                         |
 | `PageUp`   | Scroll the preview output up by one page                                                                         |
@@ -261,8 +261,7 @@ Incoming permission confirmation prompts close the preview automatically so appr
 | `Home`     | Jump to the top of the preview output                                                                            |
 | `End`      | Jump to the bottom (live tail) of the preview output                                                             |
 | `Ctrl+O`   | Expand or collapse all thinking blocks, tool call details, and shell output, and reset per-entry click overrides |
-| `m`        | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels)            |
-| `k`        | Cancel the viewed active background task                                                                         |
+| `k`        | Cancel the viewed active plugin task                                                                             |
 | `Esc`, `q` | Close the fullscreen preview                                                                                     |
 
 ### Plugin View

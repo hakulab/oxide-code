@@ -58,11 +58,12 @@ use self::shell_clipboard::{
     handle_copy_action, handle_run_doctor, handle_run_shell_action, spawn_clipboard_paste,
 };
 use self::turns::{
-    handle_cancel_task, handle_list_peers, handle_open_side_chat, handle_send_subagent_message,
-    handle_side_list, handle_steer_action, handle_submit_action, start_btw_question,
-    start_side_chat_turn,
+    handle_cancel_task, handle_list_peers, handle_open_side_chat, handle_side_list,
+    handle_steer_action, handle_submit_action, start_btw_question, start_side_chat_turn,
 };
-pub(super) use self::turns::{persist_agent_turn_messages, start_mailbox_turn};
+pub(super) use self::turns::{
+    handle_send_subagent_message, persist_agent_turn_messages, start_mailbox_turn,
+};
 use super::{
     EditorOutcome, LoopContext, LoopControl, RunnerHost, flush_pending_injected_shells,
     prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
@@ -133,7 +134,7 @@ where
             handle_cancel_task(ctx.app, task_id, &ctx.state.background_tx);
         }
         AppAction::SendSubagentMessage { to, body } => {
-            handle_send_subagent_message(ctx.app, &to, &body);
+            ctx.host.send_subagent_message(ctx.app, &to, &body);
         }
         AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::ListPeers => handle_list_peers(ctx.app).await,

@@ -376,7 +376,7 @@ impl App {
     }
 
     fn is_double_click(&mut self, target: HitTarget, now: Instant) -> bool {
-        if let Some(last) = self.last_click
+        if let Some(ref last) = self.last_click
             && last.target == target
             && now.saturating_duration_since(last.at) <= DOUBLE_CLICK_THRESHOLD
         {
@@ -506,11 +506,6 @@ impl App {
 
                     Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::SwitchNext)) => {
                         self.switch_task_preview(1);
-                        None
-                    }
-
-                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Message)) => {
-                        self.start_task_preview_message();
                         None
                     }
 
@@ -759,7 +754,7 @@ impl App {
             )
         };
         if inside_side {
-            return self.handle_side_chat_click(hit);
+            return self.handle_side_chat_click(hit.as_ref());
         }
         if inside_diff {
             _ = self.focus_diff_pane();
@@ -787,6 +782,12 @@ impl App {
             Some(HitTarget::SessionModeBadge) => {
                 return self.cycle_session_mode();
             }
+            Some(HitTarget::SessionBreadcrumbRoot) => {
+                _ = self.focus_session(super::SessionTarget::Root);
+            }
+            Some(HitTarget::FocusPendingPermission(target)) => {
+                _ = self.focus_session(target);
+            }
             Some(HitTarget::WelcomeSession(idx)) if self.is_welcome_visible() => {
                 return self
                     .env
@@ -801,7 +802,7 @@ impl App {
                 return self.copy_code_block_hit(idx);
             }
             Some(HitTarget::TaskChip(idx)) => {
-                _ = self.open_task_preview(idx);
+                _ = self.open_or_focus_task(idx);
             }
             Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
                 self.handle_notice_bar_click(now);
@@ -826,7 +827,7 @@ impl App {
         None
     }
 
-    fn handle_side_chat_click(&mut self, hit: Option<HitTarget>) -> Option<AppAction> {
+    fn handle_side_chat_click(&mut self, hit: Option<&HitTarget>) -> Option<AppAction> {
         _ = self.focus_side_chat();
         match hit {
             Some(HitTarget::SideChatJumpToBottom) => {
@@ -835,12 +836,12 @@ impl App {
                 }
                 None
             }
-            Some(HitTarget::CodeBlockCopy(idx)) => self.copy_code_block_hit(idx),
-            Some(HitTarget::TranscriptShowAll(idx)) => {
+            Some(&HitTarget::CodeBlockCopy(idx)) => self.copy_code_block_hit(idx),
+            Some(&HitTarget::TranscriptShowAll(idx)) => {
                 _ = self.open_entry_viewer(EntryViewerSource::SideChat, idx);
                 None
             }
-            Some(HitTarget::TranscriptToggleEntry(idx)) => {
+            Some(&HitTarget::TranscriptToggleEntry(idx)) => {
                 if let Some(side) = self.side_chat.as_mut() {
                     let is_tool_call = matches!(
                         side.entries.get(idx),

@@ -22,7 +22,7 @@ mod types;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
@@ -63,8 +63,6 @@ use self::state::{
 };
 pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState, TrackedEntries};
 use self::tasks::BackgroundTaskStripState;
-#[cfg(test)]
-pub(crate) use self::tasks::MAX_TASK_PREVIEW_ENTRIES;
 pub use self::tasks::{
     BackgroundTaskRecord, FinishedTaskCounts, TaskKind, TaskStripItem, format_elapsed_compact,
 };
@@ -152,6 +150,7 @@ pub struct App {
     #[cfg(test)]
     last_overlay_outcome: Option<OverlayOutcome>,
     tasks: BackgroundTaskStripState,
+    pending_evicted_subagents: HashSet<String>,
     notices: NoticeCenter,
     hint_engine: HintEngine,
     plugins: PluginRuntimeState,
@@ -169,6 +168,7 @@ pub struct App {
     mouse_gesture: MouseGesture,
     last_click: Option<LastClick>,
     daemon_mode: bool,
+    supports_subagent_messaging: bool,
     should_quit: bool,
 }
 
@@ -198,6 +198,7 @@ impl App {
             #[cfg(test)]
             last_overlay_outcome: None,
             tasks: BackgroundTaskStripState::default(),
+            pending_evicted_subagents: HashSet::new(),
             notices: NoticeCenter::new(),
             hint_engine,
             plugins: PluginRuntimeState::default(),
@@ -215,6 +216,7 @@ impl App {
             mouse_gesture: MouseGesture::Idle,
             last_click: None,
             daemon_mode: false,
+            supports_subagent_messaging: true,
             should_quit: false,
         }
     }
@@ -222,16 +224,27 @@ impl App {
     #[must_use]
     pub const fn with_daemon_mode(mut self, enabled: bool) -> Self {
         self.daemon_mode = enabled;
+        self.supports_subagent_messaging = !enabled;
         self
     }
 
     pub const fn set_daemon_mode(&mut self, enabled: bool) {
         self.daemon_mode = enabled;
+        self.supports_subagent_messaging = !enabled;
     }
 
     #[must_use]
     pub const fn is_daemon_mode(&self) -> bool {
         self.daemon_mode
+    }
+
+    #[must_use]
+    pub const fn supports_subagent_messaging(&self) -> bool {
+        self.supports_subagent_messaging
+    }
+
+    pub const fn set_supports_subagent_messaging(&mut self, supported: bool) {
+        self.supports_subagent_messaging = supported;
     }
 
     #[must_use]
@@ -370,6 +383,7 @@ impl App {
         if self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission();
         }
+        self.sweep_orphaned_subagent_sessions();
         true
     }
 

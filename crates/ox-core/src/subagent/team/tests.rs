@@ -1717,3 +1717,49 @@ async fn assert_forked_promoted_persists(
     assert_eq!(msgs[1], Message::assistant("working... done!"));
     _ = team.shutdown().await;
 }
+
+#[tokio::test]
+async fn teammate_snapshot_populates_effort_context_window_and_accumulates_usage() {
+    let dir = tempdir().expect("tempdir");
+    let wire = Arc::new(ScriptedWire::new(vec![text_turn_with_usage(
+        "done", 150, 40,
+    )]));
+    let mut spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    spawner.default_reasoning_effort = Some(crate::client::ReasoningEffort::High);
+    spawner.default_context_window = Some(128_000);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let team = TeamHandle::new(spawner).with_event_sender(tx);
+
+    let name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("meta-worker".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("check metadata", dir.path()),
+        )
+        .expect("spawn meta-worker");
+
+    let spawned_snapshot = loop {
+        match rx.recv().await.expect("team event") {
+            TeamEvent::Spawned(snap) if snap.name == name => break snap,
+            _ => {}
+        }
+    };
+    assert_eq!(
+        spawned_snapshot.reasoning_effort,
+        Some(crate::client::ReasoningEffort::High)
+    );
+    assert_eq!(spawned_snapshot.context_window, Some(128_000));
+    assert_eq!(spawned_snapshot.usage, Usage::default());
+
+    let final_snap = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Completed).await;
+    assert_eq!(final_snap.usage.input_tokens, 150);
+    assert_eq!(final_snap.usage.output_tokens, 40);
+    assert_eq!(
+        final_snap.reasoning_effort,
+        Some(crate::client::ReasoningEffort::High)
+    );
+    assert_eq!(final_snap.context_window, Some(128_000));
+    _ = team.shutdown().await;
+}

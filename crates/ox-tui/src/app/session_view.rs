@@ -34,6 +34,8 @@ pub struct SessionViewState {
     pub(super) active_detach: Option<DetachHandle>,
     pub(super) permission_cache: Arc<SessionPermissionCache>,
     pub(super) read_only: bool,
+    pub(super) hydrated_from_store: bool,
+    pub(super) live_turn_start_entry_idx: usize,
 }
 
 impl SessionViewState {
@@ -50,6 +52,8 @@ impl SessionViewState {
             active_detach: None,
             permission_cache: Arc::new(SessionPermissionCache::new()),
             read_only: false,
+            hydrated_from_store: false,
+            live_turn_start_entry_idx: 0,
         }
     }
 

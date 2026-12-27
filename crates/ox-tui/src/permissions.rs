@@ -115,11 +115,15 @@ impl PermissionHandler for TuiPermissionHandler {
     }
 
     fn lookup_cached(&self, request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
-        self.cache.lookup(request)
+        (session_target_for_agent_id(request.agent_id) == SessionTarget::Root)
+            .then(|| self.cache.lookup(request))
+            .flatten()
     }
 
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
-        if !request.bypass_session_cache
+        let target = session_target_for_agent_id(request.agent_id);
+        if target == SessionTarget::Root
+            && !request.bypass_session_cache
             && let Some(decision) = self.cache.lookup(request)
         {
             return decision;
@@ -127,7 +131,7 @@ impl PermissionHandler for TuiPermissionHandler {
         let cache_target = classify_permission_target(request);
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingPermissionRequest {
-            target: SessionTarget::Root,
+            target,
             request_id: None,
             tool_name: request.tool_name.to_owned(),
             arguments: request.arguments.clone(),
@@ -140,6 +144,20 @@ impl PermissionHandler for TuiPermissionHandler {
             return PermissionDecision::Deny;
         }
         reply_rx.await.unwrap_or(PermissionDecision::Deny)
+    }
+}
+
+fn session_target_for_agent_id(agent_id: Option<&str>) -> SessionTarget {
+    let Some(raw) = agent_id else {
+        return SessionTarget::Root;
+    };
+    let subagent_name = raw
+        .strip_prefix("subagent:")
+        .or_else(|| raw.strip_prefix("teammate:"))
+        .filter(|name| !name.is_empty());
+    match subagent_name {
+        Some(name) => SessionTarget::Subagent(name.to_owned()),
+        None => SessionTarget::Root,
     }
 }
 
@@ -188,5 +206,68 @@ mod tests {
         assert_eq!(pending.cache_target, PermissionCacheTarget::Uncacheable);
         pending.respond(PermissionDecision::Deny);
         assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn agent_id_routes_to_subagent_target_and_bypasses_root_cache() {
+        let (handler, mut rx) = permission_channel();
+        let args = json!({ "command": "cargo test" });
+        let root_req = PermissionRequest::new("bash", &args);
+        assert!(
+            handler
+                .session_cache()
+                .record(&root_req, PermissionDecision::Allow)
+        );
+        assert_eq!(
+            handler.lookup_cached(&root_req),
+            Some(PermissionDecision::Allow)
+        );
+
+        let sub_req = PermissionRequest::new("bash", &args).with_agent_id(Some("subagent:worker"));
+        assert_eq!(handler.lookup_cached(&sub_req), None);
+
+        let teammate_req =
+            PermissionRequest::new("bash", &args).with_agent_id(Some("teammate:peer-1"));
+        assert_eq!(handler.lookup_cached(&teammate_req), None);
+
+        let other_req = PermissionRequest::new("bash", &args).with_agent_id(Some("root"));
+        assert_eq!(
+            handler.lookup_cached(&other_req),
+            Some(PermissionDecision::Allow)
+        );
+
+        let check_sub = tokio::spawn({
+            let handler = std::sync::Arc::clone(&handler);
+            async move {
+                let args = json!({ "command": "cargo test" });
+                let req =
+                    PermissionRequest::new("bash", &args).with_agent_id(Some("subagent:worker"));
+                handler.check(&req).await
+            }
+        });
+        let pending = rx.recv().await.expect("subagent permission request");
+        assert_eq!(
+            pending.target,
+            crate::app::SessionTarget::Subagent("worker".to_owned())
+        );
+        pending.respond(PermissionDecision::Allow);
+        assert_eq!(check_sub.await.expect("join"), PermissionDecision::Allow);
+
+        let check_tm = tokio::spawn({
+            let handler = std::sync::Arc::clone(&handler);
+            async move {
+                let args = json!({ "command": "cargo test" });
+                let req =
+                    PermissionRequest::new("bash", &args).with_agent_id(Some("teammate:peer-1"));
+                handler.check(&req).await
+            }
+        });
+        let pending_tm = rx.recv().await.expect("teammate permission request");
+        assert_eq!(
+            pending_tm.target,
+            crate::app::SessionTarget::Subagent("peer-1".to_owned())
+        );
+        pending_tm.respond(PermissionDecision::Deny);
+        assert_eq!(check_tm.await.expect("join"), PermissionDecision::Deny);
     }
 }

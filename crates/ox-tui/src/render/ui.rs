@@ -26,7 +26,7 @@ use ratatui::widgets::Clear;
 use self::chrome::{
     ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
     pending_steering_height, prepare_contextual_hint, prepared_hint_height, render_header,
-    render_hints, render_pending_steering, render_system_status_row,
+    render_hints, render_pending_steering, render_session_breadcrumb, render_system_status_row,
     resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
@@ -38,7 +38,7 @@ pub(crate) use self::primitives::{
 pub use self::side_pane::statusline_slot_width;
 use self::task_strip::{TaskStripPlan, plan_task_strip, render_background_task_strip};
 pub(crate) use self::transcript::is_focus_collapsible;
-use crate::app::{App, FullscreenMode, RewindState};
+use crate::app::{App, FullscreenMode, RewindState, SessionTarget};
 use crate::input::dismiss::DismissPolicy;
 use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
@@ -52,6 +52,7 @@ const MIN_TRANSCRIPT_ROWS: u16 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
+    SessionBreadcrumb,
     ContextualHint,
     SystemStatusGap,
     SystemStatusRow,
@@ -62,6 +63,7 @@ enum ResolvedSlot {
 
 struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
+    session_breadcrumb: bool,
     hint_height: u16,
     system_status_gap: bool,
     system_status_height: u16,
@@ -95,7 +97,8 @@ impl LayoutPlanInputs<'_> {
         if self.has_transient_contextual_hint() {
             rows = rows.saturating_add(self.hint_height);
         }
-        rows.saturating_add(u16::from(self.system_status_gap))
+        rows.saturating_add(u16::from(self.session_breadcrumb))
+            .saturating_add(u16::from(self.system_status_gap))
             .saturating_add(self.system_status_height)
             .saturating_add(self.pending_steering_rows)
             .saturating_add(self.task_strip_height)
@@ -329,6 +332,9 @@ fn render_main_layout(
                 header_area = Some(area);
                 render_header(app, ctx, config, show_side_badge, frame, area, hits);
             }
+            ResolvedSlot::SessionBreadcrumb => {
+                render_session_breadcrumb(app, ctx, config, frame, area, hits);
+            }
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
                 transcript::render_transcript(app, ctx, config, frame, area, hits);
             }
@@ -397,8 +403,12 @@ fn plan_main_layout(
     Option<TaskStripPlan>,
     HintPadding,
 ) {
+    let show_root_perm_banner = *app.focused_target() == SessionTarget::Root
+        && !config.layout.slots.contains(&LayoutSlot::Header)
+        && app.unfocused_pending_permission_count() > 0;
     let mut layout_inputs = LayoutPlanInputs {
         config,
+        session_breadcrumb: *app.focused_target() != SessionTarget::Root || show_root_perm_banner,
         hint_height,
         system_status_gap: false,
         system_status_height: activity_notice.height(),
@@ -474,8 +484,10 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     )];
     let extra = above_input.iter().filter(|&&(active, _)| active).count()
         + below_input.iter().filter(|&&(active, _)| active).count()
+        + usize::from(inputs.session_breadcrumb)
         + usize::from(inputs.statusline_gap);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
+    let mut breadcrumb_inserted = !inputs.session_breadcrumb;
     let mut above_input_inserted = false;
     let mut below_input_inserted = false;
 
@@ -494,10 +506,18 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             slots.push(ResolvedSlot::StatuslineGap);
         }
         slots.push(ResolvedSlot::Configured(slot));
+        if slot == LayoutSlot::Header && !breadcrumb_inserted {
+            slots.push(ResolvedSlot::SessionBreadcrumb);
+            breadcrumb_inserted = true;
+        }
         if slot == LayoutSlot::Input && !below_input_inserted {
             extend_active_slots(&mut slots, &below_input);
             below_input_inserted = true;
         }
+    }
+
+    if !breadcrumb_inserted {
+        slots.insert(0, ResolvedSlot::SessionBreadcrumb);
     }
 
     if !above_input_inserted {
@@ -518,6 +538,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
                 Constraint::Length(inputs.statusline_height)
             }
             ResolvedSlot::Configured(LayoutSlot::Header)
+            | ResolvedSlot::SessionBreadcrumb
             | ResolvedSlot::SystemStatusGap
             | ResolvedSlot::StatuslineGap => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {

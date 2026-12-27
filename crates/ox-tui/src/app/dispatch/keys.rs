@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::app::types::DETACH_CONFIRM_WINDOW;
 use crate::app::{
     App, AppAction, FocusTarget, FullscreenMode, NormalFocus, OverlayKind, PendingChord,
-    PendingQuit, QuitConfirmKey,
+    PendingQuit, QuitConfirmKey, SessionTarget, TaskId,
 };
 use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -208,14 +208,7 @@ impl App {
                         _ = self.take_fullscreen();
                         self.last_click = None;
                     }
-                    Some(FullscreenMode::TaskPreview(state)) => {
-                        if state.message_draft.is_some() {
-                            state.message_draft = None;
-                            state.message_cursor = 0;
-                        } else {
-                            self.close_task_preview();
-                        }
-                    }
+                    Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
                     Some(FullscreenMode::EntryViewer(_)) => self.close_entry_viewer(),
                     None => {}
                 }
@@ -240,6 +233,22 @@ impl App {
         if self.active_session().composer.active_trigger.is_some() {
             self.active_session_mut().composer.clear_trigger();
             return None;
+        }
+
+        if let SessionTarget::Subagent(name) = self.focused_target().clone() {
+            if !self.active_session().composer.is_empty() {
+                self.active_session_mut().composer.clear_all();
+                return None;
+            }
+            let is_active = self
+                .background_tasks()
+                .iter()
+                .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == &name))
+                .is_some_and(super::super::BackgroundTaskRecord::is_active);
+            if is_active {
+                return Some(AppAction::CancelTask(TaskId::Subagent(name)));
+            }
+            return self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, prior_quit, now);
         }
 
         if self.is_busy() {
@@ -300,7 +309,7 @@ impl App {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
-            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key, now),
+            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key),
             Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_key(key),
             None => None,
         }
@@ -311,9 +320,9 @@ impl App {
             Some(FullscreenMode::Resume(state)) => {
                 state.confirm_delete.is_some() || state.renaming.is_some()
             }
-            Some(FullscreenMode::TaskPreview(state)) => state.message_draft.is_some(),
             Some(
                 FullscreenMode::Rewind(_)
+                | FullscreenMode::TaskPreview(_)
                 | FullscreenMode::PluginView(_)
                 | FullscreenMode::EntryViewer(_),
             )
@@ -462,6 +471,10 @@ impl App {
         prior_quit: Option<PendingQuit>,
         now: Instant,
     ) -> Option<AppAction> {
+        if self.is_focused_on_subagent() && is_root_only_key_command(command) {
+            self.notify_root_only_action();
+            return None;
+        }
         match command {
             CommandId::Suspend => Some(AppAction::Suspend),
             CommandId::Interrupt => self.handle_interrupt_key(prior_quit, now),
@@ -561,6 +574,23 @@ impl App {
     }
 
     fn handle_dismiss_overlay(&mut self) -> DismissOutcome {
+        if self.is_focused_on_subagent() {
+            if self.active_session().composer.is_empty() {
+                _ = self.focus_session(SessionTarget::Root);
+                return DismissOutcome::Consumed(None);
+            }
+            if parse_shell_prefix(
+                self.active_session().composer.input.as_str(),
+                self.tui_config.input.triggers,
+            )
+            .is_some_and(|prefix| prefix.body.is_empty())
+            {
+                self.active_session_mut().composer.clear_all();
+                return DismissOutcome::Consumed(None);
+            }
+            _ = self.dismiss_active_hint();
+            return DismissOutcome::Consumed(None);
+        }
         if self.is_manual_compacting() {
             self.interrupt_active_turn();
             return DismissOutcome::Consumed(Some(AppAction::InterruptTurn));
@@ -580,6 +610,18 @@ impl App {
         }
         _ = self.dismiss_active_hint();
         DismissOutcome::ContinueChord
+    }
+
+    pub(super) fn is_focused_on_subagent(&self) -> bool {
+        matches!(self.focused_target(), SessionTarget::Subagent(_))
+    }
+
+    pub(super) fn notify_root_only_action(&mut self) {
+        self.push_notice(
+            "session.root_only",
+            NoticeSeverity::Info,
+            "Only available in the Root session. Press Esc to return to Root.",
+        );
     }
 
     pub(in crate::app) fn execute_transcript_viewport_command(
@@ -622,4 +664,17 @@ impl App {
             self.active_session().transcript.scroll_by(lines, up);
         }
     }
+}
+
+const fn is_root_only_key_command(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::DetachTask
+            | CommandId::OpenRewind
+            | CommandId::ToggleSideChat
+            | CommandId::ToggleDiffPane
+            | CommandId::SelectModel
+            | CommandId::CycleEffort
+            | CommandId::CycleSessionMode
+    )
 }

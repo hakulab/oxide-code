@@ -907,6 +907,9 @@ fn apply_daemon_host_event_covers_all_variants() {
             description: "work".to_owned(),
             profile: None,
             model: "next-model".to_owned(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: ox_core::client::Usage::default(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 0,
@@ -997,4 +1000,33 @@ fn apply_daemon_host_event_handles_keyed_accent_and_clear_notices() {
     assert!(app.notices().get("plugin.notice.goal.loop").is_some());
     _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
+}
+
+#[test]
+fn translate_team_spawned_parses_optional_reasoning_effort_and_context_window() {
+    let (_, translated) = translate_session_update(&json!({
+        "sessionId": "root-1",
+        "update": {
+            "sessionUpdate": "team_update",
+            "event": "spawned",
+            "name": "worker-1",
+            "description": "audit",
+            "model": "test-model",
+            "reasoningEffort": "high",
+            "contextWindow": 200_000,
+            "lifecycle": "persistent",
+            "state": "running",
+            "turns": 1,
+            "sessionId": "child-1"
+        }
+    }));
+    match translated {
+        TranslatedSessionUpdate::Team(TeamEvent::Spawned(snap)) => {
+            assert_eq!(snap.name, "worker-1");
+            assert_eq!(snap.reasoning_effort, Some(ReasoningEffort::High));
+            assert_eq!(snap.context_window, Some(200_000));
+            assert_eq!(snap.usage, ox_core::client::Usage::default());
+        }
+        other => panic!("expected Spawned team update, got {other:?}"),
+    }
 }

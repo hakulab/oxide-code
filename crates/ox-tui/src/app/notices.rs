@@ -391,14 +391,11 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent};
     use ox_core::message::Message;
-    use ox_core::subagent::TeammateState;
     use ox_core::test_support::SessionSeed;
 
     use crate::app::{App, ExpandState, FullscreenMode, ScrollState, TaskId, TaskPreviewState};
     use crate::notices::{DEFAULT_TOAST_DURATION, Notice, NoticeSeverity};
-    use crate::test_support::{
-        ctrl, key, spawn_subagent_event, test_app, test_app_with_sessions, type_text,
-    };
+    use crate::test_support::{ctrl, key, test_app, test_app_with_sessions, type_text};
 
     #[test]
     fn notify_active_surface_routes_between_notice_center_and_fullscreen() {
@@ -436,11 +433,12 @@ mod tests {
         assert!(app.fullscreen_notice().is_none());
 
         app.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState {
-            task_id: TaskId::Subagent("agent-1".into()),
+            task_id: TaskId::Plugin {
+                plugin_name: "tools".into(),
+                task_id: "bg-1".into(),
+            },
             scroll: ScrollState::default(),
             expand: ExpandState::default(),
-            message_draft: None,
-            message_cursor: 0,
             notice: None,
         }));
 
@@ -550,11 +548,12 @@ mod tests {
 
         let mut task_app = test_app();
         task_app.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState {
-            task_id: TaskId::Subagent("agent-1".into()),
+            task_id: TaskId::Plugin {
+                plugin_name: "tools".into(),
+                task_id: "bg-1".into(),
+            },
             scroll: ScrollState::default(),
             expand: ExpandState::default(),
-            message_draft: None,
-            message_cursor: 0,
             notice: Some(crate::app::LocalNotice::new(
                 NoticeSeverity::Info,
                 "stale inline task notice",
@@ -599,26 +598,6 @@ mod tests {
                 matches!(
                     app.fullscreen(),
                     Some(FullscreenMode::Resume(s)) if s.confirm_delete.is_some()
-                )
-            },
-        );
-
-        let mut task_app = test_app();
-        task_app.apply_team_event(spawn_subagent_event(
-            "worker-1",
-            "check diff",
-            TeammateState::Running,
-        ));
-        assert!(task_app.open_task_preview(0));
-
-        assert_inline_prompt_preserves_notice(
-            &mut task_app,
-            "task preview draft",
-            [key('m'), key('h'), key(KeyCode::Esc)],
-            |app| {
-                matches!(
-                    app.fullscreen(),
-                    Some(FullscreenMode::TaskPreview(s)) if s.message_draft.is_some()
                 )
             },
         );

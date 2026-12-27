@@ -557,7 +557,7 @@ pub(super) struct PendingChord {
     pub(super) is_detach_confirm: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LastClick {
     pub(super) target: HitTarget,
     pub(super) at: Instant,
@@ -722,9 +722,6 @@ pub struct TaskPreviewState {
     pub task_id: TaskId,
     pub scroll: ScrollState,
     pub expand: ExpandState,
-    pub message_draft: Option<String>,
-    /// Cursor byte offset within [`Self::message_draft`].
-    pub message_cursor: usize,
     pub notice: Option<LocalNotice>,
 }
 

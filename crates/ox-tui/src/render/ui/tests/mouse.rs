@@ -20,8 +20,7 @@ use serde_json::json;
 use super::{ctrl, key, render_buffer, rounded_box_bounds, row_text, test_app, type_text};
 use crate::app::{
     App, AppAction, CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, EntryViewerSource,
-    FullscreenMode, MAX_TASK_PREVIEW_ENTRIES, ResumePreviewTarget, ResumeState, TaskId,
-    TranscriptEntry,
+    FullscreenMode, ResumePreviewTarget, ResumeState, TaskId, TranscriptEntry,
 };
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
@@ -34,8 +33,8 @@ use crate::render::statusline::{
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, statusline_slot_width};
 use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::test_support::{
-    buffer_text, enqueue_bash_permission, find_text, spawn_subagent_event, test_app_with_sessions,
-    try_find_text,
+    buffer_text, enqueue_bash_permission, find_text, plugin_task_started, spawn_subagent_event,
+    test_app_with_sessions, try_find_text,
 };
 
 #[test]
@@ -1496,105 +1495,134 @@ fn clicking_task_finished_toggle_expands_and_collapses_with_focus_tracking() {
 }
 
 #[test]
-fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_events() {
+fn clicking_subagent_chip_focuses_in_place_and_breadcrumb_returns_to_root() {
     let mut app = test_app();
     app.apply_team_event(spawn_subagent_event(
         "reviewer",
         "audit",
         ox_core::subagent::TeammateState::Running,
     ));
-    app.apply_team_event(spawn_subagent_event(
-        "tester",
-        "",
-        ox_core::subagent::TeammateState::Completed,
-    ));
 
-    let buf = render_buffer(&app, 80, 12);
+    let buf = render_buffer(&app, 80, 14);
     let (_, prompt_row) = find_text(&buf, "Ask anything...");
-    let (first_col, strip_row) = find_text(&buf, "reviewer");
-    let (toggle_col, toggle_row) = find_text(&buf, "1 completed");
-    assert_eq!(toggle_row, strip_row + 1);
+    let (sub_col, sub_row) = find_text(&buf, "reviewer");
     assert!(
-        strip_row > prompt_row,
-        "task strip row {strip_row} must appear below composer row {prompt_row}"
+        sub_row > prompt_row,
+        "task strip row {sub_row} must appear below composer row {prompt_row}"
     );
 
+    assert_eq!(app.click(left_click(sub_col, sub_row)), None);
+    assert!(app.fullscreen().is_none());
+    assert_eq!(
+        app.focused_target(),
+        &crate::app::SessionTarget::Subagent("reviewer".into())
+    );
+
+    let sub_buf = render_buffer(&app, 80, 14);
+    let (back_col, back_row) = find_text(&sub_buf, "← Root");
+    assert_eq!(app.click(left_click(back_col, back_row)), None);
+    assert_eq!(app.focused_target(), &crate::app::SessionTarget::Root);
+}
+
+#[test]
+fn clicking_plugin_task_chip_opens_fullscreen_preview_and_handles_mouse_events() {
+    let mut app = test_app();
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-1",
+        "shell",
+        "build-1",
+        Some("running build"),
+    ));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-2",
+        "shell",
+        "build-2",
+        Some("finished build"),
+    ));
+    app.apply_plugin_task_event(PluginTaskEvent::Finished {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskFinishedParams {
+            task_id: "job-2".into(),
+            state: ox_core::plugin::TaskFinalState::Completed,
+            exit_code: Some(0),
+            summary: Some("ok".into()),
+            session_id: None,
+        },
+    });
+
+    let job1_id = TaskId::Plugin {
+        plugin_name: "tools".into(),
+        task_id: "job-1".into(),
+    };
+    let job2_id = TaskId::Plugin {
+        plugin_name: "tools".into(),
+        task_id: "job-2".into(),
+    };
+    let buf = render_buffer(&app, 80, 14);
+    let (plugin_col, plugin_row) = find_text(&buf, "build-1");
+    let (toggle_col, toggle_row) = find_text(&buf, "1 completed");
+
     assert_eq!(app.click(left_click(toggle_col, toggle_row)), None);
-    let expanded_buf = render_buffer(&app, 80, 14);
-    let (second_col, second_row) = find_text(&expanded_buf, "tester");
+    let expanded_buf = render_buffer(&app, 80, 16);
+    let (second_col, second_row) = find_text(&expanded_buf, "build-2");
     assert_eq!(app.click(left_click(second_col, second_row)), None);
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(state.task_id, TaskId::Subagent("tester".into()));
-        }
-        other => panic!("expected TaskPreview for tester, got {other:?}"),
-    }
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(s)) if s.task_id == job2_id
+    ));
 
     let preview_buf = render_buffer(&app, 80, 12);
     let (close_col, close_row) = find_text(&preview_buf, "Esc/q close");
     assert_eq!(app.click(left_click(close_col, close_row)), None);
     assert!(app.fullscreen().is_none());
 
-    _ = render_buffer(&app, 80, 12);
-    assert_eq!(app.click(left_click(first_col, strip_row)), None);
-    assert_eq!(app.selected_task_index(), Some(0));
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(state.task_id, TaskId::Subagent("reviewer".into()));
-        }
-        other => panic!("expected TaskPreview for reviewer, got {other:?}"),
-    }
+    _ = render_buffer(&app, 80, 14);
+    assert_eq!(app.click(left_click(plugin_col, plugin_row)), None);
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(s)) if s.task_id == job1_id
+    ));
 
     let active_buf = render_buffer(&app, 80, 12);
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollUp, 10, 5)),
         None
     );
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => assert!(state.scroll.offset() > 0),
-        other => panic!("expected TaskPreview after wheel scroll, got {other:?}"),
-    }
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(s)) if s.scroll.offset() > 0
+    ));
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollDown, 10, 5)),
         None
     );
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => assert_eq!(state.scroll.offset(), 0),
-        other => panic!("expected TaskPreview after wheel down, got {other:?}"),
-    }
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(s)) if s.scroll.offset() == 0
+    ));
 
-    let (expand_col, expand_row) = find_text(&active_buf, "Ctrl+O expand");
+    let (expand_col, expand_row) = find_text(&active_buf, "Ctrl+O collapse");
     assert_eq!(app.click(left_click(expand_col, expand_row)), None);
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => assert!(state.expand.default_expanded()),
-        other => panic!("expected TaskPreview after expand click, got {other:?}"),
-    }
-
-    let (msg_col, msg_row) = find_text(&active_buf, "m message");
-    assert_eq!(app.click(left_click(msg_col, msg_row)), None);
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(state.message_draft.as_deref(), Some(""));
-        }
-        other => panic!("expected TaskPreview after message click, got {other:?}"),
-    }
-    app.handle_key(key(KeyCode::Esc));
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(s)) if !s.expand.default_expanded()
+    ));
 
     let active_buf = render_buffer(&app, 80, 12);
     let (kill_col, kill_row) = find_text(&active_buf, "k cancel");
     assert_eq!(
         app.click(left_click(kill_col, kill_row)),
-        Some(AppAction::CancelTask(TaskId::Subagent("reviewer".into())))
+        Some(AppAction::CancelTask(job1_id))
     );
 
     let (switch_col, switch_row) = find_text(&active_buf, "←/→ switch");
     assert_eq!(app.click(left_click(switch_col, switch_row)), None);
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(state.task_id, TaskId::Subagent("tester".into()));
-        }
-        other => panic!("expected TaskPreview switched to tester, got {other:?}"),
-    }
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::TaskPreview(s)) if s.task_id == job2_id
+    ));
 }
 
 #[test]
@@ -1890,7 +1918,7 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
         ))
     );
 
-    // Fullscreen Task Preview.
+    // In-place focused subagent transcript.
     let mut task_app = test_app();
     task_app.apply_team_event(spawn_subagent_event(
         "worker",
@@ -1911,17 +1939,17 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let strip_buf = render_buffer(&task_app, 80, 14);
     let (chip_col, chip_row) = find_text(&strip_buf, "worker");
     assert_eq!(task_app.click(left_click(chip_col, chip_row)), None);
-    assert!(matches!(
-        task_app.fullscreen(),
-        Some(FullscreenMode::TaskPreview(_))
-    ));
+    assert_eq!(
+        task_app.focused_target(),
+        &crate::app::SessionTarget::Subagent("worker".into())
+    );
 
     let preview_buf = render_buffer(&task_app, 80, 14);
     let (preview_col, preview_row) = find_text(&preview_buf, "⧉ copy");
     assert_eq!(
         task_app.click(left_click(preview_col, preview_row)),
         Some(copy_block_action(
-            CodeBlockSurface::TaskPreview,
+            CodeBlockSurface::Transcript,
             0,
             0,
             "task_fn();\n"
@@ -2167,10 +2195,8 @@ fn copied_code_block_clears_across_surface_reset_rewind_side_chat_and_task_previ
     assert_eq!(app.copied_code_block(), None);
 
     // Task preview open & close clear TaskPreview copied state.
-    app.apply_team_event(spawn_subagent_event(
-        "worker",
-        "check",
-        ox_core::subagent::TeammateState::Running,
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools", "job-1", "shell", "build", None,
     ));
     app.mark_code_block_copied(task_block);
     assert!(app.open_task_preview(0));
@@ -2335,57 +2361,45 @@ fn per_entry_toggle_works_in_side_chat_and_rewind() {
 #[test]
 fn per_entry_toggle_works_in_task_preview() {
     let mut app = test_app();
-    app.apply_team_event(spawn_subagent_event(
-        "worker-a",
-        "work",
-        ox_core::subagent::TeammateState::Running,
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-a",
+        "shell",
+        "task_first",
+        None,
     ));
-    app.apply_team_event(spawn_subagent_event(
-        "worker-b",
-        "other",
-        ox_core::subagent::TeammateState::Running,
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-b",
+        "shell",
+        "task_second",
+        None,
     ));
-    for (id, name, out) in [
-        ("t1", "task_first", "task_first_body"),
-        ("t2", "task_second", "task_second_body"),
-    ] {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-a".into(),
-            event: AgentEvent::ToolCallStart {
-                id: id.into(),
-                name: name.into(),
-                arguments: json!({}),
-                summary: None,
-            },
-        });
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-a".into(),
-            event: AgentEvent::ToolResult {
-                call_id: id.into(),
-                name: name.into(),
-                content: out.into(),
-                is_error: false,
-                display: None,
-            },
-        });
-    }
+    app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskOutputParams {
+            task_id: "job-a".into(),
+            stream: ox_core::plugin::TaskOutputStream::Stdout,
+            chunk: "line 1\nline 2\nline 3\ntask_first_body\n".into(),
+            session_id: None,
+        },
+    });
     assert!(app.open_task_preview(0));
 
     let preview_buf = render_buffer(&app, 90, 16);
-    let (tf_col, tf_row) = find_text(&preview_buf, "task_first");
+    assert!(buffer_text(&preview_buf).contains("task_first_body"));
+    let (tf_col, tf_row) = find_text(&preview_buf, "!task_first");
     assert_eq!(app.click(left_click(tf_col, tf_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
-            assert!(!state.expand.default_expanded());
-            assert!(state.expand.is_expanded(0));
-            assert!(!state.expand.is_expanded(1));
+            assert!(state.expand.default_expanded());
+            assert!(!state.expand.is_expanded(0));
         }
         other => panic!("expected TaskPreview, got {other:?}"),
     }
 
     let preview_after_text = buffer_text(&render_buffer(&app, 90, 16));
-    assert!(preview_after_text.contains("task_first_body"));
-    assert!(!preview_after_text.contains("task_second_body"));
+    assert!(!preview_after_text.contains("task_first_body"));
 
     assert_eq!(app.handle_key(key(KeyCode::Right)), None);
     match app.fullscreen() {
@@ -2397,110 +2411,15 @@ fn per_entry_toggle_works_in_task_preview() {
 
     assert_eq!(app.handle_key(key(KeyCode::Left)), None);
     let preview_buf2 = render_buffer(&app, 90, 16);
-    let (tf_col, tf_row) = find_text(&preview_buf2, "task_first");
-    assert_eq!(app.click(left_click(tf_col, tf_row)), None);
-    let (exp_col, exp_row) = find_text(&preview_buf2, "Ctrl+O expand");
+    let (exp_col, exp_row) = find_text(&preview_buf2, "Ctrl+O collapse");
     assert_eq!(app.click(left_click(exp_col, exp_row)), None);
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
-            assert!(state.expand.default_expanded());
+            assert!(!state.expand.default_expanded());
             assert!(state.expand.overrides().is_empty());
-            assert!(state.expand.is_expanded(0));
-            assert!(state.expand.is_expanded(1));
         }
         other => panic!("expected TaskPreview after footer toggle, got {other:?}"),
     }
-}
-
-#[test]
-fn task_preview_per_entry_toggle_survives_front_eviction() {
-    let mut app = test_app();
-    app.apply_team_event(spawn_subagent_event(
-        "worker-evict",
-        "work",
-        ox_core::subagent::TeammateState::Running,
-    ));
-
-    // Seed enough entries so adding a few more evicts from the front of the bounded buffer.
-    for i in 0..(MAX_TASK_PREVIEW_ENTRIES - 2) {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-evict".into(),
-            event: AgentEvent::ToolCallStart {
-                id: format!("seed-{i}"),
-                name: format!("seed_{i}"),
-                arguments: json!({}),
-                summary: None,
-            },
-        });
-    }
-    for (id, name, out) in [
-        ("target", "target_tool", "target_tool_secret_body"),
-        ("sibling", "sibling_tool", "sibling_tool_secret_body"),
-    ] {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-evict".into(),
-            event: AgentEvent::ToolCallStart {
-                id: id.into(),
-                name: name.into(),
-                arguments: json!({}),
-                summary: None,
-            },
-        });
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-evict".into(),
-            event: AgentEvent::ToolResult {
-                call_id: id.into(),
-                name: name.into(),
-                content: out.into(),
-                is_error: false,
-                display: None,
-            },
-        });
-    }
-
-    assert!(app.open_task_preview(0));
-    let before = render_buffer(&app, 90, 18);
-    let (col, row) = find_text(&before, "target_tool");
-    assert_eq!(app.click(left_click(col, row)), None);
-
-    let after_toggle = buffer_text(&render_buffer(&app, 90, 18));
-    assert!(after_toggle.contains("target_tool_secret_body"));
-    assert!(!after_toggle.contains("sibling_tool_secret_body"));
-
-    // Push additional tool calls to force front-eviction of earlier entries.
-    for i in 0..3 {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker-evict".into(),
-            event: AgentEvent::ToolCallStart {
-                id: format!("tail-{i}"),
-                name: format!("tail_{i}"),
-                arguments: json!({}),
-                summary: None,
-            },
-        });
-    }
-
-    let record = &app.background_tasks()[0];
-    assert_eq!(record.evicted_entries(), 3);
-    let target_abs = record.evicted_entries() + tool_entry_idx(&record.entries, "target_tool");
-    let sibling_abs = record.evicted_entries() + tool_entry_idx(&record.entries, "sibling_tool");
-    match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => {
-            assert!(state.expand.is_expanded(target_abs));
-            assert!(!state.expand.is_expanded(sibling_abs));
-        }
-        other => panic!("expected TaskPreview after eviction, got {other:?}"),
-    }
-
-    let after_eviction = buffer_text(&render_buffer(&app, 90, 24));
-    assert!(
-        after_eviction.contains("target_tool_secret_body"),
-        "toggled entry must stay expanded after front-eviction:\n{after_eviction}"
-    );
-    assert!(
-        !after_eviction.contains("sibling_tool_secret_body"),
-        "sibling entry must stay collapsed after front-eviction:\n{after_eviction}"
-    );
 }
 
 #[test]
@@ -2603,113 +2522,6 @@ fn rewind_expand_stays_isolated_across_ctrl_o_and_preemption() {
 }
 
 #[test]
-fn task_preview_resets_on_in_place_replacement_and_prunes_evicted_overrides() {
-    let mut app = test_app();
-    app.apply_team_event(spawn_subagent_event(
-        "worker",
-        "initial",
-        ox_core::subagent::TeammateState::Running,
-    ));
-    for (id, name, content) in [
-        ("t0", "first_tool", "first_output"),
-        ("t1", "second_tool", "second_output"),
-    ] {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker".into(),
-            event: AgentEvent::ToolCallStart {
-                id: id.into(),
-                name: name.into(),
-                arguments: json!({}),
-                summary: None,
-            },
-        });
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker".into(),
-            event: AgentEvent::ToolResult {
-                call_id: id.into(),
-                name: name.into(),
-                content: content.into(),
-                is_error: false,
-                display: None,
-            },
-        });
-    }
-    assert!(app.open_task_preview(0));
-
-    let buf = render_buffer(&app, 100, 18);
-    let (col0, row0) = find_text(&buf, "first_tool");
-    let (col1, row1) = find_text(&buf, "second_tool");
-    assert_eq!(app.click(left_click(col0, row0)), None);
-    assert_eq!(app.click(left_click(col1, row1)), None);
-    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
-        panic!("expected task preview");
-    };
-    assert!(state.expand.is_expanded(0) && state.expand.is_expanded(1));
-
-    for i in 2..=MAX_TASK_PREVIEW_ENTRIES {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker".into(),
-            event: AgentEvent::Error(format!("entry-{i}")),
-        });
-    }
-    assert_eq!(app.background_tasks()[0].evicted_entries(), 1);
-    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
-        panic!("expected task preview after eviction");
-    };
-    assert!(
-        !state.expand.is_expanded(0) && state.expand.is_expanded(1),
-        "eviction must prune override 0 while retaining surviving override 1"
-    );
-
-    assert_eq!(app.handle_key(ctrl('o')), None);
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "worker".into(),
-        event: AgentEvent::ToolCallStart {
-            id: "t-live".into(),
-            name: "live_tool".into(),
-            arguments: json!({}),
-            summary: None,
-        },
-    });
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "worker".into(),
-        event: AgentEvent::ToolResult {
-            call_id: "t-live".into(),
-            name: "live_tool".into(),
-            content: "live_output".into(),
-            is_error: false,
-            display: None,
-        },
-    });
-    let live_buf = render_buffer(&app, 100, 18);
-    let (live_col, live_row) = find_text(&live_buf, "live_tool");
-    assert_eq!(app.click(left_click(live_col, live_row)), None);
-    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.handle_key(key('m')), None);
-    assert_eq!(app.handle_key(key('h')), None);
-    app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "transient notice");
-    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
-        panic!("expected task preview before replacement");
-    };
-    assert!(
-        !state.expand.overrides().is_empty() && state.scroll.offset() > 0 && state.notice.is_some()
-    );
-
-    app.apply_team_event(spawn_subagent_event(
-        "worker",
-        "restarted",
-        ox_core::subagent::TeammateState::Running,
-    ));
-    let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
-        panic!("expected task preview after subagent replacement");
-    };
-    assert!(!state.expand.default_expanded() && state.expand.overrides().is_empty());
-    assert_eq!(state.message_draft, None);
-    assert_eq!(state.notice, None);
-    assert_eq!(state.scroll.offset(), 0);
-}
-
-#[test]
 fn task_preview_resets_on_plugin_task_in_place_replacement() {
     let mut app = test_app();
     app.apply_plugin_task_event(PluginTaskEvent::Started {
@@ -2808,21 +2620,25 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
     assert!(rewind_state.expand.overrides().is_empty());
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
 
-    app.apply_team_event(spawn_subagent_event(
-        "worker",
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-stale",
+        "shell",
         "work",
-        ox_core::subagent::TeammateState::Running,
+        None,
     ));
-    for i in 0..=MAX_TASK_PREVIEW_ENTRIES {
-        app.apply_team_event(TeamEvent::AgentEvent {
-            name: "worker".into(),
-            event: AgentEvent::Error(format!("e-{i}")),
-        });
-    }
+    app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskOutputParams {
+            task_id: "job-stale".into(),
+            stream: ox_core::plugin::TaskOutputStream::Stdout,
+            chunk: "line\n".into(),
+            session_id: None,
+        },
+    });
     assert!(app.open_task_preview(0));
-    let evicted = app.background_tasks()[0].evicted_entries();
-    let beyond = evicted + app.background_tasks()[0].entries.len();
-    for stale_idx in [evicted - 1, beyond] {
+    let beyond = app.background_tasks()[0].entries.len();
+    for stale_idx in [beyond, beyond + 5] {
         let mut hits = app.hit_map().borrow_mut();
         hits.clear();
         hits.push(
@@ -2967,28 +2783,20 @@ fn entry_viewer_opens_via_show_all_from_side_chat_task_preview_and_rewind() {
     assert!(app.fullscreen().is_none());
     app.close_side_chat();
 
-    app.apply_team_event(spawn_subagent_event(
-        "worker-1",
-        "inspecting task",
-        ox_core::subagent::TeammateState::Running,
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "job-show-all",
+        "shell",
+        "task_read",
+        None,
     ));
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "worker-1".into(),
-        event: AgentEvent::ToolCallStart {
-            id: "tp1".into(),
-            name: "task_read".into(),
-            arguments: json!({"path": "task.txt"}),
-            summary: Some("task.txt".into()),
-        },
-    });
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "worker-1".into(),
-        event: AgentEvent::ToolResult {
-            call_id: "tp1".into(),
-            name: "task_read".into(),
-            content: lines_25,
-            is_error: false,
-            display: None,
+    app.apply_plugin_task_event(PluginTaskEvent::Output {
+        plugin_name: "tools".into(),
+        params: ox_core::plugin::TaskOutputParams {
+            task_id: "job-show-all".into(),
+            stream: ox_core::plugin::TaskOutputStream::Stdout,
+            chunk: lines_25,
+            session_id: None,
         },
     });
     assert!(app.open_task_preview(0));

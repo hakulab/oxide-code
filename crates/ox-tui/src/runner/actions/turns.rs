@@ -386,21 +386,25 @@ pub(super) fn handle_cancel_task(
     }
 }
 
-pub(super) fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
+pub(in crate::runner) fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
     let mailbox = app
         .mailbox()
         .cloned()
         .or_else(|| app.team().map(|team| std::sync::Arc::clone(team.mailbox())));
     let Some(mailbox) = mailbox else {
-        app.set_task_preview_notice(NoticeSeverity::Error, "mailbox unavailable");
+        app.push_notice(
+            "subagent.message",
+            NoticeSeverity::Error,
+            "Mailbox unavailable.",
+        );
         return;
     };
-    match mailbox.send(ROOT_PEER_ID, to, body) {
-        Ok(_) => app.set_task_preview_notice(NoticeSeverity::Info, format!("Sent message to {to}")),
-        Err(err) => app.set_task_preview_notice(
+    if let Err(err) = mailbox.send(ROOT_PEER_ID, to, body) {
+        app.push_notice(
+            "subagent.message",
             NoticeSeverity::Error,
             format!("Failed to send message: {err}"),
-        ),
+        );
     }
 }
 
