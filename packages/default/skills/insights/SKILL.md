@@ -18,16 +18,16 @@ Always open local SQLite databases in read-only mode (`?mode=ro`) and never muta
 ### Default Paths
 
 ```text
-sessions.db   $OX_SESSION_DB  ->  ${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db
-stats.db      $OX_STATS_DB    ->  ${XDG_STATE_HOME:-~/.local/state}/ox/stats.db   (optional)
-cache dir     ${XDG_CACHE_HOME:-~/.cache}/ox/insights/                            (0700 dir, 0600 files)
+sessions.db   ${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db
+stats.db      $OX_STATS_DB -> ${XDG_STATE_HOME:-~/.local/state}/ox/stats.db   (optional)
+cache dir     ${XDG_CACHE_HOME:-~/.cache}/ox/insights/                        (0700 dir, 0600 files)
 ```
 
 ### Schema Overview
 
 ```text
 sessions.db
-  sessions     id, title, model, working_dir, parent_session_id, created_at, updated_at, [cost_micros]
+  sessions     id, title, model, working_dir, parent_session_id, created_at, updated_at [epoch ms], [cost_micros]
   messages     session_id, seq, role, content, [loaded_skills], [display]
   compactions  [optional table] session_id, ...
 
