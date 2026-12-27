@@ -1,7 +1,7 @@
 //! Official plugin discovery, config merging, folding, and sandbox injection.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -94,6 +94,38 @@ pub(crate) struct PluginDiscoveryContext<'a> {
     pub(crate) xdg_config_home: Option<&'a Path>,
 }
 
+pub(crate) struct ProcessPluginDiscoveryEnv {
+    pub(crate) exe_dir: Option<PathBuf>,
+    pub(crate) path_env: Option<OsString>,
+    pub(crate) xdg_config_home: Option<PathBuf>,
+}
+
+impl ProcessPluginDiscoveryEnv {
+    pub(crate) fn from_process() -> Self {
+        Self {
+            exe_dir: std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf)),
+            path_env: std::env::var_os("PATH"),
+            xdg_config_home: xdg::config_home(),
+        }
+    }
+
+    pub(crate) fn context<'a>(
+        &'a self,
+        workdir: &'a Path,
+        trust: TrustDecision,
+    ) -> PluginDiscoveryContext<'a> {
+        PluginDiscoveryContext {
+            workdir,
+            trust,
+            exe_dir: self.exe_dir.as_deref(),
+            path_env: self.path_env.as_deref(),
+            xdg_config_home: self.xdg_config_home.as_deref(),
+        }
+    }
+}
+
 pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
     matches!(name, "compaction" | "memory" | "schedule" | "stats")
 }
@@ -179,18 +211,8 @@ pub(crate) fn resolve_effective_plugins(
     workdir: &Path,
     trust: TrustDecision,
 ) -> Vec<PluginConfig> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf));
-    let path_env = std::env::var_os("PATH");
-    let xdg_config_home = xdg::config_home();
-    let ctx = PluginDiscoveryContext {
-        workdir,
-        trust,
-        exe_dir: exe_dir.as_deref(),
-        path_env: path_env.as_deref(),
-        xdg_config_home: xdg_config_home.as_deref(),
-    };
+    let env = ProcessPluginDiscoveryEnv::from_process();
+    let ctx = env.context(workdir, trust);
     resolve_effective_plugins_with_ctx(configured, &ctx)
 }
 

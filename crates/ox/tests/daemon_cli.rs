@@ -3,7 +3,7 @@
 
 #[expect(
     dead_code,
-    reason = "shared test helpers used across integration test binaries"
+    reason = "shared helpers are used by sibling integration tests"
 )]
 mod common;
 

@@ -19,13 +19,20 @@ const PROXY_ENV_VARS: &[&str] = &[
 ];
 
 pub(super) fn check_tls_proxy(loaded_config: Option<&LoadedConfig>) -> DiagnosticCheck {
+    check_tls_proxy_with_env(loaded_config, |var| env::var(var).ok())
+}
+
+pub(super) fn check_tls_proxy_with_env(
+    loaded_config: Option<&LoadedConfig>,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> DiagnosticCheck {
     let mut has_fail = false;
     let mut has_warn = false;
     let mut details = Vec::new();
     let mut cert_count = 0usize;
 
     for var in PROXY_ENV_VARS {
-        if let Ok(val) = env::var(var)
+        if let Some(val) = env_lookup(var)
             && !val.trim().is_empty()
         {
             let display = if var.eq_ignore_ascii_case("NO_PROXY") {

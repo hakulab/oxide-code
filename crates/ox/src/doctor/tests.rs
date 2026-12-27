@@ -21,7 +21,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::config::{check_config_with_bundled, check_models_catalog, check_packages};
-use super::network::{check_tls_proxy, redact_proxy_url};
+use super::network::{check_tls_proxy, check_tls_proxy_with_env, redact_proxy_url};
 use super::policy::{
     GuardRuleKind, PolicyEntryStatus, PolicySource, check_guard_policy, check_hooks,
     collect_guard_plugin_inventory, parse_guard_toml_str,
@@ -2000,6 +2000,129 @@ fn check_sandbox_with_probe_reports_each_backend_and_disabled_state() {
     );
     assert_eq!(disabled.status, CheckStatus::Warn);
     assert!(disabled.summary.contains("disabled"));
+}
+
+const SAMPLE_CA_PEM: &str = indoc! {"
+    -----BEGIN CERTIFICATE-----
+    MIICETCCAbgCCQDJdUS14m8bWjAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx0ZXN0
+    LmludmFsaWQwHhcNMjYxMTMwMDk1MjAwWhcNMjYxMjAxMDk1MjAwWjAXMRUwEwYD
+    VQQDDAx0ZXN0LmludmFsaWQwggFLMIIBAwYHKoZIzj0CATCB9wIBATAsBgcqhkjO
+    PQEBAiEA/////wAAAAEAAAAAAAAAAAAAAAD///////////////8wWwQg/////wAA
+    AAEAAAAAAAAAAAAAAAD///////////////wEIFrGNdiqOpPns+u9VXaYhrxlHQaw
+    zFOw9jvOPD4n0mBLAxUAxJ02CIbnBJNqZnjhE50mt4GffpAEQQRrF9Hy4SxCR/i8
+    5uVjpEDydwN9gS3rM6D0oTlF2JjClk/jQuL+Gn+bjufrSnwPnhYrzjNXazFezsu2
+    QGg3v1H1AiEA/////wAAAAD//////////7zm+q2nF56E87nKwvxjJVECAQEDQgAE
+    OvYM8OnZvwd3wGiHPbeXH1jGSl0BT/el4chhb37QqULW6cRcFXLu39F7Oi7nKatr
+    po6nxG+RLOo2OTfMojPjvzAKBggqhkjOPQQDAgNHADBEAiAZv9lEi8cEU7HwyPKU
+    dKd6+x5RFdCAUF0uIIyrVQxyxQIgKORyLumyytOzXJGaeF1A36OjB5pON7CIWxdm
+    Gbktu40=
+    -----END CERTIFICATE-----
+"};
+
+#[test]
+fn check_tls_proxy_with_env_reports_ca_certs_key_files_and_proxy_redaction() {
+    struct Case<'a> {
+        label: &'a str,
+        loaded: Option<LoadedConfig>,
+        env_pairs: &'a [(&'a str, &'a str)],
+        status: CheckStatus,
+        present: &'a [&'a str],
+        absent: &'a [&'a str],
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let ca_bundle = dir.path().join("ca.pem");
+    std::fs::write(&ca_bundle, format!("{SAMPLE_CA_PEM}{SAMPLE_CA_PEM}")).expect("write ca bundle");
+    let empty_key = dir.path().join("empty.key");
+    std::fs::write(&empty_key, "   \n").expect("write empty key");
+    let missing_key = dir.path().join("missing.key");
+
+    let make_loaded = |toml_body: String| -> LoadedConfig {
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(&cfg_path, toml_body).expect("write config");
+        Config::load_from_file(&cfg_path).expect("load config")
+    };
+
+    let ca_path_str = ca_bundle.display();
+    let empty_key_str = empty_key.display();
+    let missing_key_str = missing_key.display();
+
+    let cases = [
+        Case {
+            label: "valid ca certs and proxy redaction vs no_proxy",
+            loaded: Some(make_loaded(formatdoc! {r#"
+                [providers.corp]
+                wire = "openai"
+                extra_ca_certs = ["{ca_path_str}"]
+            "#})),
+            env_pairs: &[
+                (
+                    "HTTPS_PROXY",
+                    "http://alice:supersecret@proxy.example.com:8443",
+                ),
+                ("HTTP_PROXY", "http://bob:pw@http-proxy.example.com:8080"),
+                ("ALL_PROXY", "socks5://carol:tok@socks.example.com:1080"),
+                ("NO_PROXY", "localhost,127.0.0.1,.corp.example"),
+            ],
+            status: CheckStatus::Pass,
+            present: &[
+                "2 cert(s)",
+                "env HTTPS_PROXY=http://[REDACTED]@proxy.example.com:8443",
+                "env HTTP_PROXY=http://[REDACTED]@http-proxy.example.com:8080",
+                "env ALL_PROXY=socks5://[REDACTED]@socks.example.com:1080",
+                "env NO_PROXY=localhost,127.0.0.1,.corp.example",
+            ],
+            absent: &["supersecret", "bob:pw", "carol:tok"],
+        },
+        Case {
+            label: "empty api_key_file warns",
+            loaded: Some(make_loaded(formatdoc! {r#"
+                [providers.corp]
+                wire = "openai"
+                api_key_file = "{empty_key_str}"
+            "#})),
+            env_pairs: &[],
+            status: CheckStatus::Warn,
+            present: &["is empty"],
+            absent: &[],
+        },
+        Case {
+            label: "unreadable api_key_file fails",
+            loaded: Some(make_loaded(formatdoc! {r#"
+                [providers.corp]
+                wire = "openai"
+                api_key_file = "{missing_key_str}"
+            "#})),
+            env_pairs: &[],
+            status: CheckStatus::Fail,
+            present: &["is unreadable"],
+            absent: &[],
+        },
+    ];
+
+    for case in cases {
+        let check = check_tls_proxy_with_env(case.loaded.as_ref(), |var| {
+            case.env_pairs
+                .iter()
+                .find_map(|(k, v)| (*k == var).then(|| (*v).to_owned()))
+        });
+        assert_eq!(check.status, case.status, "case `{}` status", case.label);
+        let joined = check.details.join("\n");
+        for needle in case.present {
+            assert!(
+                joined.contains(needle),
+                "case `{}` missing `{needle}` in:\n{joined}",
+                case.label
+            );
+        }
+        for forbidden in case.absent {
+            assert!(
+                !joined.contains(forbidden),
+                "case `{}` leaked `{forbidden}` in:\n{joined}",
+                case.label
+            );
+        }
+    }
 }
 
 fn check_config(

@@ -1697,7 +1697,6 @@ mod tests {
         store.archive_session("s-live").expect("archive s-live");
         store.archive_session("s-prune").expect("archive s-prune");
 
-        // Rejects empty policy.
         let mut out = Vec::new();
         let err = run_sessions_prune_with_excluded(
             &store,
@@ -1708,7 +1707,6 @@ mod tests {
         .expect_err("empty prune args must fail");
         assert!(err.to_string().contains("--older-than"));
 
-        // Dry run with s-live excluded reports s-prune and 1 skipped.
         let excluded = std::collections::HashSet::from(["s-live".to_owned()]);
         let mut out = Vec::new();
         run_sessions_prune_with_excluded(
@@ -1727,7 +1725,6 @@ mod tests {
         assert!(dry_text.contains("s-prune"));
         assert!(dry_text.contains("Skipped 1 live/excluded session(s)."));
 
-        // Real prune deletes s-prune and preserves s-live.
         let mut out = Vec::new();
         run_sessions_prune_with_excluded(
             &store,
@@ -1744,7 +1741,6 @@ mod tests {
         assert!(store.get_session("s-prune").expect("get").is_none());
         assert!(store.get_session("s-live").expect("get").is_some());
 
-        // Vacuum prints total, db, and wal lines.
         let mut out = Vec::new();
         run_sessions_vacuum(&store, &mut out).expect("vacuum");
         let vacuum_text = String::from_utf8(out).expect("utf8");

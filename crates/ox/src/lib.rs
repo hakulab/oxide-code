@@ -396,18 +396,18 @@ enum McpCommand {
         #[arg(long, env = "OX_CONFIG")]
         config: Option<PathBuf>,
     },
-    /// List available MCP tools.
-    List {
-        /// Emit raw JSON.
-        #[arg(long)]
-        json: bool,
-    },
     /// Call an MCP tool with JSON arguments from the command line or stdin.
     Call {
         /// Qualified tool name (`<server>__<tool>`).
         tool: String,
         /// JSON arguments object (reads from stdin when omitted or `-`).
         arguments: Option<String>,
+    },
+    /// List available MCP tools.
+    List {
+        /// Emit raw JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -650,7 +650,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ChatSessionArgs, Cli, Command, DaemonCommand, McpCommand, PluginCommand, RunSessionArgs,
+        ChatSessionArgs, Cli, Command, McpCommand, PluginCommand, RunSessionArgs,
         SessionStorageArgs, SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
@@ -1321,41 +1321,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn cli_parses_sessions_prune_and_vacuum_flags() {
-        let prune_cli = Cli::try_parse_from([
-            "ox",
-            "sessions",
-            "prune",
-            "--older-than",
-            "30d",
-            "--keep-latest",
-            "5",
-            "--archived-only",
-            "--dry-run",
-        ])
-        .expect("parse prune");
-        assert!(matches!(
-            prune_cli.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Prune(args),
-                ..
-            }) if args.older_than.as_deref() == Some("30d")
-                && args.keep_latest == Some(5)
-                && args.archived_only
-                && args.dry_run
-        ));
-
-        let vacuum_cli = Cli::try_parse_from(["ox", "sessions", "vacuum"]).expect("parse vacuum");
-        assert!(matches!(
-            vacuum_cli.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Vacuum,
-                ..
-            })
-        ));
-    }
-
     #[tokio::test]
     async fn run_sessions_command_dispatches_prune_and_vacuum() {
         let dir = TempDir::new().expect("tempdir");
@@ -1407,126 +1372,5 @@ mod tests {
         let vacuum_output = String::from_utf8(stdout).expect("utf8");
         assert!(vacuum_output.contains("Vacuumed session database:"));
         assert!(vacuum_output.contains("reclaimed"));
-    }
-
-    #[test]
-    fn cli_parses_daemon_and_attach_subcommands_and_flags() {
-        let start = Cli::try_parse_from([
-            "ox",
-            "daemon",
-            "start",
-            "--foreground",
-            "--socket",
-            "/tmp/test.sock",
-        ])
-        .expect("parse ox daemon start");
-        assert!(matches!(
-            start.command,
-            Some(Command::Daemon {
-                action: DaemonCommand::Start { foreground: true, .. },
-                ref socket,
-                ..
-            }) if socket.as_deref() == Some(std::path::Path::new("/tmp/test.sock"))
-        ));
-
-        let stop =
-            Cli::try_parse_from(["ox", "daemon", "stop", "--force"]).expect("parse ox daemon stop");
-        assert!(matches!(
-            stop.command,
-            Some(Command::Daemon {
-                action: DaemonCommand::Stop { force: true },
-                ..
-            })
-        ));
-
-        let status = Cli::try_parse_from(["ox", "daemon", "status", "--json"])
-            .expect("parse ox daemon status");
-        assert!(matches!(
-            status.command,
-            Some(Command::Daemon {
-                action: DaemonCommand::Status { json: true },
-                ..
-            })
-        ));
-
-        let restart =
-            Cli::try_parse_from(["ox", "daemon", "restart"]).expect("parse ox daemon restart");
-        assert!(matches!(
-            restart.command,
-            Some(Command::Daemon {
-                action: DaemonCommand::Restart { .. },
-                ..
-            })
-        ));
-
-        let attach = Cli::try_parse_from(["ox", "attach", "session_1", "--observer"])
-            .expect("parse ox attach");
-        assert!(matches!(
-            attach.command,
-            Some(Command::Attach(ref args)) if args.session_id == "session_1" && args.observer
-        ));
-
-        let run_detach = Cli::try_parse_from(["ox", "run", "--daemon", "--detach", "-p", "hi"])
-            .expect("parse ox run --daemon --detach");
-        assert!(matches!(
-            run_detach.command,
-            Some(Command::Run(ref run)) if run.daemon && run.detach && !run.no_daemon
-        ));
-
-        let acp_daemon =
-            Cli::try_parse_from(["ox", "acp", "--daemon"]).expect("parse ox acp --daemon");
-        assert!(matches!(
-            acp_daemon.command,
-            Some(Command::Acp(ref acp)) if acp.daemon && !acp.no_daemon
-        ));
-
-        assert!(
-            Cli::try_parse_from(["ox", "run", "--daemon", "--no-daemon", "-p", "hi"]).is_err(),
-            "--daemon and --no-daemon must conflict"
-        );
-        assert!(
-            Cli::try_parse_from(["ox", "acp", "--daemon", "--no-daemon"]).is_err(),
-            "acp --daemon and --no-daemon must conflict"
-        );
-    }
-
-    #[test]
-    fn cli_parses_mode_flag_across_workspace_commands() {
-        let root_auto =
-            Cli::try_parse_from(["ox", "--mode", "auto"]).expect("parse ox --mode auto");
-        assert!(root_auto.command.is_none());
-        assert_eq!(
-            root_auto.chat.workspace.mode,
-            Some(ox_core::permissions::SessionMode::Auto)
-        );
-
-        let chat_plan = Cli::try_parse_from(["ox", "chat", "--mode", "plan"])
-            .expect("parse ox chat --mode plan");
-        assert!(matches!(
-            chat_plan.command,
-            Some(Command::Chat(ref chat))
-                if chat.workspace.mode == Some(ox_core::permissions::SessionMode::Plan)
-        ));
-
-        let run_yolo = Cli::try_parse_from(["ox", "run", "--mode", "yolo", "-p", "hi"])
-            .expect("parse ox run --mode yolo");
-        assert!(matches!(
-            run_yolo.command,
-            Some(Command::Run(ref run))
-                if run.workspace.mode == Some(ox_core::permissions::SessionMode::Yolo)
-        ));
-
-        let acp_manual = Cli::try_parse_from(["ox", "acp", "--mode", "manual"])
-            .expect("parse ox acp --mode manual");
-        assert!(matches!(
-            acp_manual.command,
-            Some(Command::Acp(ref acp))
-                if acp.workspace.mode == Some(ox_core::permissions::SessionMode::Manual)
-        ));
-
-        assert!(
-            Cli::try_parse_from(["ox", "--mode", "invalid"]).is_err(),
-            "invalid --mode value must be rejected"
-        );
     }
 }

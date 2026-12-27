@@ -57,6 +57,20 @@ pub(super) fn parse_tui_config(mut raw: RawTuiConfig) -> Result<ParsedTuiConfig>
     })
 }
 
+pub(super) fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
+    match theme {
+        Some(spec) => {
+            if let Some(builtin) = Theme::by_name(spec) {
+                Ok(builtin)
+            } else {
+                Theme::load_file(spec).with_context(|| format!("failed to load theme `{spec}`"))
+            }
+        }
+
+        None => Ok(Theme::default()),
+    }
+}
+
 fn derive_theme_name(spec: Option<&str>) -> String {
     match spec.map(str::trim).filter(|s| !s.is_empty()) {
         Some(spec) if Theme::by_name(spec).is_some() => spec.to_ascii_lowercase(),
@@ -89,20 +103,6 @@ pub(super) fn resolve_themes_dir(source_path: Option<&Path>) -> (Option<PathBuf>
         return (default_dir, is_config_local);
     }
     (default_dir, true)
-}
-
-pub(super) fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
-    match theme {
-        Some(spec) => {
-            if let Some(builtin) = Theme::by_name(spec) {
-                Ok(builtin)
-            } else {
-                Theme::load_file(spec).with_context(|| format!("failed to load theme `{spec}`"))
-            }
-        }
-
-        None => Ok(Theme::default()),
-    }
 }
 
 pub(super) fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {

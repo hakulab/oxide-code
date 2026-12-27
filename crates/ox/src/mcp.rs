@@ -10,15 +10,14 @@ use ox_core::trust::TrustDecision;
 use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
-use ox_sys::xdg;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::process::Command;
 
 use crate::runtime::{resolve_config_source, resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
-    PluginDiscoveryContext, merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
-    resolve_official_plugin_binary, resolve_workspace_trust,
+    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, merge_inline_plugin_tables,
+    resolve_effective_plugins_with_ctx, resolve_official_plugin_binary, resolve_workspace_trust,
 };
 
 /// Resolves the MCP Unix socket path from `--socket` or `OX_MCP_SOCK`.
@@ -141,18 +140,8 @@ fn resolve_standalone_mcp_auth_invocation(
     trust: TrustDecision,
     config_path: Option<PathBuf>,
 ) -> Result<StandaloneMcpAuthInvocation> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf));
-    let path_env = std::env::var_os("PATH");
-    let xdg_config_home = xdg::config_home();
-    let ctx = PluginDiscoveryContext {
-        workdir,
-        trust,
-        exe_dir: exe_dir.as_deref(),
-        path_env: path_env.as_deref(),
-        xdg_config_home: xdg_config_home.as_deref(),
-    };
+    let env = ProcessPluginDiscoveryEnv::from_process();
+    let ctx = env.context(workdir, trust);
     let default_config_path = resolve_default_config_path();
     resolve_standalone_mcp_auth_invocation_with_ctx(&ctx, config_path, default_config_path)
 }

@@ -47,32 +47,18 @@ use crate::workspace::{
 };
 
 pub(crate) async fn run_acp(acp: AcpArgs, config_from_cli: bool) -> Result<()> {
-    if acp.daemon {
-        crate::daemon::validate_daemon_client_overrides(
-            &acp.workspace,
-            &acp.session,
+    if let Some(target) =
+        crate::daemon::resolve_daemon_client_target(crate::daemon::DaemonClientTargetRequest {
+            daemon_flag: acp.daemon,
+            no_daemon_flag: acp.no_daemon,
+            socket: acp.socket.as_deref(),
+            workspace: &acp.workspace,
+            storage: &acp.session,
             config_from_cli,
-            crate::daemon::DaemonOverrideMode::AcpBridge,
-        )?;
-    }
-    let daemon_config =
-        crate::daemon::load_daemon_config(acp.workspace.provider.config.as_deref())?;
-    let use_daemon = acp.daemon || (daemon_config.enabled && !acp.no_daemon);
-    if use_daemon {
-        if !acp.daemon {
-            crate::daemon::validate_daemon_client_overrides(
-                &acp.workspace,
-                &acp.session,
-                config_from_cli,
-                crate::daemon::DaemonOverrideMode::AcpBridge,
-            )?;
-        }
-
-        let socket_path = ox_daemon::resolve_socket_path(
-            acp.socket.as_deref(),
-            daemon_config.socket_path.as_deref(),
-        )?;
-        return crate::daemon::run_acp_daemon_bridge(&socket_path).await;
+            mode: crate::daemon::DaemonOverrideMode::AcpBridge,
+        })?
+    {
+        return crate::daemon::run_acp_daemon_bridge(&target.socket_path).await;
     }
 
     run_standalone_acp(acp).await

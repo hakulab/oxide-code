@@ -127,7 +127,6 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
 
     wait_for_socket(&mut plugin, &sock).await;
 
-    // `ox mcp list --socket <sock>`
     let mut list_cmd = isolated_ox_cmd(sandbox.path());
     list_cmd.args(["mcp", "list", "--socket", sock.to_str().expect("utf8")]);
     let list_out = run_blocking_output(list_cmd, "run ox mcp list").await;
@@ -139,7 +138,6 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     let list_stdout = String::from_utf8(list_out.stdout).expect("utf8");
     assert!(list_stdout.contains("demo__echo\tEcho back the provided text"));
 
-    // `OX_MCP_SOCK=<sock> ox mcp list --json`
     let mut list_json_cmd = isolated_ox_cmd(sandbox.path());
     list_json_cmd
         .args(["mcp", "list", "--json"])
@@ -149,7 +147,6 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     let tools: Value = serde_json::from_slice(&list_json_out.stdout).expect("json array");
     assert_eq!(tools.as_array().map(Vec::len), Some(2));
 
-    // `echo '{"text":"hello pipe"}' | OX_MCP_SOCK=<sock> ox mcp call demo__echo`
     let mut call_cmd = isolated_ox_cmd(sandbox.path());
     call_cmd
         .args(["mcp", "call", "demo__echo"])
@@ -179,7 +176,6 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
         "hello pipe\n"
     );
 
-    // Non-zero exit code on `is_error: true`
     let mut fail_cmd = isolated_ox_cmd(sandbox.path());
     fail_cmd
         .args(["mcp", "call", "demo__fail", "{}"])
@@ -188,7 +184,6 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     assert!(!fail_out.status.success());
     assert!(String::from_utf8_lossy(&fail_out.stderr).contains("boom from mcp"));
 
-    // Close plugin stdin and verify clean shutdown + socket cleanup.
     drop(plugin.stdin.take());
     let plugin_status = plugin.wait().await.expect("wait plugin");
     assert!(plugin_status.success());
