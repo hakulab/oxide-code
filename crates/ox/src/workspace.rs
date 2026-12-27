@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, bail};
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
-use ox_core::client::{Wire, build_wire};
+use ox_core::client::{Wire, build_wire_with_auth};
 use ox_core::config::default_bundled_package_dirs;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
@@ -32,14 +32,14 @@ use tokio::sync::mpsc;
 use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{
     EnqueuePromptFuture, EnqueuePromptHandler, SessionCallbackSet, SessionContextUpdate,
-    WorkspaceHostCallback,
+    WorkspaceHostCallback, format_auth_challenge_notice,
 };
 pub(crate) use self::plugins::{
     PluginDiscoveryContext, PluginSpawnInputs, ProcessPluginDiscoveryEnv, SessionToolOverlay,
     SubagentWiring, build_attachment_resolver, build_tool_registry_with_overlay,
-    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
-    fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
-    official_plugin_project_config_files, resolve_effective_plugins,
+    collect_plugin_prompt_sections_by_plugin, collect_referenced_auth_plugins,
+    flatten_plugin_prompt_sections, fold_configured_plugins, is_daemon_global_plugin,
+    merge_inline_plugin_tables, official_plugin_project_config_files, resolve_effective_plugins,
     resolve_effective_plugins_with_ctx, resolve_official_plugin_binary, shutdown_plugins,
     spawn_plugins_and_hooks, spawn_single_plugin, update_plugin_prompt_section_cache,
 };
@@ -370,7 +370,12 @@ impl WorkspaceExtensions {
         workdir: &Path,
         trust: TrustDecision,
     ) -> Result<Vec<PluginConfig>> {
-        let mut resolved = resolve_effective_plugins(&self.configured_plugins, workdir, trust);
+        let mut resolved = resolve_effective_plugins(
+            &self.configured_plugins,
+            &self.referenced_auth_plugins,
+            workdir,
+            trust,
+        );
         let ox_bin = std::env::current_exe().ok();
         inject_tools_sandbox_config(&mut resolved, &self.sandbox, workdir, ox_bin.as_deref())?;
         Ok(resolved)
@@ -399,7 +404,11 @@ impl WorkspaceRuntime {
         lookup.bundled_package_dirs = options.bundled_package_dirs;
         let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.resolve_plugins(&workdir, trust)?;
-        let wire = build_wire(runtime.model.provider.clone())?;
+        let wire = build_wire_with_auth(
+            runtime.subagent.active_provider.clone(),
+            runtime.model.provider.clone(),
+            Some(runtime.auth_registry.clone()),
+        )?;
         Ok(Self {
             workdir,
             trust,
@@ -430,6 +439,7 @@ impl WorkspaceRuntime {
         })
         .await?;
         host_callback.set_trusted(Some(self.trust == TrustDecision::Allowed));
+        self.runtime.auth_registry.sync_from_clients(&clients);
         Ok(WorkspacePlugins {
             host_callback,
             hook_runner,
@@ -714,6 +724,7 @@ impl WorkspaceRuntime {
         prompt_sections: Vec<PromptSection>,
         inputs: PluginApplyInputs<'_>,
     ) {
+        self.runtime.auth_registry.sync_from_clients(clients);
         let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
             self.runtime
                 .build_model_resolver_for_agent(agent, &self.wire)

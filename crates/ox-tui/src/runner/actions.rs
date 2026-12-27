@@ -23,8 +23,9 @@ use self::compact::{handle_compact_action, handle_recap_action};
 use self::model::{handle_set_reasoning_effort, handle_switch_model};
 pub(super) use self::model::{set_agent_reasoning_effort, switch_agent_model};
 pub(super) use self::plugins::{
-    apply_plugin_command_outcome, apply_plugin_load_outcome, apply_service_restart_outcome,
-    apply_single_plugin_task_outcome, spawn_plugin_load, spawn_plugin_view_resize_refresh,
+    apply_auth_login_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
+    apply_service_restart_outcome, apply_single_plugin_task_outcome, handle_auth_login,
+    handle_cancel_auth_login, spawn_plugin_load, spawn_plugin_view_resize_refresh,
 };
 #[cfg(test)]
 pub(super) use self::plugins::{
@@ -112,14 +113,7 @@ where
             prefill,
         } => handle_fork_action(ctx, turn_index, prefill).await,
         AppAction::OpenSideChat { topic, session_id } => {
-            handle_open_side_chat(
-                ctx.app,
-                topic.as_deref(),
-                session_id.as_deref(),
-                &mut ctx.state.active_side,
-                ctx.host,
-            )
-            .await;
+            handle_open_side_chat(ctx, topic.as_deref(), session_id.as_deref()).await;
         }
         AppAction::SubmitSideChat { prompt } => {
             start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host);
@@ -163,12 +157,15 @@ where
             handle_restart_plugin_service(ctx, plugin, service);
         }
         AppAction::RunDoctor { generation } => handle_run_doctor(ctx, generation),
+        AppAction::AuthLogin {
+            provider,
+            device,
+            no_browser,
+        } => handle_auth_login(ctx, provider.as_deref(), device, no_browser),
+        AppAction::CancelAuthLogin => handle_cancel_auth_login(ctx),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
-        AppAction::SetSessionMode(mode) => {
-            ctx.host.set_session_mode(mode);
-            ctx.host.sync_context_metadata(ctx.app);
-        }
+        AppAction::SetSessionMode(mode) => handle_set_session_mode(ctx, mode),
         AppAction::SetMouseCapture(enabled) => handle_set_mouse_capture(ctx, enabled),
         AppAction::DetachRunningTask => handle_detach_running_task(ctx),
         AppAction::DetachSession => return Ok(handle_detach_session(ctx)),
@@ -189,6 +186,14 @@ fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B,
         }
     }
     Ok(())
+}
+
+fn handle_set_session_mode<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    mode: ox_core::permissions::SessionMode,
+) {
+    ctx.host.set_session_mode(mode);
+    ctx.host.sync_context_metadata(ctx.app);
 }
 
 fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(

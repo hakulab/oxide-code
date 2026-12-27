@@ -31,8 +31,8 @@ use self::workspace::{check_instructions, check_plugins, check_prompts, check_sk
 use crate::logging;
 use crate::runtime::{resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
-    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, merge_inline_plugin_tables,
-    resolve_effective_plugins_with_ctx, resolve_workspace_trust,
+    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, collect_referenced_auth_plugins,
+    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx, resolve_workspace_trust,
 };
 
 /// CLI flags for `ox doctor`.
@@ -333,12 +333,16 @@ async fn collect_plugin_and_policy_checks(
         },
         None => Vec::new(),
     };
+    let referenced_auth_plugins = effective_config.map_or_else(Vec::new, |loaded| {
+        collect_referenced_auth_plugins(&loaded.config.providers)
+    });
     let discovery_ctx = PluginDiscoveryContext {
         workdir,
         trust,
         exe_dir: doctor_env.exe_dir.as_deref(),
         path_env: doctor_env.path_env.as_deref(),
         xdg_config_home: doctor_env.xdg_config_home.as_deref(),
+        referenced_auth_plugins: &referenced_auth_plugins,
     };
     let effective_plugins = resolve_effective_plugins_with_ctx(&configured_plugins, &discovery_ctx);
     let (plugin_checks, plugin_probes) = check_plugins(&effective_plugins).await;

@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use ox_core::agent::{AgentEventStream, CancellationToken, DetachHandle, SteeringSender};
+use ox_core::client::AuthPluginRegistry;
 use ox_core::compaction::CompactionError;
 use ox_core::doctor::DoctorReport;
 use ox_core::hooks::{HookInput, PromptWaitKind};
 use ox_core::plugin::{
-    PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginLifecycleEvent,
-    PluginNoticeEvent, PluginTaskEvent, StatsSummaryResult,
+    AuthLoginResult, PluginClient, PluginCommandOutput, PluginError, PluginHint,
+    PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent, StatsSummaryResult,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::subagent::TeamEvent;
@@ -377,11 +378,19 @@ pub(super) struct TodayCostOutcome {
     pub(super) result: std::result::Result<StatsSummaryResult, PluginError>,
 }
 
+pub(super) struct AuthLoginOutcome {
+    pub(super) generation: u64,
+    pub(super) provider_name: String,
+    pub(super) auth_registry: Option<AuthPluginRegistry>,
+    pub(super) result: std::result::Result<AuthLoginResult, PluginError>,
+}
+
 pub(super) enum BackgroundEvent {
     PluginCommand(Box<PluginCommandOutcome>),
     PluginLoad(PluginLoadOutcome),
     SinglePluginTask(SinglePluginTaskOutcome),
     ServiceRestart(ServiceRestartTaskOutcome),
+    AuthLogin(AuthLoginOutcome),
     ShellCommand(ShellCommandOutcome),
     ClipboardPaste(ClipboardPasteOutcome),
     TaskCancelNotice(String),
@@ -408,6 +417,8 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
         self.state.active_plugin_load.abort_and_clear();
         self.state.active_manual_compact.cancel_and_clear();
         self.state.active_idle_compact.cancel_and_clear();
+        self.state.active_auth_login.cancel_and_clear();
+        self.app.finish_auth_login();
         cancel_active_recap(self.app, &mut self.state.active_recap);
         self.state.shell_cancel.cancel();
         self.state.pending_injected_shells.clear();
@@ -420,6 +431,8 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
         self.state.active_plugin_load.abort_and_clear();
         self.state.active_manual_compact.cancel_and_clear();
         self.state.active_idle_compact.cancel_and_clear();
+        self.state.active_auth_login.cancel_and_clear();
+        self.app.finish_auth_login();
         cancel_active_recap(self.app, &mut self.state.active_recap);
         self.state.shell_cancel.cancel();
         self.state.pending_injected_shells.clear();
@@ -438,6 +451,7 @@ pub(super) struct LoopState {
     pub(super) active_manual_compact: ActiveBackgroundOp,
     pub(super) active_idle_compact: ActiveBackgroundOp,
     pub(super) active_recap: ActiveBackgroundOp,
+    pub(super) active_auth_login: ActiveBackgroundOp,
     pub(super) shell_cancel: CancelOnDrop,
     pub(super) pending_injected_shells: Vec<ShellCommandOutcome>,
     pub(super) refresher: StatuslineRefresher,
@@ -499,6 +513,7 @@ impl LoopState {
             active_manual_compact: ActiveBackgroundOp::default(),
             active_idle_compact: ActiveBackgroundOp::default(),
             active_recap: ActiveBackgroundOp::default(),
+            active_auth_login: ActiveBackgroundOp::default(),
             shell_cancel: CancelOnDrop::new(),
             pending_injected_shells: Vec::new(),
             refresher: StatuslineRefresher::new(),

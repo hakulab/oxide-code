@@ -10,9 +10,9 @@ use ox_core::permissions::SessionMode;
 use ox_core::session::SessionError;
 
 use crate::app::{
-    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface,
-    EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, OverlayKind,
-    SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
+    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, AUTH_LOGIN_NOTICE_KEY, App, AppAction,
+    BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL,
+    MODEL_SWITCH_NOTICE_KEY, OverlayKind, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
     CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, LocalEffect, MouseCaptureCmd,
@@ -110,6 +110,12 @@ impl App {
             CommandEffect::MouseCapture(cmd) => Some(self.apply_mouse_capture_command(cmd)),
 
             CommandEffect::OpenDoctor => Some(self.open_doctor_overlay()),
+
+            CommandEffect::Login {
+                provider,
+                device,
+                no_browser,
+            } => self.guard_writable(|this| this.apply_login_command(provider, device, no_browser)),
 
             CommandEffect::Plugin(cmd) => self.apply_plugin_command(cmd),
 
@@ -406,6 +412,28 @@ impl App {
         })
     }
 
+    fn apply_login_command(
+        &mut self,
+        provider: Option<String>,
+        device: bool,
+        no_browser: bool,
+    ) -> Option<AppAction> {
+        if self.is_auth_logging_in() {
+            self.push_notice(
+                AUTH_LOGIN_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Provider login is already in progress. Press Esc to cancel.",
+            );
+            None
+        } else {
+            Some(AppAction::AuthLogin {
+                provider,
+                device,
+                no_browser,
+            })
+        }
+    }
+
     fn apply_plugin_command(&mut self, cmd: PluginCmd) -> Option<AppAction> {
         match cmd {
             PluginCmd::Status => {
@@ -633,6 +661,7 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
         | CommandEffect::SideChat(_)
         | CommandEffect::DiffPane(_)
         | CommandEffect::OpenDoctor
+        | CommandEffect::Login { .. }
         | CommandEffect::Plugin(_)
         | CommandEffect::Compact(_)
         | CommandEffect::Recap

@@ -895,3 +895,44 @@ fn write_sample_skills(root: &Path) {
         write_test_skill(root, dir, content);
     }
 }
+
+#[test]
+fn login_builtin_parses_provider_device_and_no_browser_flags() {
+    let registry = CommandRegistry::with_builtins();
+    assert_eq!(
+        registry.dispatch_stateless("/login"),
+        Some(CommandEffect::Login {
+            provider: None,
+            device: false,
+            no_browser: false,
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/login openai-sub --device"),
+        Some(CommandEffect::Login {
+            provider: Some("openai-sub".to_owned()),
+            device: true,
+            no_browser: false,
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/login --device --no-browser openai-sub"),
+        Some(CommandEffect::Login {
+            provider: Some("openai-sub".to_owned()),
+            device: true,
+            no_browser: true,
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/login --unknown"),
+        Some(CommandEffect::system_message(
+            "Unknown option for /login: --unknown (usage: /login [provider] [--device] [--no-browser])"
+        ))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/login one two"),
+        Some(CommandEffect::system_message(
+            "Usage: /login [provider] [--device] [--no-browser]"
+        ))
+    );
+}

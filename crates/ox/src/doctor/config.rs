@@ -296,11 +296,7 @@ fn provider_has_credential_source(
     if provider.api_key_file.is_some() {
         return true;
     }
-    if provider
-        .auth_plugin
-        .as_deref()
-        .is_some_and(|plugin| !plugin.trim().is_empty())
-    {
+    if provider.configured_auth_plugin().is_some() {
         return true;
     }
     if provider

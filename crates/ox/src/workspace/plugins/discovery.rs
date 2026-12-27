@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::config::SandboxConfig;
+use ox_core::config::{ProviderConfig, SandboxConfig};
 use ox_core::plugin::{PluginConfig, resolve_plugin_binary_in};
 use ox_core::trust::TrustDecision;
 use ox_sys::xdg;
@@ -16,6 +16,7 @@ enum AutoEnablePolicy {
     Always,
     WhenConfigured(&'static [&'static str]),
     WhenConfiguredLayered(&'static [&'static str]),
+    WhenProviderReferenced,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +65,13 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
+        name: "auth-openai",
+        binary: "ox-plugin-auth-openai",
+        policy: AutoEnablePolicy::WhenProviderReferenced,
+        default_timeout_ms: None,
+        default_startup_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "goal",
         binary: "ox-plugin-goal",
         policy: AutoEnablePolicy::WhenConfiguredLayered(&["goal.toml"]),
@@ -90,7 +98,7 @@ pub(crate) fn official_plugin_project_config_files() -> impl Iterator<Item = &'s
     OFFICIAL_PLUGINS
         .iter()
         .flat_map(|spec| match spec.policy {
-            AutoEnablePolicy::Always => &[][..],
+            AutoEnablePolicy::Always | AutoEnablePolicy::WhenProviderReferenced => &[][..],
             AutoEnablePolicy::WhenConfigured(files)
             | AutoEnablePolicy::WhenConfiguredLayered(files) => files,
         })
@@ -103,6 +111,7 @@ pub(crate) struct PluginDiscoveryContext<'a> {
     pub(crate) exe_dir: Option<&'a Path>,
     pub(crate) path_env: Option<&'a OsStr>,
     pub(crate) xdg_config_home: Option<&'a Path>,
+    pub(crate) referenced_auth_plugins: &'a [String],
 }
 
 pub(crate) struct ProcessPluginDiscoveryEnv {
@@ -126,6 +135,7 @@ impl ProcessPluginDiscoveryEnv {
         &'a self,
         workdir: &'a Path,
         trust: TrustDecision,
+        referenced_auth_plugins: &'a [String],
     ) -> PluginDiscoveryContext<'a> {
         PluginDiscoveryContext {
             workdir,
@@ -133,12 +143,23 @@ impl ProcessPluginDiscoveryEnv {
             exe_dir: self.exe_dir.as_deref(),
             path_env: self.path_env.as_deref(),
             xdg_config_home: self.xdg_config_home.as_deref(),
+            referenced_auth_plugins,
         }
     }
 }
 
+pub(crate) fn collect_referenced_auth_plugins(
+    providers: &BTreeMap<String, ProviderConfig>,
+) -> Vec<String> {
+    providers
+        .values()
+        .filter_map(ProviderConfig::configured_auth_plugin)
+        .map(str::to_owned)
+        .collect()
+}
+
 pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
-    matches!(name, "compaction" | "memory" | "schedule" | "stats")
+    matches!(name, "compaction" | "memory" | "schedule" | "stats") || name.starts_with("auth-")
 }
 
 pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {
@@ -219,11 +240,12 @@ fn inline_plugin_table_to_config(name: &str, table: &toml::Table) -> Result<Plug
 
 pub(crate) fn resolve_effective_plugins(
     configured: &[PluginConfig],
+    referenced_auth_plugins: &[String],
     workdir: &Path,
     trust: TrustDecision,
 ) -> Vec<PluginConfig> {
     let env = ProcessPluginDiscoveryEnv::from_process();
-    let ctx = env.context(workdir, trust);
+    let ctx = env.context(workdir, trust, referenced_auth_plugins);
     resolve_effective_plugins_with_ctx(configured, &ctx)
 }
 
@@ -276,6 +298,17 @@ pub(crate) fn resolve_effective_plugins_with_ctx(
                     continue;
                 }
                 discovered
+            }
+
+            AutoEnablePolicy::WhenProviderReferenced => {
+                let referenced = ctx
+                    .referenced_auth_plugins
+                    .iter()
+                    .any(|name| name == spec.name);
+                if !referenced && user_entry.is_none() {
+                    continue;
+                }
+                Vec::new()
             }
         };
 

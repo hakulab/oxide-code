@@ -2051,3 +2051,65 @@ fn inline_skill_pending_submit_preserves_raw_shorthand_across_merges_and_cancel(
     assert!(app.cancel_pending_submit());
     assert_eq!(app.input(), "queued $review one\n\nand two");
 }
+
+#[test]
+fn login_command_dispatches_respects_read_only_guard_and_cancels_on_esc() {
+    let mut app = test_app();
+    type_text(&mut app, "/login openai-sub --device");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::AuthLogin {
+            provider: Some("openai-sub".to_owned()),
+            device: true,
+            no_browser: false,
+        })
+    );
+
+    app.begin_auth_login("auth-openai".to_owned());
+    app.apply_plugin_notice_event(&ox_core::plugin::PluginNoticeEvent {
+        plugin_name: "auth-openai".to_owned(),
+        params: ox_core::plugin::HostNoticeParams {
+            key: ox_core::plugin::AUTH_CHALLENGE_NOTICE_KEY.to_owned(),
+            message: Some("Open https://auth.example.test/device".to_owned()),
+            started_at_ms: None,
+            severity: ox_core::plugin::PluginNoticeSeverity::Accent,
+            session_id: None,
+        },
+    });
+    assert!(app.is_auth_logging_in());
+    type_text(&mut app, "/login");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let dup_notice = app
+        .notices()
+        .get(crate::app::AUTH_LOGIN_NOTICE_KEY)
+        .expect("duplicate login warning notice");
+    assert_eq!(dup_notice.severity, NoticeSeverity::Warn);
+    assert!(dup_notice.message.contains("already in progress"));
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc)),
+        Some(AppAction::CancelAuthLogin)
+    );
+    app.finish_auth_login();
+    assert!(!app.is_auth_logging_in());
+    assert!(
+        app.notices()
+            .get(crate::app::AUTH_LOGIN_NOTICE_KEY)
+            .is_none()
+    );
+    assert!(
+        app.notices()
+            .get("plugin.notice.auth-openai.auth.challenge")
+            .is_none()
+    );
+
+    let mut ro_app = test_app().with_read_only(true);
+    type_text(&mut ro_app, "/login");
+    assert_eq!(ro_app.handle_key(key(KeyCode::Enter)), None);
+    let notice = ro_app
+        .notices()
+        .get(crate::app::BUSY_COMMAND_NOTICE_KEY)
+        .expect("read-only warning notice");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert!(notice.message.contains("read-only"));
+}

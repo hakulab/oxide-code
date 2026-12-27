@@ -107,6 +107,11 @@ pub enum CommandEffect {
     DiffPane(DiffPaneCmd),
     MouseCapture(MouseCaptureCmd),
     OpenDoctor,
+    Login {
+        provider: Option<String>,
+        device: bool,
+        no_browser: bool,
+    },
     Plugin(PluginCmd),
     /// Optional focus instruction for compaction.
     Compact(Option<String>),

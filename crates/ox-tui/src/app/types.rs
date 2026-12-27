@@ -508,6 +508,12 @@ pub enum AppAction {
         /// Monotonic generation for dropping stale async results.
         generation: u64,
     },
+    AuthLogin {
+        provider: Option<String>,
+        device: bool,
+        no_browser: bool,
+    },
+    CancelAuthLogin,
     SwitchModel(String),
     SetReasoningEffort(ReasoningEffort),
     SetSessionMode(SessionMode),

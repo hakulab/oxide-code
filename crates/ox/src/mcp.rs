@@ -141,7 +141,7 @@ fn resolve_standalone_mcp_auth_invocation(
     config_path: Option<PathBuf>,
 ) -> Result<StandaloneMcpAuthInvocation> {
     let env = ProcessPluginDiscoveryEnv::from_process();
-    let ctx = env.context(workdir, trust);
+    let ctx = env.context(workdir, trust, &[]);
     let default_config_path = resolve_default_config_path();
     resolve_standalone_mcp_auth_invocation_with_ctx(&ctx, config_path, default_config_path)
 }
@@ -392,6 +392,7 @@ mod tests {
             exe_dir: Some(exe_dir.path()),
             path_env: None,
             xdg_config_home: Some(xdg_dir.path()),
+            referenced_auth_plugins: &[],
         };
         let err = resolve_standalone_mcp_auth_invocation_with_ctx(&untrusted_ctx, None, None)
             .err()
@@ -455,6 +456,7 @@ mod tests {
             exe_dir: Some(exe_dir.path()),
             path_env: None,
             xdg_config_home: Some(xdg_dir.path()),
+            referenced_auth_plugins: &[],
         };
         let err = resolve_standalone_mcp_auth_invocation_with_ctx(&empty_ctx, None, None)
             .err()

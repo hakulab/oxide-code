@@ -219,22 +219,21 @@ pub(super) fn start_btw_question<B: Backend, H: RunnerHost<B>>(
 }
 
 pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
+    ctx: &mut LoopContext<'_, B, H>,
     topic: Option<&str>,
     session_id: Option<&str>,
-    active_side: &mut ActiveSideTurn,
-    host: &mut H,
 ) {
     if let Some(target_id) = session_id {
-        open_persisted_side_chat(app, target_id, active_side);
+        open_persisted_side_chat(ctx.app, target_id, &mut ctx.state.active_side);
         return;
     }
 
     let title = topic.unwrap_or("Side chat").to_owned();
-    let current_id = app.session_id().map(ToOwned::to_owned);
+    let current_id = ctx.app.session_id().map(ToOwned::to_owned);
     let fork_result = if let Some(ref current_id) = current_id {
         Some(
-            host.fork_session(Some(current_id), ForkPoint::Head, Some(&title), true)
+            ctx.host
+                .fork_session(Some(current_id), ForkPoint::Head, Some(&title), true)
                 .await,
         )
     } else {
@@ -243,20 +242,22 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
 
     match fork_result {
         Some(Ok(Some(forked))) => {
-            active_side.cancel_and_clear();
+            ctx.state.active_side.cancel_and_clear();
             let prefix_len = forked.messages.len();
-            app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
+            ctx.app
+                .open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
         }
 
         None | Some(Ok(None)) => {
-            active_side.cancel_and_clear();
-            let messages = app.messages().to_vec();
+            ctx.state.active_side.cancel_and_clear();
+            let messages = ctx.app.messages().to_vec();
             let prefix_len = messages.len();
-            app.open_side_chat(None, title, messages, prefix_len);
+            ctx.app.open_side_chat(None, title, messages, prefix_len);
         }
 
         Some(Err(err)) => {
-            app.push_system_message(format!("failed to open side chat: {err}"));
+            ctx.app
+                .push_system_message(format!("failed to open side chat: {err}"));
         }
     }
 }

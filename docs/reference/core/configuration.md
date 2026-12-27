@@ -33,6 +33,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                                                                                                    |
 | `$XDG_STATE_HOME/ox/daemon.log`                      | Read-write | Stderr log file for background and auto-started `ox daemon` processes                                                                                                |
 | `$XDG_STATE_HOME/ox/mcp-tokens.json`                 | Read-write | Private (`0600`) OAuth 2.1 tokens persisted by [`ox-plugin-mcp`][MCP Plugin] (coordinated by `.lock`)                                                                |
+| `$XDG_STATE_HOME/ox/openai-auth.json`                | Read-write | Private (`0600`) OAuth tokens persisted by [`ox-plugin-auth-openai`][OpenAI Auth Plugin] (coordinated by `.lock`)                                                    |
 | `$XDG_STATE_HOME/ox/tool-outputs/`                   | Read-write | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state home is unavailable)                                                      |
 | `$XDG_RUNTIME_DIR/ox/daemon.sock`                    | Read-write | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`)                                                                            |
 | `$XDG_RUNTIME_DIR/ox/peers/`                         | Read-write | Live cross-process session peer registry records and sockets (falls back to `$XDG_STATE_HOME/ox/peers/`)                                                             |
@@ -206,8 +207,11 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 | `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                                                                                         |
 | `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                                                                                                   |
 | `api_key_file`        | `path`                | None     | Path to a file containing the API key                                                                                                       |
+| `auth_plugin`         | `string`              | None     | Name of a `provider_auth` plugin (such as `"auth-openai"`) that resolves dynamic credentials, headers, base URL, and wire hints             |
+| `auth_account`        | `string`              | None     | Optional account selector forwarded to `auth_plugin` requests                                                                               |
 | `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object                                                                  |
 | `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted, and higher-priority credentials suppress conflicting static auth headers) |
+| `wire_hints`          | `table`               | `{}`     | Optional [`ProviderWireHints`][ProviderWireHints] wire-shaping booleans merged with dynamic `auth_plugin` hints                             |
 | `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
 | `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
 | `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                                                                                    |
@@ -218,12 +222,21 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 
 Provider credentials are resolved in the following order, trimming surrounding whitespace:
 
-1. `api_key` (or `--api-key` from the CLI when no non-empty `api_key`, `api_key_file`, or `auth_command` is set in config)
+1. `api_key` (or `--api-key` from the CLI when no non-empty `api_key`, `api_key_file`, `auth_plugin`, or `auth_command` is set in config)
 2. `api_key_file`
-3. `auth_command`
-4. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
+3. `auth_plugin` (dynamic `auth/resolve` via the named `provider_auth` plugin, where official auth plugins auto-enable when referenced and referenced auth plugins are hosted once per daemon)
+4. `auth_command`
+5. Wire fallback environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
 
-If the key file is blank or `auth_command` exits successfully with blank output, `ox` tries the next source. The Google wire sends tokens from `auth_command` as `Authorization: Bearer <token>` and API keys as `x-goog-api-key`.
+When `auth_plugin` supplies a `base_url`, explicit `config.base_url` still takes precedence (`config.base_url` > `auth_plugin` `base_url` > wire default). Example OpenAI subscription provider configuration (authenticate with `ox auth login openai-sub`, or standalone TUI `/login`):
+
+```toml title="config.toml"
+[providers.openai-sub]
+wire = "openai"
+auth_plugin = "auth-openai"
+```
+
+If the key file is blank or `auth_command` exits successfully with blank output, `ox` tries the next source. The Google wire sends tokens from `auth_plugin` and `auth_command` as `Authorization: Bearer <token>` and API keys as `x-goog-api-key`.
 
 #### `auth_command` JSON Payload, Caching, and Refresh
 
@@ -235,7 +248,7 @@ When `auth_command` stdout starts with `{`, it is parsed as a JSON object requir
 
 Caching and precedence behavior:
 
-- **Header precedence**: Resolved credential `headers` > `token` (omitted when `headers` already supplies an authentication header) > `extra_headers` > wire default headers. When a higher-priority credential supplies authentication, conflicting static authentication headers in `extra_headers` are suppressed. When `auth_command` is unset and `extra_headers` already supplies an authentication header, static / environment credential resolution is skipped.
+- **Header precedence**: Resolved credential `headers` > `token` (omitted when `headers` already supplies an authentication header) > `extra_headers` > wire default headers. When a higher-priority credential supplies authentication, conflicting static authentication headers in `extra_headers` are suppressed. When neither `auth_plugin` nor `auth_command` is set and `extra_headers` already supplies an authentication header, static / environment credential resolution is skipped.
 - **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.
 - **HTTP 401 refresh**: When a request authenticated by `auth_command` receives HTTP 401, the client refreshes the credential once and retries the request a single time.
 
@@ -428,10 +441,12 @@ Under `enabled = "auto"`, normal local `ox` / `ox chat` and `ox run` invocations
 [Models]: models.md
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
+[OpenAI Auth Plugin]: ../../../plugins/ox-plugin-auth-openai/README.md
 [Permissions]: permissions.md
 [Plugin Protocol]: ../plugins/protocol.md#configuration
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
+[ProviderWireHints]: ../../../crates/ox-protocol/src/plugin/auth.rs
 [reasoning effort]: models.md#reasoning-effort-clamping
 [Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
 [Sessions]: sessions.md

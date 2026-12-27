@@ -25,6 +25,11 @@ const PLUGIN_RESTARTING_NOTICE_PREFIX: &str = "plugin.restarting.";
 const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
 const PLUGIN_NOTICE_PREFIX: &str = "plugin.notice.";
 
+pub(super) fn plugin_notice_key(plugin_name: &str, key: &str) -> String {
+    let trimmed = key.trim();
+    format!("{PLUGIN_NOTICE_PREFIX}{plugin_name}.{trimmed}")
+}
+
 impl App {
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
@@ -103,11 +108,7 @@ impl App {
     }
 
     pub fn apply_plugin_notice_event(&mut self, event: &PluginNoticeEvent) {
-        let key = format!(
-            "{PLUGIN_NOTICE_PREFIX}{}.{}",
-            event.plugin_name,
-            event.params.key.trim()
-        );
+        let key = plugin_notice_key(&event.plugin_name, &event.params.key);
         let severity = match event.params.severity {
             PluginNoticeSeverity::Info => NoticeSeverity::Info,
             PluginNoticeSeverity::Warn => NoticeSeverity::Warn,

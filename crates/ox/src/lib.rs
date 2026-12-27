@@ -1,5 +1,6 @@
 //! CLI argument parsing, command dispatch, and I/O wiring for `oxide-code`.
 
+mod auth;
 mod daemon;
 mod doctor;
 mod headless;
@@ -20,11 +21,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
-use ox_core::client::{ReasoningEffort, Request, build_wire};
+use ox_core::client::{ReasoningEffort, Request, build_wire_with_auth};
 use ox_core::message::Message;
 use ox_core::session::SessionArchiveFilter;
 use ox_core::trust::TrustDecision;
 
+use crate::auth::{AuthArgs, run_auth_command, spawn_auth_plugin_for_name};
 use crate::daemon::{AttachArgs, DaemonCommand, run_attach, run_daemon_command};
 use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
@@ -328,6 +330,8 @@ enum Command {
     Acp(AcpArgs),
     /// Attach to a live session hosted by `ox daemon`.
     Attach(AttachArgs),
+    /// Manage plugin-backed provider authentication.
+    Auth(AuthArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
     /// Send a single prompt to a configured provider and stream the response.
@@ -500,6 +504,7 @@ pub async fn run() -> Result<()> {
         Some(
             Command::Acp(_)
             | Command::Attach(_)
+            | Command::Auth(_)
             | Command::Complete { .. }
             | Command::Daemon { .. }
             | Command::Doctor(_)
@@ -530,6 +535,9 @@ async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
         Some(Command::Attach(attach)) => {
             run_attach(attach, std::io::stdout(), std::io::stderr()).await
         }
+        Some(Command::Auth(auth)) => {
+            run_auth_command(auth, std::io::stdout(), std::io::stderr()).await
+        }
         Some(Command::Chat(chat)) => run_chat(chat, config_from_cli).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
         Some(Command::Daemon {
@@ -552,13 +560,37 @@ async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
 
 async fn run_complete_command(common: PromptArgs) -> Result<()> {
     let cwd = std::env::current_dir().ok();
-    let project_root = cwd
-        .as_deref()
-        .filter(|dir| resolve_workspace_trust(dir, false) == TrustDecision::Allowed);
+    let trust = cwd.as_deref().map_or(TrustDecision::Untrusted, |dir| {
+        resolve_workspace_trust(dir, false)
+    });
+    let project_root = (trust == TrustDecision::Allowed)
+        .then_some(cwd.as_deref())
+        .flatten();
     let mut lookup = common.provider.to_lookup(project_root);
     lookup.default_config_path = resolve_default_config_path();
     let runtime = resolve_provider(lookup).await?;
-    let wire = build_wire(runtime.model.provider)?;
+    let auth_client = if let Some(plugin_name) = runtime.model.provider.configured_auth_plugin() {
+        let workdir = cwd.as_deref().unwrap_or_else(|| Path::new("."));
+        let client = spawn_auth_plugin_for_name(
+            plugin_name,
+            &runtime.extensions.configured_plugins,
+            workdir,
+            trust,
+            std::io::stderr(),
+        )
+        .await?;
+        runtime
+            .auth_registry
+            .sync_from_clients(std::slice::from_ref(&client));
+        Some(client)
+    } else {
+        None
+    };
+    let wire = build_wire_with_auth(
+        runtime.subagent.active_provider.clone(),
+        runtime.model.provider,
+        Some(runtime.auth_registry),
+    )?;
     let system = common.provider.system.or_else(|| {
         runtime
             .active_profile
@@ -574,7 +606,11 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         reasoning_effort: runtime.model.reasoning_effort,
         prompt_cache_key: None,
     };
-    run_complete(&*wire, req, std::io::stdout()).await
+    let result = run_complete(&*wire, req, std::io::stdout()).await;
+    if let Some(client) = auth_client {
+        _ = client.shutdown().await;
+    }
+    result
 }
 
 async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {
@@ -648,11 +684,65 @@ mod tests {
         ChatSessionArgs, Cli, Command, McpCommand, PluginCommand, RunSessionArgs,
         SessionStorageArgs, SessionsCommand, run_sessions_command,
     };
+    use crate::auth::AuthCommand;
     use crate::sessions::SessionMode;
 
     #[test]
     fn cli_command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_parses_auth_subcommands_and_global_flags() {
+        let login = Cli::try_parse_from([
+            "ox",
+            "auth",
+            "login",
+            "openai-sub",
+            "--device",
+            "--no-browser",
+            "--config",
+            "/tmp/ox.toml",
+            "-C",
+            "/tmp",
+        ])
+        .expect("parse ox auth login");
+        assert!(matches!(
+            login.command,
+            Some(Command::Auth(ref auth))
+                if auth.config == Some(PathBuf::from("/tmp/ox.toml"))
+                    && auth.cwd == Some(PathBuf::from("/tmp"))
+                    && matches!(
+                        auth.action,
+                        AuthCommand::Login {
+                            provider: Some(ref provider),
+                            device: true,
+                            no_browser: true,
+                        } if provider == "openai-sub"
+                    )
+        ));
+
+        let status = Cli::try_parse_from(["ox", "auth", "--config", "/tmp/ox.toml", "status"])
+            .expect("parse ox auth status");
+        assert!(matches!(
+            status.command,
+            Some(Command::Auth(ref auth))
+                if auth.config == Some(PathBuf::from("/tmp/ox.toml"))
+                    && matches!(auth.action, AuthCommand::Status { provider: None })
+        ));
+
+        let logout = Cli::try_parse_from(["ox", "auth", "logout", "openai-sub"])
+            .expect("parse ox auth logout");
+        assert!(matches!(
+            logout.command,
+            Some(Command::Auth(ref auth))
+                if matches!(
+                    auth.action,
+                    AuthCommand::Logout {
+                        provider: Some(ref provider),
+                    } if provider == "openai-sub"
+                )
+        ));
     }
 
     #[test]

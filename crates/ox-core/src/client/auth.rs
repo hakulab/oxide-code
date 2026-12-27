@@ -49,13 +49,26 @@ impl AuthPluginRegistry {
     /// Replaces the registry contents with all clients in `clients` whose negotiated protocol
     /// advertises `provider_auth`, advancing the invalidation epoch.
     pub fn sync_from_clients(&self, clients: &[Arc<PluginClient>]) {
-        let mut next = BTreeMap::new();
-        for client in clients {
-            if client.negotiated_protocol().capabilities.provider_auth {
-                _ = next.insert(client.name(), Arc::clone(client));
-            }
-        }
+        let next = collect_auth_clients(clients);
         *write_unpoisoned(&self.inner.plugins) = next;
+        _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Replaces the registry contents with `provider_auth` clients from `clients` and advances
+    /// the invalidation epoch only when the registered client set changed.
+    pub fn sync_if_changed(&self, clients: &[Arc<PluginClient>]) {
+        let next = collect_auth_clients(clients);
+        let mut guard = write_unpoisoned(&self.inner.plugins);
+        let unchanged = guard.len() == next.len()
+            && guard
+                .iter()
+                .zip(next.iter())
+                .all(|((k1, c1), (k2, c2))| k1 == k2 && Arc::ptr_eq(c1, c2));
+        if unchanged {
+            return;
+        }
+        *guard = next;
+        drop(guard);
         _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -85,6 +98,13 @@ impl AuthPluginRegistry {
     pub(crate) fn epoch(&self) -> u64 {
         self.inner.epoch.load(Ordering::Acquire)
     }
+
+    /// Returns the current invalidation epoch for test assertions.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn test_epoch(&self) -> u64 {
+        self.epoch()
+    }
 }
 
 impl fmt::Debug for AuthPluginRegistry {
@@ -93,6 +113,162 @@ impl fmt::Debug for AuthPluginRegistry {
             .field("plugins", &self.names())
             .finish()
     }
+}
+
+fn collect_auth_clients(clients: &[Arc<PluginClient>]) -> BTreeMap<String, Arc<PluginClient>> {
+    let mut next = BTreeMap::new();
+    for client in clients {
+        if client.negotiated_protocol().capabilities.provider_auth {
+            _ = next.insert(client.name(), Arc::clone(client));
+        }
+    }
+    next
+}
+
+/// Provider selected for interactive authentication commands (`ox auth`, TUI `/login`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAuthProvider {
+    /// Configured `[providers.<name>]` key.
+    pub provider_name: String,
+    /// Configured `auth_plugin` manifest name.
+    pub plugin_name: String,
+    /// Optional `auth_account` selector from `[providers.<name>]`.
+    pub account: Option<String>,
+}
+
+/// Resolves which configured provider to target for an auth operation.
+///
+/// Precedence:
+/// 1. Explicit `requested_provider` (must exist and set a non-empty `auth_plugin`).
+/// 2. `preferred_provider` (such as the active or default model's provider) when it sets
+///    `auth_plugin`.
+/// 3. The sole provider in `providers` that sets `auth_plugin`.
+///
+/// # Errors
+///
+/// Returns a user-facing error message when the requested provider is unknown or has no
+/// `auth_plugin`, when no provider configures `auth_plugin`, or when multiple providers configure
+/// `auth_plugin` without an unambiguous selection.
+pub fn resolve_auth_provider(
+    providers: &BTreeMap<String, ProviderConfig>,
+    preferred_provider: Option<&str>,
+    requested_provider: Option<&str>,
+) -> Result<ResolvedAuthProvider, String> {
+    if let Some(name) = requested_provider.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(cfg) = providers.get(name) else {
+            return Err(format_unknown_provider_error(name, providers));
+        };
+        let Some(plugin_name) = cfg.configured_auth_plugin() else {
+            return Err(format!(
+                "provider `{name}` does not configure `auth_plugin`"
+            ));
+        };
+        return Ok(ResolvedAuthProvider {
+            provider_name: name.to_owned(),
+            plugin_name: plugin_name.to_owned(),
+            account: cfg.auth_account.clone(),
+        });
+    }
+
+    if let Some(preferred) = preferred_provider.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(cfg) = providers.get(preferred)
+        && let Some(plugin_name) = cfg.configured_auth_plugin()
+    {
+        return Ok(ResolvedAuthProvider {
+            provider_name: preferred.to_owned(),
+            plugin_name: plugin_name.to_owned(),
+            account: cfg.auth_account.clone(),
+        });
+    }
+
+    let mut configured: Vec<(&str, &str, Option<String>)> = providers
+        .iter()
+        .filter_map(|(name, cfg)| {
+            let plugin = cfg.configured_auth_plugin()?;
+            Some((name.as_str(), plugin, cfg.auth_account.clone()))
+        })
+        .collect();
+
+    match configured.len() {
+        1 => {
+            let (provider_name, plugin_name, account) = configured.remove(0);
+            Ok(ResolvedAuthProvider {
+                provider_name: provider_name.to_owned(),
+                plugin_name: plugin_name.to_owned(),
+                account,
+            })
+        }
+
+        0 => Err(
+            "no provider configures `auth_plugin`. Set `auth_plugin = \"auth-openai\"` under `[providers.<name>]` in config.toml."
+                .to_owned(),
+        ),
+
+        _ => {
+            let names: Vec<&str> = configured.iter().map(|(name, _, _)| *name).collect();
+            let listed = names.join(", ");
+            let example = names[0];
+            Err(format!(
+                "multiple providers configure `auth_plugin` ({listed}). Specify one explicitly (for example `{example}`)."
+            ))
+        }
+    }
+}
+
+fn format_unknown_provider_error(
+    name: &str,
+    providers: &BTreeMap<String, ProviderConfig>,
+) -> String {
+    if providers.is_empty() {
+        return format!("provider `{name}` not found (no providers configured)");
+    }
+    let available: Vec<&str> = providers.keys().map(String::as_str).collect();
+    let listed = available.join(", ");
+    format!("provider `{name}` not found (configured providers: {listed})")
+}
+
+/// Formats an optional account label and identifier for human-readable status output.
+#[must_use]
+pub fn format_auth_account(label: Option<&str>, id: Option<&str>) -> Option<String> {
+    let label = label.map(str::trim).filter(|s| !s.is_empty());
+    let id = id.map(str::trim).filter(|s| !s.is_empty());
+    match (label, id) {
+        (Some(label), Some(id)) if label != id => Some(format!("{label} ({id})")),
+        (Some(label), _) => Some(label.to_owned()),
+        (None, Some(id)) => Some(id.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// Formats a user-facing completion summary for a successful `auth/login` result.
+#[must_use]
+pub fn format_auth_login_summary(
+    provider_name: &str,
+    res: &ox_protocol::plugin::AuthLoginResult,
+    expiry_suffix: Option<&str>,
+) -> String {
+    if let Some(msg) = res
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return msg.to_owned();
+    }
+    let mut line = format!("Authenticated provider `{provider_name}`");
+    if let Some(account) =
+        format_auth_account(res.account_label.as_deref(), res.account_id.as_deref())
+    {
+        line.push_str(" (");
+        line.push_str(&account);
+        line.push(')');
+    }
+    if let Some(expiry) = expiry_suffix {
+        line.push_str(", expires ");
+        line.push_str(expiry);
+    }
+    line.push('.');
+    line
 }
 
 /// Resolved per-request headers, transport overrides, and provenance metadata.
@@ -196,7 +372,7 @@ impl CredentialCache {
         now: impl FnOnce() -> SystemTime,
         env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        if configured_auth_plugin(config).is_none()
+        if config.configured_auth_plugin().is_none()
             && config.auth_command.is_none()
             && has_existing_auth_header(config, config.wire.auth_header_names())
         {
@@ -314,7 +490,7 @@ impl CredentialCache {
             return Ok(Some((credential, false)));
         }
 
-        if let Some(plugin_name) = configured_auth_plugin(config) {
+        if let Some(plugin_name) = config.configured_auth_plugin() {
             let credential = self
                 .resolve_via_auth_plugin(plugin_name, config, force_refresh)
                 .await?;
@@ -407,14 +583,6 @@ impl CredentialCache {
             wire_hints: result.wire_hints.unwrap_or_default(),
         })
     }
-}
-
-fn configured_auth_plugin(config: &ProviderConfig) -> Option<&str> {
-    config
-        .auth_plugin
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
 }
 
 fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {

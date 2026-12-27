@@ -13,21 +13,23 @@ use ox_core::agent::{
     SteeringReceiver,
 };
 use ox_core::catalog::{ModelCatalog, ModelPricing};
-use ox_core::client::{ClientError, EventStream, ReasoningEffort, Request, Usage, Wire};
+use ox_core::client::{
+    AuthPluginRegistry, ClientError, EventStream, ReasoningEffort, Request, Usage, Wire,
+};
 use ox_core::compaction::{
     CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
 };
-use ox_core::config::ProviderWire;
+use ox_core::config::{ProviderConfig, ProviderWire};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::{
-    NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
-    PluginError, PluginManifest, PluginTaskEvent, TaskStartedParams,
+    AuthLoginResult, NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput,
+    PluginCommandOutputMode, PluginError, PluginManifest, PluginTaskEvent, TaskStartedParams,
 };
 use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::subagent::{
-    AgentSpawner, ConfigModelResolver, ResolvedModelTarget, SpawnPersistence, SpawnSpec, TeamEvent,
-    TeamHandle, TeamSpawnOptions, TeammateState,
+    AgentSpawner, ConfigModelResolver, ModelResolution, ResolvedModelTarget, SpawnPersistence,
+    SpawnSpec, TeamEvent, TeamHandle, TeamSpawnOptions, TeammateState,
 };
 use ox_core::test_support::{
     GrandchildMode, RestartPluginFixture, ScriptedWire, SessionSeed, TEST_MODEL, TEST_MODEL_ALT,
@@ -38,7 +40,11 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use super::super::actions::spawn_plugin_view_resize_refresh;
+use super::super::actions::{
+    apply_auth_login_outcome, handle_auth_login, handle_cancel_auth_login,
+    spawn_plugin_view_resize_refresh,
+};
+use super::super::state::AuthLoginOutcome;
 use super::super::{
     ActiveBackgroundOp, ActiveTurn, BackgroundEvent, LoopState, MAX_SHELL_OUTPUT_BYTES,
     PluginCommandOutcome, PluginReloadOutcome, TurnPersistence, apply_clipboard_paste_outcome,
@@ -49,14 +55,14 @@ use super::super::{
 };
 use super::{TestHost, test_forked_session};
 use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind,
+    AUTH_LOGIN_NOTICE_KEY, App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind,
     SESSION_ARCHIVE_NOTICE_KEY, TranscriptEntry,
 };
 use crate::clipboard::ClipboardContent;
 use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::test_support::{ctrl, key, test_app_with_sessions};
+use crate::test_support::{ctrl, key, mock_plugin, test_app_with_sessions};
 
 #[test]
 fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
@@ -2449,4 +2455,212 @@ fn collect_message_text(message: &Message) -> String {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn apply_auth_login_outcome_invalidates_only_on_matching_authenticated_success() {
+    let registry = AuthPluginRegistry::new();
+    let initial_epoch = registry.test_epoch();
+    let mut app = App::new(TEST_MODEL);
+    let mut active = ActiveBackgroundOp::default();
+
+    let (gen1, _cancel1) = active.start();
+    app.begin_auth_login("auth-openai".to_owned());
+    apply_auth_login_outcome(
+        &mut app,
+        AuthLoginOutcome {
+            generation: gen1,
+            provider_name: "openai-sub".to_owned(),
+            auth_registry: Some(registry.clone()),
+            result: Ok(AuthLoginResult {
+                authenticated: true,
+                account_id: Some("acct_1".to_owned()),
+                account_label: Some("alice@example.test".to_owned()),
+                expires_at: None,
+                message: None,
+            }),
+        },
+        &mut active,
+    );
+    assert_eq!(registry.test_epoch(), initial_epoch + 1);
+    assert!(!app.is_auth_logging_in());
+    assert!(
+        app.notices()
+            .get(AUTH_LOGIN_NOTICE_KEY)
+            .is_some_and(
+                |n| n.severity == NoticeSeverity::Info && n.message.contains("alice@example.test")
+            )
+    );
+
+    let after_ok = registry.test_epoch();
+    let (gen2, _cancel2) = active.start();
+    app.begin_auth_login("auth-openai".to_owned());
+    apply_auth_login_outcome(
+        &mut app,
+        AuthLoginOutcome {
+            generation: gen2,
+            provider_name: "openai-sub".to_owned(),
+            auth_registry: Some(registry.clone()),
+            result: Ok(AuthLoginResult {
+                authenticated: false,
+                account_id: None,
+                account_label: None,
+                expires_at: None,
+                message: Some("user declined".to_owned()),
+            }),
+        },
+        &mut active,
+    );
+    assert_eq!(registry.test_epoch(), after_ok);
+    assert!(
+        app.notices()
+            .get(AUTH_LOGIN_NOTICE_KEY)
+            .is_some_and(
+                |n| n.severity == NoticeSeverity::Warn && n.message.contains("user declined")
+            )
+    );
+
+    let (gen3, _cancel3) = active.start();
+    app.begin_auth_login("auth-openai".to_owned());
+    apply_auth_login_outcome(
+        &mut app,
+        AuthLoginOutcome {
+            generation: gen3,
+            provider_name: "openai-sub".to_owned(),
+            auth_registry: Some(registry.clone()),
+            result: Err(PluginError::Protocol("boom".to_owned())),
+        },
+        &mut active,
+    );
+    assert_eq!(registry.test_epoch(), after_ok);
+    assert!(
+        app.notices()
+            .get(AUTH_LOGIN_NOTICE_KEY)
+            .is_some_and(|n| n.severity == NoticeSeverity::Error && n.message.contains("boom"))
+    );
+
+    let (stale_gen, _cancel4) = active.start();
+    app.begin_auth_login("auth-openai".to_owned());
+    active.cancel_and_clear();
+    app.finish_auth_login();
+    apply_auth_login_outcome(
+        &mut app,
+        AuthLoginOutcome {
+            generation: stale_gen,
+            provider_name: "openai-sub".to_owned(),
+            auth_registry: Some(registry.clone()),
+            result: Ok(AuthLoginResult {
+                authenticated: true,
+                account_id: None,
+                account_label: None,
+                expires_at: None,
+                message: Some("stale".to_owned()),
+            }),
+        },
+        &mut active,
+    );
+    assert_eq!(registry.test_epoch(), after_ok);
+    assert!(app.notices().get(AUTH_LOGIN_NOTICE_KEY).is_none());
+}
+
+#[tokio::test]
+async fn handle_auth_login_reports_no_config_daemon_and_non_provider_auth_plugin_errors() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+
+    let mut app_no_cfg = App::new(TEST_MODEL);
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 24), &mut app_no_cfg, &host);
+    {
+        let mut ctx = state.context(&mut terminal, &mut app_no_cfg, &mut host);
+        handle_auth_login(&mut ctx, None, false, false);
+    }
+    assert!(
+        app_no_cfg
+            .entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("config.toml")))
+    );
+
+    let mut app_daemon = App::new(TEST_MODEL).with_daemon_mode(true);
+    let mut daemon_host = TestHost::<TestBackend>::default();
+    let mut daemon_state = LoopState::new((80, 24), &mut app_daemon, &daemon_host);
+    {
+        let mut ctx = daemon_state.context(&mut terminal, &mut app_daemon, &mut daemon_host);
+        handle_auth_login(&mut ctx, None, false, false);
+    }
+    assert!(
+        app_daemon
+            .entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("ox auth login")))
+    );
+
+    let non_auth_plugin = mock_plugin("plain-plugin", Vec::new()).await;
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let providers = BTreeMap::from([(
+        "openai-sub".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            auth_plugin: Some("plain-plugin".to_owned()),
+            auth_account: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            wire_hints: ox_core::config::ProviderWireHints::default(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    )]);
+    let resolver = Arc::new(
+        ConfigModelResolver::new(
+            wire,
+            Some("openai-sub".to_owned()),
+            default_target,
+            providers,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        )
+        .with_auth_registry(AuthPluginRegistry::new()),
+    );
+    let mut app_non_cap = App::new(TEST_MODEL)
+        .with_model_resolver(resolver)
+        .with_plugins(vec![non_auth_plugin]);
+    let mut cap_host = TestHost::<TestBackend>::default();
+    let mut cap_state = LoopState::new((80, 24), &mut app_non_cap, &cap_host);
+    {
+        let mut ctx = cap_state.context(&mut terminal, &mut app_non_cap, &mut cap_host);
+        handle_auth_login(&mut ctx, Some("openai-sub"), false, false);
+    }
+    assert!(!app_non_cap.is_auth_logging_in());
+    assert!(
+        app_non_cap
+            .entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg.contains("provider_auth")))
+    );
+
+    {
+        let mut ctx = cap_state.context(&mut terminal, &mut app_non_cap, &mut cap_host);
+        ctx.app.begin_auth_login("auth-openai".to_owned());
+        handle_cancel_auth_login(&mut ctx);
+    }
+    assert!(!app_non_cap.is_auth_logging_in());
 }

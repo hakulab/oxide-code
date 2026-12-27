@@ -91,6 +91,14 @@ Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
 | `--config <path>` | Path to a TOML configuration file (also read from `OX_CONFIG`)                       |
 
+### `ox auth`
+
+Manages interactive authentication for providers configured with [`auth_plugin`][Configuration]. Accepts `--config <path>` (also read from `OX_CONFIG`) and `-C` / `--cwd <path>` globally. When `[provider]` is omitted, `ox auth` selects the default model's provider if it configures `auth_plugin`, or the sole provider with `auth_plugin` configured.
+
+- `ox auth login [provider] [--device] [--no-browser]`: Run interactive authentication via the provider's auth plugin (`--device` requests the headless device-code flow, `--no-browser` skips opening a browser automatically).
+- `ox auth status [provider]`: Print authentication state, account metadata, and expiry without printing tokens or secrets.
+- `ox auth logout [provider]`: Clear stored credentials for the resolved provider.
+
 ### `ox daemon`
 
 Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) and `--config <path>` (also read from `OX_CONFIG`) globally.

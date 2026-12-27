@@ -129,6 +129,14 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         CommandExecution::Queued,
         handle_fork_command,
     );
+    register_spec(
+        registry,
+        "login",
+        "Authenticate a configured provider via its auth plugin",
+        Some("[provider] [--device] [--no-browser]"),
+        CommandExecution::Immediate,
+        handle_login_command,
+    );
     register_builtin_meta_with_description(
         registry,
         BUILTIN_MODE,
@@ -432,6 +440,39 @@ fn handle_history_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect
         ["clear"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearProject)),
         ["clear", "--all"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearAll)),
         _ => CommandEffect::system_message(format!("Usage: {prefix}history [clear [--all]]")),
+    }
+}
+
+fn handle_login_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
+    let mut provider: Option<String> = None;
+    let mut device = false;
+    let mut no_browser = false;
+
+    for token in args.split_whitespace() {
+        match token {
+            "--device" => device = true,
+            "--no-browser" => no_browser = true,
+            other if other.starts_with('-') => {
+                return CommandEffect::system_message(format!(
+                    "Unknown option for {prefix}login: {other} (usage: {prefix}login [provider] [--device] [--no-browser])"
+                ));
+            }
+            name => {
+                if provider.is_some() {
+                    return CommandEffect::system_message(format!(
+                        "Usage: {prefix}login [provider] [--device] [--no-browser]"
+                    ));
+                }
+                provider = Some(name.to_owned());
+            }
+        }
+    }
+
+    CommandEffect::Login {
+        provider,
+        device,
+        no_browser,
     }
 }
 

@@ -7,11 +7,11 @@ use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::BackgroundNotification;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    HOST_METHOD_LIST_PEERS, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE,
+    AuthChallengeParams, HOST_METHOD_LIST_PEERS, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE,
     HOST_METHOD_STANDING_STATE, HostCallback as _, HostNoticeParams, HostStandingStateParams,
-    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, PluginNoticeSeverity,
-    PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams,
+    METHOD_AUTH_CHALLENGE, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
+    PluginNoticeSeverity, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, TaskStartedParams,
 };
 use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{ScriptedWire, TEST_MODEL};
@@ -552,4 +552,55 @@ fn test_task_callback(
     _ = mailbox.register("worker-1", worker_tx);
     callback.set_mailbox(Some(Arc::clone(&mailbox)));
     (callback, mailbox)
+}
+
+#[tokio::test]
+async fn workspace_host_callback_forwards_auth_challenge_notifications_to_notice_channel() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    callback.set_notice_sender(Some(notice_tx));
+
+    let scoped = ScopedHostCallback::new("auth-openai".into(), Arc::clone(&callback));
+    scoped.set_manifest_name("auth-openai".into());
+
+    let challenge = AuthChallengeParams {
+        message: "Sign in to continue".to_owned(),
+        verification_url: Some("https://auth.example.test/device".to_owned()),
+        user_code: Some("ABCD-1234".to_owned()),
+        expires_in_secs: Some(300),
+    };
+    scoped
+        .handle_notification(
+            METHOD_AUTH_CHALLENGE,
+            serde_json::to_value(&challenge).expect("serialize challenge"),
+        )
+        .await;
+
+    let event = notice_rx.try_recv().expect("forwarded auth challenge");
+    assert_eq!(event.plugin_name, "auth-openai");
+    assert_eq!(event.params.key, "auth.challenge");
+    assert_eq!(event.params.severity, PluginNoticeSeverity::Accent);
+    assert_eq!(
+        event.params.message.as_deref(),
+        Some("Sign in to continue | URL: https://auth.example.test/device | Code: ABCD-1234")
+    );
+
+    let inline_challenge = AuthChallengeParams {
+        message: "Open https://auth.example.test/device and enter code CODE-9876".to_owned(),
+        verification_url: Some("https://auth.example.test/device".to_owned()),
+        user_code: Some("CODE-9876".to_owned()),
+        expires_in_secs: None,
+    };
+    scoped
+        .handle_notification(
+            METHOD_AUTH_CHALLENGE,
+            serde_json::to_value(&inline_challenge).expect("serialize inline challenge"),
+        )
+        .await;
+    let inline_event = notice_rx.try_recv().expect("forwarded inline challenge");
+    assert_eq!(
+        inline_event.params.message.as_deref(),
+        Some("Open https://auth.example.test/device and enter code CODE-9876")
+    );
 }

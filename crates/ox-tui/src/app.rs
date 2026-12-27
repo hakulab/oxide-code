@@ -111,6 +111,7 @@ use crate::style::theme::Theme;
 
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
+pub(crate) const AUTH_LOGIN_NOTICE_KEY: &str = "auth.login";
 pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
@@ -159,6 +160,7 @@ pub struct App {
     model_resolver: Option<DebugOpaque<ConfigModelResolver>>,
     doctor_runner: Option<DebugOpaque<dyn DoctorRunner>>,
     doctor: DoctorInspectorState,
+    auth_login_plugin: Option<String>,
     permissions: PermissionQueue,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
@@ -207,6 +209,7 @@ impl App {
             model_resolver: None,
             doctor_runner: None,
             doctor: DoctorInspectorState::default(),
+            auth_login_plugin: None,
             permissions: PermissionQueue::default(),
             mailbox: None,
             mailbox_notify: None,
@@ -235,6 +238,26 @@ impl App {
     #[must_use]
     pub const fn is_daemon_mode(&self) -> bool {
         self.daemon_mode
+    }
+
+    #[must_use]
+    pub const fn is_auth_logging_in(&self) -> bool {
+        self.auth_login_plugin.is_some()
+    }
+
+    pub(crate) fn begin_auth_login(&mut self, plugin_name: String) {
+        self.auth_login_plugin = Some(plugin_name);
+    }
+
+    pub(crate) fn finish_auth_login(&mut self) {
+        self.remove_notice(AUTH_LOGIN_NOTICE_KEY);
+        if let Some(plugin_name) = self.auth_login_plugin.take() {
+            let challenge_key = plugins::plugin_notice_key(
+                &plugin_name,
+                ox_core::plugin::AUTH_CHALLENGE_NOTICE_KEY,
+            );
+            self.remove_notice(&challenge_key);
+        }
     }
 
     #[must_use]
