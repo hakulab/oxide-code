@@ -180,34 +180,6 @@ where
     Ok(LoopControl::Continue)
 }
 
-fn handle_fetch_daemon_sessions<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
-    let cwd = ctx.app.cwd().map(std::path::PathBuf::from);
-    ctx.host
-        .fetch_daemon_sessions(cwd, &ctx.state.background_tx);
-}
-
-fn handle_detach_running_task<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
-    if !ctx.host.detach_daemon_task()
-        && let Some(detach) = &ctx.state.active_turn.detach
-    {
-        _ = detach.request_detach();
-    }
-}
-
-fn handle_detach_session<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-) -> LoopControl {
-    if ctx.host.detach_from_daemon() {
-        ctx.detach_all_active();
-        ctx.app.set_active_detach(None);
-        return LoopControl::Break;
-    }
-    ctx.app.push_system_message(
-        "Cannot detach in standalone mode (start with --daemon or [daemon].enabled = true).",
-    );
-    LoopControl::Continue
-}
-
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
     match ctx.host.open_editor(ctx.terminal, ctx.app.input())? {
         EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
@@ -247,6 +219,34 @@ fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(
 
     ctx.app
         .notify_active_surface(Notice::new(MOUSE_CAPTURE_NOTICE_KEY, severity, msg).queued());
+}
+
+fn handle_detach_running_task<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    if !ctx.host.detach_daemon_task()
+        && let Some(detach) = &ctx.state.active_turn.detach
+    {
+        _ = detach.request_detach();
+    }
+}
+
+fn handle_detach_session<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> LoopControl {
+    if ctx.host.detach_from_daemon() {
+        ctx.detach_all_active();
+        ctx.app.set_active_detach(None);
+        return LoopControl::Break;
+    }
+    ctx.app.push_system_message(
+        "Cannot detach in standalone mode (start with --daemon or [daemon].enabled = true).",
+    );
+    LoopControl::Continue
+}
+
+fn handle_fetch_daemon_sessions<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    let cwd = ctx.app.cwd().map(std::path::PathBuf::from);
+    ctx.host
+        .fetch_daemon_sessions(cwd, &ctx.state.background_tx);
 }
 
 fn handle_interrupt_turn<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {

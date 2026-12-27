@@ -1,0 +1,573 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::agent::AgentEvent;
+use ox_core::client::ReasoningEffort;
+use ox_core::compaction::CompactionTrigger;
+use ox_core::message::Message;
+use ox_core::permissions::{PermissionCacheTarget, SessionMode};
+use ox_core::session::SessionSummary;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
+use ox_daemon::DaemonSessionInfo;
+use ox_jsonrpc::Request as RpcRequest;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+
+use super::DaemonHostEvent;
+use super::translate::{
+    TranslatedSessionUpdate, build_permission_request_from_rpc, translate_session_update,
+};
+use crate::app::{App, AppAction, ResumeState, SessionTarget, TranscriptEntry};
+use crate::permissions::PendingPermissionRequest;
+use crate::runner::events::apply_daemon_host_event;
+use crate::runner::tests::TestHost;
+use crate::runner::{LoopContext, LoopControl, LoopState, handle_app_action};
+
+#[test]
+fn translate_session_update_handles_chunks_and_tools() {
+    let (seq, translated) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "_meta": { "seq": 7 },
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "hello" }
+        }
+    }));
+    assert_eq!(seq, Some(7));
+    assert_eq!(
+        translated,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::TextDelta("hello".to_owned()),
+        }
+    );
+
+    let (_, thought) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "type": "text", "text": "hmm" }
+        }
+    }));
+    assert_eq!(
+        thought,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::ThinkingDelta("hmm".to_owned()),
+        }
+    );
+
+    let (_, user) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "hi there" }
+        }
+    }));
+    assert_eq!(
+        user,
+        TranslatedSessionUpdate::UserMessageChunk {
+            session_id: "s1".to_owned(),
+            text: "hi there".to_owned(),
+        }
+    );
+
+    let (_, tool_start) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c1",
+            "name": "read",
+            "title": "read: Cargo.toml",
+            "rawInput": { "path": "Cargo.toml" }
+        }
+    }));
+    assert_eq!(
+        tool_start,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::ToolCallStart {
+                id: "c1".to_owned(),
+                name: "read".to_owned(),
+                arguments: json!({ "path": "Cargo.toml" }),
+                summary: Some("Cargo.toml".to_owned()),
+            },
+        }
+    );
+
+    let (_, tool_done) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "title": "read: Cargo.toml",
+            "status": "completed",
+            "rawOutput": "ok"
+        }
+    }));
+    assert_eq!(
+        tool_done,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::ToolResult {
+                call_id: "c1".to_owned(),
+                name: "read".to_owned(),
+                content: "ok".to_owned(),
+                is_error: false,
+                display: None,
+            },
+        }
+    );
+}
+
+#[test]
+fn translate_session_update_handles_usage_compaction_and_notices() {
+    let (_, usage) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "usage_update",
+            "used": 1200,
+            "size": 200_000,
+            "cost": { "amount": 0.0125, "currency": "USD" }
+        }
+    }));
+    assert_eq!(
+        usage,
+        TranslatedSessionUpdate::UsageUpdate {
+            session_id: "s1".to_owned(),
+            used_tokens: 1200,
+            context_window: Some(200_000),
+            cost_micros: Some(12_500),
+        }
+    );
+
+    let (_, compacted) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "compaction_update",
+            "status": "completed",
+            "beforeMessages": 20,
+            "afterMessages": 4,
+            "summaryChars": 500,
+            "trigger": "manual"
+        }
+    }));
+    assert_eq!(
+        compacted,
+        TranslatedSessionUpdate::Agent {
+            session_id: "s1".to_owned(),
+            event: AgentEvent::Compacted {
+                before_messages: 20,
+                after_messages: 4,
+                summary_chars: 500,
+                trigger: CompactionTrigger::Manual,
+                messages: Vec::new(),
+            },
+        }
+    );
+
+    let (_, notice) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "notice",
+            "level": "warning",
+            "message": "hook blocked"
+        }
+    }));
+    assert_eq!(
+        notice,
+        TranslatedSessionUpdate::Notice {
+            session_id: "s1".to_owned(),
+            level: "warning".to_owned(),
+            message: "hook blocked".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn translate_session_update_routes_btw_mode_config_team_and_rewind() {
+    let (_, btw) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "_meta": { "seq": 10, "btwId": "btw-1" },
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "quick answer" }
+        }
+    }));
+    assert_eq!(
+        btw,
+        TranslatedSessionUpdate::Btw {
+            btw_id: "btw-1".to_owned(),
+            event: AgentEvent::TextDelta("quick answer".to_owned()),
+        }
+    );
+
+    let (_, mode) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": "plan"
+        }
+    }));
+    assert_eq!(
+        mode,
+        TranslatedSessionUpdate::ModeUpdated {
+            session_id: "s1".to_owned(),
+            mode: SessionMode::Plan,
+        }
+    );
+
+    let (_, config) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                { "id": "model", "currentValue": "test-model" },
+                { "id": "thought_level", "currentValue": "high" },
+                { "id": "mode", "currentValue": "yolo" }
+            ]
+        }
+    }));
+    assert_eq!(
+        config,
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            model: Some("test-model".to_owned()),
+            effort: Some(ReasoningEffort::High),
+            mode: Some(SessionMode::Yolo),
+        }
+    );
+
+    let (_, team) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "team_update",
+            "event": "spawned",
+            "name": "worker-1",
+            "description": "scan repo",
+            "model": "test-model",
+            "lifecycle": "one_shot",
+            "state": "running",
+            "turns": 0
+        }
+    }));
+    match team {
+        TranslatedSessionUpdate::Team(TeamEvent::Spawned(snap)) => {
+            assert_eq!(snap.name, "worker-1");
+            assert_eq!(snap.lifecycle, SpawnLifecycle::OneShot);
+            assert_eq!(snap.state, TeammateState::Running);
+        }
+        other => panic!("expected TeamEvent::Spawned, got {other:?}"),
+    }
+
+    let (_, rewound) = translate_session_update(&json!({
+        "sessionId": "s1",
+        "update": {
+            "sessionUpdate": "session_rewound",
+            "turnIndex": 2,
+            "filesOnly": false
+        }
+    }));
+    assert_eq!(
+        rewound,
+        TranslatedSessionUpdate::SessionRewound {
+            session_id: "s1".to_owned(),
+            turn_index: 2,
+            files_only: false,
+        }
+    );
+}
+
+#[test]
+fn build_permission_request_tags_target_id_and_cacheability() {
+    let req = RpcRequest::new(
+        json!("ox-perm-42"),
+        "session/request_permission",
+        json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": "call-1",
+                "title": "bash: cargo test",
+                "rawInput": { "command": "cargo test" },
+                "content": [{ "type": "content", "content": { "type": "text", "text": "Needs approval" } }]
+            },
+            "options": [
+                { "optionId": "allow_once", "kind": "allow_once" },
+                { "optionId": "reject_once", "kind": "reject_once" }
+            ]
+        }),
+    );
+    let (pending, allow_always, _rx, _scope_rx) =
+        build_permission_request_from_rpc(&req, Some("s1")).expect("permission request");
+    assert_eq!(pending.target, SessionTarget::Root);
+    assert_eq!(pending.request_id.as_deref(), Some("ox-perm-42"));
+    assert_eq!(pending.tool_name, "bash");
+    assert_eq!(pending.reason.as_deref(), Some("Needs approval"));
+    assert!(!allow_always);
+    assert_eq!(pending.cache_target, PermissionCacheTarget::Uncacheable);
+}
+
+#[test]
+fn cancel_request_dismisses_active_and_queued_permissions_without_sending_deny() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    let (tx1, mut rx1) = tokio::sync::oneshot::channel();
+    let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+    let req1 = PendingPermissionRequest::new("bash", json!({ "command": "ls" }), None, tx1)
+        .with_request_id("ox-perm-1");
+    let req2 = PendingPermissionRequest::new("bash", json!({ "command": "pwd" }), None, tx2)
+        .with_request_id("ox-perm-2");
+
+    _ = apply_daemon_host_event(DaemonHostEvent::PermissionRequest(req1), &mut app);
+    _ = apply_daemon_host_event(DaemonHostEvent::PermissionRequest(req2), &mut app);
+    assert!(app.active_permission_prompt().is_some());
+
+    // Dismiss queued request first.
+    let control = apply_daemon_host_event(
+        DaemonHostEvent::CancelPermissionRequest {
+            request_id: "ox-perm-2".to_owned(),
+        },
+        &mut app,
+    );
+    assert!(matches!(control, LoopControl::Continue));
+    assert!(app.active_permission_prompt().is_some());
+    assert!(matches!(
+        rx2.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
+
+    // Dismiss active request; no queued prompt remains.
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::CancelPermissionRequest {
+            request_id: "ox-perm-1".to_owned(),
+        },
+        &mut app,
+    );
+    assert!(app.active_permission_prompt().is_none());
+    assert!(matches!(
+        rx1.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
+}
+
+#[test]
+fn replay_complete_clears_busy_status_for_idle_session_and_preserves_for_busy() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::OutOfBandAgentEvent {
+            event: AgentEvent::TextDelta("replayed reply".to_owned()),
+        },
+        &mut app,
+    );
+    assert!(app.is_busy());
+
+    _ = apply_daemon_host_event(DaemonHostEvent::ReplayComplete { is_busy: true }, &mut app);
+    assert!(app.is_busy());
+
+    _ = apply_daemon_host_event(DaemonHostEvent::ReplayComplete { is_busy: false }, &mut app);
+    assert!(!app.is_busy());
+}
+
+#[test]
+fn snapshot_reset_clears_transcript_before_replay_while_delta_preserves_existing() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    app.append_replayed_user_message(Message::user("first"));
+    assert_eq!(app.entries().len(), 1);
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::OutOfBandAgentEvent {
+            event: AgentEvent::TextDelta("reply".to_owned()),
+        },
+        &mut app,
+    );
+    assert_eq!(app.entries().len(), 2);
+
+    _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
+    assert_eq!(app.entries(), []);
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::UserMessageChunk {
+            text: "first".to_owned(),
+        },
+        &mut app,
+    );
+    assert_eq!(app.entries().len(), 1);
+}
+
+#[tokio::test]
+async fn detach_in_standalone_mode_stays_in_tui_and_reports_hint() {
+    let mut app = App::new("test-model");
+    app.set_input("/detach".to_owned());
+    let action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(action, Some(AppAction::DetachSession));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    let mut host = TestHost::default();
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut host,
+    };
+    let control = handle_app_action(&mut ctx, AppAction::DetachSession)
+        .await
+        .expect("handle_app_action");
+    assert!(matches!(control, LoopControl::Continue));
+    assert!(app.entries().iter().any(|entry| {
+        matches!(
+            entry,
+            TranscriptEntry::System(msg) if msg.contains("Cannot detach in standalone mode")
+        )
+    }));
+}
+
+#[test]
+fn resume_opens_in_daemon_mode_without_session_store_and_queues_fetch() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    app.set_input("/resume".to_owned());
+    let action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(action, None);
+    assert_eq!(
+        app.take_pending_action(),
+        Some(AppAction::FetchDaemonSessions)
+    );
+    assert!(app.fullscreen().is_some());
+}
+
+#[test]
+fn resume_merges_live_daemon_sessions_with_sqlite_and_ephemeral_badges() {
+    let persisted = SessionSummary {
+        id: "s-persisted".to_owned(),
+        title: "Persisted".to_owned(),
+        model: "test-model".to_owned(),
+        working_dir: "/work".to_owned(),
+        parent_session_id: None,
+        created_at: 1000,
+        updated_at: 2000,
+        archived_at: None,
+        message_count: 4,
+        compaction_count: 0,
+    };
+    let mut state = ResumeState::new(vec![persisted], None);
+    state.merge_live_sessions(vec![
+        DaemonSessionInfo {
+            session_id: "s-persisted".to_owned(),
+            cwd: "/work".to_owned(),
+            title: Some("Persisted".to_owned()),
+            model: "test-model".to_owned(),
+            mode: "manual".to_owned(),
+            state: "running".to_owned(),
+            attached_clients: 1,
+            latest_seq: 5,
+            created_at: None,
+            updated_at: None,
+        },
+        DaemonSessionInfo {
+            session_id: "s-ephemeral".to_owned(),
+            cwd: "/work".to_owned(),
+            title: None,
+            model: "test-model".to_owned(),
+            mode: "manual".to_owned(),
+            state: "waiting_permission".to_owned(),
+            attached_clients: 0,
+            latest_seq: 2,
+            created_at: None,
+            updated_at: None,
+        },
+    ]);
+
+    assert_eq!(state.sessions.len(), 2);
+    assert_eq!(state.live_sessions["s-persisted"].label(false), "● running");
+    assert_eq!(
+        state.live_sessions["s-ephemeral"].label(false),
+        "⏸ permission"
+    );
+    assert_eq!(state.live_sessions["s-persisted"].label(true), "* running");
+    assert_eq!(
+        state.live_sessions["s-ephemeral"].label(true),
+        "|| permission"
+    );
+}
+
+#[test]
+fn observer_read_only_mode_blocks_mutations_rewind_and_mode_cycle_but_allows_detach() {
+    let mut app = App::new("test-model")
+        .with_daemon_mode(true)
+        .with_read_only(true);
+    app.append_replayed_user_message(Message::user("prior turn"));
+    assert!(app.active_session().is_read_only());
+
+    app.set_input("hello world".to_owned());
+    let submit = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(submit, None);
+
+    app.set_input("/compact".to_owned());
+    let compact = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(compact, None);
+
+    let mode_cycle = app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    assert_eq!(mode_cycle, None);
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+
+    // Double Esc tries to open rewind picker, which must be blocked in read-only mode.
+    app.set_input(String::new());
+    _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.overlay().is_none());
+
+    app.set_input("/detach".to_owned());
+    let detach = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(detach, Some(AppAction::DetachSession));
+}
+
+#[test]
+fn daemon_done_preserves_transcript_messages_for_rewind() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    _ = app.submit_user_blocks(vec![ox_core::message::ContentBlock::Text {
+        text: "turn one".to_owned(),
+    }]);
+    assert_eq!(app.messages().len(), 1);
+    app.apply_agent_event(AgentEvent::Done {
+        reason: ox_core::agent::AgentStopReason::Completed(ox_core::client::StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    assert_eq!(app.messages().len(), 1);
+}
+
+#[test]
+fn resume_overlay_renders_live_daemon_session_badges() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    app.open_resume_from_store();
+    app.merge_daemon_sessions(vec![DaemonSessionInfo {
+        session_id: "s-live-render".to_owned(),
+        cwd: "/work".to_owned(),
+        title: Some("Live Session".to_owned()),
+        model: "test-model".to_owned(),
+        mode: "manual".to_owned(),
+        state: "running".to_owned(),
+        attached_clients: 1,
+        latest_seq: 3,
+        created_at: None,
+        updated_at: None,
+    }]);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("test terminal");
+    terminal
+        .draw(|frame| crate::render::ui::render(&app, frame))
+        .expect("render");
+    let buf = terminal.backend().buffer();
+    let mut rendered = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            rendered.push_str(buf[(x, y)].symbol());
+        }
+        rendered.push('\n');
+    }
+    assert!(
+        rendered.contains("Live Session"),
+        "expected session title in rendered resume overlay:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("running"),
+        "expected live running badge in rendered resume overlay:\n{rendered}"
+    );
+}

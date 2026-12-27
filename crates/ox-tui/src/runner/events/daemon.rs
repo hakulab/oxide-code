@@ -36,6 +36,12 @@ pub(in crate::runner) fn apply_daemon_host_event(
             app.reset_transcript_for_snapshot();
         }
 
+        DaemonHostEvent::ReplayComplete { is_busy } => {
+            if !is_busy {
+                app.clear_busy_status();
+            }
+        }
+
         DaemonHostEvent::UserMessageChunk { text } => {
             app.append_replayed_user_message(Message::user(text));
         }
@@ -101,6 +107,10 @@ pub(in crate::runner) fn apply_daemon_host_event(
 
         DaemonHostEvent::ContextMetadata(meta) => {
             app.set_context_metadata(meta);
+        }
+
+        DaemonHostEvent::PermissionRequest(request) => {
+            app.enqueue_permission_request(request);
         }
 
         DaemonHostEvent::CancelPermissionRequest { request_id } => {

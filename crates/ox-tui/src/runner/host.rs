@@ -231,11 +231,7 @@ pub(super) trait RunnerHost<B: Backend> {
         compacted: bool,
     ) -> std::result::Result<(), String>;
 
-    fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
-
-    fn on_rewind_async(&mut self, turn_index: usize) -> RewindFuture<'_> {
-        Box::pin(async move { self.on_rewind(turn_index) })
-    }
+    fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_>;
 
     fn is_daemon_mode(&self) -> bool {
         false
@@ -296,27 +292,15 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
 
-    fn fork_session(
-        &mut self,
-        source_id: Option<&str>,
-        at: ForkPoint,
-        title: Option<&str>,
-    ) -> Result<Option<ForkedSession>>;
-
-    fn fork_session_async<'a>(
+    fn fork_session<'a>(
         &'a mut self,
         source_id: Option<&'a str>,
         at: ForkPoint,
         title: Option<&'a str>,
-    ) -> ForkSessionFuture<'a> {
-        Box::pin(async move { self.fork_session(source_id, at, title) })
-    }
+        read_only: bool,
+    ) -> ForkSessionFuture<'a>;
 
-    fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)>;
-
-    fn switch_session_async<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a> {
-        Box::pin(async move { self.switch_session(session_id) })
-    }
+    fn switch_session<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a>;
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
         None
@@ -513,8 +497,9 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             .map_err(|err| err.to_string())
     }
 
-    fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String> {
-        rewind_agent_session(&mut self.agent, turn_index)
+    fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_> {
+        let result = rewind_agent_session(&mut self.agent, turn_index);
+        Box::pin(std::future::ready(result))
     }
 
     fn reset_context_fill(&mut self) {
@@ -552,24 +537,30 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         suspend_and_edit(terminal, initial, self.keyboard_enhancement)
     }
 
-    fn fork_session(
-        &mut self,
-        source_id: Option<&str>,
+    fn fork_session<'a>(
+        &'a mut self,
+        source_id: Option<&'a str>,
         at: ForkPoint,
-        title: Option<&str>,
-    ) -> Result<Option<ForkedSession>> {
-        if self.session_store.is_none() {
-            return Ok(None);
-        }
-        let Some(source_id) = source_id.or_else(|| self.agent.session().map(|(_, id)| id)) else {
-            return Err(anyhow!("nothing to fork yet, send a message first"));
-        };
-        let forked = self.spawner().fork_session(source_id, at, title)?;
-        Ok(Some(forked))
+        title: Option<&'a str>,
+        _read_only: bool,
+    ) -> ForkSessionFuture<'a> {
+        let result = (|| {
+            if self.session_store.is_none() {
+                return Ok(None);
+            }
+            let Some(source_id) = source_id.or_else(|| self.agent.session().map(|(_, id)| id))
+            else {
+                return Err(anyhow!("nothing to fork yet, send a message first"));
+            };
+            let forked = self.spawner().fork_session(source_id, at, title)?;
+            Ok(Some(forked))
+        })();
+        Box::pin(std::future::ready(result))
     }
 
-    fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)> {
-        switch_agent_session(&mut self.agent, self.session_store.as_ref(), session_id)
+    fn switch_session<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a> {
+        let result = switch_agent_session(&mut self.agent, self.session_store.as_ref(), session_id);
+        Box::pin(std::future::ready(result))
     }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {

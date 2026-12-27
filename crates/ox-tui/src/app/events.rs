@@ -264,7 +264,9 @@ impl App {
         finalize_running_tool_calls_on_done(&mut self.active_session_mut().transcript.entries, now);
         let focused = self.sessions.focused().clone();
         self.cancel_pending_permissions_for(&focused);
-        self.active_session_mut().transcript.messages = messages;
+        if !(self.daemon_mode && messages.is_empty()) {
+            self.active_session_mut().transcript.messages = messages;
+        }
         self.restore_pending_steering();
         let session = self.active_session_mut();
         session.activity.clear_busy();

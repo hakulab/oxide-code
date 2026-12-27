@@ -28,10 +28,11 @@ use tokio::sync::mpsc;
 use super::WorkspaceDoctorRunner;
 use super::tui_config::parse_tui_config;
 use crate::ChatArgs;
-use crate::daemon::load_daemon_config;
+use crate::daemon::{DaemonOverrideMode, load_daemon_config, validate_daemon_client_overrides};
 use crate::doctor::DoctorArgs;
 use crate::runtime::{
-    ModelRuntime, resolve_config_source, resolve_default_config_path, resolve_workdir,
+    ModelRuntime, resolve_config_source, resolve_default_config_path, resolve_tui_from_loaded,
+    resolve_workdir,
 };
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
@@ -70,11 +71,19 @@ impl ChatBuildOptions {
     }
 }
 
-pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
+pub(crate) const fn resolve_chat_daemon_mode(
+    daemon_flag: bool,
+    no_daemon_flag: bool,
+    config_enabled: bool,
+) -> bool {
+    daemon_flag || (!no_daemon_flag && config_enabled)
+}
+
+pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()> {
     let daemon_cfg = load_daemon_config(chat.workspace.provider.config.as_deref())?;
-    let use_daemon = chat.daemon || (!chat.no_daemon && daemon_cfg.enabled);
+    let use_daemon = resolve_chat_daemon_mode(chat.daemon, chat.no_daemon, daemon_cfg.enabled);
     if use_daemon {
-        return Box::pin(run_chat_via_daemon(chat, daemon_cfg)).await;
+        return Box::pin(run_chat_via_daemon(chat, daemon_cfg, config_from_cli)).await;
     }
 
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
@@ -90,7 +99,18 @@ pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
     result
 }
 
-async fn run_chat_via_daemon(chat: ChatArgs, daemon_cfg: ox_daemon::DaemonConfig) -> Result<()> {
+async fn run_chat_via_daemon(
+    chat: ChatArgs,
+    daemon_cfg: ox_daemon::DaemonConfig,
+    config_from_cli: bool,
+) -> Result<()> {
+    validate_daemon_client_overrides(
+        &chat.workspace,
+        &chat.session.storage,
+        config_from_cli,
+        DaemonOverrideMode::Chat,
+    )?;
+
     let socket_path =
         ox_daemon::resolve_socket_path(chat.socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
     let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
@@ -115,7 +135,7 @@ async fn run_chat_via_daemon(chat: ChatArgs, daemon_cfg: ox_daemon::DaemonConfig
     let doctor_args = DoctorArgs {
         config: chat.workspace.provider.config.clone(),
         cwd: Some(workdir.clone()),
-        trust: chat.workspace.trust,
+        trust: false,
         session_db: chat.session.storage.session_db.clone(),
         stats_db: None,
         json: false,
@@ -145,33 +165,18 @@ pub(crate) fn build_daemon_tui_app(
     load_session_store: bool,
     read_only: bool,
 ) -> Result<App> {
-    let loaded_config = resolve_config_source(
+    let config_source = resolve_config_source(
         explicit_config.map(Path::to_path_buf),
         resolve_default_config_path(),
-    )
-    .map(|src| src.load())
-    .transpose()?;
+    );
+    let source_path = config_source.as_ref().map(|src| src.path().to_path_buf());
+    let loaded_config = config_source.map(|src| src.load()).transpose()?;
     let (raw_tui, default_model, max_attachment_bytes) = match loaded_config {
-        Some(loaded) => {
-            let mut tui = loaded.config.tui;
-            let theme = tui
-                .remove("theme")
-                .and_then(|v| v.as_str().map(str::to_owned));
-            let preset = tui
-                .remove("preset")
-                .and_then(|v| v.as_str().map(str::to_owned));
-            (
-                crate::runtime::RawTuiConfig {
-                    source_path: loaded.sources.first().cloned(),
-                    theme,
-                    preset,
-                    tui,
-                    statusline: loaded.config.statusline,
-                    keybindings: loaded.config.keybindings,
-                },
-                loaded.config.default_model.unwrap_or_default(),
-                loaded.config.attachments.max_bytes,
-            )
+        Some(mut loaded) => {
+            let default_model = loaded.config.default_model.clone().unwrap_or_default();
+            let max_bytes = loaded.config.attachments.max_bytes;
+            let raw_tui = resolve_tui_from_loaded(&mut loaded, source_path.as_deref());
+            (raw_tui, default_model, max_bytes)
         }
         None => (
             crate::runtime::RawTuiConfig::default(),
@@ -817,5 +822,20 @@ impl PluginReloader for WorkspacePluginReloader {
         };
         self.ws
             .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_chat_daemon_mode;
+
+    #[test]
+    fn resolve_chat_daemon_mode_respects_flag_and_config_precedence() {
+        assert!(!resolve_chat_daemon_mode(false, false, false));
+        assert!(resolve_chat_daemon_mode(false, false, true));
+        assert!(resolve_chat_daemon_mode(true, false, false));
+        assert!(resolve_chat_daemon_mode(true, false, true));
+        assert!(!resolve_chat_daemon_mode(false, true, true));
+        assert!(!resolve_chat_daemon_mode(false, true, false));
     }
 }

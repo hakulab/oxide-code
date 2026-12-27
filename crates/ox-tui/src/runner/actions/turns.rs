@@ -229,7 +229,7 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     let current_id = app.session_id().map(ToOwned::to_owned);
     let fork_result = if let Some(ref current_id) = current_id {
         Some(
-            host.fork_session_async(Some(current_id), ForkPoint::Head, Some(&title))
+            host.fork_session(Some(current_id), ForkPoint::Head, Some(&title), true)
                 .await,
         )
     } else {

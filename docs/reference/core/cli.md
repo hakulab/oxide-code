@@ -79,7 +79,7 @@ The daemon bridge forwards ACP requests unchanged. In daemon client mode (`--dae
 
 ### `ox attach`
 
-Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs (unless `--raw` is passed), launches the interactive TUI attached to the session; otherwise streams text updates to stdout until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
+Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs (unless `--raw` is passed), it launches the interactive TUI attached to the session. Otherwise it streams text updates to stdout until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
 
 | Flag              | Description                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------ |

@@ -14,6 +14,7 @@ mod sessions;
 pub(crate) mod test_support;
 mod workspace;
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -497,9 +498,7 @@ pub async fn run() -> Result<()> {
     let log_mode = match cli.command {
         None | Some(Command::Chat(_)) => logging::LogMode::Tui,
         Some(Command::Attach(ref attach))
-            if !attach.raw
-                && std::io::IsTerminal::is_terminal(&std::io::stdin())
-                && std::io::IsTerminal::is_terminal(&std::io::stdout()) =>
+            if !attach.raw && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() =>
         {
             logging::LogMode::Tui
         }
@@ -521,10 +520,13 @@ pub async fn run() -> Result<()> {
 }
 
 fn config_passed_on_cli(matches: &ArgMatches) -> bool {
-    matches
-        .subcommand()
-        .filter(|(name, _)| matches!(*name, "run" | "acp"))
-        .is_some_and(|(_, sub)| sub.value_source("config") == Some(ValueSource::CommandLine))
+    match matches.subcommand() {
+        Some(("run" | "acp" | "chat", sub)) => {
+            sub.value_source("config") == Some(ValueSource::CommandLine)
+        }
+        None => matches.value_source("config") == Some(ValueSource::CommandLine),
+        _ => false,
+    }
 }
 
 async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
@@ -533,7 +535,7 @@ async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
         Some(Command::Attach(attach)) => {
             run_attach(attach, std::io::stdout(), std::io::stderr()).await
         }
-        Some(Command::Chat(chat)) => run_chat(chat).await,
+        Some(Command::Chat(chat)) => run_chat(chat, config_from_cli).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
         Some(Command::Daemon {
             action,
@@ -549,7 +551,7 @@ async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout()).await
         }
-        None => run_chat(cli.chat).await,
+        None => run_chat(cli.chat, config_from_cli).await,
     }
 }
 

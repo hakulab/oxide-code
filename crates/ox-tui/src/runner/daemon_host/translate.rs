@@ -1,0 +1,756 @@
+//! Pure ACP notification and permission request translation for [`super::DaemonRunnerHost`].
+
+use ox_core::agent::{AgentEvent, SteeringMode, SteeringOrigin};
+use ox_core::client::ReasoningEffort;
+use ox_core::compaction::CompactionTrigger;
+use ox_core::hooks::PermissionDecision;
+use ox_core::message::Message;
+use ox_core::permissions::{PermissionCacheTarget, PermissionDecisionScope, SessionMode};
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+use ox_jsonrpc::Request as RpcRequest;
+use ox_protocol::display::ToolDisplay;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL};
+use crate::app::SessionTarget;
+use crate::permissions::PendingPermissionRequest;
+
+/// Pure translated representation of an inbound ACP `session/update` notification.
+#[derive(Debug, PartialEq)]
+pub(crate) enum TranslatedSessionUpdate {
+    /// Update tagged with `_meta.btwId` destined for an active `/btw` stream.
+    Btw { btw_id: String, event: AgentEvent },
+    /// Standard turn `AgentEvent` routed to an active turn stream or out-of-band.
+    Agent {
+        session_id: String,
+        event: AgentEvent,
+    },
+    /// User message chunk from history replay or another attached client.
+    UserMessageChunk { session_id: String, text: String },
+    /// Usage and cost update.
+    UsageUpdate {
+        session_id: String,
+        used_tokens: u64,
+        context_window: Option<u64>,
+        cost_micros: Option<i64>,
+    },
+    /// Structured notice.
+    Notice {
+        session_id: String,
+        level: String,
+        message: String,
+    },
+    /// Session mode change.
+    ModeUpdated {
+        session_id: String,
+        mode: SessionMode,
+    },
+    /// Config options update.
+    ConfigOptionsUpdated {
+        session_id: String,
+        model: Option<String>,
+        effort: Option<ReasoningEffort>,
+        mode: Option<SessionMode>,
+    },
+    /// Structured team update.
+    Team(TeamEvent),
+    /// Session rewound notification.
+    SessionRewound {
+        session_id: String,
+        turn_index: usize,
+        files_only: bool,
+    },
+    /// Ignored or unrecognized update kind.
+    Ignored,
+}
+
+/// Translates an ACP `session/update` notification `params` payload into a typed
+/// [`TranslatedSessionUpdate`], returning `(optional_seq, translated)`.
+#[must_use]
+pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, TranslatedSessionUpdate) {
+    let seq = params
+        .get("_meta")
+        .and_then(|meta| meta.get("seq"))
+        .and_then(Value::as_u64);
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let Some(update) = params.get("update") else {
+        return (seq, TranslatedSessionUpdate::Ignored);
+    };
+    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
+        return (seq, TranslatedSessionUpdate::Ignored);
+    };
+
+    if let Some(btw_id) = params
+        .get("_meta")
+        .and_then(|meta| meta.get("btwId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        return (seq, translate_btw_update(btw_id, kind, update));
+    }
+
+    let translated = match kind {
+        "agent_message_chunk" => translate_text_chunk(&session_id, update, AgentEvent::TextDelta),
+        "agent_thought_chunk" => {
+            translate_text_chunk(&session_id, update, AgentEvent::ThinkingDelta)
+        }
+        "user_message_chunk" => extract_chunk_text(update)
+            .filter(|t| !t.is_empty())
+            .map_or(TranslatedSessionUpdate::Ignored, |text| {
+                TranslatedSessionUpdate::UserMessageChunk { session_id, text }
+            }),
+        "tool_call" => translate_tool_call_start(&session_id, update),
+        "tool_call_update" => translate_tool_call_update(&session_id, update),
+        "usage_update" => translate_usage_update(&session_id, update),
+        "steering_injected" => translate_steering_injected(&session_id, update),
+        "compaction_update" => translate_compaction_update(&session_id, update),
+        "notice" => translate_notice_update(&session_id, update),
+        "current_mode_update" => update
+            .get("currentModeId")
+            .and_then(Value::as_str)
+            .and_then(parse_session_mode)
+            .map_or(TranslatedSessionUpdate::Ignored, |mode| {
+                TranslatedSessionUpdate::ModeUpdated { session_id, mode }
+            }),
+        "config_option_update" => translate_config_option_update(&session_id, update),
+        "team_update" => translate_team_update(update).map_or(
+            TranslatedSessionUpdate::Ignored,
+            TranslatedSessionUpdate::Team,
+        ),
+        "session_rewound" => translate_session_rewound(&session_id, update),
+        _ => TranslatedSessionUpdate::Ignored,
+    };
+
+    (seq, translated)
+}
+
+/// Parses a `session/request_permission` JSON-RPC request into a [`PendingPermissionRequest`]
+/// and returns `(request, allow_always_offered, decision_rx, scope_rx)`.
+#[must_use]
+pub(crate) fn build_permission_request_from_rpc(
+    req: &RpcRequest,
+    primary_session_id: Option<&str>,
+) -> Option<(
+    PendingPermissionRequest,
+    bool,
+    oneshot::Receiver<PermissionDecision>,
+    oneshot::Receiver<PermissionDecisionScope>,
+)> {
+    let rpc_id = req.id.as_ref()?;
+    let request_id_str = rpc_id_to_string(rpc_id);
+    let params = req.params.as_ref()?;
+    let session_id = params.get("sessionId").and_then(Value::as_str);
+    let target = match (session_id, primary_session_id) {
+        (Some(sid), Some(primary)) if sid != primary => SessionTarget::Attached(sid.to_owned()),
+        _ => SessionTarget::Root,
+    };
+
+    let tool_call = params.get("toolCall")?;
+    let title = tool_call
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("tool");
+    let (tool_name, _) =
+        parse_tool_name_and_summary(tool_call.get("name").and_then(Value::as_str), title);
+    let arguments = tool_call
+        .get("rawInput")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let reason = tool_call
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("content"))
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    let allow_always_offered =
+        params
+            .get("options")
+            .and_then(Value::as_array)
+            .is_some_and(|opts| {
+                opts.iter()
+                    .any(|o| o.get("optionId").and_then(Value::as_str) == Some("allow_always"))
+            });
+
+    let (reply_tx, reply_rx) = oneshot::channel();
+    let (scope_tx, scope_rx) = oneshot::channel();
+    let mut pending = PendingPermissionRequest::new(tool_name, arguments, reason, reply_tx)
+        .with_target(target)
+        .with_request_id(request_id_str)
+        .with_scope_reply(scope_tx);
+    if !allow_always_offered {
+        pending = pending.with_cache_target(PermissionCacheTarget::Uncacheable);
+    }
+
+    Some((pending, allow_always_offered, reply_rx, scope_rx))
+}
+
+pub(super) fn parse_config_options(
+    options: &[Value],
+) -> (Option<String>, Option<ReasoningEffort>, Option<SessionMode>) {
+    let mut model = None;
+    let mut effort = None;
+    let mut mode = None;
+    for opt in options {
+        let Some(id) = opt.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let current = opt.get("currentValue").and_then(Value::as_str);
+        match id {
+            ACP_CONFIG_ID_MODEL => {
+                if let Some(val) = current.filter(|v| !v.is_empty()) {
+                    model = Some(val.to_owned());
+                }
+            }
+            ACP_CONFIG_ID_THOUGHT_LEVEL => {
+                if let Some(val) = current {
+                    effort = serde_json::from_value(Value::String(val.to_owned())).ok();
+                }
+            }
+            "mode" => {
+                if let Some(val) = current {
+                    mode = parse_session_mode(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    (model, effort, mode)
+}
+
+pub(super) fn parse_session_mode(raw: &str) -> Option<SessionMode> {
+    match raw {
+        "manual" => Some(SessionMode::Manual),
+        "plan" => Some(SessionMode::Plan),
+        "auto" => Some(SessionMode::Auto),
+        "yolo" => Some(SessionMode::Yolo),
+        _ => None,
+    }
+}
+
+pub(super) fn rpc_id_to_string(id: &Value) -> String {
+    match id {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn translate_btw_update(btw_id: &str, kind: &str, update: &Value) -> TranslatedSessionUpdate {
+    let text = extract_chunk_text(update).unwrap_or_default();
+    let event = match kind {
+        "agent_message_chunk" if !text.is_empty() => Some(AgentEvent::TextDelta(text)),
+        "agent_thought_chunk" if !text.is_empty() => Some(AgentEvent::ThinkingDelta(text)),
+        _ => None,
+    };
+    event.map_or(TranslatedSessionUpdate::Ignored, |event| {
+        TranslatedSessionUpdate::Btw {
+            btw_id: btw_id.to_owned(),
+            event,
+        }
+    })
+}
+
+fn translate_text_chunk(
+    session_id: &str,
+    update: &Value,
+    wrap: impl FnOnce(String) -> AgentEvent,
+) -> TranslatedSessionUpdate {
+    extract_chunk_text(update).filter(|t| !t.is_empty()).map_or(
+        TranslatedSessionUpdate::Ignored,
+        |text| TranslatedSessionUpdate::Agent {
+            session_id: session_id.to_owned(),
+            event: wrap(text),
+        },
+    )
+}
+
+fn translate_notice_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let level = update
+        .get("level")
+        .and_then(Value::as_str)
+        .unwrap_or("info")
+        .to_owned();
+    let message = update
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if message.is_empty() {
+        TranslatedSessionUpdate::Ignored
+    } else {
+        TranslatedSessionUpdate::Notice {
+            session_id: session_id.to_owned(),
+            level,
+            message,
+        }
+    }
+}
+
+fn translate_session_rewound(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let turn_index = update
+        .get("turnIndex")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let files_only = update
+        .get("filesOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    TranslatedSessionUpdate::SessionRewound {
+        session_id: session_id.to_owned(),
+        turn_index,
+        files_only,
+    }
+}
+
+fn extract_chunk_text(update: &Value) -> Option<String> {
+    let content = update.get("content")?;
+    if let Some(text) = content.get("text").and_then(Value::as_str) {
+        return Some(text.to_owned());
+    }
+    content.as_str().map(str::to_owned)
+}
+
+fn translate_tool_call_start(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let (name, summary) =
+        parse_tool_name_and_summary(update.get("name").and_then(Value::as_str), title);
+    let arguments = update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+    TranslatedSessionUpdate::Agent {
+        session_id: session_id.to_owned(),
+        event: AgentEvent::ToolCallStart {
+            id,
+            name,
+            arguments,
+            summary,
+        },
+    }
+}
+
+fn translate_tool_call_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let call_id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let (name, _) = parse_tool_name_and_summary(update.get("name").and_then(Value::as_str), title);
+    let status = update
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("in_progress");
+
+    match status {
+        "completed" | "failed" => {
+            let is_error = status == "failed";
+            let content = extract_tool_result_text(update);
+            let display = extract_tool_result_display(update);
+            TranslatedSessionUpdate::Agent {
+                session_id: session_id.to_owned(),
+                event: AgentEvent::ToolResult {
+                    call_id,
+                    name,
+                    content,
+                    is_error,
+                    display,
+                },
+            }
+        }
+        _ => {
+            let detail = extract_progress_detail(title).unwrap_or_else(|| title.to_owned());
+            TranslatedSessionUpdate::Agent {
+                session_id: session_id.to_owned(),
+                event: AgentEvent::ToolProgress {
+                    call_id,
+                    name,
+                    detail,
+                },
+            }
+        }
+    }
+}
+
+fn parse_tool_name_and_summary(
+    explicit_name: Option<&str>,
+    title: &str,
+) -> (String, Option<String>) {
+    if let Some(name) = explicit_name.filter(|n| !n.is_empty()) {
+        let prefix = format!("{name}: ");
+        let summary = title
+            .strip_prefix(&prefix)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        return (name.to_owned(), summary);
+    }
+    if let Some((head, tail)) = title.split_once(": ") {
+        let summary = tail.trim();
+        let summary = (!summary.is_empty()).then(|| summary.to_owned());
+        (head.trim().to_owned(), summary)
+    } else {
+        (title.trim().to_owned(), None)
+    }
+}
+
+fn extract_progress_detail(title: &str) -> Option<String> {
+    let start = title.rfind(" (")?;
+    let rest = &title[start + 2..];
+    let detail = rest.strip_suffix(')')?.trim();
+    (!detail.is_empty()).then(|| detail.to_owned())
+}
+
+fn extract_tool_result_text(update: &Value) -> String {
+    if let Some(raw) = update.get("rawOutput").and_then(Value::as_str) {
+        return raw.to_owned();
+    }
+    if let Some(items) = update.get("content").and_then(Value::as_array) {
+        let parts: Vec<&str> = items
+            .iter()
+            .filter_map(|item| {
+                item.get("content")
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    String::new()
+}
+
+fn extract_tool_result_display(update: &Value) -> Option<Value> {
+    let items = update.get("content").and_then(Value::as_array)?;
+    let mut blocks = Vec::new();
+    for item in items {
+        if item.get("type").and_then(Value::as_str) == Some("diff") {
+            let path = item.get("path").and_then(Value::as_str).map(str::to_owned);
+            let old_text = item
+                .get("oldText")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let new_text = item
+                .get("newText")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            blocks.push(json!({
+                "type": "diff",
+                "path": path,
+                "old_text": old_text,
+                "new_text": new_text,
+                "content": "",
+            }));
+        }
+    }
+    if blocks.is_empty() {
+        return None;
+    }
+    let val = json!({ "blocks": blocks });
+    ToolDisplay::from_value(val.clone()).ok().map(|_| val)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "USD float to micro-dollars integer conversion for display"
+)]
+fn translate_usage_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let used_tokens = update.get("used").and_then(Value::as_u64).unwrap_or(0);
+    let context_window = update
+        .get("size")
+        .and_then(Value::as_u64)
+        .filter(|&size| size > 0);
+    let cost_micros = update
+        .get("cost")
+        .and_then(|c| c.get("amount"))
+        .and_then(Value::as_f64)
+        .map(|usd| (usd * 1_000_000.0).round() as i64);
+    TranslatedSessionUpdate::UsageUpdate {
+        session_id: session_id.to_owned(),
+        used_tokens,
+        context_window,
+        cost_micros,
+    }
+}
+
+fn translate_steering_injected(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let mode = match update.get("mode").and_then(Value::as_str) {
+        Some("interrupt") => SteeringMode::Interrupt,
+        _ => SteeringMode::Queue,
+    };
+    let text = update
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    TranslatedSessionUpdate::Agent {
+        session_id: session_id.to_owned(),
+        event: AgentEvent::SteeringInjected {
+            message: Message::user(text),
+            mode,
+            origin: SteeringOrigin::User,
+        },
+    }
+}
+
+fn translate_compaction_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let status = update
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let event = match status {
+        "in_progress" => AgentEvent::Compacting {
+            attempt: update
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(1),
+            max_attempts: update
+                .get("maxAttempts")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(1),
+        },
+        "completed" => {
+            let trigger = match update.get("trigger").and_then(Value::as_str) {
+                Some("manual") => CompactionTrigger::Manual,
+                _ => CompactionTrigger::Auto,
+            };
+            AgentEvent::Compacted {
+                before_messages: update
+                    .get("beforeMessages")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0),
+                after_messages: update
+                    .get("afterMessages")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0),
+                summary_chars: update
+                    .get("summaryChars")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0),
+                trigger,
+                messages: Vec::new(),
+            }
+        }
+        "failed" => AgentEvent::CompactionFailed {
+            error: update
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("compaction failed")
+                .to_owned(),
+            attempts: update
+                .get("attempts")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(1),
+        },
+        _ => return TranslatedSessionUpdate::Ignored,
+    };
+    TranslatedSessionUpdate::Agent {
+        session_id: session_id.to_owned(),
+        event,
+    }
+}
+
+fn translate_config_option_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let Some(options) = update.get("configOptions").and_then(Value::as_array) else {
+        return TranslatedSessionUpdate::Ignored;
+    };
+    let (model, effort, mode) = parse_config_options(options);
+    TranslatedSessionUpdate::ConfigOptionsUpdated {
+        session_id: session_id.to_owned(),
+        model,
+        effort,
+        mode,
+    }
+}
+
+fn translate_team_update(update: &Value) -> Option<TeamEvent> {
+    let event_kind = update.get("event").and_then(Value::as_str)?;
+    let name = update.get("name").and_then(Value::as_str)?.to_owned();
+    match event_kind {
+        "spawned" => {
+            let description = update
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let profile = update
+                .get("profile")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let model = update
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let lifecycle = match update.get("lifecycle").and_then(Value::as_str) {
+                Some("persistent") => SpawnLifecycle::Persistent,
+                _ => SpawnLifecycle::OneShot,
+            };
+            let state = parse_teammate_state(
+                update
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("running"),
+                update.get("error").and_then(Value::as_str),
+            );
+            let turns = update
+                .get("turns")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let session_id = update
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some(TeamEvent::Spawned(TeammateSnapshot {
+                name,
+                description,
+                profile,
+                model,
+                lifecycle,
+                state,
+                turns,
+                session_id,
+            }))
+        }
+
+        "state_changed" => {
+            let model = update
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let state = parse_teammate_state(
+                update
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("running"),
+                update.get("error").and_then(Value::as_str),
+            );
+            let turns = update
+                .get("turns")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let session_id = update
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some(TeamEvent::StateChanged {
+                name,
+                model,
+                state,
+                turns,
+                session_id,
+            })
+        }
+
+        "agent_event" => translate_team_agent_event(name, update),
+
+        _ => None,
+    }
+}
+
+fn translate_team_agent_event(name: String, update: &Value) -> Option<TeamEvent> {
+    let kind = update.get("kind").and_then(Value::as_str)?;
+    let agent_event = match kind {
+        "text_delta" => {
+            AgentEvent::TextDelta(update.get("text").and_then(Value::as_str)?.to_owned())
+        }
+        "thinking_delta" => {
+            AgentEvent::ThinkingDelta(update.get("text").and_then(Value::as_str)?.to_owned())
+        }
+        "tool_call_start" => AgentEvent::ToolCallStart {
+            id: update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            name: update
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            arguments: json!({}),
+            summary: update
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        },
+        "tool_result" => AgentEvent::ToolResult {
+            call_id: update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            name: update
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            content: String::new(),
+            is_error: update
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            display: None,
+        },
+        "error" => AgentEvent::Error(
+            update
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("subagent error")
+                .to_owned(),
+        ),
+        "prompt_rejected" => AgentEvent::PromptRejected {
+            reason: update
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("prompt rejected")
+                .to_owned(),
+        },
+        _ => return None,
+    };
+    Some(TeamEvent::AgentEvent {
+        name,
+        event: agent_event,
+    })
+}
+
+fn parse_teammate_state(state: &str, error: Option<&str>) -> TeammateState {
+    match state {
+        "waiting" => TeammateState::Waiting,
+        "completed" => TeammateState::Completed,
+        "cancelled" => TeammateState::Cancelled,
+        "failed" => TeammateState::Failed(error.unwrap_or("failed").to_owned()),
+        _ => TeammateState::Running,
+    }
+}

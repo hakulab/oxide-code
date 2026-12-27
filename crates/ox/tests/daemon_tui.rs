@@ -1,8 +1,8 @@
 //! Offline integration tests exercising `ox-tui`'s `DaemonRunnerHost` against a real
 //! `ox-daemon::DaemonServer` on a `tempdir` Unix socket with `ScriptedWire` and `TestBackend`.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use ox_acp::{
     SessionHostConfig,
 };
 use ox_core::agent::CancellationToken;
-use ox_core::message::ToolSpec;
+use ox_core::message::{Message, ToolSpec};
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
@@ -29,6 +29,8 @@ use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::{Notify, mpsc};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct GatedTool {
     started: Arc<Notify>,
@@ -94,6 +96,35 @@ impl SessionFactory for TestSessionFactory {
     }
 }
 
+struct Gate {
+    fired: AtomicBool,
+    notify: Notify,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            fired: AtomicBool::new(false),
+            notify: Notify::new(),
+        })
+    }
+
+    fn signal(&self) {
+        if !self.fired.swap(true, Ordering::AcqRel) {
+            self.notify.notify_waiters();
+        }
+    }
+
+    async fn wait(&self, label: &str) {
+        if self.fired.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::time::timeout(TEST_TIMEOUT, self.notify.notified())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
+    }
+}
+
 fn spawn_test_daemon(
     dir: &TempDir,
     store: Option<Arc<Mutex<SessionStore>>>,
@@ -139,6 +170,41 @@ fn send_text_and_enter(tx: &mpsc::UnboundedSender<Event>, text: &str) {
         KeyCode::Enter,
         KeyModifiers::NONE,
     )));
+}
+
+fn format_entries(app: &App) -> String {
+    app.entries()
+        .iter()
+        .map(|entry| format!("{entry:?}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn wait_for_session_state(
+    socket_path: &Path,
+    session_id: &str,
+    expected_state: &str,
+    min_clients: usize,
+) {
+    let mut probe = DaemonClient::connect(socket_path).await.expect("probe");
+    _ = probe.initialize(None).await.expect("init probe");
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    loop {
+        let list = probe.list_sessions(None).await.expect("list");
+        if list.sessions.iter().any(|s| {
+            s.session_id == session_id
+                && s.state == expected_state
+                && s.attached_clients >= min_clients
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for session {session_id} state={expected_state} clients>={min_clients}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    _ = probe.close_connection().await;
 }
 
 #[tokio::test]
@@ -195,22 +261,26 @@ async fn daemon_tui_submit_detach_completes_in_daemon_and_reattach_replays_inner
     };
 
     let tui_task = tokio::task::spawn_local(async move {
-        let exit =
-            run_tui_daemon_with_test_backend(&mut terminal, ev_rx, client, options, &mut app)
-                .await
-                .expect("run_tui_daemon_with_test_backend");
+        let exit = run_tui_daemon_with_test_backend(
+            &mut terminal,
+            ev_rx,
+            client,
+            options,
+            &mut app,
+            |_| {},
+        )
+        .await
+        .expect("run_tui_daemon_with_test_backend");
         (exit, app)
     });
 
-    // Submit a prompt that invokes GatedTool, then wait until GatedTool starts.
     send_text_and_enter(&ev_tx, "run gated");
-    tokio::time::timeout(Duration::from_secs(5), started.notified())
+    tokio::time::timeout(TEST_TIMEOUT, started.notified())
         .await
         .expect("gated tool started");
 
-    // Detach while the turn is still running!
     send_text_and_enter(&ev_tx, "/detach");
-    let (exit, _app1) = tokio::time::timeout(Duration::from_secs(5), tui_task)
+    let (exit, _app1) = tokio::time::timeout(TEST_TIMEOUT, tui_task)
         .await
         .expect("tui detached")
         .expect("tui join");
@@ -218,26 +288,51 @@ async fn daemon_tui_submit_detach_completes_in_daemon_and_reattach_replays_inner
         .detached_session_id
         .expect("detached_session_id must be returned");
 
-    // Release the tool so the turn completes inside the daemon with zero clients attached.
     release.notify_one();
-    wait_for_session_idle(&socket_path, &session_id).await;
+    wait_for_session_state(&socket_path, &session_id, "idle", 0).await;
 
-    // Re-attach a second TUI client and verify the full completed turn is replayed cleanly.
-    let rendered = reattach_and_capture_entries(&socket_path, dir.path(), &session_id).await;
+    let (rendered, was_busy) = attach_and_wait_for_replay(
+        &socket_path,
+        dir.path(),
+        &session_id,
+        DaemonAttachMode::Interactive,
+        "turn finished while detached",
+    )
+    .await;
     assert!(
         rendered.contains("turn finished while detached"),
         "re-attached TUI should replay completed turn, got: {rendered}"
+    );
+    assert!(
+        !was_busy,
+        "idle re-attached session must not remain stuck in busy status"
+    );
+
+    let (obs_rendered, obs_busy) = attach_and_wait_for_replay(
+        &socket_path,
+        dir.path(),
+        &session_id,
+        DaemonAttachMode::Observer,
+        "turn finished while detached",
+    )
+    .await;
+    assert!(obs_rendered.contains("turn finished while detached"));
+    assert!(
+        !obs_busy,
+        "idle observer session must not remain stuck in busy status"
     );
 
     shutdown.cancel();
     _ = server_join.await;
 }
 
-async fn reattach_and_capture_entries(
-    socket_path: &std::path::Path,
-    cwd: &std::path::Path,
+async fn attach_and_wait_for_replay(
+    socket_path: &Path,
+    cwd: &Path,
     session_id: &str,
-) -> String {
+    mode: DaemonAttachMode,
+    expected_text: &str,
+) -> (String, bool) {
     let client = DaemonClient::connect(socket_path).await.expect("connect 2");
     let (reattach_tx, reattach_rx) = mpsc::unbounded_channel();
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal 2");
@@ -246,55 +341,52 @@ async fn reattach_and_capture_entries(
         cwd: cwd.to_path_buf(),
         startup: DaemonSessionStartup::Attach {
             session_id: session_id.to_owned(),
-            mode: DaemonAttachMode::Interactive,
+            mode,
         },
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
     };
 
+    let replay_done = Gate::new();
+    let replay_done_cb = Arc::clone(&replay_done);
+    let expected = expected_text.to_owned();
     let task = tokio::task::spawn_local(async move {
-        let exit =
-            run_tui_daemon_with_test_backend(&mut terminal, reattach_rx, client, options, &mut app)
-                .await
-                .expect("reattach tui");
+        let exit = run_tui_daemon_with_test_backend(
+            &mut terminal,
+            reattach_rx,
+            client,
+            options,
+            &mut app,
+            move |app| {
+                if !app.is_busy() && format_entries(app).contains(&expected) {
+                    replay_done_cb.signal();
+                }
+            },
+        )
+        .await
+        .expect("reattach tui");
         (exit, app)
     });
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    replay_done
+        .wait("replayed transcript and idle status")
+        .await;
+    if mode == DaemonAttachMode::Observer {
+        send_text_and_enter(&reattach_tx, "blocked observer prompt");
+        // Blocked submit leaves text in the composer, so clear the line before /detach.
+        _ = reattach_tx.send(Event::Key(KeyEvent::new(
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+        )));
+    }
     send_text_and_enter(&reattach_tx, "/detach");
-    let (_exit, app) = tokio::time::timeout(Duration::from_secs(5), task)
+    let (_exit, app) = tokio::time::timeout(TEST_TIMEOUT, task)
         .await
         .expect("reattach exit")
         .expect("join 2");
 
-    app.entries()
-        .iter()
-        .map(|e| format!("{e:?}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-async fn wait_for_session_idle(socket_path: &std::path::Path, session_id: &str) {
-    let mut probe = DaemonClient::connect(socket_path).await.expect("probe");
-    _ = probe.initialize(None).await.expect("init probe");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let list = probe.list_sessions(None).await.expect("list");
-        if list
-            .sessions
-            .iter()
-            .any(|s| s.session_id == session_id && s.state == "idle")
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for detached turn to finish"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    _ = probe.close_connection().await;
+    (format_entries(&app), app.is_busy())
 }
 
 #[tokio::test]
@@ -306,6 +398,56 @@ async fn daemon_tui_multi_client_permission_arbitration_dismisses_second_client(
         ),
     )
     .await;
+}
+
+fn spawn_observed_tui(
+    client: DaemonClient,
+    cwd: PathBuf,
+    startup: DaemonSessionStartup,
+    on_iteration: impl FnMut(&App) + 'static,
+) -> (
+    mpsc::UnboundedSender<Event>,
+    tokio::task::JoinHandle<(ox_tui::DaemonTuiExit, App)>,
+) {
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+    let mut app = App::new(TEST_MODEL);
+    let options = DaemonTuiOptions {
+        cwd,
+        startup,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let handle = tokio::task::spawn_local(async move {
+        let exit = run_tui_daemon_with_test_backend(
+            &mut terminal,
+            ev_rx,
+            client,
+            options,
+            &mut app,
+            on_iteration,
+        )
+        .await
+        .expect("run_tui_daemon_with_test_backend");
+        (exit, app)
+    });
+    (ev_tx, handle)
+}
+
+async fn create_detached_session(socket_path: &Path, cwd: &Path) -> String {
+    let mut client = wait_for_daemon_connect(socket_path, Duration::from_secs(3))
+        .await
+        .expect("connect setup");
+    _ = client.initialize(None).await.expect("init");
+    let created = client
+        .call("session/new", json!({ "cwd": cwd.display().to_string() }))
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sid").to_owned();
+    _ = client.detach(&session_id).await;
+    _ = client.close_connection().await;
+    session_id
 }
 
 async fn daemon_tui_multi_client_permission_arbitration_dismisses_second_client_inner() {
@@ -331,80 +473,66 @@ async fn daemon_tui_multi_client_permission_arbitration_dismisses_second_client_
             Ok(AcpSession::new(agent))
         });
 
-    // Create a session via raw client 1 so both TUI clients attach to the exact same session.
-    let mut setup_client = wait_for_daemon_connect(&socket_path, Duration::from_secs(3))
-        .await
-        .expect("connect setup");
-    _ = setup_client.initialize(None).await.expect("init");
-    let created = setup_client
-        .call(
-            "session/new",
-            json!({ "cwd": dir.path().display().to_string() }),
-        )
-        .await
-        .expect("session/new");
-    let session_id = created["sessionId"].as_str().expect("sid").to_owned();
-    _ = setup_client.detach(&session_id).await;
-    _ = setup_client.close_connection().await;
-
-    // Attach TUI client 1 and TUI client 2 as interactive clients.
+    let session_id = create_detached_session(&socket_path, dir.path()).await;
     let client1 = DaemonClient::connect(&socket_path).await.expect("c1");
     let client2 = DaemonClient::connect(&socket_path).await.expect("c2");
-    let (first_tx, first_rx) = mpsc::unbounded_channel();
-    let (second_tx, second_rx) = mpsc::unbounded_channel();
-    let mut term1 = Terminal::new(TestBackend::new(100, 30)).expect("t1");
-    let mut term2 = Terminal::new(TestBackend::new(100, 30)).expect("t2");
-    let mut app1 = App::new(TEST_MODEL);
-    let mut app2 = App::new(TEST_MODEL);
-
-    let opts1 = DaemonTuiOptions {
-        cwd: dir.path().to_path_buf(),
-        startup: DaemonSessionStartup::Attach {
-            session_id: session_id.clone(),
-            mode: DaemonAttachMode::Interactive,
-        },
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
+    let attach = DaemonSessionStartup::Attach {
+        session_id: session_id.clone(),
+        mode: DaemonAttachMode::Interactive,
     };
-    let opts2 = opts1.clone();
 
-    let t1 = tokio::task::spawn_local(async move {
-        let exit =
-            run_tui_daemon_with_test_backend(&mut term1, first_rx, client1, opts1, &mut app1)
-                .await
-                .expect("t1");
-        (exit, app1)
-    });
-    let t2 = tokio::task::spawn_local(async move {
-        let exit =
-            run_tui_daemon_with_test_backend(&mut term2, second_rx, client2, opts2, &mut app2)
-                .await
-                .expect("t2");
-        (exit, app2)
-    });
+    let c1_prompted = Gate::new();
+    let c1_done = Gate::new();
+    let c2_prompted = Gate::new();
+    let c2_dismissed = Gate::new();
+    let (c1_p, c1_d) = (Arc::clone(&c1_prompted), Arc::clone(&c1_done));
+    let (c2_p, c2_dis) = (Arc::clone(&c2_prompted), Arc::clone(&c2_dismissed));
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    // Client 1 triggers danger_tool which broadcasts session/request_permission to both clients.
+    let (first_tx, t1) = spawn_observed_tui(
+        client1,
+        dir.path().to_path_buf(),
+        attach.clone(),
+        move |app| {
+            if app.active_permission_prompt().is_some() {
+                c1_p.signal();
+            }
+            if format_entries(app).contains("approved and done") {
+                c1_d.signal();
+            }
+        },
+    );
+    let (second_tx, t2) =
+        spawn_observed_tui(client2, dir.path().to_path_buf(), attach, move |app| {
+            if app.active_permission_prompt().is_some() {
+                c2_p.signal();
+            } else if c2_p.fired.load(Ordering::Acquire) {
+                c2_dis.signal();
+            }
+        });
+
+    wait_for_session_state(&socket_path, &session_id, "idle", 2).await;
     send_text_and_enter(&first_tx, "run danger");
-    tokio::time::sleep(Duration::from_millis(200)).await;
 
-    // Client 1 approves the permission prompt (Enter selects Allow once).
+    c1_prompted.wait("client 1 permission prompt").await;
+    c2_prompted.wait("client 2 permission prompt").await;
+
     _ = first_tx.send(Event::Key(KeyEvent::new(
         KeyCode::Enter,
         KeyModifiers::NONE,
     )));
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    c2_dismissed
+        .wait("client 2 permission dismissed via $/cancel_request")
+        .await;
+    c1_done.wait("client 1 turn completion").await;
 
-    // Detach both clients cleanly.
     send_text_and_enter(&first_tx, "/detach");
     send_text_and_enter(&second_tx, "/detach");
 
-    let (_, app1) = tokio::time::timeout(Duration::from_secs(5), t1)
+    let (_, app1) = tokio::time::timeout(TEST_TIMEOUT, t1)
         .await
         .expect("t1 exit")
         .expect("t1 join");
-    let (_, app2) = tokio::time::timeout(Duration::from_secs(5), t2)
+    let (_, app2) = tokio::time::timeout(TEST_TIMEOUT, t2)
         .await
         .expect("t2 exit")
         .expect("t2 join");
@@ -434,9 +562,15 @@ async fn daemon_tui_btw_is_non_persistent_and_side_forks_read_only_inner() {
     let store_clone = Arc::clone(&store);
     let call_count = Arc::new(AtomicUsize::new(0));
     let call_clone = Arc::clone(&call_count);
+    let session_read_only_flags = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    let flags_clone = Arc::clone(&session_read_only_flags);
 
     let (socket_path, shutdown, server_join) =
         spawn_test_daemon(&dir, Some(Arc::clone(&store)), move |req, workdir| {
+            flags_clone
+                .lock()
+                .expect("lock flags")
+                .push((req.session_id.clone(), req.read_only));
             let idx = call_clone.fetch_add(1, Ordering::AcqRel);
             let turns = if idx == 0 {
                 vec![
@@ -458,55 +592,79 @@ async fn daemon_tui_btw_is_non_persistent_and_side_forks_read_only_inner() {
     let client = wait_for_daemon_connect(&socket_path, Duration::from_secs(3))
         .await
         .expect("connect");
-    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
-    let mut app = App::new(TEST_MODEL);
-    let options = DaemonTuiOptions {
-        cwd: dir.path().to_path_buf(),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
 
-    let tui_task = tokio::task::spawn_local(async move {
-        let exit =
-            run_tui_daemon_with_test_backend(&mut terminal, ev_rx, client, options, &mut app)
-                .await
-                .expect("tui");
-        (exit, app)
-    });
+    let (main_done, btw_delivered, side_opened, side_delivered) =
+        (Gate::new(), Gate::new(), Gate::new(), Gate::new());
+    let (main_cb, btw_cb, opened_cb, reply_cb) = (
+        Arc::clone(&main_done),
+        Arc::clone(&btw_delivered),
+        Arc::clone(&side_opened),
+        Arc::clone(&side_delivered),
+    );
+    let (ev_tx, tui_task) = spawn_observed_tui(
+        client,
+        dir.path().to_path_buf(),
+        DaemonSessionStartup::New,
+        move |app| {
+            if !app.is_busy() && format_entries(app).contains("main turn reply") {
+                main_cb.signal();
+            }
+            if app
+                .overlay()
+                .is_some_and(|overlay| format!("{overlay:?}").contains("ephemeral btw reply"))
+            {
+                btw_cb.signal();
+            }
+            if let Some(side) = app.side_chat() {
+                opened_cb.signal();
+                if side
+                    .entries
+                    .iter()
+                    .any(|entry| format!("{entry:?}").contains("side read-only reply"))
+                {
+                    reply_cb.signal();
+                }
+            }
+        },
+    );
 
     send_text_and_enter(&ev_tx, "hello main");
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    main_done.wait("main turn reply").await;
 
-    // Ask an ephemeral /btw question.
     send_text_and_enter(&ev_tx, "/btw quick side question");
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    // Close the /btw overlay with Esc.
+    btw_delivered.wait("ephemeral btw reply").await;
     _ = ev_tx.send(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
 
-    // Open a /side chat and send a message.
     send_text_and_enter(&ev_tx, "/side investigate");
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    side_opened.wait("side chat open").await;
     send_text_and_enter(&ev_tx, "side prompt");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    side_delivered.wait("side read-only reply").await;
 
-    // Close /side and detach.
     _ = ev_tx.send(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
     send_text_and_enter(&ev_tx, "/detach");
 
-    let (exit, _app) = tokio::time::timeout(Duration::from_secs(5), tui_task)
+    let (exit, _app) = tokio::time::timeout(TEST_TIMEOUT, tui_task)
         .await
         .expect("tui exit")
         .expect("tui join");
     let main_id = exit.detached_session_id.expect("main session id");
 
-    // Verify /btw was NOT persisted into the main session's SQLite messages.
+    assert_eq!(call_count.load(Ordering::Acquire), 2);
+    let flags = session_read_only_flags.lock().expect("lock flags").clone();
+    assert_eq!(flags.len(), 2);
+    assert!(!flags[0].1, "primary session must be read-write");
+    assert!(flags[1].1, "/side forked session must be read_only: true");
+    assert_btw_not_persisted(&store, &main_id);
+
+    shutdown.cancel();
+    _ = server_join.await;
+}
+
+fn assert_btw_not_persisted(store: &Mutex<SessionStore>, main_id: &str) {
     let persisted_main = store
         .lock()
         .expect("lock")
-        .load_messages(&main_id)
+        .load_messages(main_id)
         .expect("load main messages");
     let joined: String = persisted_main
         .iter()
@@ -521,6 +679,103 @@ async fn daemon_tui_btw_is_non_persistent_and_side_forks_read_only_inner() {
         !joined.contains("ephemeral btw reply"),
         "/btw must not be persisted into main session history"
     );
+}
+
+#[tokio::test]
+async fn daemon_tui_resume_loads_offline_persisted_session_history() {
+    let local = tokio::task::LocalSet::new();
+    Box::pin(local.run_until(daemon_tui_resume_loads_offline_persisted_session_history_inner()))
+        .await;
+}
+
+async fn daemon_tui_resume_loads_offline_persisted_session_history_inner() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(SessionStore::open(&db_path).expect("open db")));
+    let offline_id = "offline-session-1";
+    {
+        let guard = store.lock().expect("lock store");
+        _ = guard
+            .create_session(
+                offline_id,
+                "Offline session",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("create offline session");
+        guard
+            .append_turn_messages(
+                offline_id,
+                &[
+                    Message::user("saved offline question"),
+                    Message::assistant("saved offline answer"),
+                ],
+                0,
+                false,
+            )
+            .expect("append offline messages");
+    }
+
+    let store_clone = Arc::clone(&store);
+    let (socket_path, shutdown, server_join) =
+        spawn_test_daemon(&dir, Some(Arc::clone(&store)), move |req, workdir| {
+            let wire = Arc::new(ScriptedWire::new(Vec::new()));
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .build()
+                .with_session(Arc::clone(&store_clone), req.session_id);
+            Ok(AcpSession::new(agent))
+        });
+
+    let client = wait_for_daemon_connect(&socket_path, Duration::from_secs(3))
+        .await
+        .expect("connect");
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+    let mut app = App::new(TEST_MODEL);
+    let options = DaemonTuiOptions {
+        cwd: dir.path().to_path_buf(),
+        startup: DaemonSessionStartup::Resume(offline_id.to_owned()),
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+
+    let replayed = Gate::new();
+    let replayed_cb = Arc::clone(&replayed);
+    let tui_task = tokio::task::spawn_local(async move {
+        let exit = run_tui_daemon_with_test_backend(
+            &mut terminal,
+            ev_rx,
+            client,
+            options,
+            &mut app,
+            move |app| {
+                let entries = format_entries(app);
+                if !app.is_busy()
+                    && entries.contains("saved offline question")
+                    && entries.contains("saved offline answer")
+                {
+                    replayed_cb.signal();
+                }
+            },
+        )
+        .await
+        .expect("resume offline tui");
+        (exit, app)
+    });
+
+    replayed.wait("offline session/load replay").await;
+    send_text_and_enter(&ev_tx, "/detach");
+    let (exit, app) = tokio::time::timeout(TEST_TIMEOUT, tui_task)
+        .await
+        .expect("tui exit")
+        .expect("tui join");
+    assert_eq!(exit.detached_session_id.as_deref(), Some(offline_id));
+    assert!(!app.is_busy());
+    let rendered = format_entries(&app);
+    assert!(rendered.contains("saved offline question"));
+    assert!(rendered.contains("saved offline answer"));
 
     shutdown.cancel();
     _ = server_join.await;

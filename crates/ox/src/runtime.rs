@@ -520,7 +520,10 @@ fn resolve_runtime_from_config(
     })
 }
 
-fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: Option<&Path>) -> RawTuiConfig {
+pub(crate) fn resolve_tui_from_loaded(
+    loaded: &mut LoadedConfig,
+    path: Option<&Path>,
+) -> RawTuiConfig {
     let theme = loaded.config.theme.as_deref().map(|theme| {
         loaded
             .resolve_theme(theme)

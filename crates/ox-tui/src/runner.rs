@@ -181,7 +181,7 @@ pub async fn run_tui_daemon(
 }
 
 /// Drives the daemon-backed TUI runner against a [`ratatui::backend::TestBackend`] and synthetic
-/// terminal events (for offline integration tests).
+/// terminal events for offline integration tests.
 #[doc(hidden)]
 pub async fn run_tui_daemon_with_test_backend(
     terminal: &mut Terminal<ratatui::backend::TestBackend>,
@@ -189,6 +189,7 @@ pub async fn run_tui_daemon_with_test_backend(
     client: ox_daemon::DaemonClient,
     options: DaemonTuiOptions,
     app: &mut App,
+    mut on_iteration: impl FnMut(&App),
 ) -> Result<DaemonTuiExit> {
     let pick_on_start = matches!(options.startup, DaemonSessionStartup::Pick);
     let doctor_runner = app.take_doctor_runner();
@@ -197,7 +198,15 @@ pub async fn run_tui_daemon_with_test_backend(
     let mut events =
         futures_util::stream::poll_fn(move |cx| event_rx.poll_recv(cx).map(|opt| opt.map(Ok)));
     let mut signals = futures_util::stream::pending::<SignalEvent>();
-    let result = run_loop_with_host(terminal, app, &mut events, &mut signals, &mut host).await;
+    let result = run_loop_with_host_observed(
+        terminal,
+        app,
+        &mut events,
+        &mut signals,
+        &mut host,
+        Some(&mut on_iteration),
+    )
+    .await;
     let exit = host.finish().await;
     result?;
     Ok(exit)
@@ -210,7 +219,6 @@ fn apply_daemon_handshake(
 ) -> DaemonRunnerHost {
     let DaemonHandshakeResult {
         host,
-        permission_rx,
         initial_session_id,
         initial_read_only,
         initial_mode,
@@ -218,10 +226,8 @@ fn apply_daemon_handshake(
         initial_effort,
         context_metadata,
     } = handshake;
-    *app = std::mem::replace(app, App::new(""))
-        .with_daemon_mode(true)
-        .with_read_only(initial_read_only)
-        .with_permission_receiver(permission_rx);
+    app.set_daemon_mode(true);
+    app.set_read_only(initial_read_only);
     if let Some(sid) = initial_session_id {
         app.set_session_id(sid);
     }
@@ -307,6 +313,30 @@ where
     Sig: Stream<Item = SignalEvent> + Unpin,
     H: RunnerHost<B>,
 {
+    run_loop_with_host_observed(terminal, app, events, signals, host, None).await
+}
+
+fn notify_observer(observer: &mut Option<&mut dyn FnMut(&App)>, app: &App) {
+    if let Some(cb) = observer.as_deref_mut() {
+        cb(app);
+    }
+}
+
+async fn run_loop_with_host_observed<B, S, Sig, H>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    signals: &mut Sig,
+    host: &mut H,
+    mut on_iteration: Option<&mut dyn FnMut(&App)>,
+) -> Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    Sig: Stream<Item = SignalEvent> + Unpin,
+    H: RunnerHost<B>,
+{
     let size = terminal.size()?;
     let mut state = LoopState::new((size.width, size.height), app, host);
     state.daemon_event_rx = host.take_daemon_event_rx();
@@ -320,6 +350,7 @@ where
         ) {
             break;
         }
+        notify_observer(&mut on_iteration, app);
         let statusline_debounce = state.refresher.debounce_deadline();
         let notice_deadline = notice_expiry_deadline(app);
         let idle_compact_deadline = idle_compaction_deadline(app, &state, host);

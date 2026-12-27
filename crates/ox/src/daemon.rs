@@ -1,7 +1,7 @@
 //! `ox daemon`, `ox attach`, `ox run --daemon`, and `ox acp --daemon` CLI handlers and runtime
 //! wiring.
 
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -219,10 +219,7 @@ pub(crate) async fn run_attach(
         DaemonAttachMode::Interactive
     };
 
-    if !args.raw
-        && std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::io::IsTerminal::is_terminal(&std::io::stdout())
-    {
+    if !args.raw && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         let workdir = resolve_workdir(None)?;
         let app = crate::interactive::build_daemon_tui_app(
             args.config.as_deref(),
@@ -410,6 +407,7 @@ pub(crate) async fn run_headless_via_daemon(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DaemonOverrideMode {
+    Chat,
     Run,
     AcpBridge,
 }
@@ -421,6 +419,7 @@ pub(crate) fn validate_daemon_client_overrides(
     mode: DaemonOverrideMode,
 ) -> Result<()> {
     let context = match mode {
+        DaemonOverrideMode::Chat => "in interactive daemon mode",
         DaemonOverrideMode::Run => "per run in daemon mode",
         DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
     };
@@ -1232,9 +1231,13 @@ mod tests {
         assert!(acp_msg.contains("--model"));
         assert!(acp_msg.contains("--mode"));
 
-        // `--trust` is rejected in both run and ACP bridge modes to avoid widening daemon trust.
+        // `--trust` is rejected in run, chat, and ACP bridge modes to avoid widening daemon trust.
         ws.trust = true;
-        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+        for mode in [
+            DaemonOverrideMode::Run,
+            DaemonOverrideMode::Chat,
+            DaemonOverrideMode::AcpBridge,
+        ] {
             let err = validate_daemon_client_overrides(&ws, &storage, false, mode)
                 .expect_err("daemon client mode must reject --trust");
             let msg = err.to_string();
@@ -1248,7 +1251,11 @@ mod tests {
         // and `--no-session` are daemon-startup-only flags.
         let mut cfg_ws = WorkspaceArgs::default();
         cfg_ws.provider.config = Some(PathBuf::from("/tmp/ox.toml"));
-        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+        for mode in [
+            DaemonOverrideMode::Run,
+            DaemonOverrideMode::Chat,
+            DaemonOverrideMode::AcpBridge,
+        ] {
             validate_daemon_client_overrides(&cfg_ws, &storage, false, mode)
                 .expect("OX_CONFIG env var must be allowed in daemon client mode");
         }
@@ -1257,7 +1264,11 @@ mod tests {
             no_session: true,
             session_db: Some(PathBuf::from("/tmp/sessions.db")),
         };
-        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+        for mode in [
+            DaemonOverrideMode::Run,
+            DaemonOverrideMode::Chat,
+            DaemonOverrideMode::AcpBridge,
+        ] {
             let err = validate_daemon_client_overrides(&cfg_ws, &custom_storage, true, mode)
                 .expect_err("daemon client mode must reject startup-only overrides");
             let msg = err.to_string();

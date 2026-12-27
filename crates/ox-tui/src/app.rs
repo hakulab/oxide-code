@@ -225,6 +225,10 @@ impl App {
         self
     }
 
+    pub const fn set_daemon_mode(&mut self, enabled: bool) {
+        self.daemon_mode = enabled;
+    }
+
     #[must_use]
     pub const fn is_daemon_mode(&self) -> bool {
         self.daemon_mode
@@ -238,6 +242,12 @@ impl App {
 
     pub fn set_read_only(&mut self, read_only: bool) {
         self.sessions.active_mut().set_read_only(read_only);
+    }
+
+    /// Clears the active session's busy status (used after daemon replay finishes for an idle
+    /// session so replayed assistant chunks do not leave the status bar stuck in `Streaming`).
+    pub fn clear_busy_status(&mut self) {
+        self.active_session_mut().activity.clear_busy();
     }
 
     /// Clears the active session transcript before applying snapshot replay frames from
