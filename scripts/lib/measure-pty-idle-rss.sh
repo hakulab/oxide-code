@@ -104,7 +104,13 @@ sleep_pid=""
 child_pid="$(find_child_pid "$script_pid")"
 rss=""
 if [[ -n "$child_pid" ]]; then
-  rss="$(ps -o rss= -p "$child_pid" 2>/dev/null || true)"
+  rss="$(
+    ps \
+      -o rss= \
+      -p "$child_pid" \
+      2>/dev/null \
+      || true
+  )"
   rss="${rss//[[:space:]]/}"
 fi
 
