@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use ox_protocol::plugin::{AuthResolveParams, ProviderWireHints};
 use ox_sys::sync::{read_unpoisoned, write_unpoisoned};
@@ -12,16 +13,30 @@ use tokio::sync::Mutex;
 
 use super::anthropic::DEFAULT_ANTHROPIC_VERSION;
 use super::{ClientError, has_extra_header, header_name, header_value};
-use crate::config::{ProviderConfig, ProviderWire, ResolvedCredential};
+use crate::config::{ProviderConfig, ProviderWire, ResolvedCredential, unix_secs_to_system_time};
 use crate::plugin::PluginClient;
 
 /// Margin before `expires_at` at which cached credentials are proactively refreshed.
 pub(crate) const EARLY_REFRESH_WINDOW: Duration = Duration::from_secs(60);
 
+struct AuthPluginRegistryInner {
+    plugins: RwLock<BTreeMap<String, Arc<PluginClient>>>,
+    epoch: AtomicU64,
+}
+
+impl Default for AuthPluginRegistryInner {
+    fn default() -> Self {
+        Self {
+            plugins: RwLock::new(BTreeMap::new()),
+            epoch: AtomicU64::new(0),
+        }
+    }
+}
+
 /// Registry of active plugins advertising `provider_auth`, indexed by plugin manifest name.
 #[derive(Clone, Default)]
 pub struct AuthPluginRegistry {
-    plugins: Arc<RwLock<BTreeMap<String, Arc<PluginClient>>>>,
+    inner: Arc<AuthPluginRegistryInner>,
 }
 
 impl AuthPluginRegistry {
@@ -32,7 +47,7 @@ impl AuthPluginRegistry {
     }
 
     /// Replaces the registry contents with all clients in `clients` whose negotiated protocol
-    /// advertises `provider_auth`.
+    /// advertises `provider_auth`, advancing the invalidation epoch.
     pub fn sync_from_clients(&self, clients: &[Arc<PluginClient>]) {
         let mut next = BTreeMap::new();
         for client in clients {
@@ -40,19 +55,35 @@ impl AuthPluginRegistry {
                 _ = next.insert(client.name(), Arc::clone(client));
             }
         }
-        *write_unpoisoned(&self.plugins) = next;
+        *write_unpoisoned(&self.inner.plugins) = next;
+        _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Advances the invalidation epoch so cached credentials in dependent wires are refreshed on
+    /// the next request (for example after interactive login or logout).
+    pub fn invalidate(&self) {
+        _ = self.inner.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Returns the registered provider-auth plugin client for `plugin_name`, if available.
     #[must_use]
     pub fn get(&self, plugin_name: &str) -> Option<Arc<PluginClient>> {
-        read_unpoisoned(&self.plugins).get(plugin_name).cloned()
+        read_unpoisoned(&self.inner.plugins)
+            .get(plugin_name)
+            .cloned()
     }
 
     /// Returns the sorted names of currently registered provider-auth plugins.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
-        read_unpoisoned(&self.plugins).keys().cloned().collect()
+        read_unpoisoned(&self.inner.plugins)
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.inner.epoch.load(Ordering::Acquire)
     }
 }
 
@@ -98,13 +129,14 @@ impl fmt::Debug for ResolvedRequestAuth {
 pub(crate) struct CredentialCache {
     state: Arc<Mutex<CacheState>>,
     provider_name: Option<String>,
-    auth_registry: Option<Arc<AuthPluginRegistry>>,
+    auth_registry: Option<AuthPluginRegistry>,
 }
 
 #[derive(Default)]
 struct CacheState {
     entry: Option<ResolvedCredential>,
     generation: u64,
+    registry_epoch: u64,
 }
 
 impl Default for CredentialCache {
@@ -132,13 +164,19 @@ impl CredentialCache {
     /// [`AuthPluginRegistry`].
     pub(crate) fn with_auth(
         provider_name: Option<String>,
-        auth_registry: Option<Arc<AuthPluginRegistry>>,
+        auth_registry: Option<AuthPluginRegistry>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(CacheState::default())),
             provider_name,
             auth_registry,
         }
+    }
+
+    fn registry_epoch(&self) -> u64 {
+        self.auth_registry
+            .as_ref()
+            .map_or(0, AuthPluginRegistry::epoch)
     }
 
     /// Resolves request headers and transport metadata for `config`, reusing a fresh cached
@@ -197,7 +235,9 @@ impl CredentialCache {
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let mut guard = self.state.lock().await;
         let now = now();
+        let current_epoch = self.registry_epoch();
         if failed_generation != Some(guard.generation)
+            && guard.registry_epoch == current_epoch
             && let Some(cached) = &guard.entry
             && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
@@ -215,7 +255,7 @@ impl CredentialCache {
         }
 
         let force_refresh = failed_generation.is_some();
-        if force_refresh {
+        if force_refresh || guard.registry_epoch != current_epoch {
             guard.entry = None;
         }
         self.refresh_locked(&mut guard, config, force_refresh, env_lookup)
@@ -229,6 +269,7 @@ impl CredentialCache {
         force_refresh: bool,
         env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
+        let resolved_epoch = self.registry_epoch();
         let resolved = self
             .resolve_credential(config, force_refresh, || {
                 env_lookup(config.wire.fallback_env_var())
@@ -240,6 +281,7 @@ impl CredentialCache {
             let wire_hints = merge_wire_hints(config.wire_hints, credential.wire_hints);
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
+            guard.registry_epoch = resolved_epoch;
             guard.entry = from_dynamic_auth.then_some(credential);
             Ok(ResolvedRequestAuth {
                 headers,
@@ -250,6 +292,7 @@ impl CredentialCache {
             })
         } else {
             let headers = build_request_headers(config, None)?;
+            guard.registry_epoch = resolved_epoch;
             guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
@@ -300,7 +343,7 @@ impl CredentialCache {
     ) -> Result<ResolvedCredential, ClientError> {
         let Some(client) = self
             .auth_registry
-            .as_deref()
+            .as_ref()
             .and_then(|registry| registry.get(plugin_name))
         else {
             return Err(ClientError::Auth(format!(
@@ -319,7 +362,7 @@ impl CredentialCache {
             account: config.auth_account.clone(),
         };
 
-        let result = client.resolve_auth(params).await.map_err(|err| {
+        let result = client.auth_resolve(&params).await.map_err(|err| {
             if err.is_auth_required() {
                 ClientError::Auth(format!(
                     "authentication required for provider `{provider}` (plugin `{plugin_name}`); run `ox auth login` or `/login` to sign in"
@@ -341,7 +384,13 @@ impl CredentialCache {
         });
         let expires_at = result
             .expires_at
-            .map(|secs| unix_secs_to_system_time(plugin_name, secs))
+            .map(|secs| {
+                unix_secs_to_system_time(secs).ok_or_else(|| {
+                    ClientError::Auth(format!(
+                        "auth plugin `{plugin_name}` returned an out-of-range expires_at timestamp"
+                    ))
+                })
+            })
             .transpose()?;
 
         if token.is_none() && result.headers.is_empty() {
@@ -368,32 +417,6 @@ fn configured_auth_plugin(config: &ProviderConfig) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-const fn merge_wire_hints(
-    static_hints: ProviderWireHints,
-    dynamic_hints: ProviderWireHints,
-) -> ProviderWireHints {
-    ProviderWireHints {
-        omit_max_output_tokens: static_hints.omit_max_output_tokens
-            || dynamic_hints.omit_max_output_tokens,
-        require_instructions: static_hints.require_instructions
-            || dynamic_hints.require_instructions,
-    }
-}
-
-fn unix_secs_to_system_time(plugin_name: &str, secs: i64) -> Result<SystemTime, ClientError> {
-    let duration = Duration::from_secs(secs.unsigned_abs());
-    let time = if secs >= 0 {
-        UNIX_EPOCH.checked_add(duration)
-    } else {
-        UNIX_EPOCH.checked_sub(duration)
-    };
-    time.ok_or_else(|| {
-        ClientError::Auth(format!(
-            "auth plugin `{plugin_name}` returned an out-of-range expires_at timestamp"
-        ))
-    })
-}
-
 fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {
     existing_auth_headers
         .iter()
@@ -406,9 +429,10 @@ fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&s
 /// All request headers are resolved together here so that when a higher-priority credential
 /// supplies authentication, any lower-priority static authentication header in
 /// `config.extra_headers` (including a different auth scheme on wires that accept multiple) is
-/// suppressed instead of sent alongside it. When `config.auth_command` is absent and
-/// `config.extra_headers` already supplies an authentication header, [`CredentialCache::resolve`]
-/// skips static / env credential resolution and passes `credential = None`.
+/// suppressed instead of sent alongside it. When neither `config.auth_plugin` nor
+/// `config.auth_command` is configured and `config.extra_headers` already supplies an
+/// authentication header, [`CredentialCache::resolve`] skips static / env credential resolution
+/// and passes `credential = None`.
 fn build_request_headers(
     config: &ProviderConfig,
     credential: Option<(&ResolvedCredential, bool)>,
@@ -467,6 +491,18 @@ fn wire_default_headers(wire: ProviderWire) -> &'static [(&'static str, &'static
     }
 }
 
+const fn merge_wire_hints(
+    static_hints: ProviderWireHints,
+    dynamic_hints: ProviderWireHints,
+) -> ProviderWireHints {
+    ProviderWireHints {
+        omit_max_output_tokens: static_hints.omit_max_output_tokens
+            || dynamic_hints.omit_max_output_tokens,
+        require_instructions: static_hints.require_instructions
+            || dynamic_hints.require_instructions,
+    }
+}
+
 #[cfg(test)]
 pub(super) async fn resolve_with_env_fallback(
     config: &ProviderConfig,
@@ -489,13 +525,18 @@ pub(super) fn read_counter(path: &std::path::Path) -> usize {
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::UNIX_EPOCH;
 
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::{fixture_script, test_provider_config};
+    use crate::plugin::{
+        AuthResolveResult, METHOD_AUTH_RESOLVE, PluginCapabilities, PluginManifest, RpcError,
+    };
+    use crate::test_support::{
+        ScriptedPlugin, ScriptedReply, fixture_script, test_provider_config,
+    };
 
     #[tokio::test]
     async fn cache_reuses_credential_for_lifetime_when_expires_at_omitted() {
@@ -873,6 +914,237 @@ mod tests {
             Some("tenant-1")
         );
         assert_eq!(read_counter(&counter), 2);
+    }
+
+    #[tokio::test]
+    async fn auth_plugin_registry_filters_capabilities_and_evicts_removed_clients() {
+        let mut auth_manifest = PluginManifest::new("auth-a", "0.1.0");
+        auth_manifest.capabilities = PluginCapabilities {
+            provider_auth: true,
+            ..PluginCapabilities::default()
+        };
+        let auth_client = Arc::new(
+            ScriptedPlugin::new(auth_manifest)
+                .connect()
+                .await
+                .expect("connect auth-a"),
+        );
+
+        let plain_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest::new("plain-b", "0.1.0"))
+                .connect()
+                .await
+                .expect("connect plain-b"),
+        );
+
+        let registry = AuthPluginRegistry::new();
+        assert_eq!(registry.epoch(), 0);
+
+        registry.sync_from_clients(&[Arc::clone(&auth_client), plain_client]);
+        assert_eq!(registry.names(), vec!["auth-a"]);
+        assert!(registry.get("auth-a").is_some());
+        assert!(registry.get("plain-b").is_none());
+        assert_eq!(registry.epoch(), 1);
+
+        registry.sync_from_clients(&[]);
+        assert_eq!(registry.names(), Vec::<String>::new());
+        assert!(registry.get("auth-a").is_none());
+        assert_eq!(registry.epoch(), 2);
+    }
+
+    #[tokio::test]
+    async fn auth_plugin_precedence_respects_api_key_auth_command_and_extra_headers() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_plugin = Arc::clone(&calls);
+        let registry = connect_scripted_auth_plugin("precedence-auth", move |_| {
+            calls_for_plugin.fetch_add(1, Ordering::SeqCst);
+            ScriptedReply::Result(
+                serde_json::to_value(AuthResolveResult {
+                    token: Some("plugin-tok".into()),
+                    ..AuthResolveResult::default()
+                })
+                .expect("serialize AuthResolveResult"),
+            )
+        })
+        .await;
+
+        let dir = tempdir().unwrap();
+        let counter = dir.path().join("count");
+
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("Authorization".into(), "Bearer stale-extra".into());
+
+        // api_key beats auth_plugin, auth_command, and extra_headers.
+        let with_api_key = ProviderConfig {
+            api_key: Some("static-key".into()),
+            auth_plugin: Some("precedence-auth".into()),
+            auth_command: counter_config(&counter, None, None).auth_command,
+            extra_headers: extra_headers.clone(),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let cache = CredentialCache::with_auth(Some("primary".into()), Some(registry.clone()));
+        let resolved_static = cache.resolve(&with_api_key).await.unwrap();
+        assert!(!resolved_static.from_dynamic_auth);
+        assert_eq!(
+            header_map(&resolved_static.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer static-key")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // auth_plugin beats auth_command and extra_headers when api_key is absent.
+        let with_plugin = ProviderConfig {
+            api_key: None,
+            ..with_api_key
+        };
+        let resolved_plugin = cache.resolve(&with_plugin).await.unwrap();
+        assert!(resolved_plugin.from_dynamic_auth);
+        assert_eq!(
+            header_map(&resolved_plugin.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer plugin-tok")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            !counter.exists(),
+            "auth_command must not run when auth_plugin resolves"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_plugin_error_paths_report_missing_empty_and_rpc_errors() {
+        let empty_registry = AuthPluginRegistry::new();
+        let cfg = ProviderConfig {
+            auth_plugin: Some("missing-plugin".into()),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let missing_err = CredentialCache::with_auth(Some("p".into()), Some(empty_registry))
+            .resolve(&cfg)
+            .await
+            .expect_err("unregistered plugin must fail");
+        assert!(
+            matches!(&missing_err, ClientError::Auth(msg) if msg.contains("missing-plugin")),
+            "unexpected error: {missing_err:?}"
+        );
+
+        let empty_result_registry = connect_scripted_auth_plugin("empty-auth", |_| {
+            ScriptedReply::Result(
+                serde_json::to_value(AuthResolveResult::default())
+                    .expect("serialize empty AuthResolveResult"),
+            )
+        })
+        .await;
+        let empty_cfg = ProviderConfig {
+            auth_plugin: Some("empty-auth".into()),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let empty_err = CredentialCache::with_auth(Some("p".into()), Some(empty_result_registry))
+            .resolve(&empty_cfg)
+            .await
+            .expect_err("empty token and headers must fail");
+        assert!(
+            matches!(&empty_err, ClientError::Auth(msg) if msg.contains("neither a token nor authentication headers")),
+            "unexpected error: {empty_err:?}"
+        );
+
+        let rpc_registry = connect_scripted_auth_plugin("rpc-auth", |_| {
+            ScriptedReply::Error(RpcError::new(-32000, "backend timeout"))
+        })
+        .await;
+        let rpc_cfg = ProviderConfig {
+            auth_plugin: Some("rpc-auth".into()),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let rpc_err = CredentialCache::with_auth(Some("p".into()), Some(rpc_registry))
+            .resolve(&rpc_cfg)
+            .await
+            .expect_err("transient RPC error must fail");
+        assert!(
+            matches!(&rpc_err, ClientError::Auth(msg) if msg.contains("backend timeout")),
+            "unexpected error: {rpc_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_plugin_registry_epoch_invalidates_cached_credentials() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counter_for_plugin = Arc::clone(&counter);
+        let registry = connect_scripted_auth_plugin("epoch-auth", move |_| {
+            let n = counter_for_plugin.fetch_add(1, Ordering::SeqCst) + 1;
+            ScriptedReply::Result(
+                serde_json::to_value(AuthResolveResult {
+                    token: Some(format!("tok-{n}")),
+                    ..AuthResolveResult::default()
+                })
+                .expect("serialize AuthResolveResult"),
+            )
+        })
+        .await;
+
+        let cfg = ProviderConfig {
+            auth_plugin: Some("epoch-auth".into()),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let cache = CredentialCache::with_auth(Some("p".into()), Some(registry.clone()));
+
+        let first = cache.resolve(&cfg).await.unwrap();
+        assert_eq!(
+            header_map(&first.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-1")
+        );
+        let cached = cache.resolve(&cfg).await.unwrap();
+        assert_eq!(cached.generation, first.generation);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        registry.invalidate();
+        let after_invalidate = cache.resolve(&cfg).await.unwrap();
+        assert_eq!(
+            header_map(&after_invalidate.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-2")
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+        let client = registry.get("epoch-auth").expect("registered client");
+        registry.sync_from_clients(&[client]);
+        let after_sync = cache.resolve(&cfg).await.unwrap();
+        assert_eq!(
+            header_map(&after_sync.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-3")
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
+    }
+
+    async fn connect_scripted_auth_plugin<F>(name: &str, on_resolve: F) -> AuthPluginRegistry
+    where
+        F: Fn(AuthResolveParams) -> ScriptedReply + Send + Sync + 'static,
+    {
+        let mut manifest = PluginManifest::new(name, "0.1.0");
+        manifest.capabilities = PluginCapabilities {
+            provider_auth: true,
+            ..PluginCapabilities::default()
+        };
+        let client = Arc::new(
+            ScriptedPlugin::new(manifest)
+                .on_request(METHOD_AUTH_RESOLVE, move |raw| {
+                    let params: AuthResolveParams =
+                        serde_json::from_value(raw).expect("valid AuthResolveParams");
+                    on_resolve(params)
+                })
+                .connect()
+                .await
+                .expect("connect scripted auth plugin"),
+        );
+        let registry = AuthPluginRegistry::new();
+        registry.sync_from_clients(&[client]);
+        registry
     }
 
     fn counter_config(

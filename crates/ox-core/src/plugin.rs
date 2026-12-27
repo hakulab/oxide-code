@@ -331,7 +331,7 @@ impl PluginClient {
 
     /// Returns the plugin's current manifest name.
     pub fn name(&self) -> String {
-        self.manifest_name()
+        lock_unpoisoned(&self.state).manifest.name.clone()
     }
 
     /// Returns the latest [`PluginManifest`] snapshot advertised by the plugin.
@@ -395,7 +395,14 @@ impl PluginClient {
             CrashReplay::ForbidTool(name)
         };
         let result = self
-            .request_with_controls("tool/call", params, options.cancel, options.detach, replay)
+            .request_with_controls(
+                "tool/call",
+                params,
+                self.timeout,
+                options.cancel,
+                options.detach,
+                replay,
+            )
             .await?;
         let parsed: ToolCallResult = serde_json::from_value(result)?;
         Ok(ToolOutput {
@@ -607,9 +614,9 @@ impl PluginClient {
     ///
     /// Forbids crash replay when `params.force_refresh` is `true` so rotating refresh tokens are
     /// never double-spent across an unexpected plugin restart.
-    pub async fn resolve_auth(
+    pub async fn auth_resolve(
         &self,
-        params: AuthResolveParams,
+        params: &AuthResolveParams,
     ) -> Result<AuthResolveResult, PluginError> {
         let replay = if params.force_refresh {
             CrashReplay::Forbid
@@ -626,21 +633,28 @@ impl PluginClient {
     /// Starts an interactive provider authentication flow via `auth/login`.
     pub async fn auth_login(
         &self,
-        params: AuthLoginParams,
+        params: &AuthLoginParams,
     ) -> Result<AuthLoginResult, PluginError> {
         self.auth_login_cancellable(params, None).await
     }
 
     /// Starts an interactive provider authentication flow via `auth/login` with optional
-    /// cancellation.
+    /// cancellation and no per-RPC timeout so interactive login flows can wait for user action.
     pub async fn auth_login_cancellable(
         &self,
-        params: AuthLoginParams,
+        params: &AuthLoginParams,
         cancel: Option<&CancellationToken>,
     ) -> Result<AuthLoginResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self
-            .request_with_cancel(METHOD_AUTH_LOGIN, raw_params, cancel, CrashReplay::Forbid)
+            .request_with_controls(
+                METHOD_AUTH_LOGIN,
+                raw_params,
+                None,
+                cancel,
+                None,
+                CrashReplay::Forbid,
+            )
             .await?;
         Ok(serde_json::from_value(result)?)
     }
@@ -648,7 +662,7 @@ impl PluginClient {
     /// Inspects stored provider authentication status via `auth/status`.
     pub async fn auth_status(
         &self,
-        params: AuthAccountParams,
+        params: &AuthAccountParams,
     ) -> Result<AuthStatusResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self
@@ -660,7 +674,7 @@ impl PluginClient {
     /// Clears stored provider credentials via `auth/logout`.
     pub async fn auth_logout(
         &self,
-        params: AuthAccountParams,
+        params: &AuthAccountParams,
     ) -> Result<AuthLogoutResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self
@@ -682,7 +696,7 @@ impl PluginClient {
         let transport = Arc::clone(&lock_unpoisoned(&self.state).transport);
         if transport.is_closed() {
             let exit_status = transport.shutdown_child().await;
-            log_nonzero_shutdown_exit(&self.manifest_name(), exit_status, &transport);
+            log_nonzero_shutdown_exit(&self.name(), exit_status, &transport);
             return Ok(());
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -697,7 +711,7 @@ impl PluginClient {
             })
             .await;
         let exit_status = transport.shutdown_child().await;
-        log_nonzero_shutdown_exit(&self.manifest_name(), exit_status, &transport);
+        log_nonzero_shutdown_exit(&self.name(), exit_status, &transport);
         match result {
             Ok(_) | Err(PluginError::Closed) => Ok(()),
             Err(PluginError::Io(err))
@@ -773,7 +787,7 @@ impl PluginClient {
         cancel: Option<&CancellationToken>,
         replay: CrashReplay<'_>,
     ) -> Result<Value, PluginError> {
-        self.request_with_controls(method, params, cancel, None, replay)
+        self.request_with_controls(method, params, self.timeout, cancel, None, replay)
             .await
     }
 
@@ -781,6 +795,7 @@ impl PluginClient {
         &self,
         method: &str,
         params: Value,
+        timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
         detach: Option<&CancellationToken>,
         replay: CrashReplay<'_>,
@@ -819,7 +834,7 @@ impl PluginClient {
                     id,
                     method,
                     params,
-                    timeout: self.timeout,
+                    timeout,
                     cancel,
                     detach,
                 })
@@ -832,7 +847,7 @@ impl PluginClient {
                 id,
                 method,
                 params: params.clone(),
-                timeout: self.timeout,
+                timeout,
                 cancel,
                 detach,
             })
@@ -856,7 +871,7 @@ impl PluginClient {
                         id: retry_id,
                         method,
                         params,
-                        timeout: self.timeout,
+                        timeout,
                         cancel,
                         detach,
                     })
@@ -864,10 +879,6 @@ impl PluginClient {
             }
             Err(failure) => Err(failure.error),
         }
-    }
-
-    fn manifest_name(&self) -> String {
-        lock_unpoisoned(&self.state).manifest.name.clone()
     }
 }
 

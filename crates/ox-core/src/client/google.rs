@@ -1,12 +1,13 @@
 //! Native Google Gemini streaming wire implementation.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use futures_util::Stream;
+use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,8 +25,9 @@ pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1
 
 /// Streaming client for the native Google Gemini API.
 ///
-/// By default, tokens resolved from `auth_command` are sent as `Authorization: Bearer`, while
-/// static API keys, key files, and environment variables are sent as `x-goog-api-key`.
+/// By default, tokens resolved from dynamic authentication (`auth_plugin` or `auth_command`) are
+/// sent as `Authorization: Bearer`, while static API keys, key files, and environment variables
+/// are sent as `x-goog-api-key`.
 #[derive(Debug, Clone)]
 pub struct GoogleWire {
     http: reqwest::Client,
@@ -44,7 +46,7 @@ impl GoogleWire {
     pub(super) fn with_auth(
         provider_name: Option<String>,
         config: ProviderConfig,
-        auth_registry: Option<Arc<AuthPluginRegistry>>,
+        auth_registry: Option<AuthPluginRegistry>,
     ) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         Ok(Self {
@@ -85,7 +87,7 @@ impl Wire for GoogleWire {
             &self.credentials,
             |auth| {
                 let url = self.endpoint(&req.model, auth.base_url.as_deref())?;
-                let body = GeminiRequest::from_request(&req)?;
+                let body = GeminiRequest::from_request(&req, auth.wire_hints)?;
                 Ok((url, body))
             },
             GoogleSseParser::default(),
@@ -247,7 +249,7 @@ struct GeminiRequest<'a> {
 }
 
 impl<'a> GeminiRequest<'a> {
-    fn from_request(req: &'a Request) -> Result<Self, ClientError> {
+    fn from_request(req: &'a Request, hints: ProviderWireHints) -> Result<Self, ClientError> {
         let system_instruction = req.system.as_deref().map(|text| GeminiContent {
             role: None,
             parts: vec![GeminiPart::text(text)],
@@ -294,9 +296,14 @@ impl<'a> GeminiRequest<'a> {
                 include_thoughts: Some(true),
             }
         });
-        let generation_config = if req.max_output_tokens.is_some() || thinking_config.is_some() {
+        let max_output_tokens = if hints.omit_max_output_tokens {
+            None
+        } else {
+            req.max_output_tokens
+        };
+        let generation_config = if max_output_tokens.is_some() || thinking_config.is_some() {
             Some(GeminiGenerationConfig {
-                max_output_tokens: req.max_output_tokens,
+                max_output_tokens,
                 thinking_config,
             })
         } else {
@@ -575,7 +582,7 @@ struct GeminiUsageMetadata {
 
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
-    let wire_req = GeminiRequest::from_request(req)?;
+    let wire_req = GeminiRequest::from_request(req, ProviderWireHints::default())?;
     serde_json::to_string(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

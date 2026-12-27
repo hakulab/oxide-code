@@ -43,7 +43,8 @@ impl ProviderWire {
         }
     }
 
-    /// Returns the environment variable checked when no static or command credential resolves.
+    /// Returns the environment variable checked when no static or dynamic (`auth_plugin` or
+    /// `auth_command`) credential resolves.
     pub const fn fallback_env_var(self) -> &'static str {
         match self {
             Self::Google => "GEMINI_API_KEY",
@@ -53,7 +54,7 @@ impl ProviderWire {
     }
 
     /// Returns lowercase HTTP header names that satisfy authentication when present in
-    /// `extra_headers` or `auth_command` JSON headers.
+    /// `extra_headers` or dynamic authentication (`auth_plugin` or `auth_command`) headers.
     pub const fn auth_header_names(self) -> &'static [&'static str] {
         match self {
             Self::Google => &["authorization", "x-goog-api-key"],
@@ -281,8 +282,19 @@ impl ProviderConfig {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde skip_serializing_if requires a reference"
 )]
-const fn is_default_wire_hints(hints: &ProviderWireHints) -> bool {
-    !hints.omit_max_output_tokens && !hints.require_instructions
+fn is_default_wire_hints(hints: &ProviderWireHints) -> bool {
+    *hints == ProviderWireHints::default()
+}
+
+/// Converts a Unix epoch timestamp in seconds to a [`SystemTime`], returning `None` if it falls
+/// outside the representable range.
+pub(crate) fn unix_secs_to_system_time(secs: i64) -> Option<SystemTime> {
+    let duration = Duration::from_secs(secs.unsigned_abs());
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(duration)
+    } else {
+        UNIX_EPOCH.checked_sub(duration)
+    }
 }
 
 #[derive(Deserialize)]
@@ -365,15 +377,8 @@ fn parse_auth_command_output(
 
 fn parse_expires_at(program: &str, value: ExpiresAtValue) -> Result<SystemTime, ConfigError> {
     match value {
-        ExpiresAtValue::Int(secs) => {
-            let duration = Duration::from_secs(secs.unsigned_abs());
-            let time = if secs >= 0 {
-                UNIX_EPOCH.checked_add(duration)
-            } else {
-                UNIX_EPOCH.checked_sub(duration)
-            };
-            time.ok_or_else(|| auth_output_error(program, "expires_at timestamp is out of range"))
-        }
+        ExpiresAtValue::Int(secs) => unix_secs_to_system_time(secs)
+            .ok_or_else(|| auth_output_error(program, "expires_at timestamp is out of range")),
 
         ExpiresAtValue::Float(secs) => {
             if !secs.is_finite() {

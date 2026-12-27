@@ -628,6 +628,10 @@ fn apply_provider_overrides(
         .as_deref()
         .is_some_and(|key| !key.trim().is_empty())
         || provider_cfg.api_key_file.is_some()
+        || provider_cfg
+            .auth_plugin
+            .as_deref()
+            .is_some_and(|plugin| !plugin.trim().is_empty())
         || provider_cfg.auth_command.is_some();
     if !has_config_credentials && let Some(key) = api_key {
         provider_cfg.api_key = Some(key);

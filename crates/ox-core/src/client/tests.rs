@@ -25,14 +25,18 @@ use super::{
     normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
     sse_event_stream_from_bytes,
 };
-use crate::config::{ProviderConfig, ProviderWire, ProviderWireHints};
+use crate::catalog::ModelCatalog;
+use crate::config::{ModelConfig, ProviderConfig, ProviderWire, ProviderWireHints};
 use crate::message::Message;
 use crate::plugin::{
     AUTH_REQUIRED_ERROR_CODE, AuthResolveParams, AuthResolveResult, METHOD_AUTH_RESOLVE,
     PluginCapabilities, PluginManifest, RpcError,
 };
+use crate::subagent::{
+    ConfigModelResolver, ModelResolution, ModelResolver as _, ResolvedModelTarget,
+};
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, TEST_MODEL, fixture_script, test_provider_config,
+    ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, fixture_script, test_provider_config,
 };
 
 const TEST_CA_PEM: &str = indoc! {"
@@ -1092,41 +1096,6 @@ async fn static_api_key_does_not_retry_on_401() {
     }
 }
 
-async fn connect_auth_plugin<F>(name: &str, on_resolve: F) -> Arc<AuthPluginRegistry>
-where
-    F: Fn(AuthResolveParams) -> ScriptedReply + Send + Sync + 'static,
-{
-    let mut manifest = PluginManifest::new(name, "0.1.0");
-    manifest.capabilities = PluginCapabilities {
-        provider_auth: true,
-        ..PluginCapabilities::default()
-    };
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request(METHOD_AUTH_RESOLVE, move |raw| {
-                let params: AuthResolveParams =
-                    serde_json::from_value(raw).expect("valid AuthResolveParams");
-                on_resolve(params)
-            })
-            .connect()
-            .await
-            .expect("connect scripted auth plugin"),
-    );
-    let registry = Arc::new(AuthPluginRegistry::new());
-    registry.sync_from_clients(&[client]);
-    registry
-}
-
-fn openai_ok_sse_response() -> ResponseTemplate {
-    let fixture = WIRE_FIXTURES
-        .iter()
-        .find(|entry| entry.wire == ProviderWire::OpenAi)
-        .expect("OpenAI wire fixture");
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "text/event-stream")
-        .set_body_string(fixture.sse_ok)
-}
-
 #[tokio::test]
 async fn auth_plugin_applies_dynamic_base_url_headers_and_wire_hints() {
     let server = MockServer::start().await;
@@ -1148,7 +1117,7 @@ async fn auth_plugin_applies_dynamic_base_url_headers_and_wire_hints() {
                 base_url: Some(dynamic_base_for_plugin.clone()),
                 expires_at: Some(4_102_444_800),
                 wire_hints: Some(ProviderWireHints {
-                    omit_max_output_tokens: true,
+                    omit_max_output_tokens: false,
                     require_instructions: true,
                 }),
             })
@@ -1162,7 +1131,7 @@ async fn auth_plugin_applies_dynamic_base_url_headers_and_wire_hints() {
         .and(path("/dynamic/responses"))
         .and(header("authorization", "Bearer plugin-tok-1"))
         .and(header("x-account-id", "acct-1"))
-        .respond_with(openai_ok_sse_response())
+        .respond_with(wire_ok_sse_response(ProviderWire::OpenAi))
         .mount(&server)
         .await;
 
@@ -1171,6 +1140,11 @@ async fn auth_plugin_applies_dynamic_base_url_headers_and_wire_hints() {
         ProviderConfig {
             auth_plugin: Some("test-auth".into()),
             auth_account: Some("work".into()),
+            // Static omit_max_output_tokens merges with dynamic require_instructions via OR.
+            wire_hints: ProviderWireHints {
+                omit_max_output_tokens: true,
+                require_instructions: false,
+            },
             no_proxy: true,
             max_retries: Some(0),
             ..test_provider_config(ProviderWire::OpenAi)
@@ -1179,37 +1153,47 @@ async fn auth_plugin_applies_dynamic_base_url_headers_and_wire_hints() {
     )
     .unwrap();
 
-    let mut req = sample_request();
-    req.system = None;
-    req.max_output_tokens = Some(1024);
+    for system in [None, Some(String::new()), Some("custom prompt".into())] {
+        let mut req = sample_request();
+        req.system = system;
+        req.max_output_tokens = Some(1024);
 
-    let events: Vec<ResponseEvent> = wire
-        .stream(req)
-        .await
-        .expect("auth plugin request should succeed")
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-
-    assert!(events.contains(&ResponseEvent::TextDelta("ok".into())));
+        let events: Vec<ResponseEvent> = wire
+            .stream(req)
+            .await
+            .expect("auth plugin request should succeed")
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert!(events.contains(&ResponseEvent::TextDelta("ok".into())));
+    }
 
     let received = server
         .received_requests()
         .await
         .expect("received requests recorded");
-    assert_eq!(received.len(), 1);
-    let body: serde_json::Value = received[0].body_json().expect("valid JSON request body");
-    assert!(
-        body.get("max_output_tokens").is_none(),
-        "omit_max_output_tokens hint should omit max_output_tokens: {body}"
-    );
-    assert_eq!(
-        body.get("instructions"),
-        Some(&json!("")),
-        "require_instructions hint should serialize empty instructions when system is None: {body}"
-    );
+    assert_eq!(received.len(), 3);
+    for (idx, expected_instructions) in [
+        "You are a helpful assistant.",
+        "You are a helpful assistant.",
+        "custom prompt",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body: serde_json::Value = received[idx].body_json().expect("valid JSON request body");
+        assert!(
+            body.get("max_output_tokens").is_none(),
+            "request {idx} should omit max_output_tokens: {body}"
+        );
+        assert_eq!(
+            body.get("instructions"),
+            Some(&json!(expected_instructions)),
+            "request {idx} should set expected instructions: {body}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1224,18 +1208,25 @@ async fn auth_plugin_401_triggers_single_force_refresh() {
             .lock()
             .expect("seen_force_refresh lock")
             .push(params.force_refresh);
-        let token = if params.force_refresh {
-            "fresh-tok"
+        let (token, suffix, hints) = if params.force_refresh {
+            (
+                "fresh-tok",
+                "v2",
+                Some(ProviderWireHints {
+                    omit_max_output_tokens: true,
+                    require_instructions: false,
+                }),
+            )
         } else {
-            "stale-tok"
+            ("stale-tok", "v1", None)
         };
         ScriptedReply::Result(
             serde_json::to_value(AuthResolveResult {
                 token: Some(token.into()),
                 headers: BTreeMap::new(),
-                base_url: Some(base_url.clone()),
+                base_url: Some(format!("{base_url}/{suffix}")),
                 expires_at: None,
-                wire_hints: None,
+                wire_hints: hints,
             })
             .expect("serialize AuthResolveResult"),
         )
@@ -1243,16 +1234,16 @@ async fn auth_plugin_401_triggers_single_force_refresh() {
     .await;
 
     Mock::given(method("POST"))
-        .and(path("/responses"))
+        .and(path("/v1/responses"))
         .and(header("authorization", "Bearer stale-tok"))
         .respond_with(ResponseTemplate::new(401).set_body_string("expired"))
         .mount(&server)
         .await;
 
     Mock::given(method("POST"))
-        .and(path("/responses"))
+        .and(path("/v2/responses"))
         .and(header("authorization", "Bearer fresh-tok"))
-        .respond_with(openai_ok_sse_response())
+        .respond_with(wire_ok_sse_response(ProviderWire::OpenAi))
         .mount(&server)
         .await;
 
@@ -1268,8 +1259,11 @@ async fn auth_plugin_401_triggers_single_force_refresh() {
     )
     .unwrap();
 
+    let mut req = sample_request();
+    req.max_output_tokens = Some(512);
+
     let events: Vec<ResponseEvent> = wire
-        .stream(sample_request())
+        .stream(req)
         .await
         .expect("401 refresh should succeed")
         .collect::<Vec<_>>()
@@ -1282,6 +1276,19 @@ async fn auth_plugin_401_triggers_single_force_refresh() {
     assert_eq!(
         *seen_force_refresh.lock().expect("seen_force_refresh lock"),
         vec![false, true]
+    );
+
+    let received = server
+        .received_requests()
+        .await
+        .expect("received requests recorded");
+    assert_eq!(received.len(), 2);
+    let first_body: serde_json::Value = received[0].body_json().expect("first body JSON");
+    let second_body: serde_json::Value = received[1].body_json().expect("second body JSON");
+    assert_eq!(first_body.get("max_output_tokens"), Some(&json!(512)));
+    assert!(
+        second_body.get("max_output_tokens").is_none(),
+        "401 refresh should rebuild request body with refreshed wire_hints: {second_body}"
     );
 }
 
@@ -1305,7 +1312,7 @@ async fn explicit_config_base_url_overrides_auth_plugin_base_url() {
     Mock::given(method("POST"))
         .and(path("/explicit/responses"))
         .and(header("authorization", "Bearer plugin-tok"))
-        .respond_with(openai_ok_sse_response())
+        .respond_with(wire_ok_sse_response(ProviderWire::OpenAi))
         .mount(&server)
         .await;
 
@@ -1333,6 +1340,158 @@ async fn explicit_config_base_url_overrides_auth_plugin_base_url() {
         .collect();
 
     assert!(events.contains(&ResponseEvent::TextDelta("ok".into())));
+}
+
+#[tokio::test]
+async fn auth_plugin_dynamic_base_url_works_on_anthropic_wire() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let registry = connect_auth_plugin("anthropic-auth", move |_| {
+        ScriptedReply::Result(
+            serde_json::to_value(AuthResolveResult {
+                token: Some("anthropic-tok".into()),
+                headers: BTreeMap::new(),
+                base_url: Some(format!("{base}/anthropic")),
+                expires_at: None,
+                wire_hints: None,
+            })
+            .expect("serialize AuthResolveResult"),
+        )
+    })
+    .await;
+
+    Mock::given(method("POST"))
+        .and(path("/anthropic/v1/messages"))
+        .and(header("x-api-key", "anthropic-tok"))
+        .respond_with(wire_ok_sse_response(ProviderWire::Anthropic))
+        .mount(&server)
+        .await;
+
+    let wire = build_wire_with_auth(
+        Some("anthropic-provider".into()),
+        ProviderConfig {
+            auth_plugin: Some("anthropic-auth".into()),
+            no_proxy: true,
+            max_retries: Some(0),
+            ..test_provider_config(ProviderWire::Anthropic)
+        },
+        Some(registry),
+    )
+    .unwrap();
+    let events: Vec<ResponseEvent> = wire
+        .stream(sample_request())
+        .await
+        .expect("anthropic dynamic base_url should succeed")
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert!(events.contains(&ResponseEvent::TextDelta("ok".into())));
+}
+
+#[tokio::test]
+async fn auth_plugin_google_wire_and_config_model_resolver_apply_base_url_and_hints() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let registry = connect_auth_plugin("google-auth", move |_| {
+        ScriptedReply::Result(
+            serde_json::to_value(AuthResolveResult {
+                token: Some("google-tok".into()),
+                headers: BTreeMap::new(),
+                base_url: Some(format!("{base}/google")),
+                expires_at: None,
+                wire_hints: Some(ProviderWireHints {
+                    omit_max_output_tokens: true,
+                    require_instructions: false,
+                }),
+            })
+            .expect("serialize AuthResolveResult"),
+        )
+    })
+    .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/google/models/{TEST_MODEL}:streamGenerateContent"
+        )))
+        .and(header("authorization", "Bearer google-tok"))
+        .respond_with(wire_ok_sse_response(ProviderWire::Google))
+        .mount(&server)
+        .await;
+
+    let parent_wire: Arc<dyn crate::client::Wire> = Arc::new(ScriptedWire::empty());
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.into(),
+        provider: Some("openai".into()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let providers = BTreeMap::from([(
+        "google-provider".into(),
+        ProviderConfig {
+            auth_plugin: Some("google-auth".into()),
+            no_proxy: true,
+            max_retries: Some(0),
+            ..test_provider_config(ProviderWire::Google)
+        },
+    )]);
+    let models = BTreeMap::from([(
+        "google-fast".into(),
+        ModelConfig {
+            provider: "google-provider".into(),
+            model: TEST_MODEL.into(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    )]);
+    let resolver = ConfigModelResolver::new(
+        parent_wire,
+        Some("parent".into()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        ModelCatalog::default(),
+    )
+    .with_auth_registry(registry);
+
+    let resolved_target = resolver
+        .resolve(None, Some("google-fast"), None)
+        .expect("resolve google target with auth registry");
+    let mut google_req = sample_request();
+    google_req.max_output_tokens = Some(1024);
+    let google_events: Vec<ResponseEvent> = resolved_target
+        .wire
+        .stream(google_req)
+        .await
+        .expect("google wire via ConfigModelResolver should succeed")
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert!(google_events.contains(&ResponseEvent::TextDelta("ok".into())));
+
+    let received = server
+        .received_requests()
+        .await
+        .expect("received requests recorded");
+    assert_eq!(received.len(), 1);
+    let google_body: serde_json::Value = received[0].body_json().expect("google body JSON");
+    assert!(
+        google_body.get("generationConfig").is_none(),
+        "GoogleWire should omit maxOutputTokens when omit_max_output_tokens is set: {google_body}"
+    );
 }
 
 #[tokio::test]
@@ -1372,6 +1531,41 @@ async fn auth_plugin_auth_required_error_is_actionable_without_leaking_secrets()
         !rendered.contains(CANARY) && !format!("{err:?}").contains(CANARY),
         "error must not leak secret payload: {err:?}"
     );
+}
+
+async fn connect_auth_plugin<F>(name: &str, on_resolve: F) -> AuthPluginRegistry
+where
+    F: Fn(AuthResolveParams) -> ScriptedReply + Send + Sync + 'static,
+{
+    let mut manifest = PluginManifest::new(name, "0.1.0");
+    manifest.capabilities = PluginCapabilities {
+        provider_auth: true,
+        ..PluginCapabilities::default()
+    };
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request(METHOD_AUTH_RESOLVE, move |raw| {
+                let params: AuthResolveParams =
+                    serde_json::from_value(raw).expect("valid AuthResolveParams");
+                on_resolve(params)
+            })
+            .connect()
+            .await
+            .expect("connect scripted auth plugin"),
+    );
+    let registry = AuthPluginRegistry::new();
+    registry.sync_from_clients(&[client]);
+    registry
+}
+
+fn wire_ok_sse_response(wire: ProviderWire) -> ResponseTemplate {
+    let fixture = WIRE_FIXTURES
+        .iter()
+        .find(|entry| entry.wire == wire)
+        .expect("wire fixture");
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(fixture.sse_ok)
 }
 
 #[tokio::test]

@@ -1,7 +1,6 @@
 //! Native Anthropic Messages streaming wire implementation.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -45,7 +44,7 @@ impl AnthropicWire {
     pub(super) fn with_auth(
         provider_name: Option<String>,
         config: ProviderConfig,
-        auth_registry: Option<Arc<AuthPluginRegistry>>,
+        auth_registry: Option<AuthPluginRegistry>,
     ) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         Ok(Self {

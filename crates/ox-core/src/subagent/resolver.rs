@@ -131,7 +131,7 @@ pub struct ConfigModelResolver {
     models: BTreeMap<String, ModelConfig>,
     profiles: BTreeMap<String, AgentProfile>,
     catalog: ModelCatalog,
-    auth_registry: Option<Arc<AuthPluginRegistry>>,
+    auth_registry: Option<AuthPluginRegistry>,
     wire_cache: Mutex<BTreeMap<String, Arc<dyn Wire>>>,
 }
 
@@ -165,7 +165,7 @@ impl ConfigModelResolver {
 
     /// Attaches an [`AuthPluginRegistry`] used when building wires for configured providers.
     #[must_use]
-    pub fn with_auth_registry(mut self, registry: Arc<AuthPluginRegistry>) -> Self {
+    pub fn with_auth_registry(mut self, registry: AuthPluginRegistry) -> Self {
         self.auth_registry = Some(registry);
         self
     }

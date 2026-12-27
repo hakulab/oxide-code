@@ -1,7 +1,6 @@
 //! OpenAI Responses API streaming wire implementation.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -20,6 +19,8 @@ use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the OpenAI API.
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+
+const DEFAULT_REQUIRED_INSTRUCTIONS: &str = "You are a helpful assistant.";
 
 /// Streaming client for the OpenAI Responses API.
 #[derive(Debug, Clone)]
@@ -40,7 +41,7 @@ impl OpenAiWire {
     pub(super) fn with_auth(
         provider_name: Option<String>,
         config: ProviderConfig,
-        auth_registry: Option<Arc<AuthPluginRegistry>>,
+        auth_registry: Option<AuthPluginRegistry>,
     ) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         Ok(Self {
@@ -403,7 +404,12 @@ impl<'a> ResponsesRequest<'a> {
             _ => Vec::new(),
         };
         let instructions = if hints.require_instructions {
-            Some(req.system.as_deref().unwrap_or(""))
+            Some(
+                req.system
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(DEFAULT_REQUIRED_INSTRUCTIONS),
+            )
         } else {
             req.system.as_deref()
         };

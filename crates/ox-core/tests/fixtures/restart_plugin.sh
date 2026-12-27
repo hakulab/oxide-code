@@ -153,6 +153,16 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":"%s-%s"}}\n' \
         "$id" "$content_prefix" "$count"
       ;;
+    *'"method":"auth/resolve"'*)
+      if [ -n "$call_count_file" ]; then
+        printf 'x\n' >>"$call_count_file"
+      fi
+      if [ "$crash_first_tool" -eq 1 ] && [ "$count" -eq 1 ]; then
+        exit 1
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"token":"%s-%s"}}\n' \
+        "$id" "$content_prefix" "$count"
+      ;;
     *'"method":"shutdown"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
       exit 0

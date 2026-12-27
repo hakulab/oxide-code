@@ -274,7 +274,7 @@ fn collect_config_warnings(
             let env_var = provider.wire.fallback_env_var();
             warnings.push(format!(
                 "provider `{provider_name}` has no credential source configured \
-                 (set `api_key`, `api_key_file`, `auth_command`, an auth header, \
+                 (set `api_key`, `api_key_file`, `auth_plugin`, `auth_command`, an auth header, \
                  or `{env_var}`, or pass `--api-key`)"
             ));
         }
@@ -294,6 +294,13 @@ fn provider_has_credential_source(
         return true;
     }
     if provider.api_key_file.is_some() {
+        return true;
+    }
+    if provider
+        .auth_plugin
+        .as_deref()
+        .is_some_and(|plugin| !plugin.trim().is_empty())
+    {
         return true;
     }
     if provider

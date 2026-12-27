@@ -3066,3 +3066,221 @@ async fn plugin_client_and_plugin_tool_propagate_file_changes() {
         .expect("PluginTool::execute");
     assert_eq!(via_tool.file_changes, vec![expected]);
 }
+
+#[tokio::test]
+async fn auth_resolve_crash_recovery_replays_normal_but_forbids_force_refresh() {
+    let dir = tempdir().expect("tempdir");
+
+    let normal_spawns = dir.path().join("normal-spawns");
+    let normal_calls = dir.path().join("normal-calls");
+    let normal_cfg = RestartPluginFixture::new("auth-normal", &normal_spawns)
+        .crash_first_tool()
+        .call_count_file(&normal_calls)
+        .content_prefix("tok")
+        .build();
+    let normal_client = PluginClient::spawn(&normal_cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn normal")
+        .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let resolved = normal_client
+        .auth_resolve(&AuthResolveParams {
+            provider: "primary".into(),
+            wire: "openai".into(),
+            force_refresh: false,
+            account: None,
+        })
+        .await
+        .expect("non-refresh auth_resolve should replay after crash");
+    assert_eq!(resolved.token.as_deref(), Some("tok-2"));
+    assert_eq!(read_spawn_count(&normal_spawns), 2);
+    assert_eq!(read_spawn_count(&normal_calls), 2);
+    normal_client.shutdown().await.expect("shutdown normal");
+
+    let refresh_spawns = dir.path().join("refresh-spawns");
+    let refresh_calls = dir.path().join("refresh-calls");
+    let refresh_cfg = RestartPluginFixture::new("auth-refresh", &refresh_spawns)
+        .crash_first_tool()
+        .call_count_file(&refresh_calls)
+        .content_prefix("tok")
+        .build();
+    let refresh_client = PluginClient::spawn(&refresh_cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn refresh")
+        .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let err = refresh_client
+        .auth_resolve(&AuthResolveParams {
+            provider: "primary".into(),
+            wire: "openai".into(),
+            force_refresh: true,
+            account: None,
+        })
+        .await
+        .expect_err("force_refresh auth_resolve must not replay after crash");
+    assert!(
+        matches!(err, PluginError::Closed | PluginError::Io(_)),
+        "expected crash error, got {err:?}"
+    );
+    assert_eq!(read_spawn_count(&refresh_spawns), 2);
+    assert_eq!(read_spawn_count(&refresh_calls), 1);
+    refresh_client.shutdown().await.expect("shutdown refresh");
+}
+
+#[tokio::test]
+async fn auth_login_status_and_logout_round_trip_and_support_cancellation() {
+    let client = connect_auth_rpc_peer().await;
+
+    let login = client
+        .auth_login(&AuthLoginParams {
+            provider: Some("primary".into()),
+            account: None,
+            method: Some("slow".into()),
+            no_browser: true,
+        })
+        .await
+        .expect("interactive auth_login must not hit default 50ms RPC timeout");
+    assert!(login.authenticated);
+    assert_eq!(login.account_id.as_deref(), Some("acct-1"));
+
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cancel_trigger.cancel();
+    });
+    let cancel_err = client
+        .auth_login_cancellable(
+            &AuthLoginParams {
+                provider: Some("primary".into()),
+                account: None,
+                method: Some("hang".into()),
+                no_browser: false,
+            },
+            Some(&cancel),
+        )
+        .await
+        .expect_err("cancelled auth_login must fail");
+    assert!(
+        matches!(cancel_err, PluginError::Cancelled),
+        "expected PluginError::Cancelled, got {cancel_err:?}"
+    );
+
+    let status = client
+        .auth_status(&AuthAccountParams {
+            provider: Some("primary".into()),
+            account: None,
+        })
+        .await
+        .expect("auth_status");
+    assert!(status.authenticated);
+    assert_eq!(status.detail.as_deref(), Some("active"));
+
+    let logout = client
+        .auth_logout(&AuthAccountParams {
+            provider: Some("primary".into()),
+            account: Some("work".into()),
+        })
+        .await
+        .expect("auth_logout");
+    assert!(logout.logged_out);
+    assert_eq!(logout.message.as_deref(), Some("cleared"));
+}
+
+async fn connect_auth_rpc_peer() -> PluginClient {
+    let mut manifest = test_manifest("auth-rpc");
+    manifest.capabilities.provider_auth = true;
+
+    ScriptedPlugin::from_peer(
+        Value::Null,
+        Some(Duration::from_millis(50)),
+        Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            while let Some(msg) = peer.read_message().await {
+                let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+                match method {
+                    "initialize" => {
+                        peer.respond_ok(
+                            &id,
+                            serde_json::to_value(&manifest).expect("serialize manifest"),
+                        )
+                        .await;
+                    }
+                    METHOD_AUTH_LOGIN => {
+                        let req: AuthLoginParams =
+                            serde_json::from_value(params).expect("parse AuthLoginParams");
+                        if req.method.as_deref() == Some("slow") {
+                            // Exceed the 50ms default client timeout to verify auth_login disables
+                            // per-RPC timeouts for interactive flows.
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            peer.respond_ok(
+                                &id,
+                                serde_json::to_value(AuthLoginResult {
+                                    authenticated: true,
+                                    account_id: Some("acct-1".into()),
+                                    account_label: Some("user@example.com".into()),
+                                    expires_at: Some(4_102_444_800),
+                                    message: Some("signed in".into()),
+                                })
+                                .expect("serialize AuthLoginResult"),
+                            )
+                            .await;
+                        } else {
+                            let cancel_msg = peer.read_message().await.expect("cancel message");
+                            assert_eq!(
+                                cancel_msg.get("method").and_then(Value::as_str),
+                                Some(CANCEL_REQUEST_METHOD)
+                            );
+                        }
+                    }
+                    METHOD_AUTH_STATUS => {
+                        let req: AuthAccountParams =
+                            serde_json::from_value(params).expect("parse AuthAccountParams");
+                        assert_eq!(req.provider.as_deref(), Some("primary"));
+                        peer.respond_ok(
+                            &id,
+                            serde_json::to_value(AuthStatusResult {
+                                authenticated: true,
+                                account_id: Some("acct-1".into()),
+                                account_label: Some("user@example.com".into()),
+                                expires_at: Some(4_102_444_800),
+                                detail: Some("active".into()),
+                            })
+                            .expect("serialize AuthStatusResult"),
+                        )
+                        .await;
+                    }
+                    METHOD_AUTH_LOGOUT => {
+                        let req: AuthAccountParams =
+                            serde_json::from_value(params).expect("parse AuthAccountParams");
+                        assert_eq!(req.account.as_deref(), Some("work"));
+                        peer.respond_ok(
+                            &id,
+                            serde_json::to_value(AuthLogoutResult {
+                                logged_out: true,
+                                message: Some("cleared".into()),
+                            })
+                            .expect("serialize AuthLogoutResult"),
+                        )
+                        .await;
+                    }
+                    "shutdown" => {
+                        peer.respond_ok(&id, json!({})).await;
+                        break;
+                    }
+                    other => {
+                        peer.respond_err(&id, &RpcError::method_not_found(other))
+                            .await;
+                    }
+                }
+            }
+        },
+    )
+    .await
+    .expect("connect peer")
+}

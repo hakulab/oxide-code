@@ -103,7 +103,7 @@ impl Drop for RestartLifecycleGuard<'_> {
         if self.active {
             self.client
                 .emit_lifecycle(PluginLifecycleEvent::RestartCancelled {
-                    plugin: self.client.manifest_name(),
+                    plugin: self.client.name(),
                 });
         }
     }
@@ -230,7 +230,7 @@ impl PluginClient {
         };
 
         let exit_status = old_transport.shutdown_child().await;
-        log_unexpected_plugin_exit(&self.manifest_name(), exit_status, &old_transport);
+        log_unexpected_plugin_exit(&self.name(), exit_status, &old_transport);
 
         let mut last_error = String::new();
         let max_attempts = self.restart_backoffs.len();
@@ -244,7 +244,7 @@ impl PluginClient {
             }
 
             let attempt = idx + 1;
-            let plugin_name = self.manifest_name();
+            let plugin_name = self.name();
             self.emit_lifecycle(PluginLifecycleEvent::Restarting {
                 plugin: plugin_name.clone(),
                 attempt,
@@ -297,7 +297,7 @@ impl PluginClient {
         }
 
         Err(PluginError::Unavailable {
-            plugin: self.manifest_name(),
+            plugin: self.name(),
             attempts: max_attempts,
             last_error,
         })

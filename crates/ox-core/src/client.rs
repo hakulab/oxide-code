@@ -27,8 +27,9 @@ use self::auth::{CredentialCache, ResolvedRequestAuth};
 use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
 
-pub use self::auth::AuthPluginRegistry;
 pub use ox_protocol::plugin::ReasoningEffort;
+
+pub use self::auth::AuthPluginRegistry;
 
 /// Formats a user-facing message when `model` does not support configurable reasoning effort.
 #[must_use]
@@ -282,7 +283,7 @@ pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> 
 pub fn build_wire_with_auth(
     provider_name: Option<String>,
     config: ProviderConfig,
-    auth_registry: Option<Arc<AuthPluginRegistry>>,
+    auth_registry: Option<AuthPluginRegistry>,
 ) -> Result<Arc<dyn Wire>, ClientError> {
     let wire: Arc<dyn Wire> = match config.wire {
         ProviderWire::Anthropic => Arc::new(anthropic::AnthropicWire::with_auth(
