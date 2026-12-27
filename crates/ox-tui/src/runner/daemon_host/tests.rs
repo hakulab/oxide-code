@@ -106,8 +106,53 @@ fn translate_session_update_handles_chunks_and_tools() {
     for (label, update, expected) in cases {
         assert_eq!(translate_update(&update), expected, "case `{label}`");
     }
+}
 
-    assert_tool_update_edge_cases();
+#[test]
+fn translate_session_update_handles_tool_diffs_and_steering() {
+    let failed_diff = translate_update(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "c3",
+        "title": "edit",
+        "status": "failed",
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "line 1" } },
+            { "type": "diff", "path": "a.rs", "oldText": "old", "newText": "new" }
+        ]
+    }));
+    match failed_diff {
+        TranslatedSessionUpdate::Agent {
+            event:
+                AgentEvent::ToolResult {
+                    is_error,
+                    content,
+                    display,
+                    ..
+                },
+            ..
+        } => {
+            assert!(is_error);
+            assert_eq!(content, "line 1");
+            assert!(display.is_some());
+        }
+        other => panic!("expected ToolResult, got {other:?}"),
+    }
+
+    let steer = translate_update(&json!({
+        "sessionUpdate": "steering_injected",
+        "mode": "interrupt",
+        "content": [{ "type": "text", "text": "stop now" }]
+    }));
+    assert!(matches!(
+        steer,
+        TranslatedSessionUpdate::Agent {
+            event: AgentEvent::SteeringInjected {
+                mode: ox_core::agent::SteeringMode::Interrupt,
+                ..
+            },
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -210,7 +255,7 @@ fn translate_session_update_handles_usage_compaction_and_notices() {
 }
 
 #[test]
-fn translate_session_update_routes_btw_mode_config_team_and_rewind() {
+fn translate_session_update_routes_btw_mode_config_and_rewind() {
     let (_, btw) = translate_session_update(&json!({
         "sessionId": "s1",
         "_meta": { "seq": 10, "btwId": "btw-1" },
@@ -279,8 +324,108 @@ fn translate_session_update_routes_btw_mode_config_team_and_rewind() {
     for (label, update, expected) in cases {
         assert_eq!(translate_update(&update), expected, "case `{label}`");
     }
+}
 
-    assert_team_update_translations();
+#[test]
+fn translate_session_update_handles_team_updates() {
+    match translate_update(&json!({
+        "sessionUpdate": "team_update",
+        "event": "spawned",
+        "name": "worker-1",
+        "description": "scan repo",
+        "model": "test-model",
+        "lifecycle": "one_shot",
+        "state": "running",
+        "turns": 0
+    })) {
+        TranslatedSessionUpdate::Team(TeamEvent::Spawned(snap)) => {
+            assert_eq!(snap.name, "worker-1");
+            assert_eq!(snap.lifecycle, SpawnLifecycle::OneShot);
+            assert_eq!(snap.state, TeammateState::Running);
+            assert_eq!(snap.reasoning_effort, None);
+            assert_eq!(snap.context_window, None);
+        }
+        other => panic!("expected TeamEvent::Spawned, got {other:?}"),
+    }
+
+    let (_, team_with_options) = translate_session_update(&json!({
+        "sessionId": "root-1",
+        "update": {
+            "sessionUpdate": "team_update",
+            "event": "spawned",
+            "name": "worker-1",
+            "description": "audit",
+            "model": "test-model",
+            "reasoningEffort": "high",
+            "contextWindow": 200_000,
+            "lifecycle": "persistent",
+            "state": "running",
+            "turns": 1,
+            "sessionId": "child-1"
+        }
+    }));
+    match team_with_options {
+        TranslatedSessionUpdate::Team(TeamEvent::Spawned(snap)) => {
+            assert_eq!(snap.name, "worker-1");
+            assert_eq!(snap.reasoning_effort, Some(ReasoningEffort::High));
+            assert_eq!(snap.context_window, Some(200_000));
+            assert_eq!(snap.usage, ox_core::client::Usage::default());
+        }
+        other => panic!("expected Spawned team update, got {other:?}"),
+    }
+
+    let changed = translate_update(&json!({
+        "sessionUpdate": "team_update",
+        "event": "state_changed",
+        "name": "w1",
+        "model": "m",
+        "state": "failed",
+        "error": "boom",
+        "turns": 3,
+        "sessionId": "sub-1"
+    }));
+    assert!(matches!(
+        changed,
+        TranslatedSessionUpdate::Team(TeamEvent::StateChanged {
+            state: TeammateState::Failed(ref err),
+            turns: 3,
+            ..
+        }) if err == "boom"
+    ));
+
+    for (kind, extra) in [
+        ("text_delta", json!({ "text": "hi" })),
+        ("thinking_delta", json!({ "text": "hmm" })),
+        (
+            "tool_call_start",
+            json!({ "toolCallId": "t1", "toolName": "read", "summary": "a.rs" }),
+        ),
+        (
+            "tool_result",
+            json!({ "toolCallId": "t1", "toolName": "read", "isError": true }),
+        ),
+        ("error", json!({ "message": "err" })),
+        ("prompt_rejected", json!({ "reason": "hook" })),
+    ] {
+        let mut update = json!({
+            "sessionUpdate": "team_update",
+            "event": "agent_event",
+            "name": "w1",
+            "kind": kind
+        });
+        if let (Some(dst), Some(src)) = (update.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        assert!(
+            matches!(
+                translate_update(&update),
+                TranslatedSessionUpdate::Team(TeamEvent::AgentEvent { .. })
+            ),
+            "expected TeamEvent::AgentEvent for {kind}"
+        );
+    }
 }
 
 #[test]
@@ -642,8 +787,6 @@ fn apply_daemon_host_event_covers_all_variants() {
     assert_eq!(app.context_window(), Some(100_000));
     assert_eq!(app.session_cost_micros(), Some(4200));
 
-    assert_daemon_notice_events(&mut app);
-
     _ = apply_daemon_host_event(
         DaemonHostEvent::ModeUpdated {
             mode: SessionMode::Auto,
@@ -712,6 +855,64 @@ fn apply_daemon_host_event_covers_all_variants() {
     );
     assert_eq!(app.session_id(), Some("bound-1"));
 
+    let control =
+        apply_daemon_host_event(DaemonHostEvent::Disconnected("eof".to_owned()), &mut app);
+    assert!(matches!(control, LoopControl::Break));
+}
+
+#[test]
+fn apply_daemon_host_event_handles_notices_and_snapshot_reset() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+
+    for (level, expected_severity) in [
+        ("error", crate::notices::NoticeSeverity::Error),
+        ("warning", crate::notices::NoticeSeverity::Warn),
+        ("accent", crate::notices::NoticeSeverity::Accent),
+        ("info", crate::notices::NoticeSeverity::Info),
+    ] {
+        _ = apply_daemon_host_event(
+            DaemonHostEvent::Notice {
+                key: None,
+                level: level.to_owned(),
+                message: Some(format!("msg-{level}")),
+                started_at_ms: None,
+            },
+            &mut app,
+        );
+        let current = app.notices().primary().expect("daemon notice");
+        assert_eq!(current.severity, expected_severity);
+        assert_eq!(current.message, format!("msg-{level}"));
+    }
+
+    let wall_now_ms = app.wall_clock_now_ms();
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::Notice {
+            key: Some("plugin.notice.goal.loop".to_owned()),
+            level: "accent".to_owned(),
+            message: Some("Goal loop active".to_owned()),
+            started_at_ms: Some(wall_now_ms - 15_000),
+        },
+        &mut app,
+    );
+    let keyed = app
+        .notices()
+        .get("plugin.notice.goal.loop")
+        .expect("keyed daemon notice");
+    assert_eq!(keyed.severity, crate::notices::NoticeSeverity::Accent);
+    assert_eq!(keyed.message, "Goal loop active");
+    assert!(keyed.started_at.is_some());
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::Notice {
+            key: Some("plugin.notice.goal.loop".to_owned()),
+            level: "accent".to_owned(),
+            message: None,
+            started_at_ms: None,
+        },
+        &mut app,
+    );
+    assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
+
     // SnapshotReset clears persistent plugin notices when switching daemon sessions.
     _ = apply_daemon_host_event(
         DaemonHostEvent::Notice {
@@ -725,10 +926,6 @@ fn apply_daemon_host_event_covers_all_variants() {
     assert!(app.notices().get("plugin.notice.goal.loop").is_some());
     _ = apply_daemon_host_event(DaemonHostEvent::SnapshotReset, &mut app);
     assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
-
-    let control =
-        apply_daemon_host_event(DaemonHostEvent::Disconnected("eof".to_owned()), &mut app);
-    assert!(matches!(control, LoopControl::Break));
 }
 
 #[test]
@@ -833,15 +1030,15 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
     )));
 }
 
-fn translate_update(update: &serde_json::Value) -> TranslatedSessionUpdate {
-    translate_session_update(&json!({ "sessionId": "s1", "update": update })).1
-}
-
 fn agent_update(event: AgentEvent) -> TranslatedSessionUpdate {
     TranslatedSessionUpdate::Agent {
         session_id: "s1".to_owned(),
         event,
     }
+}
+
+fn translate_update(update: &serde_json::Value) -> TranslatedSessionUpdate {
+    translate_session_update(&json!({ "sessionId": "s1", "update": update })).1
 }
 
 fn notice_update(
@@ -857,202 +1054,4 @@ fn notice_update(
         message: message.map(str::to_owned),
         started_at_ms,
     }
-}
-
-fn assert_tool_update_edge_cases() {
-    let failed_diff = translate_update(&json!({
-        "sessionUpdate": "tool_call_update",
-        "toolCallId": "c3",
-        "title": "edit",
-        "status": "failed",
-        "content": [
-            { "type": "content", "content": { "type": "text", "text": "line 1" } },
-            { "type": "diff", "path": "a.rs", "oldText": "old", "newText": "new" }
-        ]
-    }));
-    match failed_diff {
-        TranslatedSessionUpdate::Agent {
-            event:
-                AgentEvent::ToolResult {
-                    is_error,
-                    content,
-                    display,
-                    ..
-                },
-            ..
-        } => {
-            assert!(is_error);
-            assert_eq!(content, "line 1");
-            assert!(display.is_some());
-        }
-        other => panic!("expected ToolResult, got {other:?}"),
-    }
-
-    let steer = translate_update(&json!({
-        "sessionUpdate": "steering_injected",
-        "mode": "interrupt",
-        "content": [{ "type": "text", "text": "stop now" }]
-    }));
-    assert!(matches!(
-        steer,
-        TranslatedSessionUpdate::Agent {
-            event: AgentEvent::SteeringInjected {
-                mode: ox_core::agent::SteeringMode::Interrupt,
-                ..
-            },
-            ..
-        }
-    ));
-}
-
-fn assert_team_update_translations() {
-    match translate_update(&json!({
-        "sessionUpdate": "team_update",
-        "event": "spawned",
-        "name": "worker-1",
-        "description": "scan repo",
-        "model": "test-model",
-        "lifecycle": "one_shot",
-        "state": "running",
-        "turns": 0
-    })) {
-        TranslatedSessionUpdate::Team(TeamEvent::Spawned(snap)) => {
-            assert_eq!(snap.name, "worker-1");
-            assert_eq!(snap.lifecycle, SpawnLifecycle::OneShot);
-            assert_eq!(snap.state, TeammateState::Running);
-            assert_eq!(snap.reasoning_effort, None);
-            assert_eq!(snap.context_window, None);
-        }
-        other => panic!("expected TeamEvent::Spawned, got {other:?}"),
-    }
-
-    let (_, team_with_options) = translate_session_update(&json!({
-        "sessionId": "root-1",
-        "update": {
-            "sessionUpdate": "team_update",
-            "event": "spawned",
-            "name": "worker-1",
-            "description": "audit",
-            "model": "test-model",
-            "reasoningEffort": "high",
-            "contextWindow": 200_000,
-            "lifecycle": "persistent",
-            "state": "running",
-            "turns": 1,
-            "sessionId": "child-1"
-        }
-    }));
-    match team_with_options {
-        TranslatedSessionUpdate::Team(TeamEvent::Spawned(snap)) => {
-            assert_eq!(snap.name, "worker-1");
-            assert_eq!(snap.reasoning_effort, Some(ReasoningEffort::High));
-            assert_eq!(snap.context_window, Some(200_000));
-            assert_eq!(snap.usage, ox_core::client::Usage::default());
-        }
-        other => panic!("expected Spawned team update, got {other:?}"),
-    }
-
-    let changed = translate_update(&json!({
-        "sessionUpdate": "team_update",
-        "event": "state_changed",
-        "name": "w1",
-        "model": "m",
-        "state": "failed",
-        "error": "boom",
-        "turns": 3,
-        "sessionId": "sub-1"
-    }));
-    assert!(matches!(
-        changed,
-        TranslatedSessionUpdate::Team(TeamEvent::StateChanged {
-            state: TeammateState::Failed(ref err),
-            turns: 3,
-            ..
-        }) if err == "boom"
-    ));
-
-    for (kind, extra) in [
-        ("text_delta", json!({ "text": "hi" })),
-        ("thinking_delta", json!({ "text": "hmm" })),
-        (
-            "tool_call_start",
-            json!({ "toolCallId": "t1", "toolName": "read", "summary": "a.rs" }),
-        ),
-        (
-            "tool_result",
-            json!({ "toolCallId": "t1", "toolName": "read", "isError": true }),
-        ),
-        ("error", json!({ "message": "err" })),
-        ("prompt_rejected", json!({ "reason": "hook" })),
-    ] {
-        let mut update = json!({
-            "sessionUpdate": "team_update",
-            "event": "agent_event",
-            "name": "w1",
-            "kind": kind
-        });
-        if let (Some(dst), Some(src)) = (update.as_object_mut(), extra.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-        assert!(
-            matches!(
-                translate_update(&update),
-                TranslatedSessionUpdate::Team(TeamEvent::AgentEvent { .. })
-            ),
-            "expected TeamEvent::AgentEvent for {kind}"
-        );
-    }
-}
-
-fn assert_daemon_notice_events(app: &mut App) {
-    for (level, expected_severity) in [
-        ("error", crate::notices::NoticeSeverity::Error),
-        ("warning", crate::notices::NoticeSeverity::Warn),
-        ("accent", crate::notices::NoticeSeverity::Accent),
-        ("info", crate::notices::NoticeSeverity::Info),
-    ] {
-        _ = apply_daemon_host_event(
-            DaemonHostEvent::Notice {
-                key: None,
-                level: level.to_owned(),
-                message: Some(format!("msg-{level}")),
-                started_at_ms: None,
-            },
-            app,
-        );
-        let current = app.notices().primary().expect("daemon notice");
-        assert_eq!(current.severity, expected_severity);
-        assert_eq!(current.message, format!("msg-{level}"));
-    }
-
-    let wall_now_ms = app.wall_clock_now_ms();
-    _ = apply_daemon_host_event(
-        DaemonHostEvent::Notice {
-            key: Some("plugin.notice.goal.loop".to_owned()),
-            level: "accent".to_owned(),
-            message: Some("Goal loop active".to_owned()),
-            started_at_ms: Some(wall_now_ms - 15_000),
-        },
-        app,
-    );
-    let keyed = app
-        .notices()
-        .get("plugin.notice.goal.loop")
-        .expect("keyed daemon notice");
-    assert_eq!(keyed.severity, crate::notices::NoticeSeverity::Accent);
-    assert_eq!(keyed.message, "Goal loop active");
-    assert!(keyed.started_at.is_some());
-
-    _ = apply_daemon_host_event(
-        DaemonHostEvent::Notice {
-            key: Some("plugin.notice.goal.loop".to_owned()),
-            level: "accent".to_owned(),
-            message: None,
-            started_at_ms: None,
-        },
-        app,
-    );
-    assert_eq!(app.notices().get("plugin.notice.goal.loop"), None);
 }

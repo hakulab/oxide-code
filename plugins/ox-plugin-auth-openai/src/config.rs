@@ -232,23 +232,7 @@ mod tests {
     use super::{PluginConfig, build_http_client, validate_endpoint_url};
 
     #[test]
-    fn validate_endpoint_url_enforces_https_for_non_loopback() {
-        assert!(validate_endpoint_url("https://auth.openai.com", "issuer").is_ok());
-        assert!(validate_endpoint_url("http://127.0.0.1:8080", "issuer").is_ok());
-        assert!(validate_endpoint_url("http://localhost:8080", "issuer").is_ok());
-        assert!(validate_endpoint_url("http://[::1]:8080", "issuer").is_ok());
-
-        let err = validate_endpoint_url("http://auth.openai.com", "issuer")
-            .expect_err("plain HTTP for non-loopback must fail");
-        assert!(err.to_string().contains("loopback"));
-
-        let err = validate_endpoint_url("ftp://auth.openai.com", "issuer")
-            .expect_err("non-HTTP scheme must fail");
-        assert!(err.to_string().contains("unsupported URL scheme"));
-    }
-
-    #[test]
-    fn config_rejects_non_loopback_callback_host_and_relative_callback_path() {
+    fn config_validates_defaults_and_rejects_invalid_callback_settings() {
         PluginConfig::default()
             .validate()
             .expect("default config should validate");
@@ -264,6 +248,22 @@ mod tests {
             ..PluginConfig::default()
         };
         assert!(bad_path.validate().is_err());
+    }
+
+    #[test]
+    fn validate_endpoint_url_enforces_https_for_non_loopback() {
+        assert!(validate_endpoint_url("https://auth.openai.com", "issuer").is_ok());
+        assert!(validate_endpoint_url("http://127.0.0.1:8080", "issuer").is_ok());
+        assert!(validate_endpoint_url("http://localhost:8080", "issuer").is_ok());
+        assert!(validate_endpoint_url("http://[::1]:8080", "issuer").is_ok());
+
+        let err = validate_endpoint_url("http://auth.openai.com", "issuer")
+            .expect_err("plain HTTP for non-loopback must fail");
+        assert!(err.to_string().contains("loopback"));
+
+        let err = validate_endpoint_url("ftp://auth.openai.com", "issuer")
+            .expect_err("non-HTTP scheme must fail");
+        assert!(err.to_string().contains("unsupported URL scheme"));
     }
 
     #[tokio::test]
