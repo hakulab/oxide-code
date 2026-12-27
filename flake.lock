@@ -209,11 +209,28 @@
         "type": "github"
       }
     },
+    "plugins": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798394414,
+        "narHash": "sha256-IMSTIbhf61AC3EW2rFDvUCWt+k4q/PmcaKMIeBiF9n8=",
+        "owner": "hakulab",
+        "repo": "plugins",
+        "rev": "1c967770e8c8141c91b736fba53f06b5b235c24d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hakulab",
+        "repo": "plugins",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "agent-memory": "agent-memory",
         "devkit": "devkit_2",
         "nixpkgs": "nixpkgs_2",
+        "plugins": "plugins",
         "rust-overlay": "rust-overlay_2"
       }
     },

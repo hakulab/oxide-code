@@ -51,6 +51,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | [Skills]    | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
 | [Subagents] | Subagent delegation, `invoke_subagent`, and unified profiles     |
 | [ACP]       | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
+| [Packages]  | Bundled resource packages, `package_roots`, and `package.toml`   |
 
 ### Plugins
 
@@ -112,6 +113,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md
+[Packages]: reference/extensions/packages.md
 [Performance]: reference/core/performance.md
 [Permissions]: reference/core/permissions.md
 [Plugin Callbacks]: reference/plugins/callbacks.md

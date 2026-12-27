@@ -74,8 +74,8 @@ $XDG_CONFIG_HOME/ox/
 
 Hidden files (leading `.`) are ignored. `profiles/` loads `.toml` files first and `.md` files second (so Markdown overrides TOML on key collisions within the same directory), while the other per-kind directories load `.toml` files. Layers merge deterministically from lowest to highest precedence:
 
-1. Auto-discovered bundled resource packages (`packages/*`, deduplicated by canonical path)
-2. Declared `package_roots` (in list order, deduplicated by canonical path)
+1. Auto-discovered [bundled resource packages][Packages] (`packages/*`, deduplicated by canonical path)
+2. Declared [`package_roots`][Package Roots] (in list order, deduplicated by canonical path)
 3. `config.toml`
 4. `config.d/*.toml` (lexicographical filename order)
 5. Per-kind directories listed above
@@ -87,58 +87,6 @@ Merge behavior depends on value kind:
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
 - **Nested tables** (see [Agent Behavior], [Extensions], and [TUI][tui-section] below): merge recursively by key.
 - **Scalars**: take the highest-precedence non-empty value.
-
-## Package Roots
-
-`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout as `$XDG_CONFIG_HOME/ox/` above, plus an optional `package.toml` manifest.
-
-If you list a bundled package in `package_roots`, even through a symlink, `ox` loads it only at its first explicit position, giving it precedence over automatically discovered packages.
-
-### Bundled Resource Packages
-
-`ox` auto-discovers native resource packages containing `package.toml` at lowest precedence (`workspace > user config > explicit package_roots > bundled packages`), deduplicated by canonical path. Search locations load from lowest to highest precedence:
-
-1. `<exe-dir>/packages/*`: extracted release archives
-2. `<exe-dir>/../share/ox/packages/*`: Homebrew and FHS installs
-3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS`: wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
-4. `$XDG_DATA_HOME/ox/packages/*`: Home Manager and user data installs
-
-Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages.
-
-### `package.toml` Manifest
-
-```toml title="package.toml"
-name = "team-pack"
-version = "0.1.0"
-description = "Shared team profiles, skills, and prompts for oxide-code"
-license = "MIT"
-authors = ["acme"]
-homepage = "https://example.com/team-pack"
-repository = "https://github.com/acme/team-pack"
-min_ox_version = "0.1.0"
-```
-
-All fields are optional, and unknown keys are ignored for forward compatibility:
-
-| Field            | Type       | Default        | Description                                           |
-| ---------------- | ---------- | -------------- | ----------------------------------------------------- |
-| `name`           | `string`   | directory name | Human-readable package name                           |
-| `version`        | `string`   | None           | Semantic version of the package                       |
-| `description`    | `string`   | None           | Short summary of the package                          |
-| `license`        | `string`   | None           | SPDX license identifier                               |
-| `authors`        | `string[]` | `[]`           | Package authors                                       |
-| `homepage`       | `string`   | None           | Package homepage URL                                  |
-| `repository`     | `string`   | None           | Source repository URL                                 |
-| `min_ox_version` | `string`   | None           | Minimum `ox` semantic version required by the package |
-
-If the running version of `ox` is older than `min_ox_version` or the declared version is invalid, `ox` logs a warning and continues loading the package. `ox doctor` reports the same warning.
-
-Package roots follow these rules:
-
-- **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
-- **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
-- **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `session_mode`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, `acp`, or `daemon` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -201,7 +149,7 @@ env = { RUST_LOG = "info" }
 | `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
 | `session_mode`    | `string`  | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
 | `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
-| `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
+| `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration (see [Packages])                                |
 
 ## Models and Providers
 
@@ -461,6 +409,8 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
 [OpenAI Auth Plugin]: ../../../plugins/ox-plugin-auth-openai/README.md
+[Package Roots]: ../extensions/packages.md#package-roots
+[Packages]: ../extensions/packages.md
 [Permissions]: permissions.md
 [Plugin Protocol]: ../plugins/protocol.md#configuration
 [Project Trust]: trust.md
@@ -469,12 +419,10 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [reasoning effort]: models.md#reasoning-effort-clamping
 [Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
 [Sessions]: sessions.md
-[Skills]: ../extensions/skills.md
 [Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md
 [Statusline]: ../tui/statusline.md
 [Statusline Plugin]: ../../../plugins/ox-plugin-statusline/README.md
 [Subagents]: ../extensions/subagents.md
-[System Prompt]: system-prompt.md
 [teammate-tools]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering
 [Themes]: ../tui/themes.md
 [TUI]: ../tui/tui.md

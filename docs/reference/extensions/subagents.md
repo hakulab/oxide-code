@@ -80,8 +80,8 @@ Markdown frontmatter accepts the [profile fields][profiles-config] except `syste
 
 Profiles with the same name replace one another in full. Within each package or configuration root, profiles follow the [configuration loading order]. From lowest to highest precedence, the sources are:
 
-1. Auto-discovered bundled packages (`packages/*`)
-2. Declared `package_roots` (in list order)
+1. Auto-discovered [bundled packages][Bundled Resource Packages] (`packages/*`)
+2. Declared [`package_roots`][Package Roots] (in list order)
 3. Active user configuration root
 4. `<workdir>/.ox/profiles/` (`*.toml`, then `*.md`, only when the workspace is trusted)
 
@@ -151,6 +151,7 @@ Foreground `invoke_subagent` runs emit throttled single-line progress updates re
 - **Exit guard**: When active background tasks exist, `/quit` and `quit` prompt before cancelling them, idle `Ctrl+C` / `Ctrl+D` double-press warns about the running count, and confirmed exit appends a cancellation summary to the persisted parent session.
 
 [ACP]: acp.md#streaming-updates
+[Bundled Resource Packages]: packages.md#bundled-resource-packages
 [CLI]: ../core/cli.md#provider-flags
 [Commands]: ../tui/commands.md#session-picker
 [Configuration]: ../core/configuration.md#modelsname
@@ -158,6 +159,7 @@ Foreground `invoke_subagent` runs emit throttled single-line progress updates re
 [Keybindings]: ../tui/keybindings.md#task-preview
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../core/models.md
+[Package Roots]: packages.md#package-roots
 [Plugin Callbacks]: ../plugins/callbacks.md#hostcomplete
 [profiles-config]: ../core/configuration.md#profiles
 [Sessions]: ../core/sessions.md

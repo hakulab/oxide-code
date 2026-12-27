@@ -161,7 +161,7 @@ See [`catppuccin-mocha.toml`][catppuccin-mocha] for an example of the default pa
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md#top-level-fields
 [material-dark]: ../../../crates/ox-tui/themes/material-dark.toml
-[Package Roots]: ../core/configuration.md#package-roots
+[Package Roots]: ../extensions/packages.md#package-roots
 [Statusline]: statusline.md
 [themes-dir]: ../../../crates/ox-tui/themes/
 [TUI]: tui.md

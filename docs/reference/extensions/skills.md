@@ -19,7 +19,7 @@ sidebar:
 6. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
 7. `<bundled_package>/skills` from auto-discovered bundled resource packages (see [Bundled Resource Packages])
 
-Official bundled resources live in the `packages/default/` native resource package and ship with `ox` packages. The bundled `/feedback` skill files bug reports and feature requests, `/insights` analyzes local sessions incrementally to surface friction patterns and `AGENTS.md` suggestions, and the model-only `goal` skill guides `ox-plugin-goal` loops. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+Bundled skills ship in auto-discovered resource packages (see [Bundled Resource Packages]). Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 
@@ -67,10 +67,10 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 
 - **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing [commands][Commands] or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
 
-[Bundled Resource Packages]: ../core/configuration.md#bundled-resource-packages
+[Bundled Resource Packages]: packages.md#bundled-resource-packages
 [Commands]: ../tui/commands.md
 [Compaction]: ../core/compaction.md#deterministic-preservation
-[Package Roots]: ../core/configuration.md#package-roots
+[Package Roots]: packages.md#package-roots
 [Project Trust]: ../core/trust.md
 [System Prompt]: ../core/system-prompt.md
 [YAML 1.2]: https://yaml.org/spec/1.2.2/

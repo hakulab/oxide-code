@@ -29,9 +29,9 @@ nix run 'github:hakulab/oxide-code#ox-plugin-mcp'
 
 The flake exports core and plugin packages per system:
 
-- `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH` and the bundled official resource package under `share/ox/packages/default`.
+- `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH` and the [bundled resource packages][Bundled Resource Packages] under `share/ox/packages/`.
 - `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins or resources. On Linux, it is wrapped with `bubblewrap` (`bwrap`) appended to `PATH` for OS-level sandboxing, which `default`, `overlays.default`, and `homeManagerModules.default` inherit.
-- `packages.<system>.ox-resources`: [Bundled official resource package][Bundled Resource Packages] installed under `share/ox/packages/default`.
+- `packages.<system>.ox-resources`: [Bundled resource packages][Bundled Resource Packages] installed under `share/ox/packages/`.
 - `packages.<system>.<plugin>`: Individual official plugin binaries. See [Official Plugins] for package names and descriptions.
 
 ## Overlay
@@ -86,10 +86,11 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
 - `programs.oxide-code.enable`: Install `ox` and manage its configuration.
 - `programs.oxide-code.package`: Core package to install (defaults to `packages.<system>.ox` from this flake).
 - `programs.oxide-code.defaultPlugins.<name>`: Install the corresponding official plugin binary (defaults to `true` for every plugin listed in [Official Plugins]).
-- `programs.oxide-code.defaultResources.enable`: Install the bundled official resource package from `ox-resources` into `$XDG_DATA_HOME/ox/packages/default` (defaults to `true`).
 - `programs.oxide-code.plugins`: Extra plugin packages installed alongside `ox` in `home.packages`.
+- `programs.oxide-code.defaultResources.enable`: Link the [bundled resource packages][Bundled Resource Packages] from `ox-resources` into `$XDG_DATA_HOME/ox/packages/` (defaults to `true`).
+- `programs.oxide-code.resourcePackages`: Attribute set mapping package names to paths, linked into `$XDG_DATA_HOME/ox/packages/<name>` (defaults to `{ }`).
 - `programs.oxide-code.settings`: Freeform TOML attribute set written to `$XDG_CONFIG_HOME/ox/config.toml` when non-empty. See the [Configuration] reference for the full schema.
 
-[Bundled Resource Packages]: ../reference/core/configuration.md#bundled-resource-packages
+[Bundled Resource Packages]: ../reference/extensions/packages.md#bundled-resource-packages
 [Configuration]: ../reference/core/configuration.md
 [Official Plugins]: ../reference/plugins/index.md

@@ -1164,14 +1164,16 @@ fn discover_bundled_package_dirs_orders_filters_and_deduplicates() {
     };
 
     let exe_pkg = exe_dir.join("packages/01-exe");
-    let share_pkg = prefix.join("share/ox/packages/02-share");
+    let share_pkg_b = prefix.join("share/ox/packages/02b-share");
+    let share_pkg_a = prefix.join("share/ox/packages/02a-share");
     let second_data_dir_pkg = xdg_data_dir_b.join("ox/packages/03-dir-b");
     let first_data_dir_pkg = xdg_data_dir_a.join("ox/packages/04-dir-a");
     let home_pkg = xdg_data_home.join("ox/packages/05-home");
 
     for pkg in [
         &exe_pkg,
-        &share_pkg,
+        &share_pkg_b,
+        &share_pkg_a,
         &second_data_dir_pkg,
         &first_data_dir_pkg,
         &home_pkg,
@@ -1196,7 +1198,8 @@ fn discover_bundled_package_dirs_orders_filters_and_deduplicates() {
         discovered,
         vec![
             exe_pkg,
-            share_pkg,
+            share_pkg_a,
+            share_pkg_b,
             second_data_dir_pkg,
             first_data_dir_pkg,
             home_pkg,
@@ -1211,44 +1214,41 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
     let explicit_pkg = dir.path().join("explicit-pkg");
     let user_root = dir.path().join("user");
 
-    fs::create_dir_all(bundled_pkg.join("skills")).unwrap();
-    fs::create_dir_all(bundled_pkg.join("prompts")).unwrap();
-    fs::create_dir_all(bundled_pkg.join("themes")).unwrap();
-    fs::create_dir_all(bundled_pkg.join("profiles")).unwrap();
-    fs::write(
-        bundled_pkg.join("package.toml"),
+    for subdir in ["skills", "prompts"] {
+        fs::create_dir_all(bundled_pkg.join(subdir)).unwrap();
+    }
+    write_test_file(
+        &bundled_pkg,
+        "package.toml",
         indoc! {r#"
             name = "default"
             version = "0.2.0-rc.1"
             description = "Bundled default"
         "#},
-    )
-    .unwrap();
-    fs::write(
-        bundled_pkg.join("profiles/helper.toml"),
+    );
+    write_test_file(
+        &bundled_pkg,
+        "profiles/helper.toml",
         r#"system_prompt = "bundled""#,
-    )
-    .unwrap();
-    fs::write(bundled_pkg.join("themes/base.toml"), "# bundled").unwrap();
-    fs::write(bundled_pkg.join("AGENTS.md"), "bundled agents").unwrap();
+    );
+    write_test_file(&bundled_pkg, "themes/base.toml", "# bundled");
+    write_test_file(&bundled_pkg, "AGENTS.md", "bundled agents");
 
     fs::create_dir_all(explicit_pkg.join("skills")).unwrap();
-    fs::create_dir_all(explicit_pkg.join("themes")).unwrap();
-    fs::create_dir_all(explicit_pkg.join("profiles")).unwrap();
-    fs::write(explicit_pkg.join("package.toml"), r#"name = "explicit""#).unwrap();
-    fs::write(
-        explicit_pkg.join("profiles/helper.toml"),
+    write_test_file(&explicit_pkg, "package.toml", r#"name = "explicit""#);
+    write_test_file(
+        &explicit_pkg,
+        "profiles/helper.toml",
         r#"system_prompt = "explicit""#,
-    )
-    .unwrap();
-    fs::write(explicit_pkg.join("themes/base.toml"), "# explicit").unwrap();
+    );
+    write_test_file(&explicit_pkg, "themes/base.toml", "# explicit");
 
     fs::create_dir_all(user_root.join("skills")).unwrap();
-    fs::write(
-        user_root.join("config.toml"),
-        format!(r#"package_roots = ["{}"]"#, explicit_pkg.display()),
-    )
-    .unwrap();
+    write_test_file(
+        &user_root,
+        "config.toml",
+        &format!(r#"package_roots = ["{}"]"#, explicit_pkg.display()),
+    );
 
     let loaded =
         Config::load_from_dir_with_bundled(&user_root, std::slice::from_ref(&bundled_pkg)).unwrap();
@@ -1288,10 +1288,21 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
         vec![bundled_pkg.join("skills")]
     );
 
-    // Bundled-only mode (no user config directory at all).
-    let bundled_only = Config::load_bundled_only(std::slice::from_ref(&bundled_pkg)).unwrap();
+    // Bundled-only mode (no user config directory at all), including multiple bundled packages.
+    let essentials = dir.path().join("bundled-essentials");
+    fs::create_dir_all(essentials.join("skills")).unwrap();
+    write_test_file(&essentials, "package.toml", r#"name = "essentials""#);
+
+    let bundled_only =
+        Config::load_bundled_only(&[bundled_pkg.clone(), essentials.clone()]).unwrap();
     assert!(!bundled_only.has_user_config);
-    assert_eq!(bundled_only.package_roots.len(), 1);
+    assert_eq!(bundled_only.package_roots.len(), 2);
+    assert_eq!(bundled_only.package_roots[0].name, "default");
+    assert_eq!(bundled_only.package_roots[1].name, "essentials");
+    assert_eq!(
+        bundled_only.package_skill_dirs(),
+        vec![bundled_pkg.join("skills"), essentials.join("skills")]
+    );
     assert_eq!(
         bundled_only.config.profiles["helper"]
             .system_prompt
@@ -1346,4 +1357,10 @@ fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin
         loaded.config.profiles["shared"].system_prompt.as_deref(),
         Some("from a")
     );
+}
+
+fn write_test_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
 }

@@ -28,7 +28,7 @@ preset = "nerd"
 density = "compact"
 ```
 
-At startup, `ox` looks up a preset name in the configuration root, then in explicit `package_roots` (last to first), then in bundled packages, and finally in the built-in presets.
+At startup, `ox` looks up a preset name in the configuration root, then in explicit [`package_roots`][Package Roots] (last to first), then in [bundled packages][Bundled Resource Packages], and finally in the built-in presets.
 
 ### Built-in Presets
 
@@ -280,6 +280,7 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 - [Commands]: interactive TUI slash commands and input triggers.
 - [Keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
 
+[Bundled Resource Packages]: ../extensions/packages.md#bundled-resource-packages
 [cli-doctor]: ../core/cli.md#ox-doctor
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md
@@ -287,6 +288,7 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 [Keybindings]: keybindings.md
 [keybindings-inspector]: keybindings.md#inspector-overlay-plugin-and-doctor
 [keybindings-mouse]: keybindings.md#mouse
+[Package Roots]: ../extensions/packages.md#package-roots
 [Plugin Callbacks]: ../plugins/callbacks.md#hostemit_hint
 [preset-ascii]: ../../../crates/ox-tui/tui/ascii.toml
 [preset-default]: ../../../crates/ox-tui/tui/default.toml

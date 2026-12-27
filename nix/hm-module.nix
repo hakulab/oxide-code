@@ -26,6 +26,13 @@ self: {
             name: plugin: lib.optional cfg.defaultPlugins.${name} selfPkgs.${plugin.package}
           ) officialPlugins
         );
+
+        defaultResourcePackages = lib.genAttrs selfPkgs.ox-resources.packageNames (
+          name: "${selfPkgs.ox-resources}/share/ox/packages/${name}"
+        );
+
+        linkedResourcePackages =
+          lib.optionalAttrs cfg.defaultResources.enable defaultResourcePackages // cfg.resourcePackages;
       in
       {
         # ------------------------------------------------------------------------------------------
@@ -50,17 +57,28 @@ self: {
             }
           ) officialPlugins;
 
-          defaultResources.enable = lib.mkOption {
-            type = lib.types.bool;
-            default = true;
-            description = "Whether to install the bundled official resource package into `$XDG_DATA_HOME/ox/packages/default`.";
-          };
-
           plugins = lib.mkOption {
             type = lib.types.listOf lib.types.package;
             default = [ ];
             example = lib.literalExpression "[ pkgs.my-ox-plugin ]";
             description = "Extra plugin packages to install alongside oxide-code.";
+          };
+
+          defaultResources.enable = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether to install the bundled resource packages into `$XDG_DATA_HOME/ox/packages/`.";
+          };
+
+          resourcePackages = lib.mkOption {
+            type = lib.types.attrsOf lib.types.path;
+            default = { };
+            example = lib.literalExpression ''
+              {
+                hakula-languages = "''${inputs.plugins}/plugins/hakula-languages";
+              }
+            '';
+            description = "Extra resource packages to link into `$XDG_DATA_HOME/ox/packages/<name>`.";
           };
 
           settings = lib.mkOption {
@@ -90,10 +108,13 @@ self: {
             source = toml.generate "ox-config.toml" cfg.settings;
           };
 
-          xdg.dataFile."ox/packages/default" = lib.mkIf cfg.defaultResources.enable {
-            source = "${selfPkgs.ox-resources}/share/ox/packages/default";
-            recursive = true;
-          };
+          xdg.dataFile = lib.mapAttrs' (
+            name: source:
+            lib.nameValuePair "ox/packages/${name}" {
+              inherit source;
+              recursive = true;
+            }
+          ) linkedResourcePackages;
         };
       }
     )

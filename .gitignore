@@ -1,4 +1,5 @@
 # Build output
+/packages/essentials/
 /target/
 /website/.astro/
 /website/dist/

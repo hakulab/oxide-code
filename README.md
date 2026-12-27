@@ -94,7 +94,7 @@ Copyright (c) 2026 [Hakula]. Licensed under the [MIT License][license].
 [Nix guide]: docs/guides/nix.md
 [Official Plugins]: docs/reference/plugins/index.md
 [ox.hakula.xyz]: https://ox.hakula.xyz
-[Package Roots]: docs/reference/core/configuration.md#package-roots
+[Package Roots]: docs/reference/extensions/packages.md#package-roots
 [Performance]: docs/reference/core/performance.md
 [Skills]: docs/reference/extensions/skills.md
 [Statusline]: docs/reference/tui/statusline.md
