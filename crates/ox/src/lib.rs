@@ -277,7 +277,7 @@ pub(crate) struct AcpArgs {
 }
 
 /// Interactive chat TUI flags.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub(crate) struct ChatArgs {
     /// Workspace, provider, and model flags.
     #[command(flatten)]
@@ -285,6 +285,15 @@ pub(crate) struct ChatArgs {
     /// Session persistence flags.
     #[command(flatten)]
     pub(crate) session: ChatSessionArgs,
+    /// Host the session in the local `ox daemon` (auto-starting if needed).
+    #[arg(long, conflicts_with = "no_daemon")]
+    pub(crate) daemon: bool,
+    /// Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`.
+    #[arg(long, conflicts_with = "daemon")]
+    pub(crate) no_daemon: bool,
+    /// Path to the `ox daemon` Unix domain socket.
+    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
+    pub(crate) socket: Option<PathBuf>,
 }
 
 /// Headless agent execution flags.
@@ -487,6 +496,13 @@ pub async fn run() -> Result<()> {
     let cli = Cli::from_arg_matches(&matches)?;
     let log_mode = match cli.command {
         None | Some(Command::Chat(_)) => logging::LogMode::Tui,
+        Some(Command::Attach(ref attach))
+            if !attach.raw
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                && std::io::IsTerminal::is_terminal(&std::io::stdout()) =>
+        {
+            logging::LogMode::Tui
+        }
         Some(
             Command::Acp(_)
             | Command::Attach(_)
@@ -640,6 +656,35 @@ mod tests {
     #[test]
     fn cli_command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_parses_chat_daemon_flags_and_attach_raw() {
+        let chat_daemon = Cli::try_parse_from(["ox", "--daemon", "--socket", "/tmp/d.sock"])
+            .expect("chat --daemon");
+        assert!(chat_daemon.command.is_none());
+        assert!(chat_daemon.chat.daemon);
+        assert!(!chat_daemon.chat.no_daemon);
+        assert_eq!(chat_daemon.chat.socket, Some(PathBuf::from("/tmp/d.sock")));
+
+        let chat_no_daemon =
+            Cli::try_parse_from(["ox", "chat", "--no-daemon"]).expect("chat --no-daemon");
+        assert!(matches!(
+            chat_no_daemon.command,
+            Some(Command::Chat(ref chat)) if !chat.daemon && chat.no_daemon
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "--daemon", "--no-daemon"]).is_err(),
+            "--daemon and --no-daemon must conflict"
+        );
+
+        let attach_raw = Cli::try_parse_from(["ox", "attach", "s-1", "--observer", "--raw"])
+            .expect("attach --raw");
+        assert!(matches!(
+            attach_raw.command,
+            Some(Command::Attach(ref attach)) if attach.session_id == "s-1" && attach.observer && attach.raw
+        ));
     }
 
     #[test]

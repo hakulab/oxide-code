@@ -28,7 +28,13 @@ where
 {
     match maybe_signal {
         Some(SignalEvent::Terminate) => {
-            state.context(terminal, app, host).cancel_all_active();
+            let mut ctx = state.context(terminal, app, host);
+            if ctx.host.is_daemon_mode() {
+                ctx.detach_all_active();
+                _ = ctx.host.detach_from_daemon();
+            } else {
+                ctx.cancel_all_active();
+            }
             Ok(LoopControl::Break)
         }
         Some(SignalEvent::Continue) => {

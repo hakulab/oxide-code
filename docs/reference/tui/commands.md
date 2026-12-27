@@ -18,6 +18,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/compact [focus]`                       | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                                |
 | `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio                         |
 | `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52 and best-effort local OS write[^osc52]                             |
+| `/detach`                                | Detach cleanly from a daemon-hosted session while leaving the session and active turns running in `ox daemon`                                                |
 | `/diff [close \| refresh]`               | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)               |
 | `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (see [`ox doctor`][cli-doctor])                       |
 | `/effort [level]`                        | Select or set the session [reasoning effort][Models] level (clamped to the active model's supported levels)                                                  |
@@ -76,7 +77,7 @@ Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from 
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects (see [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts).
+Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects (see [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts). In daemon mode, `/resume` also fetches live hosted sessions from `ox daemon` (including ephemeral sessions not yet in SQLite) and displays live status badges (`● running`, `⏸ permission`, `● live`).
 
 ![Fullscreen searchable session picker with split transcript preview](../../assets/tui/resume-picker.webp)
 

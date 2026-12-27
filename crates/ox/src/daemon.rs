@@ -124,6 +124,9 @@ pub(crate) struct AttachArgs {
     /// Attach as a read-only observer (do not receive permission or elicitation prompts).
     #[arg(long)]
     pub(crate) observer: bool,
+    /// Stream raw text output to stdout instead of launching the interactive TUI.
+    #[arg(long)]
+    pub(crate) raw: bool,
     /// Path to the daemon Unix domain socket.
     #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
     pub(crate) socket: Option<PathBuf>,
@@ -193,7 +196,8 @@ pub(crate) async fn run_daemon_command(
     }
 }
 
-/// Attaches to an existing live daemon session and streams updates until Ctrl-C or session close.
+/// Attaches to an existing live daemon session, launching the interactive TUI when stdin and
+/// stdout are TTYs (unless `--raw` is passed) or streaming raw updates otherwise.
 pub(crate) async fn run_attach(
     args: AttachArgs,
     mut stdout: impl Write,
@@ -208,13 +212,47 @@ pub(crate) async fn run_attach(
             socket_path.display()
         )
     })?;
-    _ = client.initialize(None).await?;
 
     let mode = if args.observer {
         DaemonAttachMode::Observer
     } else {
         DaemonAttachMode::Interactive
     };
+
+    if !args.raw
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stdout())
+    {
+        let workdir = resolve_workdir(None)?;
+        let app = crate::interactive::build_daemon_tui_app(
+            args.config.as_deref(),
+            &workdir,
+            None,
+            true,
+            args.observer,
+        )?;
+        let options = ox_tui::DaemonTuiOptions {
+            cwd: workdir,
+            startup: ox_tui::DaemonSessionStartup::Attach {
+                session_id: args.session_id.clone(),
+                mode,
+            },
+            initial_model: None,
+            initial_effort: None,
+            initial_mode: None,
+        };
+        let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
+        if let Some(session_id) = exit.detached_session_id {
+            writeln!(
+                stderr,
+                "[daemon] detached from {session_id} (re-attach with: ox attach {session_id})"
+            )?;
+        }
+        return Ok(());
+    }
+
+    _ = client.initialize(None).await?;
+
     let attached = client.attach(&args.session_id, mode, None).await?;
     writeln!(
         stderr,

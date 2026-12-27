@@ -18,7 +18,7 @@ commands).
 │    /compact      │
 │    /context      │
 │                  │
-╰ ↑/↓ sele… ↓ 1/74 ╯
+╰ ↑/↓ sele… ↓ 1/75 ╯
 
 ──────────── MANUAL
 ❯ Ask anything...
@@ -40,7 +40,7 @@ begin (/help for commands).
 │    /compact       Compact conversat… │
 │    /context       Show current cont… │
 │                                      │
-╰ ↑/↓ select · Enter run · Esc… ↓ 1/74 ╯
+╰ ↑/↓ select · Enter run · Esc… ↓ 1/75 ╯
 
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
@@ -62,7 +62,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /compact       Compact conversation history ([focus])                     │
 │    /context       Show current context window token breakdown                │
 │                                                                              │
-╰ ↑/↓ select · Enter run · Esc cancel ───────────────────────────────── ↓ 1/74 ╯
+╰ ↑/↓ select · Enter run · Esc cancel ───────────────────────────────── ↓ 1/75 ╯
 
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

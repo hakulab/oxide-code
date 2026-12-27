@@ -357,6 +357,7 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
                 Ok(outcome)
             }
             CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
+            CompactPrepared::Daemon { outcome } => Ok(outcome),
         }
     }
 

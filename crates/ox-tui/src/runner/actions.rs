@@ -96,27 +96,30 @@ where
         AppAction::Rewind {
             turn_index,
             prefill,
-        } => handle_rewind_action(ctx, turn_index, prefill),
+        } => handle_rewind_action(ctx, turn_index, prefill).await,
         AppAction::ExecuteRewind {
             turn_index,
             prefill,
             mode,
             conflict_policy,
-        } => handle_execute_rewind_action(ctx, turn_index, prefill, mode, conflict_policy),
+        } => handle_execute_rewind_action(ctx, turn_index, prefill, mode, conflict_policy).await,
         AppAction::OpenEditor => handle_open_editor(ctx)?,
         AppAction::Clear => handle_clear_action(ctx),
         AppAction::ClearScreen => ctx.terminal.clear()?,
         AppAction::Fork {
             turn_index,
             prefill,
-        } => handle_fork_action(ctx, turn_index, prefill),
-        AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
-            ctx.app,
-            topic.as_deref(),
-            session_id.as_deref(),
-            &mut ctx.state.active_side,
-            ctx.host,
-        ),
+        } => handle_fork_action(ctx, turn_index, prefill).await,
+        AppAction::OpenSideChat { topic, session_id } => {
+            handle_open_side_chat(
+                ctx.app,
+                topic.as_deref(),
+                session_id.as_deref(),
+                &mut ctx.state.active_side,
+                ctx.host,
+            )
+            .await;
+        }
         AppAction::SubmitSideChat { prompt } => {
             start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host);
         }
@@ -135,12 +138,12 @@ where
         AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::ListPeers => handle_list_peers(ctx.app).await,
         AppAction::ArchiveSession => handle_archive_session_action(ctx),
-        AppAction::SwitchSession(id) => handle_switch_session_action(ctx, &id),
+        AppAction::SwitchSession(id) => handle_switch_session_action(ctx, &id).await,
         AppAction::ForkSession {
             session_id,
             at,
             title,
-        } => handle_fork_session_action(ctx, &session_id, at, title.as_deref()),
+        } => handle_fork_session_action(ctx, &session_id, at, title.as_deref()).await,
         AppAction::Compact(focus) => handle_compact_action(ctx, focus),
         AppAction::RequestRecap { manual } => handle_recap_action(ctx, manual),
         AppAction::RunShell { command, inject } => handle_run_shell_action(ctx, command, inject),
@@ -166,17 +169,43 @@ where
             ctx.host.sync_context_metadata(ctx.app);
         }
         AppAction::SetMouseCapture(enabled) => handle_set_mouse_capture(ctx, enabled),
-        AppAction::DetachRunningTask => {
-            if let Some(detach) = &ctx.state.active_turn.detach {
-                _ = detach.request_detach();
-            }
-        }
+        AppAction::DetachRunningTask => handle_detach_running_task(ctx),
+        AppAction::DetachSession => return Ok(handle_detach_session(ctx)),
+        AppAction::FetchDaemonSessions => handle_fetch_daemon_sessions(ctx),
         AppAction::InterruptTurn => handle_interrupt_turn(ctx),
         AppAction::Suspend => handle_suspend_action(ctx)?,
         AppAction::Quit => return Ok(Box::pin(handle_quit_action(ctx)).await),
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_fetch_daemon_sessions<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    let cwd = ctx.app.cwd().map(std::path::PathBuf::from);
+    ctx.host
+        .fetch_daemon_sessions(cwd, &ctx.state.background_tx);
+}
+
+fn handle_detach_running_task<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    if !ctx.host.detach_daemon_task()
+        && let Some(detach) = &ctx.state.active_turn.detach
+    {
+        _ = detach.request_detach();
+    }
+}
+
+fn handle_detach_session<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> LoopControl {
+    if ctx.host.detach_from_daemon() {
+        ctx.detach_all_active();
+        ctx.app.set_active_detach(None);
+        return LoopControl::Break;
+    }
+    ctx.app.push_system_message(
+        "Cannot detach in standalone mode (start with --daemon or [daemon].enabled = true).",
+    );
+    LoopControl::Continue
 }
 
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
@@ -246,6 +275,13 @@ where
 async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) -> LoopControl {
+    if ctx.host.is_daemon_mode() {
+        ctx.detach_all_active();
+        ctx.app.set_active_detach(None);
+        _ = ctx.host.detach_from_daemon();
+        return LoopControl::Break;
+    }
+
     let running_summaries = collect_running_task_summaries(ctx.app.background_tasks());
     let active_plugin_tasks: Vec<(String, String)> = ctx
         .app

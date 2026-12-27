@@ -529,6 +529,29 @@ impl App {
         }
     }
 
+    /// Dismisses any active or queued permission request matching `request_id` (used when another
+    /// attached daemon client wins permission arbitration and the server sends `$/cancel_request`).
+    ///
+    /// Returns `true` if a matching permission prompt was dismissed.
+    pub fn dismiss_permission_by_request_id(&mut self, request_id: &str) -> bool {
+        if self
+            .permissions
+            .active
+            .as_ref()
+            .is_some_and(|(_, active)| active.request_id.as_deref() == Some(request_id))
+        {
+            _ = self.permissions.active.take();
+            self.clear_permission_overlay();
+            self.promote_next_permission();
+            return true;
+        }
+        let before = self.permissions.queued.len();
+        self.permissions
+            .queued
+            .retain(|req| req.request_id.as_deref() != Some(request_id));
+        self.permissions.queued.len() != before
+    }
+
     pub(super) fn park_active_permission_for_focus_switch(&mut self) {
         if let Some((_, active)) = self.permissions.active.take() {
             if !active.is_cancelled() {
@@ -552,7 +575,7 @@ impl App {
             {
                 _ = cache.record(&active.as_permission_request(), decision);
             }
-            active.respond(decision);
+            active.respond_with_scope(decision, scope);
         }
         self.promote_next_permission_at(now);
     }

@@ -56,12 +56,14 @@ impl App {
 
             CommandEffect::Quit => self.request_quit(),
 
-            CommandEffect::ArchiveSession => self.guard_idle(
+            CommandEffect::Detach => Some(AppAction::DetachSession),
+
+            CommandEffect::ArchiveSession => self.guard_writable_idle(
                 "Cannot archive session while the agent is busy.",
                 AppAction::ArchiveSession,
             ),
 
-            CommandEffect::ClearTranscript => self.guard_idle(
+            CommandEffect::ClearTranscript => self.guard_writable_idle(
                 "Cannot clear transcript while the agent is busy.",
                 AppAction::Clear,
             ),
@@ -78,7 +80,7 @@ impl App {
             CommandEffect::SubmitPrompt {
                 text,
                 loaded_skills,
-            } => self.guard_idle(
+            } => self.guard_writable_idle(
                 "Cannot submit prompt while the agent is busy.",
                 AppAction::Submit {
                     content: vec![ContentBlock::Text { text }],
@@ -89,7 +91,7 @@ impl App {
 
             CommandEffect::AskSideQuestion(question) => Some(AppAction::AskSideQuestion(question)),
 
-            CommandEffect::Fork(turn_index) => self.guard_idle(
+            CommandEffect::Fork(turn_index) => self.guard_writable_idle(
                 "Cannot fork session while the agent is busy.",
                 AppAction::Fork {
                     turn_index,
@@ -107,17 +109,25 @@ impl App {
 
             CommandEffect::Plugin(cmd) => self.apply_plugin_command(cmd),
 
-            CommandEffect::Compact(focus) => self.apply_compact_command(focus),
+            CommandEffect::Compact(focus) => {
+                self.guard_writable(|this| this.apply_compact_command(focus))
+            }
 
             CommandEffect::Recap => self.apply_recap_command(),
 
-            CommandEffect::Model(target) => self.apply_model_command(target),
+            CommandEffect::Model(target) => {
+                self.guard_writable(|this| this.apply_model_command(target))
+            }
 
             CommandEffect::Theme(target) => self.apply_theme_command(target),
 
-            CommandEffect::Effort(level) => self.apply_effort_command(level),
+            CommandEffect::Effort(level) => {
+                self.guard_writable(|this| this.apply_effort_command(level))
+            }
 
-            CommandEffect::SetSessionMode(mode) => self.request_session_mode(mode),
+            CommandEffect::SetSessionMode(mode) => {
+                self.guard_writable(|this| this.request_session_mode(mode))
+            }
 
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
@@ -139,10 +149,18 @@ impl App {
 
     fn apply_local_command_effect(&mut self, effect: LocalEffect) {
         match effect {
-            LocalEffect::UnarchiveSession => self.unarchive_current_session(),
+            LocalEffect::UnarchiveSession => {
+                if !self.guard_read_only_command() {
+                    self.unarchive_current_session();
+                }
+            }
             LocalEffect::OpenPalette => self.open_palette(),
             LocalEffect::History(cmd) => self.apply_history_command(cmd),
-            LocalEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
+            LocalEffect::OpenRewind { prefill } => {
+                if !self.guard_read_only_command() {
+                    self.open_rewind_picker(prefill);
+                }
+            }
             LocalEffect::SystemMessage(msg) => self.push_system_message(msg),
             LocalEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
             LocalEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
@@ -279,6 +297,34 @@ impl App {
             Overlay::select("Copy code block", items),
             OverlayKind::CopyCodeBlock { blocks },
         );
+    }
+
+    fn guard_writable(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Option<AppAction>,
+    ) -> Option<AppAction> {
+        if self.guard_read_only_command() {
+            None
+        } else {
+            run(self)
+        }
+    }
+
+    fn guard_writable_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
+        self.guard_writable(|this| this.guard_idle(busy_message, action))
+    }
+
+    fn guard_read_only_command(&mut self) -> bool {
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                BUSY_COMMAND_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                "Session is attached in read-only observer mode.",
+            );
+            true
+        } else {
+            false
+        }
     }
 
     fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {

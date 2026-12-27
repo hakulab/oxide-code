@@ -78,6 +78,19 @@ impl DaemonClient {
         }
     }
 
+    /// Consumes this client and returns its underlying read/write halves, next request ID, and
+    /// any frames buffered during synchronous handshake calls.
+    pub fn into_parts(
+        self,
+    ) -> (
+        LineReader<OwnedReadHalf>,
+        OwnedWriteHalf,
+        u64,
+        VecDeque<DaemonFrame>,
+    ) {
+        (self.reader, self.writer, self.next_id, self.buffered_frames)
+    }
+
     /// Connects a verified [`UnixStream`] to `socket_path`, transparently auto-starting a detached
     /// daemon process if the socket is missing or refuses connections.
     pub async fn connect_or_autostart_stream(

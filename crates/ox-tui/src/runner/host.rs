@@ -36,6 +36,8 @@ use super::actions::{
     copy_to_system_clipboard, ensure_agent_session, persist_agent_turn_messages,
     rewind_agent_session, set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
 };
+use super::daemon_host::DaemonHostEvent;
+use super::state::BackgroundEvent;
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
@@ -129,6 +131,9 @@ pub(super) type CompactResult =
 
 pub(super) enum CompactPrepared {
     Agent(PreparedCompaction),
+    Daemon {
+        outcome: CompactionOutcome,
+    },
     #[cfg(test)]
     Mock {
         original_messages: Vec<Message>,
@@ -141,6 +146,7 @@ impl CompactPrepared {
     pub(super) fn matches_history(&self, messages: &[Message]) -> bool {
         match self {
             Self::Agent(prepared) => prepared.matches_history(messages),
+            Self::Daemon { .. } => true,
             #[cfg(test)]
             Self::Mock {
                 original_messages, ..
@@ -164,6 +170,15 @@ pub(super) type CompleteFuture = Pin<
             + 'static,
     >,
 >;
+
+pub(super) type RewindFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<(), String>> + 'a>>;
+
+pub(super) type ForkSessionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<ForkedSession>>> + 'a>>;
+
+pub(super) type SwitchSessionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(Vec<Message>, bool)>> + 'a>>;
 
 pub(super) struct ModelSwitchOutcome {
     pub(super) target: ResolvedModelTarget,
@@ -218,6 +233,52 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
 
+    fn on_rewind_async(&mut self, turn_index: usize) -> RewindFuture<'_> {
+        Box::pin(async move { self.on_rewind(turn_index) })
+    }
+
+    fn is_daemon_mode(&self) -> bool {
+        false
+    }
+
+    /// Detaches cleanly from an `ox daemon` session without cancelling running turns or tasks.
+    /// Returns `true` when running in daemon mode and `false` in standalone mode.
+    fn detach_from_daemon(&mut self) -> bool {
+        false
+    }
+
+    /// Sends steering directly to a daemon-hosted turn. Returns `true` if handled by the host.
+    fn send_daemon_steering(
+        &mut self,
+        _message: ox_core::agent::SteeringMessage,
+        _mode: ox_core::agent::SteeringMode,
+    ) -> bool {
+        false
+    }
+
+    /// Requests foreground-to-background task detachment on a daemon-hosted turn.
+    fn detach_daemon_task(&mut self) -> bool {
+        false
+    }
+
+    /// Sends a model switch to the daemon via `session/set_config_option`.
+    fn switch_daemon_model(&mut self, _target: &str) -> Option<std::result::Result<(), String>> {
+        None
+    }
+
+    fn take_daemon_event_rx(
+        &mut self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<DaemonHostEvent>> {
+        None
+    }
+
+    fn fetch_daemon_sessions(
+        &self,
+        _cwd: Option<PathBuf>,
+        _tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
+    ) {
+    }
+
     fn reset_context_fill(&mut self) {}
 
     fn reset_session_state(&mut self) {}
@@ -242,7 +303,20 @@ pub(super) trait RunnerHost<B: Backend> {
         title: Option<&str>,
     ) -> Result<Option<ForkedSession>>;
 
+    fn fork_session_async<'a>(
+        &'a mut self,
+        source_id: Option<&'a str>,
+        at: ForkPoint,
+        title: Option<&'a str>,
+    ) -> ForkSessionFuture<'a> {
+        Box::pin(async move { self.fork_session(source_id, at, title) })
+    }
+
     fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)>;
+
+    fn switch_session_async<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a> {
+        Box::pin(async move { self.switch_session(session_id) })
+    }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
         None
@@ -531,6 +605,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     ) -> std::result::Result<CompactionOutcome, CompactionError> {
         match prepared {
             CompactPrepared::Agent(prepared) => self.agent.commit_compaction(prepared, messages),
+            CompactPrepared::Daemon { outcome } => Ok(outcome),
             #[cfg(test)]
             CompactPrepared::Mock {
                 next_messages,

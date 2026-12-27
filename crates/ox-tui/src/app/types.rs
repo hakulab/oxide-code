@@ -513,6 +513,8 @@ pub enum AppAction {
     SetSessionMode(SessionMode),
     SetMouseCapture(bool),
     DetachRunningTask,
+    DetachSession,
+    FetchDaemonSessions,
     InterruptTurn,
     Suspend,
     Quit,
@@ -611,8 +613,44 @@ pub enum ResumePreviewTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSessionBadge {
+    pub state: String,
+    pub attached_clients: usize,
+}
+
+impl LiveSessionBadge {
+    #[must_use]
+    pub fn label(&self, ascii: bool) -> &'static str {
+        match self.state.as_str() {
+            "running" => {
+                if ascii {
+                    "* running"
+                } else {
+                    "● running"
+                }
+            }
+            "waiting_permission" | "waiting_elicitation" => {
+                if ascii {
+                    "|| permission"
+                } else {
+                    "⏸ permission"
+                }
+            }
+            _ => {
+                if ascii {
+                    "* live"
+                } else {
+                    "● live"
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeState {
     pub sessions: Vec<SessionSummary>,
+    pub live_sessions: HashMap<String, LiveSessionBadge>,
     pub query: String,
     /// Cursor byte offset within [`Self::query`].
     pub query_cursor: usize,

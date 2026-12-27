@@ -20,16 +20,19 @@ use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandl
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::lock_unpoisoned;
 use ox_tui::{
-    App, HintStore, HistoryStore, PluginReloadOutcome, PluginReloader, PreparedPlugins,
-    SinglePluginReloadOutcome,
+    App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PluginReloadOutcome,
+    PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
 };
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
 use super::tui_config::parse_tui_config;
 use crate::ChatArgs;
+use crate::daemon::load_daemon_config;
 use crate::doctor::DoctorArgs;
-use crate::runtime::{ModelRuntime, resolve_default_config_path};
+use crate::runtime::{
+    ModelRuntime, resolve_config_source, resolve_default_config_path, resolve_workdir,
+};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, InitialSessionMode, PluginApplyInputs, PluginChannels,
@@ -68,6 +71,12 @@ impl ChatBuildOptions {
 }
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
+    let daemon_cfg = load_daemon_config(chat.workspace.provider.config.as_deref())?;
+    let use_daemon = chat.daemon || (!chat.no_daemon && daemon_cfg.enabled);
+    if use_daemon {
+        return Box::pin(run_chat_via_daemon(chat, daemon_cfg)).await;
+    }
+
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
         chat,
         resolve_default_config_path(),
@@ -79,6 +88,123 @@ pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
     let latest_plugins = std::mem::take(&mut *lock_unpoisoned(&active_plugins));
     shutdown_team_and_plugins(team.as_ref(), &latest_plugins).await;
     result
+}
+
+async fn run_chat_via_daemon(chat: ChatArgs, daemon_cfg: ox_daemon::DaemonConfig) -> Result<()> {
+    let socket_path =
+        ox_daemon::resolve_socket_path(chat.socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
+    let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
+    let session_mode = chat.session.to_mode()?;
+    let startup = match session_mode.as_ref() {
+        Some(SessionMode::Resume(id)) => DaemonSessionStartup::Resume(id.clone()),
+        Some(SessionMode::Continue) => DaemonSessionStartup::Continue,
+        Some(SessionMode::Fork(id)) => DaemonSessionStartup::Fork(Some(id.clone())),
+        Some(SessionMode::ForkLatest) => DaemonSessionStartup::Fork(None),
+        Some(SessionMode::Pick) => DaemonSessionStartup::Pick,
+        Some(SessionMode::New) | None => DaemonSessionStartup::New,
+    };
+
+    let client = ox_daemon::DaemonClient::connect_or_autostart(&socket_path, None, &[]).await?;
+    let mut app = build_daemon_tui_app(
+        chat.workspace.provider.config.as_deref(),
+        &workdir,
+        chat.session.storage.session_db.clone(),
+        session_mode.is_some(),
+        false,
+    )?;
+    let doctor_args = DoctorArgs {
+        config: chat.workspace.provider.config.clone(),
+        cwd: Some(workdir.clone()),
+        trust: chat.workspace.trust,
+        session_db: chat.session.storage.session_db.clone(),
+        stats_db: None,
+        json: false,
+    };
+    app = app.with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)));
+
+    let options = DaemonTuiOptions {
+        cwd: workdir,
+        startup,
+        initial_model: chat.workspace.provider.model,
+        initial_effort: chat.workspace.provider.reasoning_effort,
+        initial_mode: chat.workspace.mode,
+    };
+    let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
+    if let Some(session_id) = exit.detached_session_id {
+        eprintln!("[daemon] detached from {session_id} (re-attach with: ox attach {session_id})");
+    }
+    Ok(())
+}
+
+/// Builds a lightweight [`App`] for daemon-backed TUI sessions (`ox --daemon` and TTY `ox attach`)
+/// without instantiating `Agent`, `Wire`, or core plugins in the client process.
+pub(crate) fn build_daemon_tui_app(
+    explicit_config: Option<&Path>,
+    workdir: &Path,
+    session_db: Option<PathBuf>,
+    load_session_store: bool,
+    read_only: bool,
+) -> Result<App> {
+    let loaded_config = resolve_config_source(
+        explicit_config.map(Path::to_path_buf),
+        resolve_default_config_path(),
+    )
+    .map(|src| src.load())
+    .transpose()?;
+    let (raw_tui, default_model, max_attachment_bytes) = match loaded_config {
+        Some(loaded) => {
+            let mut tui = loaded.config.tui;
+            let theme = tui
+                .remove("theme")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            let preset = tui
+                .remove("preset")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            (
+                crate::runtime::RawTuiConfig {
+                    source_path: loaded.sources.first().cloned(),
+                    theme,
+                    preset,
+                    tui,
+                    statusline: loaded.config.statusline,
+                    keybindings: loaded.config.keybindings,
+                },
+                loaded.config.default_model.unwrap_or_default(),
+                loaded.config.attachments.max_bytes,
+            )
+        }
+        None => (
+            crate::runtime::RawTuiConfig::default(),
+            String::new(),
+            ox_core::config::DEFAULT_MAX_ATTACHMENT_BYTES,
+        ),
+    };
+    let parsed_tui = parse_tui_config(raw_tui)?;
+    let mut app = App::new(default_model)
+        .with_daemon_mode(true)
+        .with_read_only(read_only)
+        .with_theme(parsed_tui.theme)
+        .with_theme_name(parsed_tui.theme_name)
+        .with_themes_dir(parsed_tui.themes_dir)
+        .with_themes_dir_config_local(parsed_tui.themes_dir_is_config_local)
+        .with_tui_config(parsed_tui.tui_config)
+        .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
+        .with_keymap(parsed_tui.keymap)
+        .with_cwd(workdir.display().to_string())
+        .with_statusline(parsed_tui.statusline)
+        .with_attachment_max_bytes(max_attachment_bytes);
+    if let Some(hint_store) = HintStore::open_default() {
+        app = app.with_hint_store(hint_store);
+    }
+    if let Some(history_store) = HistoryStore::open_default() {
+        app = app.with_history_store(history_store);
+    }
+    if load_session_store
+        && let Ok(Some(store)) = open_optional_session_store(Some(&SessionMode::New), session_db)
+    {
+        app = app.with_session_store(store);
+    }
+    Ok(app)
 }
 
 async fn shutdown_team_and_plugins(team: Option<&Arc<TeamHandle>>, plugins: &[Arc<PluginClient>]) {

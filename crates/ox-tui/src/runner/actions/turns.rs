@@ -176,6 +176,9 @@ pub(super) fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
     message: SteeringMessage,
     mode: SteeringMode,
 ) {
+    if ctx.host.send_daemon_steering(message.clone(), mode) {
+        return;
+    }
     if let Some(ref tx) = ctx.state.active_turn.steering
         && tx.send(message, mode).is_err()
     {
@@ -210,7 +213,7 @@ pub(super) fn start_btw_question<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(super) fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     topic: Option<&str>,
     session_id: Option<&str>,
@@ -223,10 +226,15 @@ pub(super) fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     }
 
     let title = topic.unwrap_or("Side chat").to_owned();
-    let fork_result = app
-        .session_id()
-        .map(ToOwned::to_owned)
-        .map(|current_id| host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)));
+    let current_id = app.session_id().map(ToOwned::to_owned);
+    let fork_result = if let Some(ref current_id) = current_id {
+        Some(
+            host.fork_session_async(Some(current_id), ForkPoint::Head, Some(&title))
+                .await,
+        )
+    } else {
+        None
+    };
 
     match fork_result {
         Some(Ok(Some(forked))) => {

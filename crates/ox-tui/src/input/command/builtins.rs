@@ -112,6 +112,14 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         CommandExecution::Queued,
         |_, _| CommandEffect::ArchiveSession,
     );
+    register_spec(
+        registry,
+        "detach",
+        "Detach from the daemon session without stopping it",
+        None,
+        CommandExecution::Immediate,
+        |_, _| CommandEffect::Detach,
+    );
     register_builtin_meta(registry, BUILTIN_EFFORT, handle_effort_command);
     register_spec(
         registry,

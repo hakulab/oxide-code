@@ -20,6 +20,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use super::actions::{cancel_active_recap, spawn_plugin_load};
+use super::daemon_host::DaemonHostEvent;
 use super::events::{maybe_spawn_diff_refresh, request_today_cost_refresh};
 use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerHost};
 use super::statusline::StatuslineRefresher;
@@ -101,6 +102,16 @@ impl ActiveTurn {
         self.clear_turn_metrics();
     }
 
+    /// Drops the local turn stream without triggering `CancellationToken::cancel` (used when
+    /// detaching from a daemon session so the running turn continues in the daemon).
+    pub(super) fn detach_and_clear(&mut self) {
+        self.cancel = None;
+        self.stream = None;
+        self.steering = None;
+        self.detach = None;
+        self.clear_turn_metrics();
+    }
+
     pub(super) fn clear_turn_metrics(&mut self) {
         self.active_tool_calls.clear();
         self.model_turn_started_at = None;
@@ -130,6 +141,11 @@ impl ActiveBtw {
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
+        self.stream = None;
+    }
+
+    pub(super) fn detach_and_clear(&mut self) {
+        self.cancel = None;
         self.stream = None;
     }
 }
@@ -162,6 +178,10 @@ impl ActiveSideTurn {
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
+        self.clear();
+    }
+
+    pub(super) fn detach_and_clear(&mut self) {
         self.clear();
     }
 }
@@ -370,6 +390,7 @@ pub(super) enum BackgroundEvent {
     Compact(Box<CompactOutcome>),
     Recap(RecapOutcome),
     TodayCost(TodayCostOutcome),
+    DaemonSessionsLoaded(Vec<ox_daemon::DaemonSessionInfo>),
 }
 
 pub(super) struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
@@ -384,6 +405,18 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
         self.state.active_turn.cancel_and_clear();
         self.state.active_btw.cancel_and_clear();
         self.state.active_side.cancel_and_clear();
+        self.state.active_plugin_load.abort_and_clear();
+        self.state.active_manual_compact.cancel_and_clear();
+        self.state.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(self.app, &mut self.state.active_recap);
+        self.state.shell_cancel.cancel();
+        self.state.pending_injected_shells.clear();
+    }
+
+    pub(super) fn detach_all_active(&mut self) {
+        self.state.active_turn.detach_and_clear();
+        self.state.active_btw.detach_and_clear();
+        self.state.active_side.detach_and_clear();
         self.state.active_plugin_load.abort_and_clear();
         self.state.active_manual_compact.cancel_and_clear();
         self.state.active_idle_compact.cancel_and_clear();
@@ -416,6 +449,7 @@ pub(super) struct LoopState {
     pub(super) plugin_task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
     pub(super) team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     pub(super) permission_rx: Option<PermissionRequestReceiver>,
+    pub(super) daemon_event_rx: Option<mpsc::UnboundedReceiver<DaemonHostEvent>>,
     pub(super) mailbox_notify: Option<Arc<Notify>>,
     pub(super) prompt_wait: PromptWaitTracker,
     pub(super) spinner_tick: Option<tokio::time::Interval>,
@@ -475,6 +509,7 @@ impl LoopState {
             plugin_task_event_rx: app.take_plugin_task_event_receiver(),
             team_event_rx: app.take_team_event_receiver(),
             permission_rx: app.take_permission_receiver(),
+            daemon_event_rx: None,
             mailbox_notify: app.take_mailbox_notify(),
             prompt_wait: PromptWaitTracker::new(app),
             spinner_tick: None,
