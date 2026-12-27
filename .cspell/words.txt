@@ -46,6 +46,7 @@ idna
 indoc
 insta
 isom
+isort
 kbytes
 labelledby
 libwebp
@@ -68,6 +69,7 @@ nohup
 noindex
 NOMEM
 NTFS
+numpy
 nums
 NXIO
 openpty
@@ -80,6 +82,7 @@ pkexec
 pkgs
 pname
 ppid
+pydocstyle
 RDONLY
 rects
 resvg

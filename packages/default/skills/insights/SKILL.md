@@ -9,118 +9,66 @@ user-invocable: true
 
 # Insights
 
-Analyze local `ox` sessions incrementally using the bundled deterministic helper script and produce self-contained HTML and Markdown reports under `$XDG_CACHE_HOME/ox/insights/`.
+Analyze local `ox` sessions to surface recurring friction patterns, working habits, underused features, and concrete `AGENTS.md` or memory additions.
 
-Locate the bundled helper script at `$XDG_DATA_HOME/ox/packages/default/skills/insights/scripts/insights.py`, at `share/ox/packages/default/skills/insights/scripts/insights.py` beside the `ox` binary, or under the corresponding `scripts/insights.py` path when this skill is overridden in a user or project skill root. Refer to the insights skill directory (the parent of `scripts/`) as `<skill-dir>` below. Keep all generated artifacts private (`0700` directory, `0600` files) and never read or include `config.toml`, API keys, or raw secrets.
+## Data Sources
+
+Always open local SQLite databases in read-only mode (`?mode=ro`) and never mutate them. Check table and column presence with `sqlite_master` and `PRAGMA table_info` before querying optional columns so older schemas degrade cleanly.
+
+### Default Paths
+
+```text
+sessions.db   $OX_SESSION_DB  ->  ${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db
+stats.db      $OX_STATS_DB    ->  ${XDG_STATE_HOME:-~/.local/state}/ox/stats.db   (optional)
+cache dir     ${XDG_CACHE_HOME:-~/.cache}/ox/insights/                            (0700 dir, 0600 files)
+```
+
+### Schema Overview
+
+```text
+sessions.db
+  sessions     id, title, model, working_dir, parent_session_id, created_at, updated_at, [cost_micros]
+  messages     session_id, seq, role, content, [loaded_skills], [display]
+  compactions  [optional table] session_id, ...
+
+stats.db (optional)
+  usage_events session_id, cost_micros, duration_ms, ttft_ms
+```
 
 ## Workflow
 
-1. **Run deterministic preflight.**
+### 1. Inspect Eligible Sessions
 
-   Run the helper script to inspect `sessions.db` (and `stats.db` when present) in read-only mode, filter out trivial sessions (`user_turns < 2`) and child or subagent sessions (`parent_session_id IS NOT NULL`), compute deterministic metrics, and emit compact redacted transcripts for uncached sessions only:
+Run a short ad-hoc `sqlite3` or `python3` read-only query to gather session metadata, summary counts (turns, tool calls and errors, compactions, loaded skills, models, projects, cost, and latency), and compact transcripts.
 
-   ```bash
-   python3 <skill-dir>/scripts/insights.py preflight
-   ```
+Apply these filtering and extraction rules:
 
-   Pass optional filters when requested by the user:
+- Exclude child and subagent sessions where `parent_session_id IS NOT NULL`.
+- Exclude trivial sessions with fewer than 2 user prompt turns, ignoring tool-result messages and background or subagent notifications.
+- Respect any date-range filter (via `updated_at`) or project-directory filter (`working_dir` equal to or under the target path) requested by the user.
+- Prefer `display.content` over raw `messages.content` whenever `display.kind` is `"user_prompt"` and `display.content` is non-empty, so skill-expanded boilerplate does not hide the user's actual request.
 
-   - `--days <N>`: limit analysis to sessions updated in the last `N` days
-   - `--project <path>`: limit analysis to sessions whose working directory matches `<path>` or a subdirectory of it
-   - `--cache-dir <dir>`: override the default cache directory (`${XDG_CACHE_HOME:-~/.cache}/ox/insights`)
+If no eligible sessions match, inform the user and stop.
 
-   If `metrics.eligible_sessions` is `0`, inform the user and stop. If `uncached_sessions` is empty, skip step 2 and proceed directly to step 3.
+### 2. Analyze Incrementally
 
-2. **Extract structured facets for uncached sessions.**
+Optionally cache per-session summaries under the cache directory (`0700` directory, `0600` files) keyed by `session_id` and `updated_at` so repeated runs skip unchanged sessions. When `invoke_subagent` is available, delegate small batches of uncached sessions to a fast profile to keep main-context usage low.
 
-   For each session in `uncached_sessions`, analyze its redacted compact transcript and write a facet file to `<cache-dir>/facets/<session_id>.json` with `0600` permissions (ensuring `<cache-dir>/facets/` has `0700` permissions). When `invoke_subagent` is available, delegate small batches to the user's configured `mini` or fast profile to keep main-context usage low. Otherwise process the uncached sessions inline in small batches.
+For each session, record:
 
-   Each facet JSON file must follow this schema:
+- Goal categories and completion outcome.
+- Recurring tool errors, workflow friction, and concrete session examples.
+- Repeated user instructions or preferences.
+- Effective collaboration habits.
 
-   ```json
-   {
-     "schema_version": 1,
-     "session_id": "<session_id>",
-     "session_updated_at": 1700000000000,
-     "model_used": "<primary model>",
-     "goal_categories": ["bug_fix", "refactor"],
-     "outcome": "achieved",
-     "friction_counts": {
-       "tool_error": 2,
-       "wrong_approach": 1
-     },
-     "friction_examples": [
-       "Short concrete description tied to this session"
-     ],
-     "repeated_user_instructions": [
-       "Instruction or preference the user had to restate"
-     ],
-     "user_satisfaction": "satisfied"
-   }
-   ```
+### 3. Report and Apply
 
-   Use these allowed values for enum fields:
+Present a concise, structured Markdown report directly in the conversation covering:
 
-   - `outcome`: `achieved`, `partially_achieved`, `abandoned`, or `unclear`
-   - `user_satisfaction`: `satisfied`, `neutral`, `frustrated`, or `unclear`
+- **Project Areas & Outcomes**: active repositories, models, session volume, and completion outcomes.
+- **Interaction Patterns**: turn cadence, delegation habits, and practices that work well.
+- **Friction Points**: recurring tool errors, repeated instructions, and bottlenecks backed by concrete session examples.
+- **Underused `ox` Features**: built-in capabilities (skills, subagents, compaction, hooks, or plugins) that address observed friction.
+- **Suggested `AGENTS.md` / Memory Additions**: concrete, copy-ready rules or memory entries tied to observed patterns.
 
-   Preserve `session_id` and `session_updated_at` verbatim from `preflight` so subsequent runs hit the cache until a session changes.
-
-3. **Aggregate, synthesize, and render the report.**
-
-   Run `aggregate` with the same filter flags used in step 1 to merge deterministic metrics and all valid cached facet files into one compact JSON summary:
-
-   ```bash
-   python3 <skill-dir>/scripts/insights.py aggregate --output <cache-dir>/aggregate.json
-   ```
-
-   Read `<cache-dir>/aggregate.json` and synthesize a narrative JSON object covering these sections:
-
-   - `project_areas_and_outcomes`: Project Areas & Outcomes
-   - `interaction_style`: Interaction Style & Collaboration Patterns
-   - `what_works_well`: What Works Well
-   - `friction_analysis`: Friction Analysis with concrete session examples
-   - `suggested_additions`: Suggested `AGENTS.md` / Memory Additions
-   - `underused_features`: Underused `ox` Features
-
-   Format the narrative JSON with a `summary` string and an `items` list of concise bullet strings (or `{ "title": "...", "detail": "..." }` objects) for each section:
-
-   ```json
-   {
-     "project_areas_and_outcomes": {
-       "summary": "...",
-       "items": ["..."]
-     },
-     "interaction_style": {
-       "summary": "...",
-       "items": ["..."]
-     },
-     "what_works_well": {
-       "summary": "...",
-       "items": ["..."]
-     },
-     "friction_analysis": {
-       "summary": "...",
-       "items": ["..."]
-     },
-     "suggested_additions": {
-       "summary": "...",
-       "items": ["..."]
-     },
-     "underused_features": {
-       "summary": "...",
-       "items": ["..."]
-     }
-   }
-   ```
-
-   Write the narrative JSON to `<cache-dir>/narrative.json` (`0600`) and render both `report.html` and `report.md` (passing `--cache-dir <cache-dir>` when overridden in step 1):
-
-   ```bash
-   python3 <skill-dir>/scripts/insights.py render \
-     --aggregate <cache-dir>/aggregate.json \
-     --narrative <cache-dir>/narrative.json \
-     --cache-dir <cache-dir>
-   ```
-
-   Finally, share a concise terminal summary of the top findings and print the output paths for `report.html` and `report.md`.
+Offer to apply approved `AGENTS.md` or memory edits directly, and optionally write `report.md` (`0600`) under the cache directory if the user wants a copy on disk.
