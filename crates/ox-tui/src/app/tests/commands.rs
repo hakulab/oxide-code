@@ -1838,39 +1838,25 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
     "#})
     .expect("parse test catalog");
 
+    let provider = |wire| ProviderConfig {
+        wire,
+        base_url: Some("http://127.0.0.1:9".to_owned()),
+        api_key: Some("test-key".to_owned()),
+        api_key_file: None,
+        auth_plugin: None,
+        auth_account: None,
+        auth_command: None,
+        extra_headers: BTreeMap::new(),
+        wire_hints: ox_core::config::ProviderWireHints::default(),
+        extra_ca_certs: Vec::new(),
+        no_proxy: false,
+        timeout_ms: None,
+        max_retries: None,
+        retry_base_delay_ms: None,
+    };
     let mut providers = BTreeMap::new();
-    providers.insert(
-        "openai".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::OpenAi,
-            base_url: Some("http://127.0.0.1:9".to_owned()),
-            api_key: Some("test-key".to_owned()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    );
-    providers.insert(
-        "anthropic".to_owned(),
-        ProviderConfig {
-            wire: ProviderWire::Anthropic,
-            base_url: Some("http://127.0.0.1:9".to_owned()),
-            api_key: Some("test-key".to_owned()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        },
-    );
+    providers.insert("openai".to_owned(), provider(ProviderWire::OpenAi));
+    providers.insert("anthropic".to_owned(), provider(ProviderWire::Anthropic));
 
     let mut models = BTreeMap::new();
     models.insert(

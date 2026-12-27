@@ -297,7 +297,10 @@ fn responses_request_only_sends_nonempty_prompt_cache_keys() {
     let mut req = replay_request();
     for key in [None, Some(""), Some("session-a")] {
         req.prompt_cache_key = key.map(str::to_owned);
-        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+        let encoded = serde_json::to_value(
+            ResponsesRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+        )
+        .unwrap();
         match key {
             None | Some("") => assert!(encoded.get("prompt_cache_key").is_none()),
             Some(value) => assert_eq!(encoded["prompt_cache_key"], value),
@@ -358,7 +361,10 @@ fn replay_request() -> Request {
 fn tool_result_round_trip_request_serialization() {
     let req = replay_request();
 
-    let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        ResponsesRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     insta::assert_json_snapshot!(encoded, @r#"
     {
       "include": [
@@ -460,7 +466,10 @@ fn maps_reasoning_effort_levels() {
             reasoning_effort: Some(effort),
             prompt_cache_key: None,
         };
-        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+        let encoded = serde_json::to_value(
+            ResponsesRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             encoded["reasoning"], expected_reasoning,
             "effort={effort:?}"
@@ -513,7 +522,10 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         prompt_cache_key: None,
     };
 
-    let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        ResponsesRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(encoded["input"][0]["type"], "message");
     assert_eq!(encoded["input"][0]["role"], "user");
     let content = &encoded["input"][0]["content"];
@@ -561,7 +573,8 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
             )],
             ..req.clone()
         };
-        let err = ResponsesRequest::from_request(&invalid_req).expect_err(media_type);
+        let err = ResponsesRequest::from_request(&invalid_req, ProviderWireHints::default())
+            .expect_err(media_type);
         assert!(
             matches!(err, ClientError::UnsupportedContent(_)),
             "media_type={media_type}"
@@ -603,7 +616,10 @@ fn flushes_attachment_parts_around_non_message_blocks() {
         reasoning_effort: None,
         prompt_cache_key: None,
     };
-    let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+    let encoded = serde_json::to_value(
+        ResponsesRequest::from_request(&req, ProviderWireHints::default()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(encoded["input"][0]["type"], "message");
     assert_eq!(encoded["input"][0]["content"][0]["type"], "input_image");
     assert_eq!(encoded["input"][1]["type"], "reasoning");

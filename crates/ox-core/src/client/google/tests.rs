@@ -872,7 +872,7 @@ fn endpoint_validates_model_identifier_and_rejects_url_injection() {
     .expect("create wire");
 
     for valid in ["gemini-helium", "model_v1.2@20260101", "a.b-c_d"] {
-        let url = wire.endpoint(valid).expect("valid model id");
+        let url = wire.endpoint(valid, None).expect("valid model id");
         assert_eq!(
             url,
             format!("https://example.test/v1beta/models/{valid}:streamGenerateContent?alt=sse"),
@@ -890,7 +890,7 @@ fn endpoint_validates_model_identifier_and_rejects_url_injection() {
         "a#frag",
         "model name",
     ] {
-        let err = wire.endpoint(invalid).expect_err("invalid model id");
+        let err = wire.endpoint(invalid, None).expect_err("invalid model id");
         assert!(
             matches!(err, ClientError::InvalidModel(ref got) if got == invalid),
             "expected InvalidModel for `{invalid}`, got {err:?}"

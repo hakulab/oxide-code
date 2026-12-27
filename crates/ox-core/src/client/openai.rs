@@ -1,13 +1,15 @@
 //! OpenAI Responses API streaming wire implementation.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_util::Stream;
+use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::client::auth::CredentialCache;
+use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
     Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
@@ -29,20 +31,31 @@ pub struct OpenAiWire {
 
 impl OpenAiWire {
     /// Creates a new [`OpenAiWire`] from a [`ProviderConfig`].
+    #[cfg(test)]
     pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
+        Self::with_auth(None, config, None)
+    }
+
+    /// Creates a new [`OpenAiWire`] with an optional provider name and [`AuthPluginRegistry`].
+    pub(super) fn with_auth(
+        provider_name: Option<String>,
+        config: ProviderConfig,
+        auth_registry: Option<Arc<AuthPluginRegistry>>,
+    ) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         Ok(Self {
             http,
             config,
-            credentials: CredentialCache::new(),
+            credentials: CredentialCache::with_auth(provider_name, auth_registry),
         })
     }
 
-    fn endpoint(&self) -> String {
+    fn endpoint(&self, dynamic_base_url: Option<&str>) -> String {
         let base = self
             .config
             .base_url
             .as_deref()
+            .or(dynamic_base_url)
             .unwrap_or(DEFAULT_BASE_URL)
             .trim_end_matches('/');
         format!("{base}/responses")
@@ -52,14 +65,15 @@ impl OpenAiWire {
 #[async_trait]
 impl Wire for OpenAiWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        let url = self.endpoint();
-        let body = ResponsesRequest::from_request(&req)?;
         post_sse(
             &self.http,
             &self.config,
             &self.credentials,
-            &url,
-            &body,
+            |auth| {
+                let url = self.endpoint(auth.base_url.as_deref());
+                let body = ResponsesRequest::from_request(&req, auth.wire_hints)?;
+                Ok((url, body))
+            },
             OpenAiSseParser::default(),
         )
         .await
@@ -356,7 +370,7 @@ struct ResponsesReasoning {
 }
 
 impl<'a> ResponsesRequest<'a> {
-    fn from_request(req: &'a Request) -> Result<Self, ClientError> {
+    fn from_request(req: &'a Request, hints: ProviderWireHints) -> Result<Self, ClientError> {
         let mut input = Vec::new();
         for msg in &req.messages {
             push_message_items(msg, &mut input)?;
@@ -388,13 +402,23 @@ impl<'a> ResponsesRequest<'a> {
             }
             _ => Vec::new(),
         };
+        let instructions = if hints.require_instructions {
+            Some(req.system.as_deref().unwrap_or(""))
+        } else {
+            req.system.as_deref()
+        };
+        let max_output_tokens = if hints.omit_max_output_tokens {
+            None
+        } else {
+            req.max_output_tokens
+        };
 
         Ok(Self {
             model: req.model.as_str(),
-            instructions: req.system.as_deref(),
+            instructions,
             input,
             tools,
-            max_output_tokens: req.max_output_tokens,
+            max_output_tokens,
             reasoning,
             include,
             prompt_cache_key: req.prompt_cache_key.as_deref().filter(|k| !k.is_empty()),
@@ -683,7 +707,7 @@ fn non_empty(value: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
-    let wire_req = ResponsesRequest::from_request(req)?;
+    let wire_req = ResponsesRequest::from_request(req, ProviderWireHints::default())?;
     serde_json::to_string(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

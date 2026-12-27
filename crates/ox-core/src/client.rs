@@ -23,10 +23,11 @@ use serde_json::Value;
 use sse_stream::SseByteStream;
 use thiserror::Error;
 
-use self::auth::CredentialCache;
+use self::auth::{CredentialCache, ResolvedRequestAuth};
 use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
 
+pub use self::auth::AuthPluginRegistry;
 pub use ox_protocol::plugin::ReasoningEffort;
 
 /// Formats a user-facing message when `model` does not support configurable reasoning effort.
@@ -41,6 +42,9 @@ pub enum ClientError {
     /// Configuration or credential resolution failed.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// Provider authentication failed or requires interactive sign-in.
+    #[error("authentication error: {0}")]
+    Auth(String),
     /// Underlying HTTP transport error.
     #[error("HTTP error: {}", format_http_error(.0))]
     Http(#[from] reqwest::Error),
@@ -270,10 +274,32 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// Builds a streaming [`Wire`] client for `config` according to its [`ProviderWire`] protocol.
 pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> {
+    build_wire_with_auth(None, config, None)
+}
+
+/// Builds a streaming [`Wire`] client for `config` with an optional provider name and
+/// [`AuthPluginRegistry`] for plugin-backed provider authentication.
+pub fn build_wire_with_auth(
+    provider_name: Option<String>,
+    config: ProviderConfig,
+    auth_registry: Option<Arc<AuthPluginRegistry>>,
+) -> Result<Arc<dyn Wire>, ClientError> {
     let wire: Arc<dyn Wire> = match config.wire {
-        ProviderWire::Anthropic => Arc::new(anthropic::AnthropicWire::new(config)?),
-        ProviderWire::Google => Arc::new(google::GoogleWire::new(config)?),
-        ProviderWire::OpenAi => Arc::new(openai::OpenAiWire::new(config)?),
+        ProviderWire::Anthropic => Arc::new(anthropic::AnthropicWire::with_auth(
+            provider_name,
+            config,
+            auth_registry,
+        )?),
+        ProviderWire::Google => Arc::new(google::GoogleWire::with_auth(
+            provider_name,
+            config,
+            auth_registry,
+        )?),
+        ProviderWire::OpenAi => Arc::new(openai::OpenAiWire::with_auth(
+            provider_name,
+            config,
+            auth_registry,
+        )?),
     };
     Ok(wire)
 }
@@ -385,28 +411,38 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
         .any(|k| k.eq_ignore_ascii_case(name))
 }
 
-/// POSTs `body` as JSON to `url` with resolved auth headers and retry, refreshing `auth_command`
-/// credentials once on HTTP 401, and returns an SSE event stream driven by `parser`.
-pub(crate) async fn post_sse<B, P>(
+/// POSTs a JSON request built from resolved auth metadata (URL and body) with retry, refreshing
+/// dynamic credentials once on HTTP 401 and rebuilding the URL and body from the refreshed auth
+/// state, and returns an SSE event stream driven by `parser`.
+pub(crate) async fn post_sse<B, F, P>(
     http: &reqwest::Client,
     config: &ProviderConfig,
     credentials: &CredentialCache,
-    url: &str,
-    body: &B,
+    mut build_request: F,
     parser: P,
 ) -> Result<EventStream, ClientError>
 where
     B: Serialize + Sync,
+    F: FnMut(&ResolvedRequestAuth) -> Result<(String, B), ClientError>,
     P: SseParser,
 {
     let auth = credentials.resolve(config).await?;
-    let response = match send_post_json(http, config, url, body, &auth.headers).await {
+    let (url, body) = build_request(&auth)?;
+    let response = match send_post_json(http, config, &url, &body, &auth.headers).await {
         Ok(response) => response,
-        Err(ClientError::HttpStatus { status: 401, .. }) if auth.from_auth_command => {
+        Err(ClientError::HttpStatus { status: 401, .. }) if auth.from_dynamic_auth => {
             let refreshed = credentials
                 .refresh_after_unauthorized(config, auth.generation)
                 .await?;
-            send_post_json(http, config, url, body, &refreshed.headers).await?
+            let (refreshed_url, refreshed_body) = build_request(&refreshed)?;
+            send_post_json(
+                http,
+                config,
+                &refreshed_url,
+                &refreshed_body,
+                &refreshed.headers,
+            )
+            .await?
         }
         Err(err) => return Err(err),
     };

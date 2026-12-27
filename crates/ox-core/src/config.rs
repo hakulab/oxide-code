@@ -24,6 +24,7 @@ pub use loader::{
     LoadedConfig, PACKAGE_MANIFEST_FILENAME, PackageManifest, PackageOrigin, PackageRoot,
     VersionCompatibility, default_bundled_package_dirs, discover_bundled_package_dirs,
 };
+pub use ox_protocol::plugin::ProviderWireHints;
 pub use profile::{
     AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
 };

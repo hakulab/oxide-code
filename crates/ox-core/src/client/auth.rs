@@ -1,26 +1,81 @@
 //! Provider credential caching, header merging, and single-flight refresh.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ox_protocol::plugin::{AuthResolveParams, ProviderWireHints};
+use ox_sys::sync::{read_unpoisoned, write_unpoisoned};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName};
 use tokio::sync::Mutex;
 
 use super::anthropic::DEFAULT_ANTHROPIC_VERSION;
 use super::{ClientError, has_extra_header, header_name, header_value};
 use crate::config::{ProviderConfig, ProviderWire, ResolvedCredential};
+use crate::plugin::PluginClient;
 
 /// Margin before `expires_at` at which cached credentials are proactively refreshed.
 pub(crate) const EARLY_REFRESH_WINDOW: Duration = Duration::from_secs(60);
 
-/// Resolved per-request headers and provenance metadata.
+/// Registry of active plugins advertising `provider_auth`, indexed by plugin manifest name.
+#[derive(Clone, Default)]
+pub struct AuthPluginRegistry {
+    plugins: Arc<RwLock<BTreeMap<String, Arc<PluginClient>>>>,
+}
+
+impl AuthPluginRegistry {
+    /// Creates an empty provider-auth plugin registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the registry contents with all clients in `clients` whose negotiated protocol
+    /// advertises `provider_auth`.
+    pub fn sync_from_clients(&self, clients: &[Arc<PluginClient>]) {
+        let mut next = BTreeMap::new();
+        for client in clients {
+            if client.negotiated_protocol().capabilities.provider_auth {
+                _ = next.insert(client.name(), Arc::clone(client));
+            }
+        }
+        *write_unpoisoned(&self.plugins) = next;
+    }
+
+    /// Returns the registered provider-auth plugin client for `plugin_name`, if available.
+    #[must_use]
+    pub fn get(&self, plugin_name: &str) -> Option<Arc<PluginClient>> {
+        read_unpoisoned(&self.plugins).get(plugin_name).cloned()
+    }
+
+    /// Returns the sorted names of currently registered provider-auth plugins.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        read_unpoisoned(&self.plugins).keys().cloned().collect()
+    }
+}
+
+impl fmt::Debug for AuthPluginRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthPluginRegistry")
+            .field("plugins", &self.names())
+            .finish()
+    }
+}
+
+/// Resolved per-request headers, transport overrides, and provenance metadata.
 #[derive(Clone)]
 pub(crate) struct ResolvedRequestAuth {
     /// Merged per-request HTTP headers to attach.
     pub headers: HeaderMap,
-    /// Whether the active credential came from `auth_command`.
-    pub from_auth_command: bool,
+    /// Optional provider API base URL override supplied by dynamic authentication.
+    pub base_url: Option<String>,
+    /// Effective wire-shaping hints merged from static config and dynamic authentication.
+    pub wire_hints: ProviderWireHints,
+    /// Whether the active credential came from dynamic authentication (`auth_plugin` or
+    /// `auth_command`).
+    pub from_dynamic_auth: bool,
     /// Cache generation observed when these headers were built.
     pub generation: u64,
 }
@@ -30,7 +85,9 @@ impl fmt::Debug for ResolvedRequestAuth {
         let header_names: Vec<&str> = self.headers.keys().map(HeaderName::as_str).collect();
         f.debug_struct("ResolvedRequestAuth")
             .field("headers", &header_names)
-            .field("from_auth_command", &self.from_auth_command)
+            .field("base_url", &self.base_url)
+            .field("wire_hints", &self.wire_hints)
+            .field("from_dynamic_auth", &self.from_dynamic_auth)
             .field("generation", &self.generation)
             .finish()
     }
@@ -40,6 +97,8 @@ impl fmt::Debug for ResolvedRequestAuth {
 #[derive(Clone)]
 pub(crate) struct CredentialCache {
     state: Arc<Mutex<CacheState>>,
+    provider_name: Option<String>,
+    auth_registry: Option<Arc<AuthPluginRegistry>>,
 }
 
 #[derive(Default)]
@@ -56,20 +115,34 @@ impl Default for CredentialCache {
 
 impl fmt::Debug for CredentialCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CredentialCache").finish_non_exhaustive()
+        f.debug_struct("CredentialCache")
+            .field("provider_name", &self.provider_name)
+            .field("has_auth_registry", &self.auth_registry.is_some())
+            .finish_non_exhaustive()
     }
 }
 
 impl CredentialCache {
-    /// Creates an empty credential cache.
+    /// Creates an empty credential cache without an auth plugin registry.
     pub(crate) fn new() -> Self {
+        Self::with_auth(None, None)
+    }
+
+    /// Creates an empty credential cache wired to an optional provider name and
+    /// [`AuthPluginRegistry`].
+    pub(crate) fn with_auth(
+        provider_name: Option<String>,
+        auth_registry: Option<Arc<AuthPluginRegistry>>,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(CacheState::default())),
+            provider_name,
+            auth_registry,
         }
     }
 
-    /// Resolves request headers for `config`, reusing a fresh cached `auth_command` credential
-    /// when available.
+    /// Resolves request headers and transport metadata for `config`, reusing a fresh cached
+    /// dynamic credential when available.
     pub(crate) async fn resolve(
         &self,
         config: &ProviderConfig,
@@ -85,13 +158,16 @@ impl CredentialCache {
         now: impl FnOnce() -> SystemTime,
         env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        if config.auth_command.is_none()
+        if configured_auth_plugin(config).is_none()
+            && config.auth_command.is_none()
             && has_existing_auth_header(config, config.wire.auth_header_names())
         {
             let headers = build_request_headers(config, None)?;
             return Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command: false,
+                base_url: None,
+                wire_hints: config.wire_hints,
+                from_dynamic_auth: false,
                 generation: 0,
             });
         }
@@ -131,34 +207,45 @@ impl CredentialCache {
             let headers = build_request_headers(config, Some((&credential, true)))?;
             return Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command: true,
+                base_url: credential.base_url,
+                wire_hints: merge_wire_hints(config.wire_hints, credential.wire_hints),
+                from_dynamic_auth: true,
                 generation,
             });
         }
 
-        if failed_generation.is_some() {
+        let force_refresh = failed_generation.is_some();
+        if force_refresh {
             guard.entry = None;
         }
-        self.refresh_locked(&mut guard, config, env_lookup).await
+        self.refresh_locked(&mut guard, config, force_refresh, env_lookup)
+            .await
     }
 
     async fn refresh_locked(
         &self,
         guard: &mut CacheState,
         config: &ProviderConfig,
+        force_refresh: bool,
         env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        let resolved =
-            resolve_with_env_fallback(config, || env_lookup(config.wire.fallback_env_var()))
-                .await?;
-        if let Some((credential, from_auth_command)) = resolved {
-            let headers = build_request_headers(config, Some((&credential, from_auth_command)))?;
+        let resolved = self
+            .resolve_credential(config, force_refresh, || {
+                env_lookup(config.wire.fallback_env_var())
+            })
+            .await?;
+        if let Some((credential, from_dynamic_auth)) = resolved {
+            let headers = build_request_headers(config, Some((&credential, from_dynamic_auth)))?;
+            let base_url = credential.base_url.clone();
+            let wire_hints = merge_wire_hints(config.wire_hints, credential.wire_hints);
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
-            guard.entry = from_auth_command.then_some(credential);
+            guard.entry = from_dynamic_auth.then_some(credential);
             Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command,
+                base_url,
+                wire_hints,
+                from_dynamic_auth,
                 generation,
             })
         } else {
@@ -166,11 +253,145 @@ impl CredentialCache {
             guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command: false,
+                base_url: None,
+                wire_hints: config.wire_hints,
+                from_dynamic_auth: false,
                 generation: guard.generation,
             })
         }
     }
+
+    async fn resolve_credential(
+        &self,
+        config: &ProviderConfig,
+        force_refresh: bool,
+        env_fallback: impl FnOnce() -> Option<String>,
+    ) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
+        if let Some(credential) = config.resolve_static_credential().await? {
+            return Ok(Some((credential, false)));
+        }
+
+        if let Some(plugin_name) = configured_auth_plugin(config) {
+            let credential = self
+                .resolve_via_auth_plugin(plugin_name, config, force_refresh)
+                .await?;
+            return Ok(Some((credential, true)));
+        }
+
+        if let Some(credential) = config.resolve_auth_command_credential().await? {
+            return Ok(Some((credential, true)));
+        }
+
+        if let Some(env_key) = env_fallback() {
+            let trimmed = env_key.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
+            }
+        }
+
+        Ok(None)
+    }
+
+    async fn resolve_via_auth_plugin(
+        &self,
+        plugin_name: &str,
+        config: &ProviderConfig,
+        force_refresh: bool,
+    ) -> Result<ResolvedCredential, ClientError> {
+        let Some(client) = self
+            .auth_registry
+            .as_deref()
+            .and_then(|registry| registry.get(plugin_name))
+        else {
+            return Err(ClientError::Auth(format!(
+                "provider auth plugin `{plugin_name}` is not available; ensure the plugin is enabled and running"
+            )));
+        };
+
+        let provider = self
+            .provider_name
+            .clone()
+            .unwrap_or_else(|| config.wire.as_str().to_owned());
+        let params = AuthResolveParams {
+            provider: provider.clone(),
+            wire: config.wire.as_str().to_owned(),
+            force_refresh,
+            account: config.auth_account.clone(),
+        };
+
+        let result = client.resolve_auth(params).await.map_err(|err| {
+            if err.is_auth_required() {
+                ClientError::Auth(format!(
+                    "authentication required for provider `{provider}` (plugin `{plugin_name}`); run `ox auth login` or `/login` to sign in"
+                ))
+            } else {
+                ClientError::Auth(format!(
+                    "auth plugin `{plugin_name}` failed to resolve credentials: {err}"
+                ))
+            }
+        })?;
+
+        let token = result.token.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let base_url = result.base_url.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let expires_at = result
+            .expires_at
+            .map(|secs| unix_secs_to_system_time(plugin_name, secs))
+            .transpose()?;
+
+        if token.is_none() && result.headers.is_empty() {
+            return Err(ClientError::Auth(format!(
+                "auth plugin `{plugin_name}` returned neither a token nor authentication headers"
+            )));
+        }
+
+        Ok(ResolvedCredential {
+            token,
+            headers: result.headers,
+            base_url,
+            expires_at,
+            wire_hints: result.wire_hints.unwrap_or_default(),
+        })
+    }
+}
+
+fn configured_auth_plugin(config: &ProviderConfig) -> Option<&str> {
+    config
+        .auth_plugin
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+const fn merge_wire_hints(
+    static_hints: ProviderWireHints,
+    dynamic_hints: ProviderWireHints,
+) -> ProviderWireHints {
+    ProviderWireHints {
+        omit_max_output_tokens: static_hints.omit_max_output_tokens
+            || dynamic_hints.omit_max_output_tokens,
+        require_instructions: static_hints.require_instructions
+            || dynamic_hints.require_instructions,
+    }
+}
+
+fn unix_secs_to_system_time(plugin_name: &str, secs: i64) -> Result<SystemTime, ClientError> {
+    let duration = Duration::from_secs(secs.unsigned_abs());
+    let time = if secs >= 0 {
+        UNIX_EPOCH.checked_add(duration)
+    } else {
+        UNIX_EPOCH.checked_sub(duration)
+    };
+    time.ok_or_else(|| {
+        ClientError::Auth(format!(
+            "auth plugin `{plugin_name}` returned an out-of-range expires_at timestamp"
+        ))
+    })
 }
 
 fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {
@@ -219,9 +440,9 @@ fn build_request_headers(
         headers.insert(header_name(name)?, header_value(name, value)?);
     }
 
-    if let Some((cred, from_auth_command)) = credential {
+    if let Some((cred, from_dynamic_auth)) = credential {
         if !cred_supplies_header_auth && let Some(token) = &cred.token {
-            let (name, raw) = match (config.wire, from_auth_command) {
+            let (name, raw) = match (config.wire, from_dynamic_auth) {
                 (ProviderWire::Anthropic, _) => ("x-api-key", token.clone()),
                 (ProviderWire::Google, false) => ("x-goog-api-key", token.clone()),
                 (ProviderWire::Google, true) | (ProviderWire::OpenAi, _) => {
@@ -246,22 +467,14 @@ fn wire_default_headers(wire: ProviderWire) -> &'static [(&'static str, &'static
     }
 }
 
-pub(crate) async fn resolve_with_env_fallback(
+#[cfg(test)]
+pub(super) async fn resolve_with_env_fallback(
     config: &ProviderConfig,
     fallback: impl FnOnce() -> Option<String>,
 ) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
-    if let Some(resolved) = config.resolve_credential_with_source().await? {
-        return Ok(Some(resolved));
-    }
-
-    if let Some(env_key) = fallback() {
-        let trimmed = env_key.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
-        }
-    }
-
-    Ok(None)
+    CredentialCache::new()
+        .resolve_credential(config, false, fallback)
+        .await
 }
 
 #[cfg(test)]
@@ -293,7 +506,7 @@ mod tests {
         let cache = CredentialCache::new();
 
         let first = resolve_at(&cache, &cfg, &clock).await.unwrap();
-        assert!(first.from_auth_command);
+        assert!(first.from_dynamic_auth);
         assert_eq!(first.generation, 1);
         assert_eq!(
             header_map(&first.headers)
@@ -393,7 +606,9 @@ mod tests {
         let cred = ResolvedCredential {
             token: Some("cred-tok".into()),
             headers: cred_headers,
+            base_url: None,
             expires_at: None,
+            wire_hints: ProviderWireHints::default(),
         };
 
         let built = build_request_headers(&cfg, Some((&cred, true))).unwrap();
@@ -410,11 +625,7 @@ mod tests {
             Some("keep-me")
         );
 
-        let token_only = ResolvedCredential {
-            token: Some("tok-only".into()),
-            headers: BTreeMap::new(),
-            expires_at: None,
-        };
+        let token_only = ResolvedCredential::from_token("tok-only");
         let built_extra_default = build_request_headers(&cfg, Some((&token_only, false))).unwrap();
         let map_extra_default = header_map(&built_extra_default);
         assert_eq!(
@@ -434,7 +645,9 @@ mod tests {
         let cred_override = ResolvedCredential {
             token: Some("ignored-token".into()),
             headers: auth_override_headers,
+            base_url: None,
             expires_at: None,
+            wire_hints: ProviderWireHints::default(),
         };
         let built_override = build_request_headers(&cfg, Some((&cred_override, true))).unwrap();
         let map_override = header_map(&built_override);
@@ -536,7 +749,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!resolved.from_auth_command);
+        assert!(!resolved.from_dynamic_auth);
         assert_eq!(resolved.headers["x-goog-api-key"], "env-key");
         assert_eq!(resolved.headers["x-custom"], "keep-me");
         assert!(!resolved.headers.contains_key(AUTHORIZATION));
@@ -555,7 +768,7 @@ mod tests {
 
         let static_resolved = cache.resolve(&static_cfg).await.unwrap();
         let static_map = header_map(&static_resolved.headers);
-        assert!(!static_resolved.from_auth_command);
+        assert!(!static_resolved.from_dynamic_auth);
         assert_eq!(static_resolved.generation, 0);
         assert_eq!(
             static_map.get("x-api-key").map(String::as_str),
@@ -576,7 +789,7 @@ mod tests {
 
         let cmd_resolved = cmd_cache.resolve(&cmd_cfg).await.unwrap();
         let cmd_map = header_map(&cmd_resolved.headers);
-        assert!(cmd_resolved.from_auth_command);
+        assert!(cmd_resolved.from_dynamic_auth);
         assert_eq!(cmd_resolved.generation, 1);
         assert_eq!(
             cmd_map.get("authorization").map(String::as_str),

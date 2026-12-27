@@ -1,8 +1,8 @@
 //! Native Google Gemini streaming wire implementation.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -10,7 +10,7 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::client::auth::CredentialCache;
+use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
     Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
@@ -35,16 +35,26 @@ pub struct GoogleWire {
 
 impl GoogleWire {
     /// Creates a new [`GoogleWire`] from a [`ProviderConfig`].
+    #[cfg(test)]
     pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
+        Self::with_auth(None, config, None)
+    }
+
+    /// Creates a new [`GoogleWire`] with an optional provider name and [`AuthPluginRegistry`].
+    pub(super) fn with_auth(
+        provider_name: Option<String>,
+        config: ProviderConfig,
+        auth_registry: Option<Arc<AuthPluginRegistry>>,
+    ) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         Ok(Self {
             http,
             config,
-            credentials: CredentialCache::new(),
+            credentials: CredentialCache::with_auth(provider_name, auth_registry),
         })
     }
 
-    fn endpoint(&self, model: &str) -> Result<String, ClientError> {
+    fn endpoint(&self, model: &str, dynamic_base_url: Option<&str>) -> Result<String, ClientError> {
         if model.is_empty()
             || matches!(model, "." | "..")
             || !model
@@ -57,6 +67,7 @@ impl GoogleWire {
             .config
             .base_url
             .as_deref()
+            .or(dynamic_base_url)
             .unwrap_or(DEFAULT_BASE_URL)
             .trim_end_matches('/');
         Ok(format!(
@@ -68,14 +79,15 @@ impl GoogleWire {
 #[async_trait]
 impl Wire for GoogleWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        let url = self.endpoint(&req.model)?;
-        let body = GeminiRequest::from_request(&req)?;
         post_sse(
             &self.http,
             &self.config,
             &self.credentials,
-            &url,
-            &body,
+            |auth| {
+                let url = self.endpoint(&req.model, auth.base_url.as_deref())?;
+                let body = GeminiRequest::from_request(&req)?;
+                Ok((url, body))
+            },
             GoogleSseParser::default(),
         )
         .await
