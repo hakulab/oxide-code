@@ -568,6 +568,11 @@ fn observer_read_only_mode_blocks_mutations_rewind_and_mode_cycle_but_allows_det
         None
     );
     assert!(app.overlay().is_none());
+    assert!(
+        app.notices()
+            .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+            .is_none()
+    );
     assert_eq!(
         app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT)),
         None
@@ -1121,7 +1126,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
     app.set_input("/deploy prod".to_owned());
     assert_eq!(app.handle_key(enter), submit_text("/deploy prod"));
 
-    // Read-only observer mode blocks dispatching daemon commands with a notice and no unknown-command error.
+    // Read-only observer mode blocks daemon commands with a notice and no unknown-command error.
     let mut ro_app = App::new("test-model")
         .with_daemon_mode(true)
         .with_read_only(true);
@@ -1139,7 +1144,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
         TranscriptEntry::System(msg) if msg.contains("unknown command")
     )));
 
-    // A subsequent AvailableCommands update replaces stale daemon commands while keeping local commands.
+    // A subsequent AvailableCommands update replaces stale daemon commands, keeping local ones.
     _ = apply_daemon_host_event(
         DaemonHostEvent::AvailableCommands(vec![DaemonCommandSpec {
             name: "audit".to_owned(),

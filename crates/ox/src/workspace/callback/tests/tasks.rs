@@ -326,7 +326,7 @@ async fn reload_disconnect_does_not_clobber_replacement_instance_state() {
     while task_rx.try_recv().is_ok() {}
     _ = mailbox.drain_inbox(ROOT_PEER_ID);
 
-    // Explicit clear notice from old instance while live replacement still holds the key is suppressed.
+    // An explicit clear notice from the old instance is suppressed while the replacement holds it.
     old_scoped
         .handle_notification(
             HOST_METHOD_NOTICE,
