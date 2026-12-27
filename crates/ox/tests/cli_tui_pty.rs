@@ -98,6 +98,7 @@ fn chat_tui_trust_modal_real_pty() {
     fs::write(workdir.join("AGENTS.md"), "# project instructions\n").expect("write AGENTS.md");
     let config_path = write_mock_config(tmp.path(), "anthropic", "http://127.0.0.1:1", "");
     let trusted_toml = tmp.path().join("xdg_state").join("ox").join("trusted.toml");
+    let trusted_toml_display = trusted_toml.display();
 
     // 1. Quit exits cleanly without creating trusted.toml.
     let mut quit_pty = PtySession::spawn(
@@ -113,8 +114,7 @@ fn chat_tui_trust_modal_real_pty() {
     assert!(status.success(), "quit exited with {status:?}\n{stripped}");
     assert!(
         !trusted_toml.exists(),
-        "Quit must not create trusted.toml at {}",
-        trusted_toml.display()
+        "Quit must not create trusted.toml at {trusted_toml_display}"
     );
 
     // 2. Default Enter selects "Continue untrusted" (fail-closed) and enters chat without saving.
@@ -139,8 +139,7 @@ fn chat_tui_trust_modal_real_pty() {
     );
     assert!(
         !trusted_toml.exists(),
-        "Continue untrusted must not create trusted.toml at {}",
-        trusted_toml.display()
+        "Continue untrusted must not create trusted.toml at {trusted_toml_display}"
     );
 
     // 3. Trust ('y') persists trusted.toml and opens the chat composer.
@@ -164,8 +163,7 @@ fn chat_tui_trust_modal_real_pty() {
     );
     assert!(
         trusted_toml.is_file(),
-        "Trust must persist trusted.toml at {}",
-        trusted_toml.display()
+        "Trust must persist trusted.toml at {trusted_toml_display}"
     );
     let persisted = fs::read_to_string(&trusted_toml).expect("read trusted.toml");
     let canonical_workdir = fs::canonicalize(&workdir).expect("canonicalize workdir");
@@ -197,6 +195,12 @@ fn chat_tui_trust_modal_real_pty() {
     );
 }
 
+fn create_dir(parent: &Path, name: &str) -> PathBuf {
+    let path = parent.join(name);
+    fs::create_dir_all(&path).expect("create isolated test directory");
+    path
+}
+
 fn build_chat_command(
     sandbox_root: &Path,
     workdir: &Path,
@@ -222,12 +226,6 @@ fn build_chat_command(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd
-}
-
-fn create_dir(parent: &Path, name: &str) -> PathBuf {
-    let path = parent.join(name);
-    fs::create_dir_all(&path).expect("create isolated test directory");
-    path
 }
 
 #[derive(Default)]
