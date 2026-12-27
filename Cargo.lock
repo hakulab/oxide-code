@@ -2122,6 +2122,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-goal"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "indoc",
+ "jiff",
+ "ox-jsonrpc",
+ "ox-protocol",
+ "ox-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+]
+
+[[package]]
 name = "ox-plugin-guard"
 version = "0.3.0"
 dependencies = [

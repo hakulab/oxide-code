@@ -525,6 +525,89 @@ fn resolve_effective_plugins_gates_guard_on_trust_config_files_inline_config_and
 }
 
 #[test]
+fn resolve_effective_plugins_gates_goal_on_trust_config_files_inline_config_and_enabled() {
+    let workdir = TempDir::new().expect("workdir");
+    let exe_dir = TempDir::new().expect("exe dir");
+    let xdg_dir = TempDir::new().expect("xdg dir");
+    let goal_bin = write_executable(exe_dir.path(), "ox-plugin-goal");
+    let goal_bin_str = goal_bin.to_string_lossy().into_owned();
+
+    let base_ctx = PluginDiscoveryContext {
+        workdir: workdir.path(),
+        trust: TrustDecision::Untrusted,
+        exe_dir: Some(exe_dir.path()),
+        path_env: None,
+        xdg_config_home: Some(xdg_dir.path()),
+    };
+
+    assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
+
+    let project_ox = workdir.path().join(".ox");
+    std::fs::create_dir_all(&project_ox).expect("create .ox");
+    let project_goal = project_ox.join("goal.toml");
+    std::fs::write(&project_goal, "max_rounds = 10\n").expect("write project goal.toml");
+
+    assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
+
+    let trusted_ctx = PluginDiscoveryContext {
+        trust: TrustDecision::Allowed,
+        ..base_ctx
+    };
+    let trusted_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+    assert_eq!(trusted_resolved.len(), 1);
+    assert_eq!(trusted_resolved[0].name, "goal");
+    assert_eq!(trusted_resolved[0].timeout_ms, Some(0));
+    assert_eq!(
+        trusted_resolved[0].command,
+        vec![
+            goal_bin_str.clone(),
+            "--overlay".to_owned(),
+            project_goal.to_string_lossy().into_owned(),
+        ]
+    );
+
+    let user_ox = xdg_dir.path().join("ox");
+    std::fs::create_dir_all(&user_ox).expect("create user ox dir");
+    let user_goal = user_ox.join("goal.toml");
+    std::fs::write(&user_goal, "max_rounds = 25\n").expect("write user goal.toml");
+
+    let layered_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+    assert_eq!(layered_resolved.len(), 1);
+    assert_eq!(
+        layered_resolved[0].command,
+        vec![
+            goal_bin_str.clone(),
+            "--config".to_owned(),
+            user_goal.to_string_lossy().into_owned(),
+            "--overlay".to_owned(),
+            project_goal.to_string_lossy().into_owned(),
+        ]
+    );
+
+    let disabled = vec![PluginConfig {
+        enabled: Some(false),
+        ..plugin_entry("goal")
+    }];
+    assert_eq!(
+        resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
+        []
+    );
+
+    let no_files_ctx = PluginDiscoveryContext {
+        xdg_config_home: None,
+        ..base_ctx
+    };
+    let inline_cfg = vec![PluginConfig {
+        config: json!({ "max_rounds": 15 }),
+        ..plugin_entry("goal")
+    }];
+    let inline_resolved = resolve_effective_plugins_with_ctx(&inline_cfg, &no_files_ctx);
+    assert_eq!(inline_resolved.len(), 1);
+    assert_eq!(inline_resolved[0].command, vec![goal_bin_str]);
+    assert_eq!(inline_resolved[0].timeout_ms, Some(0));
+}
+
+#[test]
 fn resolve_effective_plugins_applies_and_folds_startup_timeout_defaults() {
     fn by_name<'a>(entries: &'a [PluginConfig], name: &str) -> &'a PluginConfig {
         entries

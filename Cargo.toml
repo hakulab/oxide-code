@@ -12,6 +12,7 @@ members = [
   "crates/ox-tui-previews",
   "crates/ox",
   "plugins/ox-plugin-compaction",
+  "plugins/ox-plugin-goal",
   "plugins/ox-plugin-guard",
   "plugins/ox-plugin-mcp",
   "plugins/ox-plugin-stats",

@@ -10,6 +10,7 @@ sidebar:
 | Plugin                                         | Capabilities                                                                                                   |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | [`ox-plugin-compaction`][ox-plugin-compaction] | Summarizes long conversations initially and incrementally during compaction                                    |
+| [`ox-plugin-goal`][ox-plugin-goal]             | Runs configurable per-session goal loops and single-turn completeness gates over `Stop` hooks                  |
 | [`ox-plugin-guard`][ox-plugin-guard]           | Evaluates declarative TOML file-edit policies, prompt checks, and subagent guard hooks                         |
 | [`ox-plugin-mcp`][ox-plugin-mcp]               | Bridges local stdio and remote Streamable HTTP MCP servers as tools, slash commands, and deferred tool indexes |
 | [`ox-plugin-memory`][ox-plugin-memory]         | Persistent cross-harness memory from [`hakulab/agent-memory`][ox-plugin-memory]                                |
@@ -42,11 +43,12 @@ Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_C
 | `memory`     | `ox-plugin-memory`     | Core | Always enabled when installed                                                            |
 | `stats`      | `ox-plugin-stats`      | Core | Always enabled when installed                                                            |
 | `tools`      | `ox-plugin-tools`      | Core | Always enabled when installed                                                            |
+| `goal`       | `ox-plugin-goal`       | Core | Enabled when `goal.toml` or inline `[[plugins]]` config is present                       |
 | `guard`      | `ox-plugin-guard`      | Core | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present          |
 | `mcp`        | `ox-plugin-mcp`        | Core | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present |
 | `statusline` | `ox-plugin-statusline` | TUI  | Launched by the TUI unless `[statusline].enabled = false` or `command` is set            |
 
-When auto-enabled, `compaction`, `tools`, `guard`, and `mcp` default to `timeout_ms = 0` so long-running completions, shell commands, and MCP requests are not cut off by the 30-second RPC default. `mcp` also defaults to `startup_timeout_ms = 0` so `ox-plugin-mcp`'s own per-server `startup_timeout_ms` governs server startup and error isolation. Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
+When auto-enabled, `compaction`, `tools`, `goal`, `guard`, and `mcp` default to `timeout_ms = 0` so long-running completions, goal cooldowns, shell commands, and MCP requests are not cut off by the 30-second RPC default. `mcp` also defaults to `startup_timeout_ms = 0` so `ox-plugin-mcp`'s own per-server `startup_timeout_ms` governs server startup and error isolation. Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
 
 To opt out of a core official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
 
@@ -77,6 +79,7 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [Hooks]: ../extensions/hooks.md
 [Nix]: ../../guides/nix.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
+[ox-plugin-goal]: ../../../plugins/ox-plugin-goal/README.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
