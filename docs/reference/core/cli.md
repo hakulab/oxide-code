@@ -65,7 +65,7 @@ Launches the interactive terminal UI. Running `ox` with no subcommand is equival
 | `--no-daemon`     | Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`) |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)  |
 
-By default (`[daemon].enabled = "auto"`), `ox chat` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags (`--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, `--max-turns`) are passed. When daemon mode is forced (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
+By default (`[daemon].enabled = "auto"`), `ox chat` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags are passed (see [`[daemon]`][configuration-daemon]). When daemon mode is forced (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
 
 ### `ox acp`
 
@@ -115,7 +115,7 @@ Runs the multi-turn agent loop non-interactively and streams output to stdout. A
 | `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background |
 | `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)   |
 
-By default (`[daemon].enabled = "auto"`), `ox run` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags (`--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, `--max-turns`) are passed. When daemon mode is forced (`--daemon`, `--detach`, or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and `[attachments]` settings and is inherited when auto-starting the daemon.
+By default (`[daemon].enabled = "auto"`), `ox run` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags are passed (see [`[daemon]`][configuration-daemon]). When daemon mode is forced (`--daemon`, `--detach`, or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and `[attachments]` settings and is inherited when auto-starting the daemon.
 
 ### `ox complete`
 
@@ -210,6 +210,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md
+[configuration-daemon]: configuration.md#daemon
 [configuration-sandbox]: configuration.md#sandbox
 [daemon-launchd]: ../../examples/daemon/com.oxide-code.ox-daemon.plist
 [daemon-systemd]: ../../examples/daemon/ox-daemon.service

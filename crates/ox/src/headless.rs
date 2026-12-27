@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
@@ -46,12 +46,6 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
             std::io::stderr(),
         )
         .await;
-    }
-    if args.detach {
-        bail!(
-            "--detach requires `ox daemon`, which is disabled by --no-daemon or OX_NO_DAEMON \
-             (pass --daemon to override)"
-        );
     }
 
     let ws = WorkspaceRuntime::resolve(

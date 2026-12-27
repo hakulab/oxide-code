@@ -150,13 +150,10 @@ fn build_env_filter(ox_log: Option<&str>, rust_log: Option<&str>) -> EnvFilter {
 }
 
 fn is_truthy_env(value: Option<&OsStr>) -> bool {
-    let Some(raw) = value.and_then(OsStr::to_str) else {
-        return false;
-    };
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+    value
+        .and_then(OsStr::to_str)
+        .and_then(ox_sys::env::parse_env_bool)
+        == Some(true)
 }
 
 #[derive(Clone)]

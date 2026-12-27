@@ -19,12 +19,6 @@ pub fn ox_bin() -> &'static str {
 
 /// Environment overrides cleared when isolating an `ox` child process.
 pub const ISOLATED_ENV_REMOVALS: &[&str] = &[
-    "BUILDKITE",
-    "CI",
-    "CIRCLECI",
-    "GITHUB_ACTIONS",
-    "GITLAB_CI",
-    "JENKINS_URL",
     "OX_CONFIG",
     "OX_DAEMON_SOCKET",
     "OX_LOG",
@@ -36,9 +30,17 @@ pub const ISOLATED_ENV_REMOVALS: &[&str] = &[
     "OX_STATS_REPORT_DIR",
     "OX_STATUSLINE_SOCK",
     "RUST_LOG",
-    "TF_BUILD",
     "XDG_DATA_DIRS",
 ];
+
+/// Returns all environment variables cleared when isolating an `ox` child process, including
+/// standard CI detection variables from [`ox_sys::env::CI_ENV_VARS`].
+pub fn isolated_env_removals() -> impl Iterator<Item = &'static str> {
+    ISOLATED_ENV_REMOVALS
+        .iter()
+        .chain(ox_sys::env::CI_ENV_VARS.iter())
+        .copied()
+}
 
 /// Builds an `ox` command isolated to `HOME` and XDG subdirectories under `root`.
 pub fn isolated_ox_cmd(root: &Path) -> Command {
@@ -63,7 +65,7 @@ pub fn isolate_xdg_env(cmd: &mut Command, root: &Path) {
     if let Some(path) = isolated_path() {
         cmd.env("PATH", path);
     }
-    for key in ISOLATED_ENV_REMOVALS {
+    for key in isolated_env_removals() {
         cmd.env_remove(key);
     }
 }

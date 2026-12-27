@@ -422,35 +422,6 @@ async fn auto_mode_routes_local_run_through_daemon_and_stays_standalone_in_ci_en
     assert_eq!(status_after_auto["status"]["autoStarted"], json!(true));
 }
 
-async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
-    let mut acp_cmd = isolated_ox_cmd(workdir);
-    acp_cmd
-        .args(["acp", "--socket", &socket_path.display().to_string()])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    tokio::task::spawn_blocking(move || {
-        let mut child = acp_cmd.spawn().expect("spawn standalone ox acp");
-        let mut stdin = child.stdin.take().expect("stdin");
-        let stdout = child.stdout.take().expect("stdout");
-        let mut reader = BufReader::new(stdout);
-        writeln!(
-            stdin,
-            "{}",
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })
-        )
-        .expect("write shutdown");
-        stdin.flush().expect("flush shutdown");
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read shutdown resp");
-        drop(stdin);
-        let status = child.wait().expect("wait acp");
-        assert!(status.success(), "acp exited with {status}");
-    })
-    .await
-    .expect("acp task ok");
-}
-
 fn write_xdg_mock_config(root: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
     let ox_config_dir = root.join("xdg_config").join("ox");
     std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
@@ -662,4 +633,36 @@ async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path) {
     })
     .await
     .expect("acp bridge task ok");
+}
+
+async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
+    let mut acp_cmd = isolated_ox_cmd(workdir);
+    acp_cmd
+        .args(["acp", "--socket", &socket_path.display().to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    tokio::task::spawn_blocking(move || {
+        let mut child = acp_cmd.spawn().expect("spawn standalone ox acp");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut reader = BufReader::new(stdout);
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })
+        )
+        .expect("write shutdown");
+        stdin.flush().expect("flush shutdown");
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read shutdown resp");
+        let resp: Value = serde_json::from_str(&line).expect("parse shutdown resp");
+        assert_eq!(resp["id"], json!(1));
+        assert!(resp.get("error").is_none(), "unexpected error: {resp}");
+        drop(stdin);
+        let status = child.wait().expect("wait acp");
+        assert!(status.success(), "acp exited with {status}");
+    })
+    .await
+    .expect("acp task ok");
 }

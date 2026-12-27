@@ -5,11 +5,11 @@ use std::env;
 /// Standard environment variables set by common CI environments.
 pub const CI_ENV_VARS: &[&str] = &[
     "CI",
+    "BUILDKITE",
+    "CIRCLECI",
     "GITHUB_ACTIONS",
     "GITLAB_CI",
-    "BUILDKITE",
     "JENKINS_URL",
-    "CIRCLECI",
     "TF_BUILD",
 ];
 
@@ -41,9 +41,8 @@ pub fn parse_env_bool(value: &str) -> Option<bool> {
 
 /// Returns `true` when environment variable `name` is set and not explicitly disabled.
 ///
-/// Unset variables and values parsed as `false` by [`parse_env_bool`] (`""`, `"0"`, `"false"`,
-/// `"no"`, `"off"`) return `false`; `"1"`, `"true"`, `"yes"`, `"on"`, and any other non-empty
-/// value return `true`.
+/// Unset variables and values parsed as `false` by [`parse_env_bool`] return `false`. Values parsed
+/// as `true` and any other non-empty string return `true`.
 #[must_use]
 pub fn env_flag_enabled(name: &str) -> bool {
     env_flag_enabled_from(name, |var| env::var(var).ok())

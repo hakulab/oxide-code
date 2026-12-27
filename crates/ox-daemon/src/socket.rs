@@ -11,6 +11,9 @@ use sha2::{Digest as _, Sha256};
 /// Environment variable overriding the daemon Unix domain socket path.
 pub const OX_DAEMON_SOCKET_ENV: &str = "OX_DAEMON_SOCKET";
 
+/// Environment variable disabling automatic daemon routing when set to a truthy value.
+pub const OX_NO_DAEMON_ENV: &str = "OX_NO_DAEMON";
+
 /// Conservative byte limit for Unix domain socket paths (macOS `sun_path` is 104 bytes including
 /// NUL).
 pub const MAX_SUN_PATH_BYTES: usize = 100;
@@ -82,7 +85,13 @@ pub fn resolve_socket_path_from(
 /// auto-started daemons.
 #[must_use]
 pub fn default_log_path() -> Option<PathBuf> {
-    xdg::state_home().map(|dir| dir.join(OX_DIR_NAME).join(DAEMON_LOG_FILENAME))
+    default_log_path_from(xdg::state_home().as_deref())
+}
+
+/// Deterministic counterpart to [`default_log_path`] using an explicit `XDG_STATE_HOME` path.
+#[must_use]
+pub fn default_log_path_from(state_home: Option<&Path>) -> Option<PathBuf> {
+    state_home.map(|dir| dir.join(OX_DIR_NAME).join(DAEMON_LOG_FILENAME))
 }
 
 #[cfg(test)]

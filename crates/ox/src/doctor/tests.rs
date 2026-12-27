@@ -2137,7 +2137,11 @@ async fn check_daemon_with_reports_stopped_listening_env_and_invalid_config() {
         Some(sock.as_os_str()),
         Some(dir.path()),
         Some(dir.path()),
-        |var| (var == "CI").then(|| "true".to_owned()),
+        |var| match var {
+            "CI" => Some("true".to_owned()),
+            "OX_NO_DAEMON" => Some("1".to_owned()),
+            _ => None,
+        },
     )
     .await;
     assert_eq!(stopped.name, "daemon");
@@ -2145,6 +2149,7 @@ async fn check_daemon_with_reports_stopped_listening_env_and_invalid_config() {
     assert_eq!(stopped.summary, "daemon mode auto (stopped)");
     let joined = stopped.details.join("\n");
     assert!(joined.contains("mode: auto"), "{joined}");
+    assert!(joined.contains("OX_NO_DAEMON is set"), "{joined}");
     assert!(joined.contains("CI detected"), "{joined}");
     assert!(joined.contains("status: stopped"), "{joined}");
 
@@ -2160,8 +2165,44 @@ async fn check_daemon_with_reports_stopped_listening_env_and_invalid_config() {
     assert_eq!(running.status, CheckStatus::Pass);
     assert_eq!(running.summary, "daemon mode auto (running)");
 
+    // Drop the listener without removing the socket file to simulate a stale socket.
+    let stale_sock = dir.path().join("stale.sock");
+    {
+        let _raw_listener =
+            std::os::unix::net::UnixListener::bind(&stale_sock).expect("bind stale socket");
+    }
+    let stale = check_daemon_with(
+        None,
+        Some(stale_sock.as_os_str()),
+        Some(dir.path()),
+        Some(dir.path()),
+        |_| None,
+    )
+    .await;
+    assert_eq!(stale.status, CheckStatus::Pass);
+    assert_eq!(stale.summary, "daemon mode auto (stopped)");
+    assert!(
+        stale
+            .details
+            .iter()
+            .any(|line| line.contains("stale socket file present")),
+        "{:?}",
+        stale.details
+    );
+
+    let unresolved = check_daemon_with(None, None, None, None, |_| None).await;
+    assert_eq!(unresolved.status, CheckStatus::Warn);
+    assert!(unresolved.summary.contains("socket path unresolved"));
+
     let invalid_path = dir.path().join("invalid-daemon.toml");
-    std::fs::write(&invalid_path, "[daemon]\nenabled = \"invalid\"\n").expect("write invalid cfg");
+    std::fs::write(
+        &invalid_path,
+        indoc! {r#"
+            [daemon]
+            enabled = "invalid"
+        "#},
+    )
+    .expect("write invalid cfg");
     let invalid_loaded = Config::load_from_file(&invalid_path).expect("load raw table");
     let failed = check_daemon_with(
         Some(&invalid_loaded),
