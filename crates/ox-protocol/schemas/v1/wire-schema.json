@@ -373,6 +373,230 @@
     "title": "AttachmentConvertResult",
     "type": "object"
   },
+  "AuthAccountParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for account-scoped `auth/status` and `auth/logout` host requests.",
+    "properties": {
+      "account": {
+        "description": "Optional account selector.",
+        "type": ["string", "null"]
+      },
+      "provider": {
+        "description": "Optional configured provider name.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "AuthAccountParams",
+    "type": "object"
+  },
+  "AuthChallengeParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `auth/challenge` plugin-to-host notification.",
+    "properties": {
+      "expires_in_secs": {
+        "description": "Optional challenge lifetime in seconds.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "message": {
+        "description": "Human-readable instructions for completing the interactive authentication challenge.",
+        "type": "string"
+      },
+      "user_code": {
+        "description": "Optional one-time user verification code to enter at [`Self::verification_url`].",
+        "type": ["string", "null"]
+      },
+      "verification_url": {
+        "description": "Optional verification URL the user should open.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["message"],
+    "title": "AuthChallengeParams",
+    "type": "object"
+  },
+  "AuthLoginParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `auth/login` host request.",
+    "properties": {
+      "account": {
+        "description": "Optional account selector.",
+        "type": ["string", "null"]
+      },
+      "method": {
+        "description": "Optional login flow selector supported by the auth plugin (for example `\"device\"`).",
+        "type": ["string", "null"]
+      },
+      "no_browser": {
+        "description": "When `true`, do not automatically open a local browser window during login.",
+        "type": "boolean"
+      },
+      "provider": {
+        "description": "Optional configured provider name.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "AuthLoginParams",
+    "type": "object"
+  },
+  "AuthLoginResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `auth/login`.",
+    "properties": {
+      "account_id": {
+        "description": "Optional stable account identifier.",
+        "type": ["string", "null"]
+      },
+      "account_label": {
+        "description": "Optional human-readable account label.",
+        "type": ["string", "null"]
+      },
+      "authenticated": {
+        "description": "Whether authentication succeeded.",
+        "type": "boolean"
+      },
+      "expires_at": {
+        "description": "Optional Unix epoch timestamp in seconds when the credential expires.",
+        "format": "int64",
+        "type": ["integer", "null"]
+      },
+      "message": {
+        "description": "Optional human-readable completion message.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["authenticated"],
+    "title": "AuthLoginResult",
+    "type": "object"
+  },
+  "AuthLogoutResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `auth/logout`.",
+    "properties": {
+      "logged_out": {
+        "description": "Whether stored credentials were cleared.",
+        "type": "boolean"
+      },
+      "message": {
+        "description": "Optional human-readable completion message.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["logged_out"],
+    "title": "AuthLogoutResult",
+    "type": "object"
+  },
+  "AuthResolveParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `auth/resolve` host request.",
+    "properties": {
+      "account": {
+        "description": "Optional account selector configured for the provider.",
+        "type": ["string", "null"]
+      },
+      "force_refresh": {
+        "description": "Whether to bypass cached credentials and force a token refresh.",
+        "type": "boolean"
+      },
+      "provider": {
+        "description": "Configured provider name being authenticated.",
+        "type": "string"
+      },
+      "wire": {
+        "description": "Wire protocol identifier targeted by the provider.",
+        "type": "string"
+      }
+    },
+    "required": ["provider", "wire"],
+    "title": "AuthResolveParams",
+    "type": "object"
+  },
+  "AuthResolveResult": {
+    "$defs": {
+      "ProviderWireHints": {
+        "description": "Optional wire-shaping hints returned alongside resolved provider credentials.",
+        "properties": {
+          "omit_max_output_tokens": {
+            "description": "When `true`, omit `max_output_tokens` from outbound model requests.",
+            "type": "boolean"
+          },
+          "require_instructions": {
+            "description": "When `true`, always include a non-empty `instructions` field on outbound model requests.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Resolved provider credentials and transport overrides returned by `auth/resolve`.",
+    "properties": {
+      "base_url": {
+        "description": "Optional provider API base URL override when no explicit config base URL is set.",
+        "type": ["string", "null"]
+      },
+      "expires_at": {
+        "description": "Optional Unix epoch timestamp in seconds when the resolved credential expires.",
+        "format": "int64",
+        "type": ["integer", "null"]
+      },
+      "headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Additional HTTP headers attached to outbound provider requests.",
+        "type": "object"
+      },
+      "token": {
+        "description": "Optional bearer token attached to outbound provider requests.",
+        "type": ["string", "null"]
+      },
+      "wire_hints": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProviderWireHints"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional wire-shaping hints for the resolved backend."
+      }
+    },
+    "title": "AuthResolveResult",
+    "type": "object"
+  },
+  "AuthStatusResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `auth/status`.",
+    "properties": {
+      "account_id": {
+        "description": "Optional stable account identifier.",
+        "type": ["string", "null"]
+      },
+      "account_label": {
+        "description": "Optional human-readable account label.",
+        "type": ["string", "null"]
+      },
+      "authenticated": {
+        "description": "Whether valid credentials are currently available.",
+        "type": "boolean"
+      },
+      "detail": {
+        "description": "Optional human-readable status detail.",
+        "type": ["string", "null"]
+      },
+      "expires_at": {
+        "description": "Optional Unix epoch timestamp in seconds when the credential expires.",
+        "format": "int64",
+        "type": ["integer", "null"]
+      }
+    },
+    "required": ["authenticated"],
+    "title": "AuthStatusResult",
+    "type": "object"
+  },
   "CancelRequestParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for a `$/cancelRequest` notification.",
@@ -2915,6 +3139,10 @@
         "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
         "type": "boolean"
       },
+      "provider_auth": {
+        "description": "Whether the plugin implements provider authentication (`auth/*`) RPCs.",
+        "type": "boolean"
+      },
       "service_restart": {
         "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
         "type": "boolean"
@@ -3356,6 +3584,10 @@
           },
           "permission_classifier": {
             "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
+            "type": "boolean"
+          },
+          "provider_auth": {
+            "description": "Whether the plugin implements provider authentication (`auth/*`) RPCs.",
             "type": "boolean"
           },
           "service_restart": {
@@ -4145,6 +4377,10 @@
             "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
             "type": "boolean"
           },
+          "provider_auth": {
+            "description": "Whether the plugin implements provider authentication (`auth/*`) RPCs.",
+            "type": "boolean"
+          },
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
@@ -4872,6 +5108,22 @@
     ],
     "title": "PromptWaitKind"
   },
+  "ProviderWireHints": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Optional wire-shaping hints returned alongside resolved provider credentials.",
+    "properties": {
+      "omit_max_output_tokens": {
+        "description": "When `true`, omit `max_output_tokens` from outbound model requests.",
+        "type": "boolean"
+      },
+      "require_instructions": {
+        "description": "When `true`, always include a non-empty `instructions` field on outbound model requests.",
+        "type": "boolean"
+      }
+    },
+    "title": "ProviderWireHints",
+    "type": "object"
+  },
   "ReasoningEffort": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Wire-neutral reasoning effort level requested from a model.",
@@ -5376,6 +5628,10 @@
           },
           "permission_classifier": {
             "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
+            "type": "boolean"
+          },
+          "provider_auth": {
+            "description": "Whether the plugin implements provider authentication (`auth/*`) RPCs.",
             "type": "boolean"
           },
           "service_restart": {

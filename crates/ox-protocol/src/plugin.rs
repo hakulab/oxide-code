@@ -1,5 +1,6 @@
 //! Canonical plugin protocol constants, wire DTOs, and host callback parser.
 
+mod auth;
 mod commands;
 mod hooks;
 mod host;
@@ -18,6 +19,11 @@ use serde_json::Value;
 
 pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
 
+pub use self::auth::{
+    AUTH_REQUIRED_ERROR_CODE, AuthAccountParams, AuthChallengeParams, AuthLoginParams,
+    AuthLoginResult, AuthLogoutResult, AuthResolveParams, AuthResolveResult, AuthStatusResult,
+    ProviderWireHints,
+};
 pub use self::commands::{
     CommandInvokeParams, CommandListResult, ContextUsageDelta, PluginCommand, PluginCommandArg,
     PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, ReconciledSessionContext,
@@ -28,17 +34,19 @@ pub use self::hooks::{
     PluginHookResult, PluginHookSubscription,
 };
 pub use self::host::{
-    EnqueueDelivery, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
-    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
-    HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostCompleteResult,
-    HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
-    HostNoticeParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
-    HostStandingStateParams, PeerSessionInfo, PluginNoticeSeverity,
+    EnqueueDelivery, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_AUTH_CHALLENGE, HOST_METHOD_COMPLETE,
+    HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL,
+    HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE,
+    HOST_METHOD_STANDING_STATE, HostAskPermissionParams, HostAskPermissionResult,
+    HostCompleteParams, HostCompleteResult, HostEmitHintResult, HostEnqueuePromptParams,
+    HostEnqueuePromptResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostNoticeParams, HostRequest,
+    HostSendMessageParams, HostSendMessageResult, HostStandingStateParams, PeerSessionInfo,
+    PluginNoticeSeverity,
 };
 pub use self::manifest::{
-    DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,
+    DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_AUTH_LOGIN,
+    METHOD_AUTH_LOGOUT, METHOD_AUTH_RESOLVE, METHOD_AUTH_STATUS, METHOD_SERVICE_RESTART,
     METHOD_STATS_SUMMARY, NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
     PluginServiceState, PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
     ServiceRestartParams, ServiceRestartResult, negotiate_protocol,

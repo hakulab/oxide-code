@@ -1550,13 +1550,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
     manifest.capabilities = PluginCapabilities {
         cancellation: true,
         dynamic_commands: true,
-        dynamic_prompt_sections: false,
-        background_tasks: false,
-        task_detach: false,
-        service_restart: false,
-        permission_classifier: false,
-        stats_summary: false,
-        standing_hooks: false,
+        ..PluginCapabilities::default()
     };
     let reply_manifest = manifest.clone();
 
@@ -1584,13 +1578,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
             capabilities: PluginCapabilities {
                 cancellation: true,
                 dynamic_commands: true,
-                dynamic_prompt_sections: false,
-                background_tasks: false,
-                task_detach: false,
-                service_restart: false,
-                permission_classifier: false,
-                stats_summary: false,
-                standing_hooks: false,
+                ..PluginCapabilities::default()
             },
         }
     );
