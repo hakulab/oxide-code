@@ -89,7 +89,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    serve_ndjson(reader, writer, async move |_lines, writer, req| {
+    serve_ndjson(reader, writer, async move |writer, req| {
         if !allow_shutdown && req.method == "shutdown" {
             let id = req.id.expect("serve_ndjson filters notifications");
             return DispatchAction::Reply(reject_socket_shutdown(id));

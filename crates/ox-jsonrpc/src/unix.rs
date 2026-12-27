@@ -426,7 +426,7 @@ mod tests {
     use super::{
         accept_verified, accept_verified_with, bind_private_unix_listener, connect_verified,
         is_transient_accept_error, lock_path_for, serve_connections, serve_unix_socket,
-        socket_parent_dir, verify_peer_uid, verify_peer_uid_expected, verify_private_parent_dir,
+        socket_parent_dir, verify_peer_uid, verify_peer_uid_expected,
     };
 
     #[test]
@@ -638,7 +638,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bind_private_unix_listener_tightens_loose_parent_and_rejects_symlink_parent() {
+    async fn bind_private_unix_listener_tightens_loose_parent_and_rejects_symlink_or_file_parent() {
         let dir = tempdir().expect("tempdir");
 
         let loose_parent = dir.path().join("loose-parent");
@@ -664,6 +664,13 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
         assert!(!link_sock.exists(), "socket must not be created");
         assert!(!companion_lock.exists(), "lock file must not be created");
+
+        let file_parent = dir.path().join("file-parent");
+        std::fs::write(&file_parent, "not a dir").expect("write regular file parent");
+        let file_sock = file_parent.join("daemon.sock");
+        let file_err = bind_private_unix_listener(&file_sock)
+            .expect_err("regular file parent directory must be rejected");
+        assert_eq!(file_err.kind(), ErrorKind::AlreadyExists);
     }
 
     #[test]
@@ -683,27 +690,6 @@ mod tests {
                 "case `{label}`"
             );
         }
-    }
-
-    #[test]
-    fn verify_private_parent_dir_tightens_loose_dir_and_rejects_symlink_or_file() {
-        let dir = tempdir().expect("tempdir");
-
-        let loose = dir.path().join("loose");
-        std::fs::create_dir(&loose).expect("create loose dir");
-        std::fs::set_permissions(&loose, Permissions::from_mode(0o755)).expect("chmod 0755");
-        verify_private_parent_dir(&loose).expect("loose owned dir should be tightened");
-        assert_mode(&loose, 0o700);
-
-        let link = dir.path().join("link-parent");
-        symlink(&loose, &link).expect("create symlink parent");
-        let link_err = verify_private_parent_dir(&link).expect_err("symlink parent must fail");
-        assert_eq!(link_err.kind(), ErrorKind::PermissionDenied);
-
-        let regular = dir.path().join("not-a-dir");
-        std::fs::write(&regular, "hi").expect("write regular file");
-        let file_err = verify_private_parent_dir(&regular).expect_err("file parent must fail");
-        assert_eq!(file_err.kind(), ErrorKind::PermissionDenied);
     }
 
     #[tokio::test]

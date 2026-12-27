@@ -450,48 +450,44 @@ async fn mock_stats_summary_plugin(
     ));
 
     tokio::spawn(async move {
-        _ = serve_ndjson(
-            server_read,
-            server_write,
-            async move |_lines, _writer, req| {
-                let id = req.id.expect("request id");
-                match req.method.as_str() {
-                    "initialize" => {
-                        let manifest = PluginManifest {
-                            capabilities: PluginCapabilities {
-                                stats_summary: true,
-                                ..PluginCapabilities::default()
-                            },
-                            ..PluginManifest::new(plugin_name.clone(), "0.1.0")
-                        };
-                        ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &manifest))
-                    }
-                    METHOD_STATS_SUMMARY => {
-                        assert_eq!(req.params, Some(json!({ "window": "today" })));
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        if let Some(gate) = &gate {
-                            gate.notified().await;
-                        }
-                        let next = responses
-                            .lock()
-                            .expect("lock responses")
-                            .pop_front()
-                            .unwrap_or_else(|| Ok(today_summary("2026-04-12", Some(0.0), None)));
-                        match next {
-                            Ok(res) => {
-                                ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &res))
-                            }
-                            Err(err) => ox_jsonrpc::DispatchAction::Reply(Response::err(id, err)),
-                        }
-                    }
-                    "shutdown" => ox_jsonrpc::DispatchAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ox_jsonrpc::DispatchAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+        _ = serve_ndjson(server_read, server_write, async move |_writer, req| {
+            let id = req.id.expect("request id");
+            match req.method.as_str() {
+                "initialize" => {
+                    let manifest = PluginManifest {
+                        capabilities: PluginCapabilities {
+                            stats_summary: true,
+                            ..PluginCapabilities::default()
+                        },
+                        ..PluginManifest::new(plugin_name.clone(), "0.1.0")
+                    };
+                    ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &manifest))
                 }
-            },
-        )
+                METHOD_STATS_SUMMARY => {
+                    assert_eq!(req.params, Some(json!({ "window": "today" })));
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if let Some(gate) = &gate {
+                        gate.notified().await;
+                    }
+                    let next = responses
+                        .lock()
+                        .expect("lock responses")
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(today_summary("2026-04-12", Some(0.0), None)));
+                    match next {
+                        Ok(res) => {
+                            ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &res))
+                        }
+                        Err(err) => ox_jsonrpc::DispatchAction::Reply(Response::err(id, err)),
+                    }
+                }
+                "shutdown" => ox_jsonrpc::DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                other => ox_jsonrpc::DispatchAction::Reply(Response::err(
+                    id,
+                    RpcError::method_not_found(other),
+                )),
+            }
+        })
         .await;
     });
 

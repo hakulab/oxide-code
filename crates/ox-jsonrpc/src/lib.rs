@@ -6,8 +6,6 @@ mod server;
 pub mod unix;
 
 #[cfg(feature = "tokio")]
-use std::collections::VecDeque;
-#[cfg(feature = "tokio")]
 use std::io;
 
 use serde::de::DeserializeOwned;
@@ -519,7 +517,6 @@ where
 pub struct LineReader<R> {
     reader: BufReader<R>,
     buf: Vec<u8>,
-    queued: VecDeque<String>,
 }
 
 #[cfg(feature = "tokio")]
@@ -532,102 +529,17 @@ where
         Self {
             reader: BufReader::new(reader),
             buf: Vec::new(),
-            queued: VecDeque::new(),
         }
     }
 
     /// Reads the next non-empty NDJSON line, returning `Ok(None)` on EOF.
-    ///
-    /// Lines queued during an earlier [`call_peer`] are yielded in arrival order before reading
-    /// new lines from the underlying stream.
     ///
     /// # Cancel safety
     ///
     /// Partial bytes already consumed from the stream remain buffered inside `self` and are
     /// completed on the next call.
     pub async fn read_line(&mut self) -> io::Result<Option<String>> {
-        if let Some(line) = self.queued.pop_front() {
-            return Ok(Some(line));
-        }
-        self.read_raw_line().await
-    }
-
-    async fn read_raw_line(&mut self) -> io::Result<Option<String>> {
         read_line_into(&mut self.reader, &mut self.buf).await
-    }
-
-    fn enqueue_line(&mut self, line: String) {
-        self.queued.push_back(line);
-    }
-}
-
-/// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`].
-///
-/// Interleaved requests and notifications arriving while awaiting the response are queued on
-/// `reader` and yielded in FIFO arrival order by subsequent [`LineReader::read_line`] calls
-/// (`serve_ndjson` continues to ignore notifications while dispatching requests). Invalid lines
-/// and responses for other request IDs are skipped.
-///
-/// Serialization, I/O, EOF, and result-deserialization failures are returned as
-/// [`RpcError::internal_error`], while peer RPC errors are propagated verbatim.
-///
-/// # Cancel safety
-///
-/// Because `reader` is a [`LineReader`], cancelling `call_peer` (for example with
-/// `tokio::time::timeout`) preserves both any queued interleaved frames and any partial line bytes
-/// already read from the stream so subsequent reads on the same [`LineReader`] complete intact.
-#[cfg(feature = "tokio")]
-pub async fn call_peer<R, W, P, T>(
-    reader: &mut LineReader<R>,
-    writer: &mut W,
-    id: impl Into<Value>,
-    method: &str,
-    params: &P,
-) -> Result<T, RpcError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    P: Serialize + ?Sized,
-    T: DeserializeOwned,
-{
-    let req_id = id.into();
-    let params_val = serde_json::to_value(params).map_err(|err| {
-        RpcError::internal_error(format!("failed to serialize `{method}` params: {err}"))
-    })?;
-    let req = Request::new(req_id.clone(), method, params_val);
-
-    write_message(writer, &req).await.map_err(|err| {
-        RpcError::internal_error(format!("failed to write `{method}` request: {err}"))
-    })?;
-
-    loop {
-        let Some(line) = reader.read_raw_line().await.map_err(|err| {
-            RpcError::internal_error(format!("failed to read `{method}` response: {err}"))
-        })?
-        else {
-            return Err(RpcError::internal_error(format!(
-                "peer closed connection while awaiting `{method}` response"
-            )));
-        };
-
-        let Ok(raw) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if raw.get("method").is_some() {
-            reader.enqueue_line(line);
-            continue;
-        }
-        let Ok(resp) = serde_json::from_value::<Response>(raw) else {
-            continue;
-        };
-        if resp.id != req_id {
-            continue;
-        }
-
-        let result = resp.into_result()?;
-        return serde_json::from_value(result).map_err(|err| {
-            RpcError::internal_error(format!("invalid `{method}` result payload: {err}"))
-        });
     }
 }
 
@@ -645,62 +557,6 @@ mod tests {
         INVALID_REQUEST, JSONRPC_VERSION, Notification, PARSE_ERROR, ParsedFrame, Request,
         Response, RpcError, parse_frame, parse_optional_params, parse_params, parse_request,
     };
-
-    #[test]
-    fn parse_frame_handles_requests_notifications_responses_and_errors() {
-        let valid_cases = [
-            (
-                "request",
-                r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":1}}"#,
-                ParsedFrame::Request(Request::new(1, "ping", json!({"a": 1}))),
-            ),
-            (
-                "notification",
-                r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#,
-                ParsedFrame::Request(Request::notification("notify", json!({}))),
-            ),
-            (
-                "ok_response",
-                r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#,
-                ParsedFrame::Response(Response::ok(2, json!({"ok": true}))),
-            ),
-            (
-                "err_response",
-                r#"{"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"nope"}}"#,
-                ParsedFrame::Response(Response::err("x", RpcError::new(-32601, "nope"))),
-            ),
-        ];
-        for (label, line, expected) in valid_cases {
-            assert_eq!(parse_frame(line).expect(label), expected, "case `{label}`");
-        }
-
-        let err_cases = [
-            ("invalid_json", "{broken", PARSE_ERROR),
-            (
-                "invalid_request",
-                r#"{"jsonrpc":"2.0","id":3}"#,
-                INVALID_REQUEST,
-            ),
-            (
-                "wrong_version",
-                r#"{"jsonrpc":"1.0","id":4,"method":"ping"}"#,
-                INVALID_REQUEST,
-            ),
-            (
-                "invalid_response",
-                r#"{"jsonrpc":"2.0","result":{"ok":true}}"#,
-                INVALID_REQUEST,
-            ),
-        ];
-        for (label, line, expected_code) in err_cases {
-            let err_resp = parse_frame(line).expect_err(label);
-            assert_eq!(
-                err_resp.error.expect("error payload").code,
-                expected_code,
-                "case `{label}`"
-            );
-        }
-    }
 
     #[test]
     fn rpc_error_and_cancel_wire_contracts_use_standard_codes() {
@@ -882,6 +738,62 @@ mod tests {
     }
 
     #[test]
+    fn parse_frame_handles_requests_notifications_responses_and_errors() {
+        let valid_cases = [
+            (
+                "request",
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":1}}"#,
+                ParsedFrame::Request(Request::new(1, "ping", json!({"a": 1}))),
+            ),
+            (
+                "notification",
+                r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#,
+                ParsedFrame::Request(Request::notification("notify", json!({}))),
+            ),
+            (
+                "ok_response",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#,
+                ParsedFrame::Response(Response::ok(2, json!({"ok": true}))),
+            ),
+            (
+                "err_response",
+                r#"{"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"nope"}}"#,
+                ParsedFrame::Response(Response::err("x", RpcError::new(-32601, "nope"))),
+            ),
+        ];
+        for (label, line, expected) in valid_cases {
+            assert_eq!(parse_frame(line).expect(label), expected, "case `{label}`");
+        }
+
+        let err_cases = [
+            ("invalid_json", "{broken", PARSE_ERROR),
+            (
+                "invalid_request",
+                r#"{"jsonrpc":"2.0","id":3}"#,
+                INVALID_REQUEST,
+            ),
+            (
+                "wrong_version",
+                r#"{"jsonrpc":"1.0","id":4,"method":"ping"}"#,
+                INVALID_REQUEST,
+            ),
+            (
+                "invalid_response",
+                r#"{"jsonrpc":"2.0","result":{"ok":true}}"#,
+                INVALID_REQUEST,
+            ),
+        ];
+        for (label, line, expected_code) in err_cases {
+            let err_resp = parse_frame(line).expect_err(label);
+            assert_eq!(
+                err_resp.error.expect("error payload").code,
+                expected_code,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
     fn parse_request_validates_json_and_version() {
         let valid =
             parse_request(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).expect("valid request");
@@ -960,13 +872,12 @@ mod async_tests {
     use std::io;
 
     use indoc::indoc;
-    use serde::{Deserialize, Serialize};
     use serde_json::json;
     use tokio::io::{AsyncWriteExt as _, BufReader};
 
     use super::{
-        INTERNAL_ERROR, INVALID_PARAMS, LineReader, Request, Response, call_peer, read_line,
-        read_line_capped, read_line_into, read_line_into_capped, send_request, write_message,
+        Request, Response, read_line, read_line_into, read_line_into_capped, send_request,
+        write_message,
     };
 
     #[tokio::test]
@@ -982,24 +893,6 @@ mod async_tests {
 
         let eof = read_line(&mut reader).await.expect("read eof");
         assert_eq!(eof, None);
-    }
-
-    #[tokio::test]
-    async fn read_line_capped_enforces_limit_skips_blank_lines_and_handles_eof() {
-        let mut reader = BufReader::new(&b"\n  \r\n12345\n123456\n"[..]);
-
-        let ok = read_line_capped(&mut reader, 6)
-            .await
-            .expect("line within cap");
-        assert_eq!(ok.as_deref(), Some("12345"));
-
-        let err = read_line_capped(&mut reader, 6)
-            .await
-            .expect_err("line exceeding cap should fail");
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-
-        let mut empty = BufReader::new(&b""[..]);
-        assert_eq!(read_line_capped(&mut empty, 6).await.expect("eof"), None);
     }
 
     #[tokio::test]
@@ -1085,7 +978,6 @@ mod async_tests {
     async fn read_line_into_capped_rejects_oversized_frames_and_clears_buffer() {
         let mut buf = Vec::new();
 
-        // Exact cap succeeds.
         let mut exact = BufReader::new(&b"12345\n"[..]);
         let line = read_line_into_capped(&mut exact, &mut buf, 6)
             .await
@@ -1093,7 +985,6 @@ mod async_tests {
         assert_eq!(line.as_deref(), Some("12345"));
         assert_eq!(buf, Vec::<u8>::new());
 
-        // Oversized frame with newline is rejected.
         let mut too_long = BufReader::new(&b"123456\n"[..]);
         let err = read_line_into_capped(&mut too_long, &mut buf, 6)
             .await
@@ -1101,7 +992,6 @@ mod async_tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(buf, Vec::<u8>::new());
 
-        // Oversized streaming frame without newline is rejected without unbounded growth.
         let (mut writer, reader) = tokio::io::duplex(64);
         let mut reader = BufReader::new(reader);
         tokio::spawn(async move {
@@ -1210,112 +1100,6 @@ mod async_tests {
             assert!(
                 err.to_string().contains(expected_msg),
                 "unexpected error for {name}: {err}"
-            );
-        }
-    }
-
-    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-    struct PeerReply {
-        content: String,
-    }
-
-    #[tokio::test]
-    async fn call_peer_roundtrips_matching_response_and_queues_interleaved_requests() {
-        let wire_input = indoc! {r#"
-            not valid json
-            {"jsonrpc":"2.0","method":"notify","params":{}}
-            {"jsonrpc":"2.0","id":"cb-1","method":"interleaved/request","params":{}}
-            {"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}
-            {"jsonrpc":"2.0","id":"cb-1","result":{"content":"matched"}}
-        "#};
-        let mut reader = LineReader::new(wire_input.as_bytes());
-        let mut writer = Vec::new();
-
-        let reply: PeerReply = call_peer(
-            &mut reader,
-            &mut writer,
-            "cb-1",
-            "host/complete",
-            &json!({ "prompt": "hi" }),
-        )
-        .await
-        .expect("call_peer should return matching response");
-
-        assert_eq!(
-            reply,
-            PeerReply {
-                content: "matched".to_owned(),
-            }
-        );
-        let written: Request = serde_json::from_slice(&writer).expect("written request");
-        assert_eq!(written.id, Some(json!("cb-1")));
-        assert_eq!(written.method, "host/complete");
-
-        assert_eq!(
-            reader.read_line().await.expect("read queued notification"),
-            Some(r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#.to_owned())
-        );
-        assert_eq!(
-            reader.read_line().await.expect("read queued request"),
-            Some(
-                r#"{"jsonrpc":"2.0","id":"cb-1","method":"interleaved/request","params":{}}"#
-                    .to_owned()
-            )
-        );
-        assert_eq!(reader.read_line().await.expect("read eof"), None);
-    }
-
-    #[tokio::test]
-    async fn call_peer_propagates_rpc_errors_and_reports_eof_missing_and_malformed_results() {
-        let cases = [
-            (
-                "peer_rpc_error",
-                indoc! {r#"
-                    {"jsonrpc":"2.0","id":"cb-1","error":{"code":-32602,"message":"bad prompt"}}
-                "#},
-                INVALID_PARAMS,
-                "bad prompt",
-            ),
-            ("eof", "", INTERNAL_ERROR, "peer closed connection"),
-            (
-                "missing_result_after_noise",
-                indoc! {r#"
-                    not valid json
-                    {"jsonrpc":"2.0","id":"other","result":{"content":"ignore"}}
-                    {"jsonrpc":"2.0","id":"cb-1"}
-                "#},
-                INTERNAL_ERROR,
-                "missing result payload",
-            ),
-            (
-                "malformed_result",
-                indoc! {r#"
-                    {"jsonrpc":"2.0","id":"cb-1","result":{"wrong":1}}
-                "#},
-                INTERNAL_ERROR,
-                "invalid `host/complete` result payload",
-            ),
-        ];
-
-        for (name, wire_input, expected_code, expected_needle) in cases {
-            let mut reader = LineReader::new(wire_input.as_bytes());
-            let mut writer = Vec::new();
-
-            let err = call_peer::<_, _, _, PeerReply>(
-                &mut reader,
-                &mut writer,
-                "cb-1",
-                "host/complete",
-                &json!({}),
-            )
-            .await
-            .expect_err("case should fail");
-
-            assert_eq!(err.code, expected_code, "error code for {name}");
-            assert!(
-                err.message.contains(expected_needle),
-                "case `{name}` expected `{expected_needle}` in `{}`",
-                err.message
             );
         }
     }

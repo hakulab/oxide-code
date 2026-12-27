@@ -5,7 +5,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -20,6 +20,10 @@ use crate::{
     CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, LineReader, Notification, Request,
     Response, RpcError, is_response_value, parse_json_value, parse_request_value, write_message,
 };
+
+fn lock_unpoisoned<T: ?Sized>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 enum IncomingFrame {
     Request(Request),
@@ -66,7 +70,7 @@ pub async fn serve_ndjson<R, W, F>(reader: R, mut writer: W, mut handler: F) -> 
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: AsyncFnMut(&mut LineReader<R>, &mut W, Request) -> DispatchAction,
+    F: AsyncFnMut(&mut W, Request) -> DispatchAction,
 {
     let mut lines = LineReader::new(reader);
 
@@ -84,7 +88,7 @@ where
             continue;
         }
 
-        match handler(&mut lines, &mut writer, req).await {
+        match handler(&mut writer, req).await {
             DispatchAction::Reply(resp) => {
                 write_message(&mut writer, &resp).await?;
             }
@@ -122,6 +126,21 @@ impl NotificationSender {
             .send(OutboundFrame::Notification(notification))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "notification writer closed"))
     }
+
+    /// Serializes `params` as JSON and queues a JSON-RPC 2.0 notification on the server's NDJSON
+    /// writer stream.
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `params` cannot be serialized, or
+    /// [`io::ErrorKind::BrokenPipe`] if the server writer loop has already exited.
+    pub fn send_serialize<P: Serialize + ?Sized>(
+        &self,
+        method: impl Into<String>,
+        params: &P,
+    ) -> io::Result<()> {
+        let value = serde_json::to_value(params)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        self.send(method, Some(value))
+    }
 }
 
 enum OutboundFrame {
@@ -138,7 +157,6 @@ type PendingCallbackMap = Arc<StdMutex<HashMap<RequestKey, oneshot::Sender<Respo
 #[derive(Debug, Clone)]
 pub struct PeerHandle {
     tx: mpsc::UnboundedSender<OutboundFrame>,
-    notifications: NotificationSender,
     pending: PendingCallbackMap,
     next_id: Arc<AtomicU64>,
     id_prefix: Arc<str>,
@@ -148,7 +166,9 @@ impl PeerHandle {
     /// Returns a [`NotificationSender`] sharing this handle's outbound writer stream.
     #[must_use]
     pub fn notifications(&self) -> NotificationSender {
-        self.notifications.clone()
+        NotificationSender {
+            tx: self.tx.clone(),
+        }
     }
 
     /// Queues a JSON-RPC 2.0 notification for delivery on the server's NDJSON writer stream.
@@ -159,15 +179,27 @@ impl PeerHandle {
         method: impl Into<String>,
         params: Option<Value>,
     ) -> io::Result<()> {
-        self.notifications.send(method, params)
+        self.notifications().send(method, params)
+    }
+
+    /// Serializes `params` as JSON and queues a JSON-RPC 2.0 notification on the server's NDJSON
+    /// writer stream.
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `params` cannot be serialized, or
+    /// [`io::ErrorKind::BrokenPipe`] if the server writer loop has already exited.
+    pub fn send_notification_serialize<P: Serialize + ?Sized>(
+        &self,
+        method: impl Into<String>,
+        params: &P,
+    ) -> io::Result<()> {
+        self.notifications().send_serialize(method, params)
     }
 
     /// Sends a JSON-RPC 2.0 request to the peer and awaits the matching [`Response`].
     ///
     /// Multiple tasks may invoke [`Self::call`] concurrently, with responses routed by request ID.
     /// When `cancel` fires or the returned future is dropped before a response arrives, the
-    /// pending entry is removed and a best-effort `$/cancelRequest` notification is queued for the
-    /// peer.
+    /// pending entry is removed and a best-effort `$/cancelRequest` notification is queued.
     pub async fn call<P, T>(
         &self,
         method: &str,
@@ -192,11 +224,7 @@ impl PeerHandle {
         let req_id = Value::String(wire_id);
 
         let (resp_tx, resp_rx) = oneshot::channel();
-        _ = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), resp_tx);
+        _ = lock_unpoisoned(&self.pending).insert(key.clone(), resp_tx);
         let mut guard = PendingCallbackGuard {
             pending: Arc::clone(&self.pending),
             tx: self.tx.clone(),
@@ -248,11 +276,7 @@ struct PendingCallbackGuard {
 
 impl Drop for PendingCallbackGuard {
     fn drop(&mut self) {
-        _ = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
+        _ = lock_unpoisoned(&self.pending).remove(&self.key);
         if !self.completed {
             _ = self
                 .tx
@@ -270,8 +294,7 @@ async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
     }
 }
 
-/// Action returned by a [`serve_ndjson_concurrent`] or [`serve_ndjson_bidirectional`] request
-/// dispatcher.
+/// Action returned by a concurrent or bidirectional NDJSON request dispatcher.
 pub enum ConcurrentAction {
     /// Send the response immediately without spawning a background task.
     Reply(Response),
@@ -315,10 +338,7 @@ struct InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        let mut map = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut map = lock_unpoisoned(&self.in_flight);
         if map
             .get(&self.key)
             .is_some_and(|(entry_gen, _)| *entry_gen == self.generation)
@@ -434,8 +454,7 @@ where
     let notifications = NotificationSender {
         tx: writer_tx.clone(),
     };
-    let (pending_callbacks, peer_handle) =
-        build_peer_handle(&writer_tx, &notifications, callback_id_prefix);
+    let (pending_callbacks, peer_handle) = build_peer_handle(&writer_tx, callback_id_prefix);
     let mut state = ServerLoopState {
         shutdown_token: CancellationToken::new(),
         pending_callbacks,
@@ -532,7 +551,6 @@ where
 
 fn build_peer_handle(
     writer_tx: &mpsc::UnboundedSender<OutboundFrame>,
-    notifications: &NotificationSender,
     callback_id_prefix: Option<Arc<str>>,
 ) -> (Option<PendingCallbackMap>, Option<PeerHandle>) {
     match callback_id_prefix {
@@ -540,7 +558,6 @@ fn build_peer_handle(
             let pending: PendingCallbackMap = Arc::new(StdMutex::new(HashMap::new()));
             let handle = PeerHandle {
                 tx: writer_tx.clone(),
-                notifications: notifications.clone(),
                 pending: Arc::clone(&pending),
                 next_id: Arc::new(AtomicU64::new(1)),
                 id_prefix,
@@ -575,10 +592,7 @@ where
 
 fn route_callback_response(pending: &PendingCallbackMap, resp: Response) {
     if let Some(key) = RequestKey::from_value(&resp.id)
-        && let Some(tx) = pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key)
+        && let Some(tx) = lock_unpoisoned(pending).remove(&key)
     {
         _ = tx.send(resp);
     }
@@ -589,9 +603,7 @@ fn handle_cancel_notification(in_flight: &InFlightMap, req: Request) {
         && let Ok(params) =
             serde_json::from_value::<CancelRequestParams>(req.params.unwrap_or(Value::Null))
         && let Some(key) = RequestKey::from_value(&params.id)
-        && let Some(token) = in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        && let Some(token) = lock_unpoisoned(in_flight)
             .get(&key)
             .map(|(_, token)| token.clone())
     {
@@ -609,10 +621,7 @@ fn spawn_request_task(
     fut: Pin<Box<dyn Future<Output = Response> + Send>>,
 ) {
     if let Some(ref k) = key {
-        _ = in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(k.clone(), (generation, cancel));
+        _ = lock_unpoisoned(in_flight).insert(k.clone(), (generation, cancel));
     }
     let task_in_flight = Arc::clone(in_flight);
     let task_writer = writer_tx.clone();
@@ -635,10 +644,7 @@ async fn finish_shutdown(
 ) -> io::Result<()> {
     state.shutdown_token.cancel();
     if let Some(pending) = &state.pending_callbacks {
-        pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        lock_unpoisoned(pending).clear();
     }
     drain_tasks(&mut state.tasks, state.drain_timeout).await;
     match pending_shutdown {
@@ -692,7 +698,7 @@ mod tests {
     };
     use crate::{
         CANCEL_REQUEST_METHOD, Notification, PARSE_ERROR, REQUEST_CANCELLED, Request, Response,
-        RpcError, call_peer, read_line, write_message,
+        RpcError, read_line, write_message,
     };
 
     #[tokio::test]
@@ -702,14 +708,10 @@ mod tests {
         "#};
         let mut output = Vec::new();
 
-        serve_ndjson(
-            input.as_bytes(),
-            &mut output,
-            async |_lines, _writer, req| {
-                let id = req.id.expect("request should have id");
-                DispatchAction::Reply(Response::ok(id, json!({ "pong": true })))
-            },
-        )
+        serve_ndjson(input.as_bytes(), &mut output, async |_writer, req| {
+            let id = req.id.expect("request should have id");
+            DispatchAction::Reply(Response::ok(id, json!({ "pong": true })))
+        })
         .await
         .expect("serve_ndjson should exit cleanly on EOF");
 
@@ -734,22 +736,18 @@ mod tests {
         let mut output = Vec::new();
         let mut seen_methods = Vec::new();
 
-        serve_ndjson(
-            input.as_bytes(),
-            &mut output,
-            async |_lines, _writer, req| {
-                seen_methods.push(req.method.clone());
-                let id = req.id.expect("serve_ndjson filters notifications");
-                match req.method.as_str() {
-                    "ignore" => DispatchAction::Ignore,
-                    "echo" => {
-                        DispatchAction::Reply(Response::ok(id, req.params.unwrap_or(Value::Null)))
-                    }
-                    "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
-                    other => panic!("unexpected method: {other}"),
+        serve_ndjson(input.as_bytes(), &mut output, async |_writer, req| {
+            seen_methods.push(req.method.clone());
+            let id = req.id.expect("serve_ndjson filters notifications");
+            match req.method.as_str() {
+                "ignore" => DispatchAction::Ignore,
+                "echo" => {
+                    DispatchAction::Reply(Response::ok(id, req.params.unwrap_or(Value::Null)))
                 }
-            },
-        )
+                "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                other => panic!("unexpected method: {other}"),
+            }
+        })
         .await
         .expect("serve_ndjson should succeed");
 
@@ -770,175 +768,6 @@ mod tests {
         assert_eq!(responses[1].result, Some(json!({ "x": 42 })));
         assert_eq!(responses[2].id, json!(3));
         assert_eq!(responses[2].result, Some(json!({})));
-    }
-
-    #[tokio::test]
-    async fn serve_ndjson_preserves_partial_line_across_cancelled_call_peer() {
-        let (mut host_tx, server_rx) = tokio::io::duplex(1024);
-        let (server_tx, host_rx) = tokio::io::duplex(1024);
-        let mut host_lines = BufReader::new(host_rx);
-
-        let server = tokio::spawn(serve_ndjson(
-            server_rx,
-            server_tx,
-            async |lines, writer, req| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "call_with_timeout" => {
-                        let timed_out = tokio::time::timeout(
-                            Duration::from_millis(30),
-                            call_peer::<_, _, _, Value>(
-                                lines,
-                                writer,
-                                "cb-1",
-                                "host/complete",
-                                &json!({}),
-                            ),
-                        )
-                        .await
-                        .is_err();
-                        DispatchAction::Reply(Response::ok(id, json!({ "timed_out": timed_out })))
-                    }
-                    "ping" => DispatchAction::Reply(Response::ok(id, json!({ "pong": true }))),
-                    "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
-                    other => {
-                        DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other)))
-                    }
-                }
-            },
-        ));
-
-        write_message(
-            &mut host_tx,
-            &Request::new(1, "call_with_timeout", json!({})),
-        )
-        .await
-        .expect("write call_with_timeout");
-
-        let cb_line = read_line(&mut host_lines)
-            .await
-            .expect("read callback")
-            .expect("callback line");
-        let cb_req: Request = serde_json::from_str(&cb_line).expect("parse callback request");
-        assert_eq!(cb_req.id, Some(json!("cb-1")));
-        assert_eq!(cb_req.method, "host/complete");
-
-        // Write only the first half of the late response before call_peer times out.
-        host_tx
-            .write_all(br#"{"jsonrpc":"2.0","id":"cb-1","#)
-            .await
-            .expect("write partial late response");
-        host_tx.flush().await.expect("flush partial late response");
-
-        let first_resp = read_response(&mut host_lines).await;
-        assert_eq!(first_resp.id, json!(1));
-        assert_eq!(first_resp.result, Some(json!({ "timed_out": true })));
-
-        // Deliver the rest of the late response followed by a normal request.
-        host_tx
-            .write_all(b"\"result\":{\"ok\":true}}\n")
-            .await
-            .expect("write rest of late response");
-        write_message(&mut host_tx, &Request::new(2, "ping", json!({})))
-            .await
-            .expect("write ping");
-
-        // The completed late response must be silently skipped without emitting -32700.
-        let ping_resp = read_response(&mut host_lines).await;
-        assert_eq!(ping_resp.id, json!(2));
-        assert_eq!(ping_resp.result, Some(json!({ "pong": true })));
-
-        write_message(&mut host_tx, &Request::new(3, "shutdown", json!({})))
-            .await
-            .expect("write shutdown");
-        let shutdown_resp = read_response(&mut host_lines).await;
-        assert_eq!(shutdown_resp.id, json!(3));
-
-        server.await.expect("join server").expect("server ok");
-    }
-
-    #[tokio::test]
-    async fn serve_ndjson_dispatches_interleaved_request_arriving_during_call_peer() {
-        let (mut host_tx, server_rx) = tokio::io::duplex(4096);
-        let (server_tx, host_rx) = tokio::io::duplex(4096);
-        let mut host_lines = BufReader::new(host_rx);
-
-        let server = tokio::spawn(serve_ndjson(
-            server_rx,
-            server_tx,
-            async |lines, writer, req| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "wait_peer" => {
-                        let reply: Value = call_peer(
-                            lines,
-                            writer,
-                            "cb-1",
-                            "host/complete",
-                            &json!({ "prompt": "hi" }),
-                        )
-                        .await
-                        .expect("peer callback should succeed");
-                        DispatchAction::Reply(Response::ok(id, reply))
-                    }
-                    "ping" => DispatchAction::Reply(Response::ok(id, json!({ "pong": true }))),
-                    "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
-                    other => {
-                        DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other)))
-                    }
-                }
-            },
-        ));
-
-        write_message(&mut host_tx, &Request::new(1, "wait_peer", json!({})))
-            .await
-            .expect("write wait_peer");
-
-        let cb_line = read_line(&mut host_lines)
-            .await
-            .expect("read callback")
-            .expect("callback line");
-        let cb_req: Request = serde_json::from_str(&cb_line).expect("parse callback request");
-        assert_eq!(cb_req.id, Some(json!("cb-1")));
-        assert_eq!(cb_req.method, "host/complete");
-
-        write_message(
-            &mut host_tx,
-            &Notification::new("host/notice", json!({ "ignored": true })),
-        )
-        .await
-        .expect("write interleaved notification");
-        write_message(&mut host_tx, &Request::new(2, "ping", json!({})))
-            .await
-            .expect("write interleaved ping");
-        write_message(
-            &mut host_tx,
-            &Response::ok("cb-1", json!({ "completed": true })),
-        )
-        .await
-        .expect("write callback response");
-
-        let wait_resp =
-            tokio::time::timeout(Duration::from_secs(2), read_response(&mut host_lines))
-                .await
-                .expect("wait_peer response should arrive");
-        assert_eq!(wait_resp.id, json!(1));
-        assert_eq!(wait_resp.result, Some(json!({ "completed": true })));
-
-        let ping_resp =
-            tokio::time::timeout(Duration::from_secs(2), read_response(&mut host_lines))
-                .await
-                .expect("interleaved ping response should arrive");
-        assert_eq!(ping_resp.id, json!(2));
-        assert_eq!(ping_resp.result, Some(json!({ "pong": true })));
-
-        write_message(&mut host_tx, &Request::new(3, "shutdown", json!({})))
-            .await
-            .expect("write shutdown");
-        let shutdown_resp = read_response(&mut host_lines).await;
-        assert_eq!(shutdown_resp.id, json!(3));
-
-        server.await.expect("join server").expect("server ok");
     }
 
     #[tokio::test]
@@ -1620,6 +1449,77 @@ mod tests {
             .expect("server should wake pending callback and exit promptly on EOF")
             .expect("join server")
             .expect("server ok");
+    }
+
+    #[tokio::test]
+    async fn send_serialize_and_peer_handle_serialize_notifications_and_reject_bad_values() {
+        struct FailingSerialize;
+
+        impl serde::Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("unserializable"))
+            }
+        }
+
+        let (mut client_write, server_read) = tokio::io::duplex(64 * 1024);
+        let (server_write, client_read) = tokio::io::duplex(64 * 1024);
+        let mut client_lines = BufReader::new(client_read);
+
+        let server = tokio::spawn(serve_ndjson_bidirectional(
+            server_read,
+            server_write,
+            Duration::from_secs(1),
+            "cb",
+            |req, _cancel, peer| {
+                let id = req.id.expect("request id");
+                match req.method.as_str() {
+                    "emit" => {
+                        peer.send_notification_serialize("note/peer", &json!({ "ok": true }))
+                            .expect("peer send_notification_serialize");
+                        peer.notifications()
+                            .send_serialize("note/sender", &json!({ "n": 2 }))
+                            .expect("sender send_serialize");
+                        let err = peer
+                            .send_notification_serialize("note/fail", &FailingSerialize)
+                            .expect_err("failing serialize must error");
+                        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+                        ConcurrentAction::Reply(Response::ok(id, json!({ "done": true })))
+                    }
+                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+                    other => ConcurrentAction::Reply(Response::err(
+                        id,
+                        RpcError::method_not_found(other),
+                    )),
+                }
+            },
+        ));
+
+        write_message(&mut client_write, &Request::new(1, "emit", json!({})))
+            .await
+            .expect("write emit");
+
+        let mut notes = Vec::new();
+        for _ in 0..2 {
+            let line = read_line(&mut client_lines)
+                .await
+                .expect("read note")
+                .expect("note line");
+            notes.push(serde_json::from_str::<Notification>(&line).expect("parse note"));
+        }
+        assert_eq!(notes[0].method, "note/peer");
+        assert_eq!(notes[0].params, Some(json!({ "ok": true })));
+        assert_eq!(notes[1].method, "note/sender");
+        assert_eq!(notes[1].params, Some(json!({ "n": 2 })));
+
+        let resp = read_response(&mut client_lines).await;
+        assert_eq!(resp.id, json!(1));
+
+        write_message(&mut client_write, &Request::new(2, "shutdown", json!({})))
+            .await
+            .expect("write shutdown");
+        let shutdown_resp = read_response(&mut client_lines).await;
+        assert_eq!(shutdown_resp.id, json!(2));
+        server.await.expect("join server").expect("server ok");
     }
 
     fn spawn_echo_callback_server(
