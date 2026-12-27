@@ -53,7 +53,18 @@ self: {
           defaultResources.enable = lib.mkOption {
             type = lib.types.bool;
             default = true;
-            description = "Whether to install the bundled official resource package into `$XDG_DATA_HOME/ox/packages/default`.";
+            description = "Whether to install the bundled resource packages into `$XDG_DATA_HOME/ox/packages/`.";
+          };
+
+          resourcePackages = lib.mkOption {
+            type = lib.types.attrsOf lib.types.path;
+            default = { };
+            example = lib.literalExpression ''
+              {
+                rust = "''${inputs.plugins}/plugins/rust";
+              }
+            '';
+            description = "Extra resource packages to link into `$XDG_DATA_HOME/ox/packages/<name>`.";
           };
 
           plugins = lib.mkOption {
@@ -90,10 +101,30 @@ self: {
             source = toml.generate "ox-config.toml" cfg.settings;
           };
 
-          xdg.dataFile."ox/packages/default" = lib.mkIf cfg.defaultResources.enable {
-            source = "${selfPkgs.ox-resources}/share/ox/packages/default";
-            recursive = true;
-          };
+          xdg.dataFile =
+            lib.optionalAttrs cfg.defaultResources.enable (
+              lib.listToAttrs (
+                map
+                  (name: {
+                    name = "ox/packages/${name}";
+                    value = {
+                      source = "${selfPkgs.ox-resources}/share/ox/packages/${name}";
+                      recursive = true;
+                    };
+                  })
+                  [
+                    "default"
+                    "essentials"
+                  ]
+              )
+            )
+            // lib.mapAttrs' (
+              name: source:
+              lib.nameValuePair "ox/packages/${name}" {
+                inherit source;
+                recursive = true;
+              }
+            ) cfg.resourcePackages;
         };
       }
     )

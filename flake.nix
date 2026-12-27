@@ -27,6 +27,11 @@
     };
 
     agent-memory.url = "github:hakulab/agent-memory/v0.1.0";
+
+    plugins = {
+      url = "github:hakulab/plugins";
+      flake = false;
+    };
   };
 
   # ------------------------------------------------------------------------------------------------
@@ -39,6 +44,7 @@
       rust-overlay,
       devkit,
       agent-memory,
+      plugins,
     }:
     let
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
@@ -136,6 +142,9 @@
           externalPluginPackages = {
             ox-plugin-memory = agent-memory.packages.${system}.ox-plugin-memory;
           };
+          externalResourcePackages = {
+            essentials = "${plugins}/plugins/essentials";
+          };
         };
 
         # ------------------------------------------------------------------------------------------
@@ -173,6 +182,12 @@
             inputsFrom = [ preCommit ];
 
             env.RUST_BACKTRACE = "1";
+
+            shellHook = ''
+              export XDG_DATA_DIRS="${
+                self.packages.${system}.ox-resources
+              }/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+            '';
           };
 
           website = pkgs.mkShell {

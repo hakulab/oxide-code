@@ -75,7 +75,7 @@ Declarative prompt overrides and custom [compaction][Compaction] prompts expand 
 
 [CLI]: cli.md#ox-complete
 [Compaction]: compaction.md
-[Package Roots]: configuration.md#package-roots
+[Package Roots]: ../extensions/packages.md#package-roots
 [Plugin Methods]: ../plugins/methods.md#promptsections
 [profile]: configuration.md#profiles
 [Project Trust]: trust.md

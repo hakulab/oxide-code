@@ -8,6 +8,7 @@
   version,
   src,
   externalPluginPackages ? { },
+  externalResourcePackages ? { },
 }:
 let
   mkPackage =
@@ -80,17 +81,30 @@ let
   pluginPackages = workspacePluginPackages // externalPluginPackages;
 
   ox-resources =
+    let
+      esc = pkgs.lib.escapeShellArg;
+      resourcePackages = {
+        default = pkgs.lib.cleanSource ../packages/default;
+      }
+      // externalResourcePackages;
+      installCommands = pkgs.lib.concatStringsSep "\n" (
+        pkgs.lib.mapAttrsToList (name: path: ''
+          cp -r ${esc path} "$out/share/ox/packages/"${esc name}
+          test -f "$out/share/ox/packages/"${esc name}/package.toml
+        '') resourcePackages
+      );
+    in
     pkgs.runCommand "ox-resources-${version}"
       {
         meta = {
-          description = "Bundled official resource package for oxide-code";
+          description = "Bundled official resource packages for oxide-code";
           homepage = "https://github.com/hakulab/oxide-code";
           license = pkgs.lib.licenses.mit;
         };
       }
       ''
         mkdir -p $out/share/ox/packages
-        cp -r ${pkgs.lib.cleanSource ../packages/default} $out/share/ox/packages/default
+        ${installCommands}
       '';
 
   oxWithPlugins = pkgs.symlinkJoin {

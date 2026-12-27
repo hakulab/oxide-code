@@ -13,6 +13,7 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
+      - 'flake.lock'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
       - 'packages/**'
@@ -132,6 +133,16 @@ jobs:
           done < <(printf '%s\n' plugins/ox-plugin-* | LC_ALL=C sort)
           IFS=,
           printf 'list=%s\n' "${bins[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: Bundle essentials resource package
+        run: |
+          plugins_rev=$(jq -er '.nodes.plugins.locked.rev' flake.lock)
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/hakulab/plugins/archive/${plugins_rev}.tar.gz" \
+            | tar -xz -C "$tmp"
+          cp -r "$tmp"/*/plugins/essentials packages/essentials
+          test -f packages/essentials/package.toml
 
       - name: Build archive
         id: binary
