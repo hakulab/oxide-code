@@ -1220,7 +1220,11 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
     write_test_file(
         &bundled_pkg,
         "package.toml",
-        "name = \"default\"\nversion = \"0.2.0-rc.1\"\ndescription = \"Bundled default\"\n",
+        indoc! {r#"
+            name = "default"
+            version = "0.2.0-rc.1"
+            description = "Bundled default"
+        "#},
     );
     write_test_file(
         &bundled_pkg,
@@ -1285,26 +1289,19 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
     );
 
     // Bundled-only mode (no user config directory at all), including multiple bundled packages.
-    let bundled_essentials = dir.path().join("bundled-essentials");
-    fs::create_dir_all(bundled_essentials.join("skills")).unwrap();
-    write_test_file(
-        &bundled_essentials,
-        "package.toml",
-        r#"name = "essentials""#,
-    );
+    let essentials = dir.path().join("bundled-essentials");
+    fs::create_dir_all(essentials.join("skills")).unwrap();
+    write_test_file(&essentials, "package.toml", r#"name = "essentials""#);
 
     let bundled_only =
-        Config::load_bundled_only(&[bundled_pkg.clone(), bundled_essentials.clone()]).unwrap();
+        Config::load_bundled_only(&[bundled_pkg.clone(), essentials.clone()]).unwrap();
     assert!(!bundled_only.has_user_config);
     assert_eq!(bundled_only.package_roots.len(), 2);
     assert_eq!(bundled_only.package_roots[0].name, "default");
     assert_eq!(bundled_only.package_roots[1].name, "essentials");
     assert_eq!(
         bundled_only.package_skill_dirs(),
-        vec![
-            bundled_pkg.join("skills"),
-            bundled_essentials.join("skills")
-        ]
+        vec![bundled_pkg.join("skills"), essentials.join("skills")]
     );
     assert_eq!(
         bundled_only.config.profiles["helper"]
@@ -1316,12 +1313,6 @@ fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
         bundled_only.instruction_files(),
         vec![bundled_pkg.join("AGENTS.md")]
     );
-}
-
-fn write_test_file(root: &Path, rel: &str, content: &str) {
-    let path = root.join(rel);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
 }
 
 #[test]
@@ -1366,4 +1357,10 @@ fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin
         loaded.config.profiles["shared"].system_prompt.as_deref(),
         Some("from a")
     );
+}
+
+fn write_test_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
 }
