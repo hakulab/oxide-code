@@ -799,6 +799,18 @@ class InsightsHelperTest(unittest.TestCase):
         self.assertEqual(chunked["cost_by_session"]["s1"], 100_000)
         self.assertEqual(chunked["cost_by_session"]["s2"], 350_000)
 
+    def test_write_private_file_preserves_existing_parent_mode(self) -> None:
+        shared_dir = self.root / "shared-parent"
+        shared_dir.mkdir(mode=0o755)
+        os.chmod(shared_dir, 0o755)
+        out_path = shared_dir / "output.json"
+
+        insights.write_private_file(out_path, '{"ok": true}\n')
+
+        self.assertEqual(stat.S_IMODE(os.stat(shared_dir).st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(out_path).st_mode), 0o600)
+        self.assertEqual(out_path.read_text(encoding="utf-8"), '{"ok": true}\n')
+
 
 if __name__ == "__main__":
     unittest.main()

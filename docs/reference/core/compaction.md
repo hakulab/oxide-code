@@ -34,7 +34,7 @@ flowchart TD
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.
 5. Dispatch `compaction/compact` to the active compaction plugin to summarize the older turns and extract structured file lists.
-6. Persist the plain Markdown summary and structured metadata in `compactions`, render the `<compaction-summary>` XML envelope one-way from structured metadata (including `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>`), and refresh the system prompt (re-applying pinned skills and `SessionStart` context).
+6. Persist the plain Markdown summary and structured metadata in `compactions`, render the `<compaction-summary>` XML envelope one-way from that metadata with sections for modified and read files, active skills, subagent outputs, and the archived transcript, and refresh the system prompt with pinned skills and `SessionStart` context.
 
 ## Triggers
 

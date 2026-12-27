@@ -249,15 +249,16 @@ A permanent 1-row system status row sits above the input box (with a 1-row breat
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
-- **Priority notices**: Urgent prompts (double-press quit confirmation) and in-flight spinner notices (plugin startup, reload, and automatic restarts) take display priority while active.
-- **Toast queue**: Other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially for a few seconds each, counting down the `(+N)` badge before clearing.
-- **Click actions**: Clicking a plugin or MCP notice opens the `/plugin` inspector overlay. Clicking any other notice dismisses it and advances to the next queued toast.
+- **Priority notices**: Urgent prompts such as double-press quit confirmation and in-flight spinner notices for plugin startup, reload, and automatic restarts take display priority while active.
+- **Persistent plugin notices**: Keyed `host/notice` updates from plugins support `accent` severity and an optional live elapsed timer, staying visible until updated, cleared, or dismissed.
+- **Toast queue**: Other notices for unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors play sequentially for a few seconds each, counting down the `(+N)` badge before clearing.
+- **Click actions**: Clicking a plugin or MCP health notice opens the `/plugin` inspector overlay. Clicking any other notice, including a persistent keyed plugin notice, dismisses it and advances to the next queued toast.
 
 Interactive TUI sessions open immediately while configured plugins load in the background with a `Loading plugins...` spinner notice. Prompts submitted before startup finishes queue and dispatch once ready. Pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft to an empty composer.
 
 ## Inline Overlays
 
-Confirmations, pickers, the command palette, the `/help` overlay, scrollable info overlays (`/context`, `/peers`, `/btw`, and Markdown plugin command output), completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them. List overlays (`/mode`, `/model`, `/theme`, `/palette`, `/help`, and pickers) share top titles, vertical padding when viewport height allows, and bottom-border keybinding hints with a right-aligned position counter.
+Confirmations, pickers, the command palette, the `/help` overlay, scrollable info overlays, completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them. List overlays such as pickers and slash-command selectors in [Commands] share top titles, vertical padding when viewport height allows, and bottom-border keybinding hints with a right-aligned position counter.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

@@ -3,6 +3,7 @@
 # Measure ox binary size, startup latency, memory footprint, and optional Criterion benchmarks.
 
 use std-rfc/str
+use ./lib/nix-tools.nu [make-ox-tmpdir]
 
 const SCRIPT_DIR = path self "."
 const BYTES_PER_MIB = 1048576.0
@@ -513,68 +514,23 @@ def run-capture [
   }
 }
 
-def read-linux-cpu-model []: nothing -> oneof<string, nothing> {
-  if not ("/proc/cpuinfo" | path exists) {
-    return null
-  }
-
-  let text = (try { open --raw "/proc/cpuinfo" | into string } catch { return null })
-  let line = (
-    $text
-    | lines
-    | where { $in | str starts-with "model name" }
-    | get --optional 0
-  )
-  if $line == null {
-    return null
-  }
-
-  let value = (
-    $line
-    | split row --number 2 ":"
-    | get --optional 1
-    | default ""
-    | str trim
-  )
-  if ($value | is-empty) {
-    null
-  } else {
-    $value
-  }
-}
-
 def collect-env-info [repo_root: path]: nothing -> record {
   let arch = (run-capture "uname" ["-m"] | default $nu.os-info.arch)
+  let cpu_info = (sys cpu)
+  let cpu = ($cpu_info | get --optional 0.brand | default --empty $arch)
+  let cores = ($cpu_info | length)
 
-  let host = if $nu.os-info.name == "macos" {
+  let os_label = if $nu.os-info.name == "macos" {
     let prod = (run-capture "sw_vers" ["-productName"] | default "macOS")
     let ver = (run-capture "sw_vers" ["-productVersion"] | default "")
     let build = (run-capture "sw_vers" ["-buildVersion"] | default "")
-    let os_label = if ($build | is-not-empty) {
+    if ($build | is-not-empty) {
       $"($prod) ($ver) \(($build)\)" | str trim
     } else {
       $"($prod) ($ver)" | str trim
     }
-    let cpu = (run-capture "sysctl" ["-n" "machdep.cpu.brand_string"] | default $arch)
-    let cores = (
-      run-capture "sysctl" ["-n" "hw.ncpu"]
-      | default (sys cpu | length | into string)
-      | into int
-    )
-    {
-      os: $os_label
-      cpu: $cpu
-      cores: $cores
-    }
   } else {
-    let os_label = $"($nu.os-info.name) ($nu.os-info.kernel_version)"
-    let cpu = (read-linux-cpu-model | default $arch)
-    let cores = (sys cpu | length)
-    {
-      os: $os_label
-      cpu: $cpu
-      cores: $cores
-    }
+    $"($nu.os-info.name) ($nu.os-info.kernel_version)"
   }
 
   let commit = (run-capture "git" ["rev-parse" "--short" "HEAD"] $repo_root | default "unknown")
@@ -583,10 +539,10 @@ def collect-env-info [repo_root: path]: nothing -> record {
   {
     date: (date now | format date "%Y-%m-%d")
     commit: $commit
-    os: $host.os
+    os: $os_label
     arch: $arch
-    cpu: $host.cpu
-    cores: $host.cores
+    cpu: $cpu
+    cores: $cores
     rustc: $rustc
   }
 }
@@ -611,7 +567,7 @@ def main [
     run-cargo ["build" "--release" "-p" "ox"] $repo_root
   }
 
-  let bench_dir = (mktemp --directory --tmpdir "ox-bench-XXXXXX")
+  let bench_dir = (make-ox-tmpdir "bench")
   mut targets = try {
     let idle_config = ($bench_dir | path join "config.toml")
     (

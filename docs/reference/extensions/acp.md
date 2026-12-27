@@ -145,7 +145,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a [`UserPromptSubmit` hook][Hooks] blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).
 - `session_rewound`: emitted when `_session/rewind` completes, carrying `turnIndex`, `messageCount`, `restoredFiles`, and `filesOnly`.
 - `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `agent_thought_chunk` fallback updates for compaction events (`[compaction]` prefixed) and warning notices. Keyed plugin `host/notice` updates (which carry optional `key`, `startedAtMs`, `level: "accent"`, and omit `message` to clear) are omitted without fallback when `clientCapabilities.session.notices` is not advertised.
-- `team_update`: emitted when the client advertises `clientCapabilities.session.team` during `initialize` and a session spawns background subagents or teammates. Structured payloads cover `spawned`, `state_changed`, and `agent_event` (`text_delta`, `thinking_delta`, `tool_call_start`, `tool_result`, `error`, and `prompt_rejected`). Clients that do not advertise `clientCapabilities.session.team` receive `[team]`-prefixed `agent_thought_chunk` summaries only for lifecycle transitions (`spawned` and `state_changed`) and omit incremental subagent execution events.
+- `team_update`: emitted when the client advertises `clientCapabilities.session.team` during `initialize` and a session spawns background subagents or teammates. Structured payloads cover `spawned`, `state_changed`, and incremental `agent_event` updates for streaming text, tool execution, errors, and rejected prompts. Clients that do not advertise `clientCapabilities.session.team` receive `[team]`-prefixed `agent_thought_chunk` summaries only for `spawned` and `state_changed` lifecycle transitions and omit incremental subagent execution events.
 
 ## Background Subagents
 
@@ -157,7 +157,7 @@ Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbo
 
 ## Stop Reasons and Usage
 
-`session/prompt` resolves with `{ "stopReason": "..." }` and includes a `usage` object (`inputTokens`, `outputTokens`, `totalTokens`, plus non-zero `thoughtTokens`, `cachedReadTokens`, and `cachedWriteTokens`) whenever the turn reported provider usage:
+`session/prompt` resolves with `{ "stopReason": "..." }` and, whenever the turn reported provider usage, includes a `usage` object carrying `inputTokens`, `outputTokens`, `totalTokens`, and any non-zero `thoughtTokens`, `cachedReadTokens`, or `cachedWriteTokens`:
 
 - `end_turn`: model finished the turn normally.
 - `max_tokens`: model hit the configured output token limit.

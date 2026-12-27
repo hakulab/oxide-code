@@ -1,17 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 
-function collectPageErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      errors.push(msg.text());
-    }
-  });
-  page.on('pageerror', (err) => errors.push(err.message));
-  return errors;
-}
-
 test.describe('oxide-code docs smoke tests', () => {
   test('landing page renders hero demo and toggles theme', async ({ page }) => {
     const errors = collectPageErrors(page);
@@ -245,3 +234,14 @@ test.describe('oxide-code docs smoke tests', () => {
     }
   });
 });
+
+function collectPageErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(msg.text());
+    }
+  });
+  page.on('pageerror', (err) => errors.push(err.message));
+  return errors;
+}
