@@ -323,6 +323,10 @@ mod tests {
     fn assert_resolved_credentials(resolved: &AuthResolveResult, token: &str, account_id: &str) {
         assert_eq!(resolved.token.as_deref(), Some(token));
         assert_eq!(
+            resolved.headers.get("Accept").map(String::as_str),
+            Some("text/event-stream")
+        );
+        assert_eq!(
             resolved
                 .headers
                 .get("ChatGPT-Account-Id")
@@ -330,8 +334,16 @@ mod tests {
             Some(account_id)
         );
         assert_eq!(
+            resolved.headers.get("OpenAI-Beta").map(String::as_str),
+            Some("responses=experimental")
+        );
+        assert_eq!(
             resolved.headers.get("User-Agent").map(String::as_str),
             Some(format!("oxide-code/{}", env!("CARGO_PKG_VERSION")).as_str())
+        );
+        assert_eq!(
+            resolved.headers.get("originator").map(String::as_str),
+            Some("oxide-code")
         );
         assert_eq!(
             resolved.base_url.as_deref(),

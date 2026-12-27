@@ -1,15 +1,12 @@
 //! Loopback HTTP callback server for interactive OAuth 2.1 authorization.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 use super::{OAuthError, constant_time_eq};
 
-const MAX_CALLBACK_HEADER_BYTES: usize = 8 * 1024;
-const MAX_CALLBACK_CONN_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 enum CallbackOutcome {
     Ignore,
@@ -17,74 +14,74 @@ enum CallbackOutcome {
 }
 
 pub(super) async fn wait_for_callback(
-    listener: TcpListener,
+    server: tiny_http::Server,
     expected_state: &str,
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, OAuthError> {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let expected_state = expected_state.to_owned();
+    let cancel = cancel.clone();
+
+    tokio::task::spawn_blocking(move || {
+        wait_for_callback_blocking(&server, &expected_state, timeout, &cancel)
+    })
+    .await
+    .map_err(|err| OAuthError::Callback(format!("callback server task failed: {err}")))?
+}
+
+fn wait_for_callback_blocking(
+    server: &tiny_http::Server,
+    expected_state: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<String, OAuthError> {
+    let deadline = Instant::now() + timeout;
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if cancel.is_cancelled() {
+            return Err(OAuthError::Cancelled);
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(OAuthError::Timeout {
                 timeout_secs: timeout.as_secs(),
             });
         }
 
-        let accept_res = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(OAuthError::Cancelled),
-            res = tokio::time::timeout(remaining, listener.accept()) => match res {
-                Ok(inner) => inner,
-                Err(_) => return Err(OAuthError::Timeout {
-                    timeout_secs: timeout.as_secs(),
-                }),
-            },
+        let poll = remaining.min(CALLBACK_POLL_INTERVAL);
+        let request = match server.recv_timeout(poll) {
+            Ok(Some(req)) => req,
+            Ok(None) => continue,
+            Err(err) => {
+                return Err(OAuthError::Callback(format!(
+                    "failed to accept callback request: {err}"
+                )));
+            }
         };
 
-        let (mut stream, _) =
-            accept_res.map_err(|err| OAuthError::Callback(format!("accept failed: {err}")))?;
-
-        let conn_deadline =
-            deadline.min(tokio::time::Instant::now() + MAX_CALLBACK_CONN_READ_TIMEOUT);
-        match handle_callback_connection(&mut stream, expected_state, conn_deadline, cancel).await?
-        {
+        match handle_callback_request(request, expected_state)? {
             CallbackOutcome::Ignore => {}
             CallbackOutcome::Code(code) => return Ok(code),
         }
     }
 }
 
-async fn handle_callback_connection(
-    stream: &mut TcpStream,
+fn handle_callback_request(
+    request: tiny_http::Request,
     expected_state: &str,
-    conn_deadline: tokio::time::Instant,
-    cancel: &CancellationToken,
 ) -> Result<CallbackOutcome, OAuthError> {
-    let Some(buf) = read_callback_headers(stream, conn_deadline, cancel).await? else {
-        return Ok(CallbackOutcome::Ignore);
-    };
-
-    let request_str = String::from_utf8_lossy(&buf);
-    let Some(first_line) = request_str.lines().next() else {
-        write_http_response(stream, "400 Bad Request", "Malformed HTTP request.").await;
-        return Ok(CallbackOutcome::Ignore);
-    };
-    let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or_default();
-    let target = parts.next().unwrap_or_default();
-    if method != "GET" {
-        write_http_response(stream, "405 Method Not Allowed", "Method not allowed.").await;
+    if request.method() != &tiny_http::Method::Get {
+        respond_html(request, 405, "Method not allowed.");
         return Ok(CallbackOutcome::Ignore);
     }
 
-    let Ok(parsed) = reqwest::Url::parse(&format!("http://127.0.0.1{target}")) else {
-        write_http_response(stream, "400 Bad Request", "Invalid callback URL.").await;
+    let Ok(parsed) = reqwest::Url::parse(&format!("http://127.0.0.1{}", request.url())) else {
+        respond_html(request, 400, "Invalid callback URL.");
         return Ok(CallbackOutcome::Ignore);
     };
 
     if parsed.path() != "/callback" {
-        write_http_response(stream, "404 Not Found", "Not found.").await;
+        respond_html(request, 404, "Not found.");
         return Ok(CallbackOutcome::Ignore);
     }
 
@@ -106,7 +103,7 @@ async fn handle_callback_connection(
         .as_deref()
         .is_some_and(|received| constant_time_eq(received.as_bytes(), expected_state.as_bytes()));
     if !state_valid {
-        write_http_response(stream, "400 Bad Request", "Invalid state parameter.").await;
+        respond_html(request, 400, "Invalid state parameter.");
         if error.is_some() {
             return Ok(CallbackOutcome::Ignore);
         }
@@ -118,82 +115,39 @@ async fn handle_callback_connection(
             Some(desc) if !desc.trim().is_empty() => format!("{err_code}: {desc}"),
             _ => err_code,
         };
-        write_http_response(
-            stream,
-            "400 Bad Request",
+        respond_html(
+            request,
+            400,
             "Authorization failed. You can close this window.",
-        )
-        .await;
+        );
         return Err(OAuthError::AuthorizationDenied(detail));
     }
 
     let Some(auth_code) = code.filter(|c| !c.trim().is_empty()) else {
-        write_http_response(stream, "400 Bad Request", "Missing authorization code.").await;
+        respond_html(request, 400, "Missing authorization code.");
         return Err(OAuthError::Callback(
             "callback did not include an authorization code".to_owned(),
         ));
     };
 
-    write_http_response(
-        stream,
-        "200 OK",
+    respond_html(
+        request,
+        200,
         "Authentication complete. You can close this window.",
-    )
-    .await;
+    );
     Ok(CallbackOutcome::Code(auth_code))
 }
 
-async fn read_callback_headers(
-    stream: &mut TcpStream,
-    conn_deadline: tokio::time::Instant,
-    cancel: &CancellationToken,
-) -> Result<Option<Vec<u8>>, OAuthError> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
-    loop {
-        let remaining = conn_deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-
-        let read = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(OAuthError::Cancelled),
-            res = tokio::time::timeout(remaining, stream.read(&mut chunk)) => match res {
-                Ok(Ok(n)) => n,
-                Ok(Err(_)) | Err(_) => return Ok(None),
-            },
-        };
-        if read == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..read]);
-        if buf.len() > MAX_CALLBACK_HEADER_BYTES {
-            write_http_response(
-                stream,
-                "431 Request Header Fields Too Large",
-                "Headers too large.",
-            )
-            .await;
-            return Err(OAuthError::Callback(
-                "callback request headers exceeded 8 KiB limit".to_owned(),
-            ));
-        }
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    Ok(Some(buf))
-}
-
-async fn write_http_response(stream: &mut TcpStream, status: &str, body_text: &str) {
+fn respond_html(request: tiny_http::Request, status_code: u16, body_text: &str) {
     let html = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"#
     );
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-        html.len()
-    );
-    _ = stream.write_all(response.as_bytes()).await;
-    _ = stream.shutdown().await;
+    let mut response = tiny_http::Response::from_string(html).with_status_code(status_code);
+    if let Ok(header) = tiny_http::Header::from_bytes(
+        b"Content-Type".as_slice(),
+        b"text/html; charset=utf-8".as_slice(),
+    ) {
+        response.add_header(header);
+    }
+    _ = request.respond(response);
 }

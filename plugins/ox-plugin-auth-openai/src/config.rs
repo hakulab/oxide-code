@@ -163,9 +163,12 @@ pub(crate) fn validate_endpoint_url(raw: &str, label: &'static str) -> Result<Ur
     }
 }
 
+/// Honest `originator` identifier sent on OAuth authorize URLs and Codex backend requests.
+pub(crate) const ORIGINATOR: &str = "oxide-code";
+
 /// Returns the honest plugin `User-Agent` header value (`oxide-code/<version>`).
 pub(crate) fn plugin_user_agent() -> String {
-    format!("oxide-code/{}", env!("CARGO_PKG_VERSION"))
+    format!("{ORIGINATOR}/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Builds a `reqwest::Client` that blocks cross-origin redirects and enforces request timeouts.

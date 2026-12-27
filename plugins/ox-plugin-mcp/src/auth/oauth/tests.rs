@@ -7,7 +7,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -699,18 +698,25 @@ async fn interactive_auth_rejects_non_s256_metadata() {
 }
 
 #[tokio::test]
-async fn callback_validates_state_before_error_and_enforces_header_cap() {
+async fn callback_validates_state_before_error_and_ignores_non_get() {
     let (_dir, server, oauth_cfg, store) = setup_static_oauth_mock().await;
     let uri = server.uri();
     let client = reqwest::Client::new();
 
-    // Ignore mismatched-state error probes and deny only when the state matches.
+    // Ignore non-GET and mismatched-state error probes and deny only when the state matches.
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let cb_client = client.clone();
     let driver = tokio::spawn(async move {
         let parsed = reqwest::Url::parse(&rx.await.expect("url")).expect("parse");
         let redirect_uri = query_param(&parsed, "redirect_uri");
         let state = query_param(&parsed, "state");
+
+        let post = cb_client
+            .post(&redirect_uri)
+            .send()
+            .await
+            .expect("post probe");
+        assert_eq!(post.status().as_u16(), 405);
 
         let bogus = cb_client
             .get(format!("{redirect_uri}?error=access_denied&state=wrong"))
@@ -743,43 +749,6 @@ async fn callback_validates_state_before_error_and_enforces_header_cap() {
     .expect_err("real error must return AuthorizationDenied");
     driver.await.expect("driver");
     assert!(matches!(err, OAuthError::AuthorizationDenied(msg) if msg.contains("access_denied")));
-
-    // Oversized >8 KiB headers return 431 and abort callback.
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    let driver = tokio::spawn(async move {
-        let parsed = reqwest::Url::parse(&rx.await.expect("url")).expect("parse");
-        let cb_url = reqwest::Url::parse(&query_param(&parsed, "redirect_uri")).expect("cb");
-        let mut stream =
-            tokio::net::TcpStream::connect(("127.0.0.1", cb_url.port().expect("port")))
-                .await
-                .expect("connect");
-        let big = format!(
-            "GET /callback HTTP/1.1\r\nX-Big: {}\r\n\r\n",
-            "a".repeat(9000)
-        );
-        stream.write_all(big.as_bytes()).await.expect("write big");
-        let mut resp = Vec::new();
-        _ = stream.read_to_end(&mut resp).await;
-        assert!(
-            String::from_utf8_lossy(&resp).contains("431"),
-            "expected 431 response"
-        );
-    });
-    let err = run_interactive_auth_with_options(
-        &format!("{uri}/mcp"),
-        &oauth_cfg,
-        &client,
-        &store,
-        Duration::from_secs(5),
-        &CancellationToken::new(),
-        |u| {
-            _ = tx.send(u.to_owned());
-        },
-    )
-    .await
-    .expect_err("oversized headers must fail");
-    driver.await.expect("driver");
-    assert!(matches!(err, OAuthError::Callback(_)));
 }
 
 #[tokio::test]

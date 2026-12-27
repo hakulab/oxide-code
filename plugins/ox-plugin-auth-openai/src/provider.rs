@@ -10,12 +10,12 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ConfigError, PluginConfig, build_http_client, plugin_user_agent};
+use crate::config::{ConfigError, ORIGINATOR, PluginConfig, build_http_client, plugin_user_agent};
 use crate::device::{DEFAULT_DEVICE_TIMEOUT, run_device_login};
 use crate::jwt::{JwtClaims, JwtError, extract_claims, format_account_label};
 use crate::oauth::{
-    ChallengeEmitter, DEFAULT_CALLBACK_TIMEOUT, OAuthError, TokenResponse, refresh_access_token,
-    run_pkce_login, unix_now_secs,
+    ChallengeEmitter, DEFAULT_CALLBACK_TIMEOUT, OAuthError, TokenResponse, open_browser_url,
+    refresh_access_token, run_pkce_login, unix_now_secs,
 };
 use crate::store::{StoredToken, TokenStore, TokenStoreError, TokenStoreGuard};
 
@@ -240,33 +240,36 @@ impl AuthProvider {
         emitter: &ChallengeEmitter,
         cancel: &CancellationToken,
     ) -> Result<AuthLoginResult, ProviderError> {
+        self.login_with_hooks(
+            params,
+            emitter,
+            cancel,
+            prefer_device_login(),
+            open_browser_url,
+        )
+        .await
+    }
+
+    async fn login_with_hooks<F>(
+        &self,
+        params: &AuthLoginParams,
+        emitter: &ChallengeEmitter,
+        cancel: &CancellationToken,
+        headless: bool,
+        open_browser: F,
+    ) -> Result<AuthLoginResult, ProviderError>
+    where
+        F: FnOnce(&str) -> Result<(), String>,
+    {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
 
         let token_resp = match params.method.as_deref().map(str::trim) {
-            None | Some("" | "auto") => match run_pkce_login(
-                &self.config,
-                &self.http_client,
-                params.no_browser,
-                DEFAULT_CALLBACK_TIMEOUT,
-                emitter,
-                cancel,
-            )
-            .await
-            {
-                Ok(resp) => resp,
-                Err(OAuthError::CallbackBindAddrInUse { .. }) => run_device_login(
-                    &self.config,
-                    &self.http_client,
-                    DEFAULT_DEVICE_TIMEOUT,
-                    emitter,
-                    cancel,
-                )
-                .await
-                .map_err(map_oauth_error)?,
-                Err(err) => return Err(map_oauth_error(err)),
-            },
+            None | Some("" | "auto") => {
+                self.run_auto_login(params.no_browser, headless, emitter, cancel, open_browser)
+                    .await?
+            }
 
             Some("browser") => match run_pkce_login(
                 &self.config,
@@ -275,6 +278,7 @@ impl AuthProvider {
                 DEFAULT_CALLBACK_TIMEOUT,
                 emitter,
                 cancel,
+                open_browser,
             )
             .await
             {
@@ -283,6 +287,11 @@ impl AuthProvider {
                     return Err(ProviderError::OAuth(OAuthError::Callback(format!(
                         "callback address `{addr}` is already in use; retry with `--device`"
                     ))));
+                }
+                Err(OAuthError::BrowserLaunchFailed(err)) => {
+                    return Err(ProviderError::OAuth(OAuthError::BrowserLaunchFailed(
+                        format!("{err}; retry with `--no-browser` or `--device`"),
+                    )));
                 }
                 Err(err) => return Err(map_oauth_error(err)),
             },
@@ -321,6 +330,56 @@ impl AuthProvider {
             expires_at: stored.expires_at,
             message: Some("Signed in with OpenAI.".to_owned()),
         })
+    }
+
+    async fn run_auto_login<F>(
+        &self,
+        no_browser: bool,
+        headless: bool,
+        emitter: &ChallengeEmitter,
+        cancel: &CancellationToken,
+        open_browser: F,
+    ) -> Result<TokenResponse, ProviderError>
+    where
+        F: FnOnce(&str) -> Result<(), String>,
+    {
+        if !no_browser && headless {
+            return run_device_login(
+                &self.config,
+                &self.http_client,
+                DEFAULT_DEVICE_TIMEOUT,
+                emitter,
+                cancel,
+            )
+            .await
+            .map_err(map_oauth_error);
+        }
+
+        match run_pkce_login(
+            &self.config,
+            &self.http_client,
+            no_browser,
+            DEFAULT_CALLBACK_TIMEOUT,
+            emitter,
+            cancel,
+            open_browser,
+        )
+        .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(OAuthError::CallbackBindAddrInUse { .. } | OAuthError::BrowserLaunchFailed(_)) => {
+                run_device_login(
+                    &self.config,
+                    &self.http_client,
+                    DEFAULT_DEVICE_TIMEOUT,
+                    emitter,
+                    cancel,
+                )
+                .await
+                .map_err(map_oauth_error)
+            }
+            Err(err) => Err(map_oauth_error(err)),
+        }
     }
 
     /// Reports the stored authentication status for `params`.
@@ -397,8 +456,14 @@ impl AuthProvider {
             .clone()
             .unwrap_or_else(|| token.account_id.clone());
         let mut headers = BTreeMap::new();
+        _ = headers.insert("Accept".to_owned(), "text/event-stream".to_owned());
         _ = headers.insert("ChatGPT-Account-Id".to_owned(), account_id);
+        _ = headers.insert(
+            "OpenAI-Beta".to_owned(),
+            "responses=experimental".to_owned(),
+        );
         _ = headers.insert("User-Agent".to_owned(), plugin_user_agent());
+        _ = headers.insert("originator".to_owned(), ORIGINATOR.to_owned());
 
         AuthResolveResult {
             token: Some(token.access_token.clone()),
@@ -517,6 +582,21 @@ fn extract_claims_from_tokens(
     extract_claims(access_token)
 }
 
+fn prefer_device_login() -> bool {
+    prefer_device_login_with(|key| std::env::var(key).ok(), cfg!(target_os = "linux"))
+}
+
+fn prefer_device_login_with<F>(get_env: F, is_linux: bool) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let has_non_empty = |key: &str| get_env(key).is_some_and(|val| !val.trim().is_empty());
+    if has_non_empty("SSH_CONNECTION") || has_non_empty("SSH_CLIENT") || has_non_empty("SSH_TTY") {
+        return true;
+    }
+    is_linux && !has_non_empty("DISPLAY") && !has_non_empty("WAYLAND_DISPLAY")
+}
+
 fn map_oauth_error(err: OAuthError) -> ProviderError {
     match err {
         OAuthError::Cancelled => ProviderError::Cancelled,
@@ -529,18 +609,18 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ox_protocol::plugin::{AuthAccountParams, AuthResolveParams};
+    use ox_protocol::plugin::{AuthAccountParams, AuthLoginParams, AuthResolveParams};
     use serde_json::json;
     use tempfile::TempDir;
     use tokio_util::sync::CancellationToken;
     use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{AuthProvider, ProviderError};
+    use super::{AuthProvider, ProviderError, prefer_device_login_with};
     use crate::config::PluginConfig;
-    use crate::oauth::unix_now_secs;
+    use crate::oauth::{OAuthError, unix_now_secs};
     use crate::store::{StoredToken, TokenStore};
-    use crate::test_support::make_jwt;
+    use crate::test_support::{dummy_emitter, make_jwt};
 
     fn resolve_params(force_refresh: bool, account: Option<&str>) -> AuthResolveParams {
         AuthResolveParams {
@@ -922,13 +1002,191 @@ mod tests {
             .expect("adopt rotated token");
         assert_eq!(second.token.as_deref(), Some("token-v2"));
         assert_eq!(
+            second.headers.get("Accept").map(String::as_str),
+            Some("text/event-stream")
+        );
+        assert_eq!(
             second.headers.get("ChatGPT-Account-Id").map(String::as_str),
             Some("acct_peer")
+        );
+        assert_eq!(
+            second.headers.get("OpenAI-Beta").map(String::as_str),
+            Some("responses=experimental")
         );
         assert_eq!(
             second.headers.get("User-Agent").map(String::as_str),
             Some(format!("oxide-code/{}", env!("CARGO_PKG_VERSION")).as_str())
         );
+        assert_eq!(
+            second.headers.get("originator").map(String::as_str),
+            Some("oxide-code")
+        );
+    }
+
+    #[test]
+    fn prefer_device_login_detects_ssh_and_headless_linux() {
+        struct Case {
+            label: &'static str,
+            env: &'static [(&'static str, &'static str)],
+            is_linux: bool,
+            expected: bool,
+        }
+
+        let cases = [
+            Case {
+                label: "local_macos",
+                env: &[],
+                is_linux: false,
+                expected: false,
+            },
+            Case {
+                label: "ssh_connection",
+                env: &[("SSH_CONNECTION", "1 2 3 4")],
+                is_linux: false,
+                expected: true,
+            },
+            Case {
+                label: "ssh_client",
+                env: &[("SSH_CLIENT", "1 2 3")],
+                is_linux: false,
+                expected: true,
+            },
+            Case {
+                label: "ssh_tty",
+                env: &[("SSH_TTY", "/dev/pts/0")],
+                is_linux: false,
+                expected: true,
+            },
+            Case {
+                label: "blank_ssh_ignored",
+                env: &[("SSH_TTY", "   ")],
+                is_linux: false,
+                expected: false,
+            },
+            Case {
+                label: "linux_headless",
+                env: &[],
+                is_linux: true,
+                expected: true,
+            },
+            Case {
+                label: "linux_x11",
+                env: &[("DISPLAY", ":0")],
+                is_linux: true,
+                expected: false,
+            },
+            Case {
+                label: "linux_wayland",
+                env: &[("WAYLAND_DISPLAY", "wayland-0")],
+                is_linux: true,
+                expected: false,
+            },
+            Case {
+                label: "linux_ssh_with_display",
+                env: &[("SSH_CONNECTION", "1 2 3 4"), ("DISPLAY", ":0")],
+                is_linux: true,
+                expected: true,
+            },
+        ];
+
+        for case in cases {
+            let actual = prefer_device_login_with(
+                |key| {
+                    case.env
+                        .iter()
+                        .find(|&&(k, _)| k == key)
+                        .map(|&(_, v)| v.to_owned())
+                },
+                case.is_linux,
+            );
+            assert_eq!(actual, case.expected, "case `{}`", case.label);
+        }
+    }
+
+    #[tokio::test]
+    async fn login_auto_falls_back_to_device_on_browser_launch_failure_while_browser_reports_error()
+    {
+        let server = MockServer::start().await;
+        let id_token = make_jwt("acct_browser_fallback", "fallback@example.com", "plus");
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/usercode"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "device_auth_id": "dev_browser_fallback",
+                "user_code": "OPEN-FALL",
+                "interval": 0
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "authorization_code": "fallback-code",
+                "code_verifier": "fallback-verifier"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "device-fallback-access",
+                "refresh_token": "device-fallback-refresh",
+                "id_token": id_token,
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().expect("tempdir");
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: server.uri(),
+            client_id: "app_test".to_owned(),
+            callback_port: 0,
+            store_path: Some(dir.path().join("openai-auth.json")),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
+
+        // Explicit `browser` mode reports the launch error instead of falling back.
+        let emitter = dummy_emitter().await;
+        let browser_err = provider
+            .login_with_hooks(
+                &AuthLoginParams {
+                    provider: None,
+                    method: Some("browser".to_owned()),
+                    account: None,
+                    no_browser: false,
+                },
+                &emitter,
+                &CancellationToken::new(),
+                false,
+                |_| Err("xdg-open missing".to_owned()),
+            )
+            .await
+            .expect_err("explicit browser mode must surface launch error");
+        assert!(matches!(
+            browser_err,
+            ProviderError::OAuth(OAuthError::BrowserLaunchFailed(ref msg))
+                if msg.contains("xdg-open missing") && msg.contains("--device")
+        ));
+
+        // `auto` mode falls back immediately to device-code flow on browser launch failure.
+        let res = provider
+            .login_with_hooks(
+                &AuthLoginParams {
+                    provider: None,
+                    method: Some("auto".to_owned()),
+                    account: None,
+                    no_browser: false,
+                },
+                &emitter,
+                &CancellationToken::new(),
+                false,
+                |_| Err("xdg-open missing".to_owned()),
+            )
+            .await
+            .expect("auto mode should fall back to device login");
+        assert!(res.authenticated);
+        assert_eq!(res.account_id.as_deref(), Some("acct_browser_fallback"));
     }
 
     #[tokio::test]
