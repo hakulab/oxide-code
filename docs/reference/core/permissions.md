@@ -117,7 +117,12 @@ When the interactive TUI prompts for permission, it opens a confirmation overlay
 | `n` | **Deny**                  | Denies this invocation                                          |
 | `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
-When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Sandboxed and unsandboxed `bash` commands use distinct session keys (`bash: <prefix>` vs `bash (unsandboxed): <prefix>`), so approving a sandboxed command never authorizes its unsandboxed equivalent. Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`), non-boolean `sandbox` values, `exit_plan_mode`, and prompts triggered by a Stage 1 `policy` `ask` verdict cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
+Session permission caching rules:
+
+- **Cacheable keys**: Cacheable prompts display the session rule they will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands).
+- **Sandbox separation**: Sandboxed and unsandboxed `bash` commands use distinct session keys (`bash: <prefix>` vs `bash (unsandboxed): <prefix>`), so approving a sandboxed command never authorizes its unsandboxed equivalent.
+- **Uncacheable requests**: Complex shell syntax (redirections, subshells, variable expansions, or wrappers such as `sudo` and `sh`), non-boolean `sandbox` values, `exit_plan_mode`, and prompts triggered by a Stage 1 `policy` `ask` verdict show only `y` and `n`.
+- **In-memory lifetime**: Session decisions stay in memory only and clear when you switch sessions or exit.
 
 When a prompt opens while you are actively typing, overlay keys are briefly guarded (`keys guarded`) until typing pauses, as described in [Confirmation][keybindings-confirmation].
 
@@ -127,9 +132,11 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 ## Sandbox Control-Surface Invariants
 
-When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and always escalates past Stage 1 `policy` `allow` hooks. In `Auto` mode, a Stage 2 `classifier` hook can evaluate the unsandboxed command against its `reason` and approve, ask, or deny it. Outside `Auto` mode (or when no classifier approves), unsandboxed `bash` escalates to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active.
+When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled:
 
-If a sandboxed `bash` command exits non-zero and `ox` detects a permission or read-only filesystem error in the captured output, it reports the sandbox backend, writable roots, and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`). The hint redacts your home directory. For background tasks, `bash_output` retains the hint even when the error scrolls out of the output tail.
+- **Execution and file enforcement**: `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`.
+- **Unsandboxed escalation**: Calling `bash` with `sandbox: false` requires a non-empty `reason` and always escalates past Stage 1 `policy` `allow` hooks. In `Auto` mode, a Stage 2 `classifier` hook can evaluate the unsandboxed command against its `reason`. Outside `Auto` mode (or when no classifier approves), unsandboxed `bash` escalates to interactive approval with its separate `bash (unsandboxed): <prefix>` key or fails closed in headless runs unless `YOLO` mode is active.
+- **Permission-error hints**: When a sandboxed `bash` command exits non-zero with a permission or read-only filesystem error, `ox` reports the sandbox backend, writable roots (with your home directory redacted), and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`). For background tasks, `bash_output` retains the hint even after the error scrolls out of the output tail.
 
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 

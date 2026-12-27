@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`][ox-plugin-statusline] plugin by default, or to a custom one-shot `statusline.command` (up to four rows). When `[statusline].enabled = false` or `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses to zero height so the composer sits flush at the bottom of the terminal.
+The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`][ox-plugin-statusline] plugin by default, or to a custom one-shot `statusline.command` (up to 4 rows). When `[statusline].enabled = false` or `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses to zero height so the composer sits flush at the bottom of the terminal.
 
 ![Comparison of pill, plain, and powerline statusline styles](../../assets/plugins/statusline-styles.webp)
 
@@ -103,7 +103,11 @@ Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-co
 }
 ```
 
-The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists exact `slash_command` actions targeting `"/context"`, `"/stats"`, `"/model"`, `"/effort"`, `"/resume"`, or `"/diff"` (without arguments). Clicking a region dispatches the corresponding [slash command][Commands] through the active command prefix. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
+Region validation and dispatch:
+
+- **Caps and clipping**: The TUI validates up to 64 regions per response and clips coordinates to the rendered statusline area.
+- **Allowed actions**: Only exact `slash_command` actions targeting `"/context"`, `"/stats"`, `"/model"`, `"/effort"`, `"/resume"`, or `"/diff"` (without arguments) are dispatched as [slash commands][Commands] through the active command prefix.
+- **One-shot command mode**: `statusline.command` renders plain ANSI lines without interactive regions.
 
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md#statusline

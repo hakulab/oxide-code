@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-`ox` persists conversations in a local SQLite database and supports consistent [`/rewind`][Commands], `/fork`, and [`ox sessions`][cli-sessions] operations across the CLI, interactive TUI, and [ACP]. For mid-stream steering persistence, see [Mid-Stream Steering].
+`ox` persists conversations in a local SQLite database and supports consistent [`/rewind`][Commands], `/fork`, and [`ox sessions`][cli-sessions] operations across the CLI, interactive TUI, [Daemon], and [ACP]. For mid-stream steering persistence, see [Mid-Stream Steering].
 
 ## SQLite Schema
 
@@ -26,7 +26,11 @@ When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PR
 | `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` unless directly archived, and descendants inherit archived state from any archived ancestor) |
 | `cost_micros`       | `INTEGER` | Cumulative estimated session cost in microdollars (`NULL` when unset)                                                                              |
 
-Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups. New interactive sessions opened at startup, via `/clear`, or via `/archive` defer inserting a `sessions` row until the first turn is submitted, so exiting or switching via `/resume` before submitting leaves no empty session row behind. When a user prompt is submitted, `ox` derives the session title as a whitespace-collapsed single-line summary of up to 60 characters from the first text prompt, matching `ox run` and `ox acp`. In interactive sessions, follow-up text prompts replace blank, `"Untitled"`, or `"Interactive session"` placeholder titles while preserving custom titles and manual `/resume` renames.
+Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups:
+
+- **Deferred row insertion**: New interactive sessions opened at startup, via `/clear`, or via `/archive` defer inserting a `sessions` row until the first turn is submitted, leaving no empty session row when exiting or switching via `/resume`.
+- **Automatic titles**: On the first submitted text prompt, `ox` derives a whitespace-collapsed single-line title of up to 60 characters across interactive, `ox run`, and `ox acp` sessions.
+- **Placeholder replacement**: In interactive sessions, follow-up text prompts replace blank, `"Untitled"`, or `"Interactive session"` placeholders while preserving custom titles and manual `/resume` renames.
 
 ### `messages`
 
@@ -111,7 +115,11 @@ A message counts as a user turn only when its `role` is `"user"` and its `conten
 
 - **Storage-first rewind**: `ox` rewinds the SQLite database before reloading active conversation history, so a storage error leaves in-memory history unchanged.
 
-- **File restoration**: When restoring files during `/rewind`, `ox` coalesces multiple edits per path using the earliest snapshot as the restore target and the latest `post_sha256` for external drift detection. Atomic restores and deletions run before the SQLite rewind, and any `bash` commands in the rewound range are surfaced as not undone automatically.
+- **File restoration**: When restoring files during `/rewind`:
+
+  - `ox` coalesces multiple edits per path, using the earliest snapshot as the restore target and the latest `post_sha256` for external drift detection.
+  - Atomic restores and deletions run before the SQLite rewind.
+  - Any `bash` commands in the rewound range are surfaced as not undone automatically.
 
 - **Ephemeral sessions**: When no session database is attached, user-turn rewinds truncate in-memory history directly.
 
@@ -120,6 +128,7 @@ A message counts as a user turn only when its `role` is `"user"` and its `conten
 - Pass `-c` or `--continue` to `ox`, `ox chat`, or `ox run` to resume the most recently updated active session.
 - Pass `-r <id>`, `--resume <id>`, or `--session <id>` to resume a specific persisted session by identifier.
 - Pass `-r` or `--resume` without an identifier to `ox` or `ox chat` to open the interactive `/resume` picker at startup without inserting a new `sessions` row. On `ox run`, `-r` / `--resume <id>` requires a session identifier.
+- To inspect or re-attach to live sessions hosted by `ox daemon`, use `ox sessions live`, `ox attach <session-id>`, or TUI `/resume` (see [Daemon] and [CLI][cli-attach]).
 
 ## Forking Sessions
 
@@ -132,7 +141,11 @@ Forking creates a new independent session from an existing parent session withou
   - **Before compaction**: Copies messages through `up_to_seq` and only compaction records strictly earlier than `up_to_seq`, leaving the forked session active at that epoch.
   - **User turn**: Resolves a zero-based `ForkPoint` user turn index in `ox-core` and copies messages through that turn.
 
-- From the CLI, pass `--fork` (optionally with `-c` / `--continue`, `--session <id>`, or `-r` / `--resume <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` (with a 1-based turn number) to fork the active session in place and switch directly to the new fork. When no session database is attached, forking is unavailable.
+- **CLI forking**: Pass `--fork` (optionally with `-c` / `--continue`, `--session <id>`, or `-r` / `--resume <id>`) to `ox` or `ox run` to fork before starting the turn.
+
+- **TUI forking**: Run `/fork` or `/fork <turn>` (with a 1-based turn number) to fork the active session in place and switch directly to the new fork.
+
+- **Ephemeral sessions**: Forking is unavailable when no session database is attached.
 
 ## Compaction Epochs
 
@@ -172,7 +185,11 @@ flowchart TD
 
 - Inspecting an epoch loads raw messages in the inclusive sequence range `start_seq..=end_seq` ordered by `seq ASC`, as used by `ox sessions show <id> --full`.
 
-- Session summaries track each session's persisted compaction count. Both TUI `/resume` and CLI `ox sessions list` arrange sessions into a pre-order parent-child forest sorted by subtree recency with ties broken by `id`, promoting orphans and guarding against cycles. Archived state propagates from any archived ancestor to all of its descendants across listings, paging, and `/resume`, and unarchiving a descendant requires unarchiving its archived ancestor first.
+- **Session tree ordering**: Session summaries track each session's persisted compaction count:
+
+  - TUI `/resume` and CLI `ox sessions list` arrange sessions into a pre-order parent-child forest sorted by subtree recency (breaking ties by `id`), promoting orphans and guarding against cycles.
+  - Archived state propagates from any archived ancestor to all descendants across listings, paging, and `/resume`.
+  - Unarchiving a descendant requires unarchiving its archived ancestor first.
 
 - When compaction persists a summary for a session, `ox` appends an `<archived-transcript>` pointer inside `<compaction-summary>`:
 
@@ -184,14 +201,23 @@ flowchart TD
 
 Session retention, orphan blob cleanup, and database compaction preserve referential integrity inside SQLite (see [`ox sessions`][cli-sessions] for CLI flags and live-session exclusion):
 
-- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. When `--archived-only` is set, effectively archived sessions (directly archived or descended from an archived ancestor) are eligible. Deleting a pruned session cascades to its `messages`, `compactions`, and `file_snapshots` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open existing databases read-only without modifying session data and report zero matches without creating a missing database.
+- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination:
+
+  - Live CLI, TUI, and ACP sessions are excluded, and stale lock files from crashed processes are cleaned up.
+  - With `--archived-only`, effectively archived sessions (directly archived or descended from an archived ancestor) are eligible.
+  - Deleting a pruned session cascades to its `messages`, `compactions`, and `file_snapshots` rows and sets `parent_session_id = NULL` on any surviving child forks.
+  - Dry runs open existing databases read-only without modifying data and report zero matches without creating a missing database.
+
 - **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and surviving `file_snapshots` for `pre_blob_sha256` references, then deletes unreferenced rows from `blobs`.
+
 - **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 
 [ACP]: ../extensions/acp.md
+[cli-attach]: cli.md#ox-attach
 [cli-sessions]: cli.md#ox-sessions
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md
+[Daemon]: daemon.md
 [Mid-Stream Steering]: steering.md
 [Skills]: ../extensions/skills.md
 [Subagents]: ../extensions/subagents.md

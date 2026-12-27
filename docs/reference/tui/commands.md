@@ -78,7 +78,10 @@ Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from 
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects (see [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts). In daemon mode, `/resume` also fetches live hosted sessions from `ox daemon` (including ephemeral sessions not yet in SQLite) and displays live status badges (`● running`, `⏸ permission`, `● live`).
+Open the fullscreen searchable session picker with `/resume` (see [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts):
+
+- **Tree view**: Browse saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects.
+- **Live daemon sessions**: In daemon mode, `/resume` also fetches live hosted sessions from `ox daemon` (including ephemeral sessions not yet in SQLite) with live running, permission, and active badges.
 
 ![Fullscreen searchable session picker with split transcript preview](../../assets/tui/resume-picker.webp)
 
@@ -111,7 +114,7 @@ When `skill` and `command` share the same prefix, line-start completion merges c
 
 See [Overlays and Completion] for completion popup navigation keys.
 
-[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app. Outside SSH sessions, `ox` also performs a best-effort local OS clipboard write (`pbcopy`, `wl-copy`, `xclip`, or on WSL `clip.exe` for pure ASCII and `powershell.exe` / `pwsh.exe` for UTF-8) so local terminals and multiplexers without OSC 52 passthrough still copy cleanly.
+[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app. Outside SSH sessions, `ox` also performs a best-effort local OS clipboard write using the platform clipboard utility so local terminals and multiplexers without OSC 52 passthrough still copy cleanly.
 
 [^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and session recap cards. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 

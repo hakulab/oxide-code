@@ -32,9 +32,12 @@ To regenerate the deterministic light and dark HTML report previews in `docs/ass
 
 ## Usage
 
-Run `/stats [24h|7d|30d|90d|all|YYYY|YYYY-MM|YYYY-MM-DD..YYYY-MM-DD] [--plain]` in the TUI to view usage over rolling windows (`30d` by default), calendar years, calendar months, or inclusive custom date ranges. Accepted range shortcuts are `day`, `today`, `1d`, `week`, `month`, and `quarter`. Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
+| Command                                                    | Description                                                                                                              |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `/stats [range] [--plain]`                                 | View usage over a rolling window (`30d` default), calendar year (`YYYY`), month (`YYYY-MM`), or `YYYY-MM-DD..YYYY-MM-DD` |
+| `/stats report [range] [--format html\|json\|md] [--open]` | Export an offline analytics report (`html` default, `markdown` alias for `md`) and return a clickable `file://` URI      |
 
-Run `/stats report [range] [--format html|json|md] [--open]` to export an offline analytics report (`html` by default, with `markdown` accepted as an alias for `md`) and return a clickable `file://` URI. Pass `--open` with HTML reports to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere). Launcher failures are reported as a non-fatal warning after the link.
+Range shortcuts accept `24h`, `7d`, `30d`, `90d`, `all`, `day`, `today`, `1d`, `week`, `month`, and `quarter`. Pass `--plain` to render only the Markdown summary table without opening the interactive ANSI view. Pass `--open` with HTML reports to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere), reporting launcher failures as a non-fatal warning after the link.
 
 Inside the fullscreen view:
 
@@ -44,16 +47,17 @@ Inside the fullscreen view:
 When `/stats` runs, `ox-plugin-stats`:
 
 - Opens its SQLite stats database in read-only mode, returning an empty report when the database file does not exist.
-- Summarizes usage, active time, and estimated cost, breaks down activity by model, provider, project, subagent profile, and tool, and shows a 24-week activity heatmap with streaks, peak day, and local activity rhythm.
-- Renders each tab as ANSI SGR lines using the host's viewport width, glyph capabilities, and theme slots. Non-interactive hosts can display the Markdown fallback table with per-model and total `Cache Hit` ratios.
-- Populates the `Context` tab from the active session's context breakdown with a context window meter showing the health status badge, auto-compaction threshold marker, and session prompt-cache hit ratio. Below the meter, it renders a token breakdown table covering system instructions, skills, the MCP index, and compaction summary details, along with an actionable compaction notice.
+- Summarizes usage, active time, and estimated cost by model, provider, project, subagent profile, and tool, plus a 24-week activity heatmap with streaks, peak day, and local activity rhythm.
+- Renders each tab as ANSI SGR lines using the host's viewport width, glyph capabilities, and theme slots, with a Markdown fallback table showing per-model and total `Cache Hit` ratios.
+- Populates the `Context` tab from the active session with a context window meter (health badge, auto-compaction threshold marker, and cache hit ratio), a token breakdown table, and an actionable compaction notice.
 
-When `/stats report` runs, `ox-plugin-stats`:
+When `/stats report` runs, `ox-plugin-stats` writes atomically with private permissions (`0o700` directory, `0o600` file):
 
-- For `--format html` (default), writes a single-file, zero-CDN HTML document with calendar-aware Wrapped (`YYYY`) and monthly (`YYYY-MM`) headers, inline CSS and JavaScript, inline SVG daily trend and local Activity Rhythm charts (hour of day and day of week), a keyboard-navigable 24-week activity heatmap, error and latency highlights, and sortable Model, Provider, Project, Subagent, and Tool tables.
-- For `--format json`, writes a pretty-printed JSON document (`schema_version = 1`) containing range metadata, summary KPIs, breakdowns, subagent attribution, activity rhythm buckets, daily trends, heatmap entries, and tool metrics.
-- For `--format md`, writes a GitHub Flavored Markdown report with Overview KPIs and Model, Provider, Project, Subagent, and Tool tables.
-- Enforces private permissions (`0o700` report directory, `0o600` report file) via atomic writes.
+| Format | Output                                                                                                                                                               |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `html` | Single-file, zero-CDN HTML with inline CSS / JS, Wrapped (`YYYY`) and monthly (`YYYY-MM`) headers, SVG trend and rhythm charts, 24-week heatmap, and sortable tables |
+| `json` | Pretty-printed JSON (`schema_version = 1`) with range metadata, KPIs, breakdowns, subagent attribution, activity rhythm, daily trends, heatmap, and tool metrics     |
+| `md`   | GitHub Flavored Markdown report with Overview KPIs and Model, Provider, Project, Subagent, and Tool tables                                                           |
 
 ## Stats Database Resolution
 

@@ -65,7 +65,7 @@ Launches the interactive terminal UI. Running `ox` with no subcommand is equival
 | `--no-daemon`     | Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`) |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)  |
 
-By default (`[daemon].enabled = "auto"`), `ox chat` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags are passed (see [`[daemon]`][configuration-daemon]). When daemon mode is forced (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
+By default (`[daemon].enabled = "auto"`), `ox chat` connects to an on-demand local `ox daemon` and falls back to standalone in CI or when incompatible per-invocation flags are passed. See [Daemon] for routing rules, standalone-only flags, and `OX_CONFIG` inheritance.
 
 ### `ox acp`
 
@@ -77,7 +77,7 @@ Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 o
 | `--no-daemon`     | Run a standalone in-process ACP server (also settable via `OX_NO_DAEMON=1`)          |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
 
-Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match a 1:1 editor stdio lifecycle. Pass `--daemon` (or set `[daemon].enabled = true`) to bridge stdio to the shared daemon socket. In daemon bridge mode, `ox acp` forwards ACP requests unchanged and rejects all standalone [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] CLI flags. `OX_CONFIG` loads `[daemon]` settings and is inherited when auto-starting the daemon. To set an initial mode, use `ox acp --no-daemon --mode <mode>` or let the ACP client send `session/set_mode` after it opens a daemon session.
+Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match a 1:1 editor stdio lifecycle, while `--daemon` (or `[daemon].enabled = true`) bridges stdio to the shared daemon socket. In daemon bridge mode, standalone provider, workspace, and session CLI flags are rejected (see [Daemon]).
 
 ### `ox attach`
 
@@ -101,7 +101,7 @@ Manages interactive authentication for providers configured with [`auth_plugin`]
 
 ### `ox daemon`
 
-Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) and `--config <path>` (also read from `OX_CONFIG`) globally.
+Manages the local Unix-socket session host daemon (see [Daemon]). Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) and `--config <path>` (also read from `OX_CONFIG`) globally.
 
 - `ox daemon start [--foreground] [--session-db <path>] [--no-session] [--trust]`: Start the local daemon in the background (or in the foreground with `--foreground` for `systemd` / `launchd`).
 - `ox daemon stop [--force]`: Stop a running local daemon (`--force` aborts active turns immediately).
@@ -123,7 +123,7 @@ Runs the multi-turn agent loop non-interactively and streams output to stdout. A
 | `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background |
 | `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)   |
 
-By default (`[daemon].enabled = "auto"`), `ox run` auto-starts and connects to `ox daemon` in normal local environments, and falls back to standalone in CI or when standalone-only per-invocation flags are passed (see [`[daemon]`][configuration-daemon]). When daemon mode is forced (`--daemon`, `--detach`, or `[daemon].enabled = true` without `--no-daemon`), those flags are rejected. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` (or `OX_NO_DAEMON=1`) to run standalone. `OX_CONFIG` loads `[daemon]` and `[attachments]` settings and is inherited when auto-starting the daemon.
+By default (`[daemon].enabled = "auto"`), `ox run` connects to an on-demand local `ox daemon` and falls back to standalone in CI or when incompatible per-invocation flags are passed. See [Daemon] for routing rules, `--detach` precedence, and standalone-only flags.
 
 ### `ox complete`
 
@@ -135,7 +135,12 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across [configuration][Configuration], [model catalogs][Models], [instruction files][System Prompt], [skills][Skills], prompt overrides, [plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], [OS sandbox][configuration-sandbox] backend and policy, `[daemon]` settings and socket status, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics and exits with a non-zero status when any check fails:
+
+- **Configuration and models**: [Configuration], [model catalogs][Models], and TLS / proxy settings.
+- **Workspace resources**: [Instruction files][System Prompt], [skills][Skills], and prompt overrides.
+- **Extensions and policy**: [Plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], and [OS sandbox][configuration-sandbox] backend and policy.
+- **Runtime and storage**: `[daemon]` settings and socket status, plus SQLite databases (`sessions.db` and `stats.db`).
 
 | Flag                  | Description                                                         |
 | --------------------- | ------------------------------------------------------------------- |
@@ -179,8 +184,13 @@ Manages persisted SQLite conversation sessions (see [Sessions] for schema, [comp
 
 Calls, authenticates, and inspects MCP servers via [`ox-plugin-mcp`][MCP Plugin]. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
 
-- `ox mcp auth <server> [-C <path>] [--config <path>]`: Run interactive OAuth 2.1 + PKCE authentication for `<server>`. When `--socket` or `OX_MCP_SOCK` is set, dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket. Otherwise, resolves user configuration and (only when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments.
+- `ox mcp auth <server> [-C <path>] [--config <path>]`: Run interactive OAuth 2.1 + PKCE authentication for `<server>`:
+
+  - With `--socket` or `OX_MCP_SOCK` set, dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket.
+  - Otherwise resolves user configuration and (when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments.
+
 - `ox mcp list [--json]`: List available MCP tools over the local Unix socket as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
+
 - `ox mcp call <tool> [json]`: Call `<server>__<tool>` over the local Unix socket with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 
 ### `ox plugin`
@@ -201,7 +211,7 @@ By default, `ox acp`, `ox chat`, `ox daemon`, `ox doctor`, `ox run`, and `ox ses
 
 ## Logging
 
-`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log`, rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common credential patterns (`sk-...`, `AIza...`, `Bearer ...`, `Authorization`, `x-api-key`, `x-goog-api-key`) are redacted before log lines are written.
+`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log`, rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common API keys, bearer tokens, and auth headers are redacted before log lines are written (see [`logging.rs`][ox-logging]).
 
 | Variable        | Description                                                                                          |
 | --------------- | ---------------------------------------------------------------------------------------------------- |
@@ -218,8 +228,8 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md
-[configuration-daemon]: configuration.md#daemon
 [configuration-sandbox]: configuration.md#sandbox
+[Daemon]: daemon.md
 [daemon-launchd]: ../../../contrib/daemon/com.oxide-code.ox-daemon.plist
 [daemon-systemd]: ../../../contrib/daemon/ox-daemon.service
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
@@ -228,6 +238,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
 [Official Plugins]: ../plugins/index.md
+[ox-logging]: ../../../crates/ox/src/logging.rs
 [Permissions]: permissions.md
 [Plugin Protocol conformance harness]: ../plugins/protocol.md#conformance-test-harness-ox-plugin-test
 [Profiles]: configuration.md#profiles

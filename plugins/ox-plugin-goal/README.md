@@ -79,8 +79,23 @@ When no active goal is set for the current session and `[completeness_gate]` is 
 
 ## Commands and Tools
 
-- **`/goal`**: Manage a per-session goal with `/goal [status | pause | resume | clear | <objective> [--max-rounds N] [--max-hours H] [--max-cost USD]]`.
-- **Deferred model tools**: Inspect state with `goal_status` (read-only), record milestones with `goal_update`, and mark a terminal outcome with `goal_report`.
+### `/goal` Subcommands
+
+| Command                                                               | Description                                                                   |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `/goal` or `/goal status`                                             | Show the active session goal, progress, round count, elapsed time, and spend  |
+| `/goal <objective> [--max-rounds N] [--max-hours H] [--max-cost USD]` | Start or replace the session goal with optional round, duration, and USD caps |
+| `/goal pause`                                                         | Pause automatic `Stop` hook verification while keeping the goal saved         |
+| `/goal resume`                                                        | Resume a paused session goal                                                  |
+| `/goal clear`                                                         | Clear the session goal and its standing notice                                |
+
+### Deferred Model Tools
+
+| Tool          | `read_only` | Description                            |
+| ------------- | ----------- | -------------------------------------- |
+| `goal_status` | `true`      | Inspect the current session goal state |
+| `goal_update` | `false`     | Record progress milestones on the goal |
+| `goal_report` | `false`     | Mark a terminal outcome for the goal   |
 
 ## State and Protocol Behavior
 

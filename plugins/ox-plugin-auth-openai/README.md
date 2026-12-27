@@ -8,6 +8,39 @@
 cargo build --release -p ox-plugin-auth-openai
 ```
 
+## Configuration
+
+`ox` auto-enables `ox-plugin-auth-openai` under `name = "auth-openai"` whenever a provider references it via `auth_plugin = "auth-openai"` (see [Official Plugins]). Configure a provider in `config.toml` and authenticate with `ox auth login` or TUI `/login`:
+
+```toml title="config.toml"
+[providers.openai-sub]
+wire = "openai"
+auth_plugin = "auth-openai"
+
+[models.gpt]
+provider = "openai-sub"
+model = "gpt-6.3-astra"
+```
+
+```bash
+ox auth login openai-sub
+# Or inside the TUI:
+# /login openai-sub
+```
+
+To override defaults, add an explicit `[[plugins]]` entry with a `config` table (all fields are optional, and unknown keys are rejected):
+
+| Field              | Type      | Default                                   | Description                                                                         |
+| ------------------ | --------- | ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| `issuer`           | `string`  | `"https://auth.openai.com"`               | OAuth issuer base URL (`https://`, or `http://` for loopback hosts)                 |
+| `client_id`        | `string`  | Built-in ([`config.rs`][config-rs])       | Non-empty OAuth public client identifier                                            |
+| `backend_base_url` | `string`  | `"https://chatgpt.com/backend-api/codex"` | Backend API base URL returned by `auth/resolve` (`https://`, or loopback `http://`) |
+| `callback_host`    | `string`  | `"127.0.0.1"`                             | Loopback host for the OAuth callback listener (`127.0.0.1`, `::1`, or `localhost`)  |
+| `callback_port`    | `integer` | `1455`                                    | Loopback port for the OAuth callback listener (`0` selects an ephemeral port)       |
+| `callback_path`    | `string`  | `"/auth/callback"`                        | Callback HTTP path (must begin with `/`)                                            |
+| `account_id`       | `string`  | None                                      | Optional explicit ChatGPT account identifier override                               |
+| `store_path`       | `path`    | None                                      | Optional explicit token store file path override                                    |
+
 ## Store Resolution
 
 `ox-plugin-auth-openai` writes its token store atomically with `0o600` file permissions and a `0o700` parent directory. It resolves the store path in precedence order (highest to lowest):
@@ -24,3 +57,6 @@ cargo build --release -p ox-plugin-auth-openai
 - **`auth/status`**: Reports stored authentication state, account identifier, label, and expiry.
 - **`auth/logout`**: Clears stored credentials for the requested account.
 - **`shutdown`**: Cancels in-flight login tasks, replies `{}`, and exits cleanly.
+
+[config-rs]: src/config.rs
+[Official Plugins]: ../../docs/reference/plugins/index.md

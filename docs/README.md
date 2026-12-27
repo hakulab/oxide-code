@@ -23,6 +23,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | --------------- | ---------------------------------------------------------------------- |
 | [Configuration] | `config.toml` layering, `package_roots`, providers, and model bindings |
 | [CLI]           | Shipped subcommands, flags, and SQLite session storage                 |
+| [Daemon]        | Local session host daemon, routing, sockets, and plugin pooling        |
 | [Models]        | Data-driven model catalog TOML schema and tier profiles                |
 | [System Prompt] | Named system prompt sections and declarative Markdown overrides        |
 | [Sessions]      | SQLite session schema, `seq` invariants, and rewind semantics          |
@@ -92,6 +93,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [Comparison & Migration]: guides/migrating/index.md
 [Configuration]: reference/core/configuration.md
 [Conventions]: conventions.md
+[Daemon]: reference/core/daemon.md
 [Getting Started]: guides/getting-started.md
 [Hooks]: reference/extensions/hooks.md
 [Keybindings]: reference/tui/keybindings.md

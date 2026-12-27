@@ -17,27 +17,39 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 
 ## Where `ox` Stores Files
 
-| Path                                                 | Mode       | Purpose                                                                                                                                                              |
-| ---------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$XDG_CONFIG_HOME/ox/config.toml`, `config.d/*.toml` | Read-only  | Primary TOML configuration and lexicographically merged preference drop-ins                                                                                          |
-| `$XDG_CONFIG_HOME/ox/<kind>/`                        | Read-only  | User providers, models, profiles, hooks, plugins, themes, TUI presets, and skills                                                                                    |
-| `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Read-only  | Local model catalog and pricing overrides (project file requires workspace trust)                                                                                    |
-| `.ox/` and `.agents/skills/`                         | Read-only  | Project prompts, profiles, skills, goal, guard, and MCP configs (requires trust)                                                                                     |
-| `$XDG_DATA_HOME/ox/sessions.db`                      | Read-write | SQLite session transcripts, blobs, and compaction epochs (`--session-db`, see [Sessions])                                                                            |
-| `$XDG_STATE_HOME/ox/schedules.json`                  | Read-write | Private (`0600`) persisted timers and cron jobs managed by [`ox-plugin-schedule`][Schedule Plugin] (`OX_SCHEDULE_STORE`)                                             |
-| `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`)                                                                         |
-| `$XDG_STATE_HOME/ox/reports/`                        | Read-write | Offline analytics reports written by `/stats report` (`OX_STATS_REPORT_DIR`)                                                                                         |
-| `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts, dismissals, and demonstrated-feature retirements                                                                                 |
-| `$XDG_STATE_HOME/ox/history.jsonl`                   | Read-write | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)                                                                                      |
-| `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])                                                                                       |
-| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                                                                                                    |
-| `$XDG_STATE_HOME/ox/daemon.log`                      | Read-write | Stderr log file for background and auto-started `ox daemon` processes                                                                                                |
-| `$XDG_STATE_HOME/ox/mcp-tokens.json`                 | Read-write | Private (`0600`) OAuth 2.1 tokens persisted by [`ox-plugin-mcp`][MCP Plugin] (coordinated by `.lock`)                                                                |
-| `$XDG_STATE_HOME/ox/openai-auth.json`                | Read-write | Private (`0600`) OAuth tokens persisted by [`ox-plugin-auth-openai`][OpenAI Auth Plugin] (coordinated by `.lock`)                                                    |
-| `$XDG_STATE_HOME/ox/tool-outputs/`                   | Read-write | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state home is unavailable)                                                      |
-| `$XDG_RUNTIME_DIR/ox/daemon.sock`                    | Read-write | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`)                                                                            |
-| `$XDG_RUNTIME_DIR/ox/peers/`                         | Read-write | Live cross-process session peer registry records and sockets (falls back to `$XDG_STATE_HOME/ox/peers/`)                                                             |
-| `$XDG_RUNTIME_DIR/ox/statusline.sock`                | Read-write | Private (`0600`) Unix domain socket for [`ox-plugin-statusline`][Statusline Plugin] (`OX_STATUSLINE_SOCK`, falls back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`) |
+### Configuration Inputs (Read-Only)
+
+| Path                                                 | Purpose                                                                           |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `$XDG_CONFIG_HOME/ox/config.toml`, `config.d/*.toml` | Primary TOML configuration and lexicographically merged preference drop-ins       |
+| `$XDG_CONFIG_HOME/ox/<kind>/`                        | User providers, models, profiles, hooks, plugins, themes, TUI presets, and skills |
+| `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Local model catalog and pricing overrides (project file requires workspace trust) |
+| `.ox/` and `.agents/skills/`                         | Project prompts, profiles, skills, goal, guard, and MCP configs (requires trust)  |
+
+### Core State and Runtime (Read-Write)
+
+| Path                                | Purpose                                                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `$XDG_DATA_HOME/ox/sessions.db`     | SQLite session transcripts, blobs, and compaction epochs (`--session-db`, see [Sessions])                  |
+| `$XDG_STATE_HOME/ox/trusted.toml`   | Canonicalized trusted workspace roots updated atomically (see [Project Trust])                             |
+| `$XDG_STATE_HOME/ox/history.jsonl`  | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)                            |
+| `$XDG_STATE_HOME/ox/tui-hints.json` | TUI contextual hint display counts, dismissals, and demonstrated-feature retirements                       |
+| `$XDG_STATE_HOME/ox/logs/ox.log`    | Rotating scrubbed diagnostic logs (see [Logging])                                                          |
+| `$XDG_STATE_HOME/ox/daemon.log`     | Stderr log file for background and auto-started `ox daemon` processes (see [Daemon])                       |
+| `$XDG_STATE_HOME/ox/tool-outputs/`  | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state is unavailable) |
+| `$XDG_RUNTIME_DIR/ox/daemon.sock`   | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`, see [Daemon])    |
+| `$XDG_RUNTIME_DIR/ox/peers/`        | Live cross-process session peer registry records and sockets (falls back to `$XDG_STATE_HOME/ox/peers/`)   |
+
+### Plugin State (Read-Write)
+
+| Path                                  | Purpose                                                                                                                                               |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$XDG_STATE_HOME/ox/schedules.json`   | Private (`0600`) persisted timers and cron jobs managed by [`ox-plugin-schedule`][Schedule Plugin] (`OX_SCHEDULE_STORE`)                              |
+| `$XDG_STATE_HOME/ox/stats.db`         | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`)                                                          |
+| `$XDG_STATE_HOME/ox/reports/`         | Offline analytics reports written by `/stats report` (`OX_STATS_REPORT_DIR`)                                                                          |
+| `$XDG_STATE_HOME/ox/mcp-tokens.json`  | Private (`0600`) OAuth 2.1 tokens persisted by [`ox-plugin-mcp`][MCP Plugin] (coordinated by `.lock`)                                                 |
+| `$XDG_STATE_HOME/ox/openai-auth.json` | Private (`0600`) OAuth tokens persisted by [`ox-plugin-auth-openai`][OpenAI Auth Plugin] (coordinated by `.lock`)                                     |
+| `$XDG_RUNTIME_DIR/ox/statusline.sock` | Private (`0600`) Unix domain socket for [`ox-plugin-statusline`][Statusline Plugin] (`OX_STATUSLINE_SOCK`, falls back to `${TMPDIR:-/tmp}/ox-<uid>/`) |
 
 ## Directory Layout and Layering
 
@@ -96,14 +108,14 @@ Bundled packages load even without a user `config.toml`, and `ox doctor` reports
 ### `package.toml` Manifest
 
 ```toml title="package.toml"
-name = "default"
-version = "0.2.0"
-description = "Official bundled resources for oxide-code"
+name = "team-pack"
+version = "0.1.0"
+description = "Shared team profiles, skills, and prompts for oxide-code"
 license = "MIT"
-authors = ["hakulab"]
-homepage = "https://ox.hakula.xyz"
-repository = "https://github.com/hakulab/oxide-code"
-min_ox_version = "0.2.0"
+authors = ["acme"]
+homepage = "https://example.com/team-pack"
+repository = "https://github.com/acme/team-pack"
+min_ox_version = "0.1.0"
 ```
 
 All fields are optional, and unknown keys are ignored for forward compatibility:
@@ -248,8 +260,14 @@ When `auth_command` stdout starts with `{`, it is parsed as a JSON object requir
 
 Caching and precedence behavior:
 
-- **Header precedence**: Resolved credential `headers` > `token` (omitted when `headers` already supplies an authentication header) > `extra_headers` > wire default headers. When a higher-priority credential supplies authentication, conflicting static authentication headers in `extra_headers` are suppressed. When neither `auth_plugin` nor `auth_command` is set and `extra_headers` already supplies an authentication header, static / environment credential resolution is skipped.
+- **Header precedence**: Resolved credential `headers` > `token` > `extra_headers` > wire default headers:
+
+  - `token` is omitted when `headers` already supplies an authentication header.
+  - Conflicting static authentication headers in `extra_headers` are suppressed when a higher-priority credential supplies authentication.
+  - Static and environment credential resolution is skipped when neither `auth_plugin` nor `auth_command` is set and `extra_headers` already supplies an authentication header.
+
 - **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.
+
 - **HTTP 401 refresh**: When a request authenticated by `auth_command` receives HTTP 401, the client refreshes the credential once and retries the request a single time.
 
 ### `[models.<name>]`
@@ -292,11 +310,7 @@ An optional table mapping user-defined profile names to either a model string sh
 | `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)  |
 | `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                |
 
-With configuration loaded, the CLI requires a `[models]` key. Without configuration, it uses the profile's model as a raw ID on the `google` wire. In either case, `--model` overrides the profile. Subagents also accept raw model IDs on the session's wire.
-
-[Persistent teammates][teammate-tools] keep `send_message` and `list_peers` even if `tools` omits them. They can send messages even when `read_only` is true.
-
-Both `--profile` and `invoke_subagent` report available profile names when a requested profile is missing. See [Models] and [Subagents] for catalog, profile discovery, and delegation details.
+With configuration loaded, the CLI resolves a profile's `model` as a `[models]` key (falling back to a raw model ID on the `google` wire without configuration), while `--model` overrides the profile and subagents also accept raw model IDs on the session's wire. [Persistent teammates][teammate-tools] retain `send_message` and `list_peers` even when `tools` omits them or `read_only` is `true`. See [Models] and [Subagents] for catalog, discovery, and delegation rules.
 
 ## Agent Behavior
 
@@ -347,7 +361,11 @@ Optional OS-level sandbox policy enforced for `bash` subprocesses (macOS Seatbel
 | `protected_subpaths` | `path[]`  | `[".git/hooks", ".git/config", ".ox"]`                                    | Subpaths kept read-only even when nested inside a writable root (linked Git worktrees also protect `.git`, `gitdir/{hooks,config}`, and `commondir/{hooks,config}`)                       |
 | `deny_read_paths`    | `path[]`  | `["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.netrc", "~/.kube"]` | Sensitive paths blocked from both reads and writes                                                                                                                                        |
 
-`writable_paths`, `protected_subpaths`, and `deny_read_paths` expand leading `~/` against `HOME` and leading `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, and `$XDG_CONFIG_HOME` prefixes using standard XDG base directory resolution (ignoring relative XDG values and skipping entries whose base directory cannot be resolved). On Linux, directories listed in `writable_paths` must already exist on disk when the sandbox starts.
+Path expansion rules for `writable_paths`, `protected_subpaths`, and `deny_read_paths`:
+
+- **Prefix expansion**: Leading `~/` expands against `HOME`, and leading `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, and `$XDG_CONFIG_HOME` expand using standard XDG base directory resolution.
+- **Unresolved entries**: Relative XDG environment values are ignored, and entries whose base directory cannot be resolved are skipped.
+- **Linux existence requirement**: Directories listed in `writable_paths` must already exist on disk when the sandbox starts on Linux.
 
 ```toml title="config.toml"
 [sandbox]
@@ -425,15 +443,15 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 | `detached_permission_policy`       | `string`            | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                          |
 | `detached_permission_timeout_secs` | `integer`           | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                                  |
 
-Under `enabled = "auto"`, normal local `ox` / `ox chat` and `ox run` invocations auto-start and reuse the local daemon, which exits automatically after `idle_timeout_secs` of inactivity. Invocations stay standalone automatically when a standard CI variable from [`CI_ENV_VARS`][ci-env-vars] is set, for `ox acp`, when `--no-daemon` or `OX_NO_DAEMON=1` is set, or when a standalone-only per-invocation CLI override is passed. Standalone-only overrides are CLI `--config`, `--trust`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Setting `enabled = true` routes `ox` / `ox chat`, `ox run`, and `ox acp` through the daemon strictly and rejects those overrides, matching explicit `--daemon` or `ox run --detach`.
+See [Daemon] for routing modes, CI fallback, standalone-only flags, socket precedence, idle shutdown, and plugin pooling.
 
 [ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
-[ci-env-vars]: ../../../crates/ox-sys/src/env.rs
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
+[Daemon]: daemon.md
 [Extensions]: #extensions
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Logging]: cli.md#logging
