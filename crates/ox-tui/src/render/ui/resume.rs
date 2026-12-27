@@ -6,7 +6,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::UnicodeWidthStr;
 
 use super::hint_bar::{
     HintItem, hint_separator, nav_horizontal_key, nav_vertical_key, render_interactive_hint_bar,
@@ -567,9 +567,7 @@ fn build_session_title_line(
 
     let live_badge = view.state.live_sessions.get(&session.id);
     let live_label = live_badge.map(|badge| format!(" {}", badge.label(ascii)));
-    let badges_width = live_label
-        .as_deref()
-        .map_or(0, unicode_width::UnicodeWidthStr::width)
+    let badges_width = live_label.as_deref().map_or(0, UnicodeWidthStr::width)
         + usize::from(is_current) * " [current]".width()
         + usize::from(is_fork) * " [fork]".width()
         + usize::from(is_archived) * " [archived]".width();

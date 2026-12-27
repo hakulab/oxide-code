@@ -320,7 +320,6 @@ fn cancel_request_dismisses_active_and_queued_permissions_without_sending_deny()
     _ = apply_daemon_host_event(DaemonHostEvent::PermissionRequest(req2), &mut app);
     assert!(app.active_permission_prompt().is_some());
 
-    // Dismiss queued request first.
     let control = apply_daemon_host_event(
         DaemonHostEvent::CancelPermissionRequest {
             request_id: "ox-perm-2".to_owned(),
@@ -334,7 +333,6 @@ fn cancel_request_dismisses_active_and_queued_permissions_without_sending_deny()
         Err(tokio::sync::oneshot::error::TryRecvError::Closed)
     ));
 
-    // Dismiss active request; no queued prompt remains.
     _ = apply_daemon_host_event(
         DaemonHostEvent::CancelPermissionRequest {
             request_id: "ox-perm-1".to_owned(),

@@ -65,6 +65,8 @@ Launches the interactive terminal UI. Running `ox` with no subcommand is equival
 | `--no-daemon`     | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true` |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
 
+In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox chat` rejects `--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` to run standalone. `OX_CONFIG` loads `[daemon]` and TUI settings and is inherited when auto-starting the daemon.
+
 ### `ox acp`
 
 Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags, plus `--no-session` and `--session-db <path>` from [Session][session-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
