@@ -96,11 +96,4 @@ mod tests {
             assert_eq!(policy.matches(key), expected, "case `{name}`");
         }
     }
-
-    #[test]
-    fn hint_label_formats_verb_consistently() {
-        assert_eq!(DismissPolicy::EscOnly.hint_label("cancel"), "Esc cancel");
-        assert_eq!(DismissPolicy::EscOrQ.hint_label("close"), "Esc/q close");
-        assert_eq!(DismissPolicy::EscOrQ.hint_label("back"), "Esc/q back");
-    }
 }

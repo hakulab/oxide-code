@@ -41,10 +41,10 @@ use self::events::{
     apply_statusline_result, drain_btw_events, flush_pending_injected_shells,
     flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event,
     handle_daemon_select, handle_mailbox_notify, handle_notice_expiry, handle_optional_event,
-    handle_plugin_hint_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
-    handle_side_select, handle_signal_event, handle_team_select, handle_terminal_select,
-    handle_today_cost_rollover, idle_compaction_deadline, next_agent_event, next_from_rx,
-    next_spinner_tick, notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
+    handle_plugin_lifecycle_select, handle_plugin_task_select, handle_side_select,
+    handle_signal_event, handle_team_select, handle_terminal_select, handle_today_cost_rollover,
+    idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
+    notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
     reconcile_persisted_history_after_incomplete_turn, schedule_agent_redraw, sleep_until_optional,
     today_rollover_deadline, wait_for_mailbox_notify,
 };
@@ -379,7 +379,7 @@ where
             }
 
             maybe_daemon = next_from_rx(&mut state.daemon_event_rx), if state.daemon_event_rx.is_some() => {
-                if matches!(handle_daemon_select(maybe_daemon, app, &mut state, host), LoopControl::Break) {
+                if matches!(handle_daemon_select(maybe_daemon, app, &mut state), LoopControl::Break) {
                     break;
                 }
             }
@@ -400,8 +400,7 @@ where
             }
 
             maybe_hint = next_from_rx(&mut state.plugin_hint_rx), if state.plugin_hint_rx.is_some() => {
-                handle_plugin_hint_event(maybe_hint, app, &mut state.plugin_hint_rx);
-                state.redraw.needs_redraw = true;
+                handle_optional_event(maybe_hint, &mut state.plugin_hint_rx, &mut state.redraw, |(plugin, hint)| apply_plugin_hint(app, &plugin, &hint));
             }
 
             maybe_lifecycle = next_from_rx(&mut state.plugin_lifecycle_rx), if state.plugin_lifecycle_rx.is_some() => {
@@ -476,6 +475,19 @@ fn next_loop_deadlines<B: Backend, H: RunnerHost<B>>(
         notice: notice_expiry_deadline(app),
         idle_compact: idle_compaction_deadline(app, state, host),
         today_rollover: today_rollover_deadline(app, &state.today_cost),
+    }
+}
+
+fn apply_plugin_hint(app: &mut App, plugin_name: &str, hint: &ox_core::plugin::PluginHint) {
+    if let Err(reason) = app.push_plugin_hint(plugin_name, hint) {
+        tracing::warn!(
+            plugin = %plugin_name,
+            hint_id = %hint.id,
+            reason,
+            "ignoring dynamic plugin hint"
+        );
+    } else {
+        app.evaluate_hints();
     }
 }
 

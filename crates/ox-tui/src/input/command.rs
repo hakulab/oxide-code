@@ -2,7 +2,7 @@
 
 mod builtins;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -154,10 +154,20 @@ impl fmt::Debug for RegisteredCommand {
     }
 }
 
+/// Slash command advertised by an attached daemon via ACP `available_commands_update`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonCommandSpec {
+    /// Command name without the leading `/`.
+    pub name: String,
+    pub description: String,
+    pub usage: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CommandRegistry {
     commands: BTreeMap<String, RegisteredCommand>,
     aliases: BTreeMap<String, String>,
+    daemon_commands: BTreeSet<String>,
 }
 
 impl CommandRegistry {
@@ -244,6 +254,57 @@ impl CommandRegistry {
     pub fn clear_plugin_commands(&mut self) {
         self.commands
             .retain(|_, cmd| !matches!(cmd.spec.source, CommandSource::Plugin(_)));
+    }
+
+    /// Replaces daemon-advertised slash commands without clobbering local TUI commands or aliases.
+    pub fn replace_daemon_commands(&mut self, commands: Vec<DaemonCommandSpec>) -> usize {
+        self.clear_daemon_commands();
+        let mut registered = 0;
+        for spec in commands {
+            let name = spec.name.trim().trim_start_matches('/').to_owned();
+            if name.is_empty()
+                || self.commands.contains_key(&name)
+                || self.aliases.contains_key(&name)
+            {
+                continue;
+            }
+            let source = name
+                .split_once(':')
+                .map_or(CommandSource::Skill, |(plugin, _)| {
+                    CommandSource::Plugin(plugin.to_owned())
+                });
+            let cmd_name = name.clone();
+            self.register_with_context(
+                CommandSpec {
+                    name: name.clone(),
+                    description: spec.description,
+                    usage: spec.usage,
+                    source,
+                    execution: CommandExecution::Queued,
+                },
+                move |args, _| {
+                    let text = if args.is_empty() {
+                        format!("/{cmd_name}")
+                    } else {
+                        format!("/{cmd_name} {args}")
+                    };
+                    CommandEffect::SubmitPrompt {
+                        text,
+                        loaded_skills: Vec::new(),
+                    }
+                },
+            );
+            self.daemon_commands.insert(name);
+            registered += 1;
+        }
+        registered
+    }
+
+    /// Removes all previously registered daemon-advertised slash commands.
+    pub fn clear_daemon_commands(&mut self) {
+        for name in std::mem::take(&mut self.daemon_commands) {
+            self.commands.remove(&name);
+        }
     }
 
     /// Registers `user_invocable` skills as `/<name>`, skipping collisions with existing commands

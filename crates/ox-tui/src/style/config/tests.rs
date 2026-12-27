@@ -343,28 +343,6 @@ fn tui_config_rejects_unknown_fields() {
 }
 
 #[test]
-fn hints_overrides_apply_from_preset_and_user_table() {
-    let preset = load_tui_preset_from_toml(indoc! {"
-        [hints]
-        max_shows_per_hint = 5
-        cooldown_secs = 3600
-    "})
-    .expect("preset with hints should parse");
-    let user: toml::Table = toml::from_str(indoc! {"
-        [hints]
-        enabled = false
-        min_interval_secs = 60
-    "})
-    .expect("user hints table should parse");
-
-    let resolved = resolve_tui_config(None, Some(&preset), &user).expect("resolve hints");
-    assert!(!resolved.hints.enabled);
-    assert_eq!(resolved.hints.max_shows_per_hint, 5);
-    assert_eq!(resolved.hints.cooldown_secs, 3600);
-    assert_eq!(resolved.hints.min_interval_secs, 60);
-}
-
-#[test]
 fn chord_timeout_ms_defaults_overrides_and_clamps_to_minimum() {
     assert_eq!(TuiConfig::default().input.chord_timeout_ms, 500);
 

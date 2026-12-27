@@ -7,9 +7,11 @@ use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::BackgroundNotification;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    HOST_METHOD_LIST_PEERS, HOST_METHOD_SEND_MESSAGE, HostCallback as _, METHOD_TASK_FINISHED,
-    METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, PluginTaskEvent, TaskFinalState, TaskFinishedParams,
-    TaskOutputParams, TaskOutputStream, TaskStartedParams,
+    HOST_METHOD_LIST_PEERS, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE,
+    HOST_METHOD_STANDING_STATE, HostCallback as _, HostNoticeParams, HostStandingStateParams,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, PluginNoticeSeverity,
+    PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    TaskStartedParams,
 };
 use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{ScriptedWire, TEST_MODEL};
@@ -257,6 +259,105 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
     builder_scoped.handle_disconnect().await;
     assert!(task_rx.try_recv().is_err());
     assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+}
+
+#[tokio::test]
+async fn reload_disconnect_does_not_clobber_replacement_instance_state() {
+    async fn seed_instance(
+        scoped: &ScopedHostCallback,
+        standing: usize,
+        notice_msg: &str,
+        task_id: &str,
+    ) {
+        scoped
+            .handle_notification(
+                HOST_METHOD_STANDING_STATE,
+                serde_json::to_value(HostStandingStateParams {
+                    active_count: standing,
+                })
+                .expect("serialize"),
+            )
+            .await;
+        scoped
+            .handle_notification(
+                HOST_METHOD_NOTICE,
+                serde_json::to_value(HostNoticeParams {
+                    key: "loop".into(),
+                    message: Some(notice_msg.into()),
+                    started_at_ms: None,
+                    severity: PluginNoticeSeverity::Info,
+                    session_id: None,
+                })
+                .expect("serialize"),
+            )
+            .await;
+        scoped
+            .handle_notification(
+                METHOD_TASK_STARTED,
+                serde_json::to_value(TaskStartedParams {
+                    task_id: task_id.into(),
+                    kind: "job".into(),
+                    label: task_id.into(),
+                    description: None,
+                    output_path: None,
+                    agent_id: None,
+                    session_id: None,
+                })
+                .expect("serialize"),
+            )
+            .await;
+    }
+
+    let dir = TempDir::new().expect("create temp dir");
+    let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
+    callback.set_notice_sender(Some(notice_tx));
+
+    let old_scoped = ScopedHostCallback::new("goal".into(), Arc::clone(&callback));
+    old_scoped.set_manifest_name("goal".into());
+    seed_instance(&old_scoped, 2, "Old loop", "old-task").await;
+
+    let new_scoped = ScopedHostCallback::new("goal".into(), Arc::clone(&callback));
+    new_scoped.set_manifest_name("goal".into());
+    seed_instance(&new_scoped, 1, "New loop", "new-task").await;
+
+    while notice_rx.try_recv().is_ok() {}
+    while task_rx.try_recv().is_ok() {}
+    _ = mailbox.drain_inbox(ROOT_PEER_ID);
+
+    // An explicit clear notice from the old instance is suppressed while the replacement holds it.
+    old_scoped
+        .handle_notification(
+            HOST_METHOD_NOTICE,
+            serde_json::to_value(HostNoticeParams {
+                key: "loop".into(),
+                message: None,
+                started_at_ms: None,
+                severity: PluginNoticeSeverity::Info,
+                session_id: None,
+            })
+            .expect("serialize"),
+        )
+        .await;
+    assert!(notice_rx.try_recv().is_err());
+
+    old_scoped.handle_disconnect().await;
+
+    assert_eq!(callback.active_standing_hooks(), 1);
+    assert!(notice_rx.try_recv().is_err());
+    let failed_event = task_rx.try_recv().expect("old task failure event");
+    assert!(matches!(
+        failed_event,
+        PluginTaskEvent::Finished {
+            ref params,
+            ..
+        } if params.task_id == "old-task" && params.state == TaskFinalState::Failed
+    ));
+    assert!(task_rx.try_recv().is_err());
+    let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(root_inbox.len(), 1);
+    assert!(root_inbox[0].body.contains("old-task"));
 }
 
 #[tokio::test]

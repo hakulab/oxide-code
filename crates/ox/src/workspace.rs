@@ -32,11 +32,12 @@ use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{
-    EnqueuePromptHandler, SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback,
+    EnqueuePromptFuture, EnqueuePromptHandler, SessionCallbackSet, SessionContextUpdate,
+    WorkspaceHostCallback,
 };
 pub(crate) use self::plugins::{
-    PluginDiscoveryContext, PluginSpawnInputs, SessionToolOverlay, SubagentWiring,
-    build_attachment_resolver, build_tool_registry_with_overlay,
+    PluginDiscoveryContext, PluginSpawnInputs, ProcessPluginDiscoveryEnv, SessionToolOverlay,
+    SubagentWiring, build_attachment_resolver, build_tool_registry_with_overlay,
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
     fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
     resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,

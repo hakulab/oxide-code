@@ -160,11 +160,7 @@ impl App {
             }
             LocalEffect::OpenPalette => self.open_palette(),
             LocalEffect::History(cmd) => self.apply_history_command(cmd),
-            LocalEffect::OpenRewind { prefill } => {
-                if !self.guard_read_only_command() {
-                    self.open_rewind_picker(prefill);
-                }
-            }
+            LocalEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
             LocalEffect::SystemMessage(msg) => self.push_system_message(msg),
             LocalEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
             LocalEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
@@ -318,7 +314,7 @@ impl App {
         self.guard_writable(|this| this.guard_idle(busy_message, action))
     }
 
-    fn guard_read_only_command(&mut self) -> bool {
+    pub(in crate::app) fn guard_read_only_command(&mut self) -> bool {
         if self.active_session().is_read_only() {
             self.push_notice(
                 BUSY_COMMAND_NOTICE_KEY,
@@ -458,6 +454,9 @@ impl App {
     }
 
     pub(super) fn open_model_picker(&mut self) {
+        if self.guard_read_only_command() {
+            return;
+        }
         let Some(resolver) = self.model_resolver() else {
             self.queue_model_warning(MODEL_SWITCH_NOTICE_KEY, MODEL_SWITCHING_UNAVAILABLE_MESSAGE);
             return;
@@ -542,6 +541,9 @@ impl App {
     }
 
     pub(super) fn cycle_reasoning_effort(&mut self) -> Option<AppAction> {
+        if self.guard_read_only_command() {
+            return None;
+        }
         let levels = self.supported_efforts_or_warn()?;
         let next = match self.active_session().meta.reasoning_effort {
             Some(current) => match levels.iter().position(|&level| level == current) {

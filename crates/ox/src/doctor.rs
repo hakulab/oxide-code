@@ -18,7 +18,6 @@ use ox_core::config::{Config, LoadedConfig, default_bundled_package_dirs};
 use ox_core::hooks::HookConfig;
 use ox_core::plugin::PluginConfig;
 use ox_core::trust::TrustDecision;
-use ox_sys::xdg;
 use serde::Serialize;
 
 use self::config::{check_config_with_bundled, check_models_catalog, check_packages};
@@ -30,8 +29,8 @@ use self::workspace::{check_instructions, check_plugins, check_prompts, check_sk
 use crate::logging;
 use crate::runtime::{resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
-    PluginDiscoveryContext, merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
-    resolve_workspace_trust,
+    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, merge_inline_plugin_tables,
+    resolve_effective_plugins_with_ctx, resolve_workspace_trust,
 };
 
 /// CLI flags for `ox doctor`.
@@ -127,14 +126,13 @@ pub(super) struct DoctorEnv {
 
 impl DoctorEnv {
     fn from_process() -> Self {
+        let plugin_env = ProcessPluginDiscoveryEnv::from_process();
         Self {
             default_config_path: resolve_default_config_path(),
             bundled_packages: default_bundled_package_dirs(),
-            xdg_config_home: xdg::config_home(),
-            path_env: env::var_os("PATH"),
-            exe_dir: env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf)),
+            xdg_config_home: plugin_env.xdg_config_home,
+            path_env: plugin_env.path_env,
+            exe_dir: plugin_env.exe_dir,
             stats_db_env: env::var_os("OX_STATS_DB"),
             include_global_skill_roots: true,
             lookup_env_vars: true,
@@ -277,6 +275,35 @@ pub(super) async fn collect_report_with_env(
     Ok(DoctorReport { checks, summary })
 }
 
+fn check_environment(workdir: &Path, trust: TrustDecision) -> DiagnosticCheck {
+    let trust_label = match trust {
+        TrustDecision::Allowed => "trusted",
+        TrustDecision::Untrusted => "untrusted",
+    };
+    let mut details = vec![
+        format!("version: {}", env!("CARGO_PKG_VERSION")),
+        format!("platform: {}/{}", env::consts::OS, env::consts::ARCH),
+        format!("cwd: {}", workdir.display()),
+        format!("workspace trust: {trust_label}"),
+    ];
+    match logging::default_log_path() {
+        Some(path) => details.push(format!("log path: {}", path.display())),
+        None => details.push("log path: unresolved (XDG_STATE_HOME / HOME unset)".to_owned()),
+    }
+
+    DiagnosticCheck {
+        name: "environment".to_owned(),
+        status: CheckStatus::Pass,
+        summary: format!(
+            "ox {} ({}/{}, workspace {trust_label})",
+            env!("CARGO_PKG_VERSION"),
+            env::consts::OS,
+            env::consts::ARCH
+        ),
+        details,
+    }
+}
+
 async fn collect_plugin_and_policy_checks(
     checks: &mut Vec<DiagnosticCheck>,
     effective_config: Option<&LoadedConfig>,
@@ -341,35 +368,6 @@ fn summarize_checks(checks: &[DiagnosticCheck]) -> DoctorSummary {
         }
     }
     summary
-}
-
-fn check_environment(workdir: &Path, trust: TrustDecision) -> DiagnosticCheck {
-    let trust_label = match trust {
-        TrustDecision::Allowed => "trusted",
-        TrustDecision::Untrusted => "untrusted",
-    };
-    let mut details = vec![
-        format!("version: {}", env!("CARGO_PKG_VERSION")),
-        format!("platform: {}/{}", env::consts::OS, env::consts::ARCH),
-        format!("cwd: {}", workdir.display()),
-        format!("workspace trust: {trust_label}"),
-    ];
-    match logging::default_log_path() {
-        Some(path) => details.push(format!("log path: {}", path.display())),
-        None => details.push("log path: unresolved (XDG_STATE_HOME / HOME unset)".to_owned()),
-    }
-
-    DiagnosticCheck {
-        name: "environment".to_owned(),
-        status: CheckStatus::Pass,
-        summary: format!(
-            "ox {} ({}/{}, workspace {trust_label})",
-            env!("CARGO_PKG_VERSION"),
-            env::consts::OS,
-            env::consts::ARCH
-        ),
-        details,
-    }
 }
 
 fn write_report(report: &DoctorReport, json: bool, mut out: impl Write) -> Result<()> {

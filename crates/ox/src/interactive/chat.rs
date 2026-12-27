@@ -2,24 +2,25 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use async_trait::async_trait;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::hooks::HookEvent;
-use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode as PermissionSessionMode;
 use ox_core::plugin::{
-    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginNoticeEvent,
-    PluginTaskEvent,
+    EnqueueDelivery, HostEnqueuePromptParams, PluginClient, PluginConfig, PluginHint,
+    PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::{INTERACTIVE_PLACEHOLDER_TITLE, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
-use ox_sys::sync::lock_unpoisoned;
+use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use ox_tui::{
     App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PluginReloadOutcome,
     PluginReloader, PreparedPlugins, SinglePluginReloadOutcome,
@@ -27,9 +28,9 @@ use ox_tui::{
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
-use super::tui_config::parse_tui_config;
+use super::tui_config::{ParsedTuiConfig, parse_tui_config};
 use crate::ChatArgs;
-use crate::daemon::{DaemonOverrideMode, load_daemon_config, validate_daemon_client_overrides};
+use crate::daemon::{DaemonClientTargetRequest, DaemonOverrideMode, resolve_daemon_client_target};
 use crate::doctor::DoctorArgs;
 use crate::runtime::{
     ModelRuntime, resolve_config_source, resolve_default_config_path, resolve_tui_from_loaded,
@@ -37,11 +38,11 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, InitialSessionMode, PluginApplyInputs, PluginChannels,
-    PreparedSinglePlugin, PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback,
-    WorkspaceRuntime, discover_skills, flatten_plugin_prompt_sections,
-    resolve_initial_session_mode, shutdown_plugins, start_peer_session_handle,
-    update_plugin_prompt_section_cache,
+    AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, InitialSessionMode,
+    PluginApplyInputs, PluginChannels, PreparedSinglePlugin, PreparedWorkspacePlugins,
+    ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime, discover_skills,
+    flatten_plugin_prompt_sections, resolve_initial_session_mode, shutdown_plugins,
+    start_peer_session_handle, update_plugin_prompt_section_cache,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
@@ -72,19 +73,17 @@ impl ChatBuildOptions {
     }
 }
 
-pub(crate) const fn resolve_chat_daemon_mode(
-    daemon_flag: bool,
-    no_daemon_flag: bool,
-    config_enabled: bool,
-) -> bool {
-    daemon_flag || (!no_daemon_flag && config_enabled)
-}
-
 pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()> {
-    let daemon_cfg = load_daemon_config(chat.workspace.provider.config.as_deref())?;
-    let use_daemon = resolve_chat_daemon_mode(chat.daemon, chat.no_daemon, daemon_cfg.enabled);
-    if use_daemon {
-        return Box::pin(run_chat_via_daemon(chat, daemon_cfg, config_from_cli)).await;
+    if let Some(target) = resolve_daemon_client_target(DaemonClientTargetRequest {
+        daemon_flag: chat.daemon,
+        no_daemon_flag: chat.no_daemon,
+        socket: chat.socket.as_deref(),
+        workspace: &chat.workspace,
+        storage: &chat.session.storage,
+        config_from_cli,
+        mode: DaemonOverrideMode::Chat,
+    })? {
+        return Box::pin(run_chat_via_daemon(chat, target.socket_path)).await;
     }
 
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
@@ -100,20 +99,7 @@ pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()
     result
 }
 
-async fn run_chat_via_daemon(
-    chat: ChatArgs,
-    daemon_cfg: ox_daemon::DaemonConfig,
-    config_from_cli: bool,
-) -> Result<()> {
-    validate_daemon_client_overrides(
-        &chat.workspace,
-        &chat.session.storage,
-        config_from_cli,
-        DaemonOverrideMode::Chat,
-    )?;
-
-    let socket_path =
-        ox_daemon::resolve_socket_path(chat.socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
+async fn run_chat_via_daemon(chat: ChatArgs, socket_path: PathBuf) -> Result<()> {
     let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
     let session_mode = chat.session.to_mode()?;
     let startup = match session_mode.as_ref() {
@@ -186,19 +172,14 @@ pub(crate) fn build_daemon_tui_app(
         ),
     };
     let parsed_tui = parse_tui_config(raw_tui)?;
-    let mut app = App::new(default_model)
-        .with_daemon_mode(true)
-        .with_read_only(read_only)
-        .with_theme(parsed_tui.theme)
-        .with_theme_name(parsed_tui.theme_name)
-        .with_themes_dir(parsed_tui.themes_dir)
-        .with_themes_dir_config_local(parsed_tui.themes_dir_is_config_local)
-        .with_tui_config(parsed_tui.tui_config)
-        .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
-        .with_keymap(parsed_tui.keymap)
-        .with_cwd(workdir.display().to_string())
-        .with_statusline(parsed_tui.statusline)
-        .with_attachment_max_bytes(max_attachment_bytes);
+    let mut app = apply_tui_config(
+        App::new(default_model)
+            .with_daemon_mode(true)
+            .with_read_only(read_only),
+        parsed_tui,
+        workdir,
+        max_attachment_bytes,
+    );
     if let Some(hint_store) = HintStore::open_default() {
         app = app.with_hint_store(hint_store);
     }
@@ -232,8 +213,6 @@ pub(super) async fn build_chat_agent(
         resolve_chat_workspace(&chat, default_config_path.clone(), &options).await?;
     let has_plugins = has_enabled_plugins(&ws);
     let startup_mode = resolve_chat_startup_session_mode(&ws, cli_mode, has_plugins)?;
-    let hint_store = HintStore::open_default();
-    let history_store = HistoryStore::open_default();
     let (permission_handler, permission_cache, permission_rx) = init_chat_permissions();
     let explicit_system = chat.workspace.provider.system;
     let agent_cfg = ws
@@ -273,8 +252,8 @@ pub(super) async fn build_chat_agent(
         assembled.plugins.clone(),
         receivers,
         &skills,
-        hint_store,
-        history_store,
+        HintStore::open_default(),
+        HistoryStore::open_default(),
     )
     .and_then(|app| {
         let app = configure_chat_app_runtime(
@@ -302,6 +281,7 @@ pub(super) async fn build_chat_agent(
             return Err(err);
         }
     };
+    wire_standalone_enqueue_prompt(&assembled.host_callback, &mailbox, &app);
     let app = finalize_chat_app(app, &mailbox, &ws, session_title, options.register_peer_ipc)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
@@ -449,6 +429,51 @@ fn has_enabled_plugins(ws: &WorkspaceRuntime) -> bool {
         .any(PluginConfig::is_enabled)
 }
 
+fn wire_standalone_enqueue_prompt(
+    host_callback: &WorkspaceHostCallback,
+    mailbox: &Arc<AgentMailbox>,
+    app: &App,
+) {
+    host_callback.set_enqueue_prompt_handler(Some(standalone_enqueue_prompt_handler(
+        host_callback.session_id_handle(),
+        Arc::clone(mailbox),
+        app.root_busy_flag(),
+    )));
+}
+
+fn standalone_enqueue_prompt_handler(
+    session_id_handle: Arc<RwLock<Option<String>>>,
+    mailbox: Arc<AgentMailbox>,
+    root_busy: Arc<AtomicBool>,
+) -> EnqueuePromptHandler {
+    Arc::new(
+        move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
+            let session_id_handle = Arc::clone(&session_id_handle);
+            let mailbox = Arc::clone(&mailbox);
+            let root_busy = Arc::clone(&root_busy);
+            Box::pin(async move {
+                let active_session_id = read_unpoisoned(&session_id_handle).clone();
+                if params.session_id != active_session_id {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                }
+
+                let busy = root_busy.load(Ordering::Acquire);
+                if !busy && !params.wake_if_idle {
+                    return Ok(EnqueueDelivery::SessionNotFound);
+                }
+
+                let source = params.source.unwrap_or_else(|| "plugin".to_owned());
+                match mailbox.send(source, ROOT_PEER_ID, params.prompt) {
+                    Ok(_) if busy => Ok(EnqueueDelivery::QueuedSteering),
+                    Ok(_) => Ok(EnqueueDelivery::StartedTurn),
+                    Err(MailboxError::UnknownPeer(_)) => Ok(EnqueueDelivery::SessionNotFound),
+                    Err(err) => Err(err.to_string()),
+                }
+            })
+        },
+    )
+}
+
 fn finalize_chat_app(
     app: App,
     mailbox: &Arc<AgentMailbox>,
@@ -501,6 +526,24 @@ fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
     (mailbox, notify)
 }
 
+fn apply_tui_config(
+    app: App,
+    parsed_tui: ParsedTuiConfig,
+    workdir: &Path,
+    max_attachment_bytes: usize,
+) -> App {
+    app.with_theme(parsed_tui.theme)
+        .with_theme_name(parsed_tui.theme_name)
+        .with_themes_dir(parsed_tui.themes_dir)
+        .with_themes_dir_config_local(parsed_tui.themes_dir_is_config_local)
+        .with_tui_config(parsed_tui.tui_config)
+        .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
+        .with_keymap(parsed_tui.keymap)
+        .with_cwd(workdir.display().to_string())
+        .with_statusline(parsed_tui.statusline)
+        .with_attachment_max_bytes(max_attachment_bytes)
+}
+
 struct ChatReceivers {
     hint: mpsc::UnboundedReceiver<(String, PluginHint)>,
     lifecycle: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
@@ -521,27 +564,22 @@ fn build_chat_app(
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
     let model = &ws.runtime.model;
     let mut app = apply_optional_app_metadata(
-        App::new(&model.wire_model)
-            .with_provider(model.provider.wire.as_str())
-            .with_model_resolver(model_resolver)
-            .with_theme(parsed_tui.theme)
-            .with_theme_name(parsed_tui.theme_name)
-            .with_themes_dir(parsed_tui.themes_dir)
-            .with_themes_dir_config_local(parsed_tui.themes_dir_is_config_local)
-            .with_tui_config(parsed_tui.tui_config)
-            .with_tui_layers(parsed_tui.tui_preset, parsed_tui.user_tui)
-            .with_keymap(parsed_tui.keymap)
-            .with_cwd(ws.workdir.display().to_string())
-            .with_workspace_trust(ws.trust == TrustDecision::Allowed)
-            .with_sandbox_enabled(ws.runtime.extensions.sandbox.enabled)
-            .with_statusline(parsed_tui.statusline)
-            .with_plugins(plugins)
-            .with_plugin_hint_receiver(receivers.hint)
-            .with_plugin_lifecycle_receiver(receivers.lifecycle)
-            .with_plugin_task_event_receiver(receivers.task_event)
-            .with_plugin_notice_receiver(receivers.notice)
-            .with_skills(skills)
-            .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
+        apply_tui_config(
+            App::new(&model.wire_model)
+                .with_provider(model.provider.wire.as_str())
+                .with_model_resolver(model_resolver),
+            parsed_tui,
+            &ws.workdir,
+            ws.runtime.extensions.attachments.max_bytes,
+        )
+        .with_workspace_trust(ws.trust == TrustDecision::Allowed)
+        .with_sandbox_enabled(ws.runtime.extensions.sandbox.enabled)
+        .with_plugins(plugins)
+        .with_plugin_hint_receiver(receivers.hint)
+        .with_plugin_lifecycle_receiver(receivers.lifecycle)
+        .with_plugin_task_event_receiver(receivers.task_event)
+        .with_plugin_notice_receiver(receivers.notice)
+        .with_skills(skills),
         hint_store,
         history_store,
         model,
@@ -697,7 +735,9 @@ impl PluginReloader for WorkspacePluginReloader {
         };
         let old_plugins = std::mem::take(&mut *lock_unpoisoned(&self.active_plugins));
         if !old_plugins.is_empty() {
-            self.host_callback.fail_all_tasks("plugin reloaded");
+            for old in &old_plugins {
+                self.host_callback.fail_client_tasks(old, "plugin reloaded");
+            }
             tokio::spawn(async move {
                 shutdown_plugins(&old_plugins).await;
             });
@@ -752,16 +792,9 @@ impl PluginReloader for WorkspacePluginReloader {
             };
         };
 
-        self.host_callback
-            .fail_plugin_tasks(name, "plugin reloaded");
-
         let (old_client, clients, outcome) = match prepared.client {
             Ok(new_client) => {
                 let new_name = new_client.manifest().name.clone();
-                if new_name != name {
-                    self.host_callback
-                        .fail_plugin_tasks(&new_name, "plugin reloaded");
-                }
                 lock_unpoisoned(&self.manifest_to_config)
                     .insert(new_name.clone(), prepared.config_name);
                 {
@@ -815,6 +848,8 @@ impl PluginReloader for WorkspacePluginReloader {
         };
 
         if let Some(old) = old_client {
+            self.host_callback
+                .fail_client_tasks(&old, "plugin reloaded");
             tokio::spawn(async move {
                 _ = old.shutdown().await;
             });
@@ -848,20 +883,15 @@ impl PluginReloader for WorkspacePluginReloader {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, RwLock};
+
     use indoc::indoc;
+    use ox_core::mailbox::ROOT_PEER_ID;
+    use ox_core::plugin::{EnqueueDelivery, HostEnqueuePromptParams};
     use tempfile::TempDir;
 
-    use super::{build_daemon_tui_app, resolve_chat_daemon_mode};
-
-    #[test]
-    fn resolve_chat_daemon_mode_respects_flag_and_config_precedence() {
-        assert!(!resolve_chat_daemon_mode(false, false, false));
-        assert!(resolve_chat_daemon_mode(false, false, true));
-        assert!(resolve_chat_daemon_mode(true, false, false));
-        assert!(resolve_chat_daemon_mode(true, false, true));
-        assert!(!resolve_chat_daemon_mode(false, true, true));
-        assert!(!resolve_chat_daemon_mode(false, true, false));
-    }
+    use super::{build_daemon_tui_app, init_root_mailbox, standalone_enqueue_prompt_handler};
 
     #[test]
     fn build_daemon_tui_app_loads_config_and_sets_daemon_and_read_only_flags() {
@@ -882,5 +912,72 @@ mod tests {
         assert!(app.active_session().is_read_only());
         assert_eq!(app.model(), "test-daemon-model");
         assert_eq!(app.cwd(), Some(dir.path().to_string_lossy().as_ref()));
+    }
+
+    #[tokio::test]
+    async fn standalone_enqueue_prompt_delivers_to_root_and_rejects_foreign_session() {
+        let session_id = Arc::new(RwLock::new(Some("session-root".to_owned())));
+        let (mailbox, notify) = init_root_mailbox();
+        let root_busy = Arc::new(AtomicBool::new(false));
+        let handler = standalone_enqueue_prompt_handler(
+            Arc::clone(&session_id),
+            Arc::clone(&mailbox),
+            Arc::clone(&root_busy),
+        );
+
+        let notified = notify.notified();
+        let started = handler(HostEnqueuePromptParams {
+            prompt: "run daily check".to_owned(),
+            session_id: Some("session-root".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: true,
+        })
+        .await
+        .expect("idle wake call");
+        assert_eq!(started, EnqueueDelivery::StartedTurn);
+        tokio::time::timeout(std::time::Duration::from_secs(1), notified)
+            .await
+            .expect("mailbox notify woken");
+        let delivered = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].from, "schedule");
+        assert_eq!(delivered[0].body, "run daily check");
+
+        root_busy.store(true, Ordering::Release);
+        let steered = handler(HostEnqueuePromptParams {
+            prompt: "follow-up check".to_owned(),
+            session_id: Some("session-root".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: false,
+        })
+        .await
+        .expect("busy steer call");
+        assert_eq!(steered, EnqueueDelivery::QueuedSteering);
+        let steering_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(steering_inbox.len(), 1);
+        assert_eq!(steering_inbox[0].body, "follow-up check");
+
+        root_busy.store(false, Ordering::Release);
+        let no_wake = handler(HostEnqueuePromptParams {
+            prompt: "idle no wake".to_owned(),
+            session_id: Some("session-root".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: false,
+        })
+        .await
+        .expect("no-wake call");
+        assert_eq!(no_wake, EnqueueDelivery::SessionNotFound);
+        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+
+        let foreign = handler(HostEnqueuePromptParams {
+            prompt: "wrong session".to_owned(),
+            session_id: Some("session-other".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: true,
+        })
+        .await
+        .expect("foreign call");
+        assert_eq!(foreign, EnqueueDelivery::SessionNotFound);
+        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
     }
 }

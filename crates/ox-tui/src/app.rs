@@ -26,6 +26,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -87,7 +88,7 @@ pub(crate) use self::types::{
     CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind, ViewerLinesCache,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
-use crate::input::command::CommandRegistry;
+use crate::input::command::{CommandRegistry, DaemonCommandSpec};
 use crate::input::history::HistoryStore;
 use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, Keymap};
@@ -161,6 +162,7 @@ pub struct App {
     permissions: PermissionQueue,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
+    root_busy: Arc<AtomicBool>,
     team: Option<DebugOpaque<TeamHandle>>,
     peer_handle: Option<Box<PeerSessionHandle>>,
     hit_map: RefCell<HitMap>,
@@ -208,6 +210,7 @@ impl App {
             permissions: PermissionQueue::default(),
             mailbox: None,
             mailbox_notify: None,
+            root_busy: Arc::new(AtomicBool::new(false)),
             team: None,
             peer_handle: None,
             hit_map: RefCell::new(HitMap::default()),
@@ -609,8 +612,7 @@ impl App {
         self.sync_live_overlay();
     }
 
-    /// Queues a `NoticeBar` warning explaining that `Auto` mode requires an active permission
-    /// classifier.
+    /// Queues a `NoticeBar` warning explaining that `Auto` mode needs a permission classifier.
     pub(crate) fn notify_auto_mode_requires_classifier(&mut self) {
         let notice = Notice::new(
             SESSION_MODE_NOTICE_KEY,
@@ -799,6 +801,23 @@ impl App {
 
     pub(crate) fn take_mailbox_notify(&mut self) -> Option<Arc<Notify>> {
         self.mailbox_notify.take()
+    }
+
+    #[must_use]
+    pub fn root_busy_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.root_busy)
+    }
+
+    pub(crate) fn set_root_busy(&self, busy: bool) {
+        self.root_busy.store(busy, Ordering::Release);
+    }
+
+    pub(crate) fn set_daemon_commands(&mut self, commands: Vec<DaemonCommandSpec>) {
+        _ = self.commands.replace_daemon_commands(commands);
+    }
+
+    pub(crate) fn clear_daemon_commands(&mut self) {
+        self.commands.clear_daemon_commands();
     }
 
     #[must_use]
@@ -1163,8 +1182,7 @@ impl App {
         self.active_session().transcript.scroll.offset()
     }
 
-    /// Inner height in lines of the last rendered transcript viewport, or `0` before the first
-    /// frame.
+    /// Inner height in lines of the last rendered transcript viewport, or `0` before render.
     pub fn viewport_height(&self) -> u16 {
         self.active_session().transcript.scroll.viewport_height()
     }

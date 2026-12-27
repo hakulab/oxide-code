@@ -29,8 +29,7 @@ pub(super) use self::agent::{
 pub(super) use self::background::handle_plugin_lifecycle_event;
 pub(super) use self::background::{
     flush_pending_injected_shells, flush_plugin_view_resize_debounce, handle_background_event,
-    handle_plugin_hint_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
-    maybe_spawn_diff_refresh,
+    handle_plugin_lifecycle_select, handle_plugin_task_select, spawn_diff_refresh_if_open,
 };
 #[cfg(test)]
 pub(super) use self::daemon::apply_daemon_host_event;

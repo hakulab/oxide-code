@@ -7,15 +7,15 @@ mod tui_config;
 use async_trait::async_trait;
 use ox_tui::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 
+#[cfg(test)]
+use self::acp::AcpSessionFactory;
+pub(crate) use self::acp::run_acp;
+#[cfg(test)]
+use self::chat::{ChatBuildOptions, attach_chat_session, build_chat_agent};
+pub(crate) use self::chat::{build_daemon_tui_app, run_chat};
+#[cfg(test)]
+use self::tui_config::{resolve_theme, resolve_themes_dir, resolve_tui_preset};
 use crate::doctor::{CheckStatus, DoctorArgs, collect_report};
-#[cfg(test)]
-use acp::AcpSessionFactory;
-pub(crate) use acp::run_acp;
-#[cfg(test)]
-use chat::{ChatBuildOptions, attach_chat_session, build_chat_agent};
-pub(crate) use chat::{build_daemon_tui_app, run_chat};
-#[cfg(test)]
-use tui_config::{resolve_theme, resolve_themes_dir, resolve_tui_preset};
 
 struct WorkspaceDoctorRunner {
     args: DoctorArgs,

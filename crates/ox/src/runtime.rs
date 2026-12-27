@@ -1817,14 +1817,47 @@ mod tests {
         );
 
         let trusted = resolve_provider(ProviderLookup {
-            config_path: Some(cfg_path),
+            config_path: Some(cfg_path.clone()),
             project_root: Some(project_dir.as_path()),
-            profile_arg: Some("reviewer"),
+            profile_arg: Some(" reviewer "),
             ..isolated_lookup()
         })
         .await
         .expect("resolve trusted runtime");
+        assert_eq!(trusted.active_profile_name(), Some("reviewer"));
         let trusted_cfg = trusted.agent_config(None, None);
+        assert_eq!(trusted_cfg.agent_profile.as_deref(), Some("reviewer"));
+
+        let without_profile = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            project_root: Some(project_dir.as_path()),
+            ..isolated_lookup()
+        })
+        .await
+        .expect("resolve without profile");
+        assert_eq!(without_profile.active_profile_name(), None);
+        assert_eq!(without_profile.agent_config(None, None).agent_profile, None);
+
+        let fallback_with_profile = resolve_provider(ProviderLookup {
+            project_root: Some(project_dir.as_path()),
+            model_arg: Some(TEST_MODEL),
+            profile_arg: Some(" reviewer "),
+            api_key: Some("cli-key".into()),
+            ..isolated_lookup()
+        })
+        .await
+        .expect("resolve fallback with profile");
+        assert_eq!(
+            fallback_with_profile.active_profile_name(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            fallback_with_profile
+                .agent_config(None, None)
+                .agent_profile
+                .as_deref(),
+            Some("reviewer")
+        );
         assert_eq!(
             trusted_cfg.system.as_deref(),
             Some("Project reviewer prompt.")
@@ -1856,76 +1889,6 @@ mod tests {
         assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
         assert_eq!(fast.model, TEST_MODEL_ALT);
         assert_eq!(fast.max_output_tokens, Some(2048));
-    }
-
-    #[tokio::test]
-    async fn resolve_provider_propagates_active_profile_name_to_agent_config() {
-        let temp = TempDir::new().expect("tempdir");
-        let (cfg_path, project_dir) = write_layered_profile_fixture(temp.path());
-
-        let without_profile = resolve_provider(ProviderLookup {
-            config_path: Some(cfg_path.clone()),
-            project_root: Some(&project_dir),
-            ..isolated_lookup()
-        })
-        .await
-        .expect("resolve without profile");
-        assert_eq!(without_profile.active_profile_name(), None);
-        assert_eq!(without_profile.agent_config(None, None).agent_profile, None);
-
-        let with_profile = resolve_provider(ProviderLookup {
-            config_path: Some(cfg_path),
-            project_root: Some(&project_dir),
-            profile_arg: Some(" reviewer "),
-            ..isolated_lookup()
-        })
-        .await
-        .expect("resolve with profile");
-        assert_eq!(with_profile.active_profile_name(), Some("reviewer"));
-        assert_eq!(
-            with_profile
-                .agent_config(None, None)
-                .agent_profile
-                .as_deref(),
-            Some("reviewer")
-        );
-
-        let fallback_without_profile = resolve_provider(ProviderLookup {
-            project_root: Some(&project_dir),
-            model_arg: Some(TEST_MODEL),
-            api_key: Some("cli-key".into()),
-            ..isolated_lookup()
-        })
-        .await
-        .expect("resolve fallback without profile");
-        assert_eq!(fallback_without_profile.active_profile_name(), None);
-        assert_eq!(
-            fallback_without_profile
-                .agent_config(None, None)
-                .agent_profile,
-            None
-        );
-
-        let fallback_with_profile = resolve_provider(ProviderLookup {
-            project_root: Some(&project_dir),
-            model_arg: Some(TEST_MODEL),
-            profile_arg: Some(" reviewer "),
-            api_key: Some("cli-key".into()),
-            ..isolated_lookup()
-        })
-        .await
-        .expect("resolve fallback with profile");
-        assert_eq!(
-            fallback_with_profile.active_profile_name(),
-            Some("reviewer")
-        );
-        assert_eq!(
-            fallback_with_profile
-                .agent_config(None, None)
-                .agent_profile
-                .as_deref(),
-            Some("reviewer")
-        );
     }
 
     fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {

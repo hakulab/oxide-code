@@ -50,19 +50,20 @@ pub(super) fn render_task_preview(
     let (header_area, top_divider, body_area, bottom_divider) =
         split_fullscreen_content(content_area);
 
-    let plugin_tasks: Vec<(usize, &BackgroundTaskRecord)> = view
+    let mut total = 0usize;
+    let mut selected = None;
+    for record in view
         .app
         .background_tasks()
         .iter()
-        .enumerate()
-        .filter(|(_, r)| !r.is_subagent())
-        .collect();
-    let total = plugin_tasks.len();
-    let Some((index, (_, record))) = plugin_tasks
-        .iter()
-        .enumerate()
-        .find(|(_, (_, record))| record.id == view.state.task_id)
-    else {
+        .filter(|r| !r.is_subagent())
+    {
+        if record.id == view.state.task_id {
+            selected = Some((total, record));
+        }
+        total += 1;
+    }
+    let Some((index, record)) = selected else {
         let line = Line::from(Span::styled(
             truncate_to_width(
                 "No active task selected.",

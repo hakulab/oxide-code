@@ -109,36 +109,34 @@ pub(super) struct DaemonPump {
     pending_rpcs: HashMap<u64, PendingRpcKind>,
 }
 
+pub(super) struct DaemonPumpInit {
+    pub(super) reader: LineReader<OwnedReadHalf>,
+    pub(super) writer: OwnedWriteHalf,
+    pub(super) next_id: u64,
+    pub(super) buffered_frames: VecDeque<DaemonFrame>,
+    pub(super) cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
+    pub(super) daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
+    pub(super) shared_session_id: Arc<Mutex<Option<String>>>,
+    pub(super) disconnected: Arc<AtomicBool>,
+    pub(super) primary_session_id: Option<String>,
+    pub(super) read_only: bool,
+    pub(super) startup: DaemonPumpStartup,
+}
+
 impl DaemonPump {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "constructs background socket-pump task owning split I/O halves and shared channels"
-    )]
-    pub(super) fn new(
-        reader: LineReader<OwnedReadHalf>,
-        writer: OwnedWriteHalf,
-        next_id: u64,
-        buffered_frames: VecDeque<DaemonFrame>,
-        cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
-        daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
-        shared_session_id: Arc<Mutex<Option<String>>>,
-        disconnected: Arc<AtomicBool>,
-        primary_session_id: Option<String>,
-        read_only: bool,
-        startup: DaemonPumpStartup,
-    ) -> Self {
+    pub(super) fn new(init: DaemonPumpInit) -> Self {
         Self {
-            reader,
-            writer,
-            next_id,
-            buffered_frames,
-            cmd_tx,
-            daemon_tx,
-            shared_session_id,
-            disconnected,
-            primary_session_id,
-            read_only,
-            startup,
+            reader: init.reader,
+            writer: init.writer,
+            next_id: init.next_id,
+            buffered_frames: init.buffered_frames,
+            cmd_tx: init.cmd_tx,
+            daemon_tx: init.daemon_tx,
+            shared_session_id: init.shared_session_id,
+            disconnected: init.disconnected,
+            primary_session_id: init.primary_session_id,
+            read_only: init.read_only,
+            startup: init.startup,
             active_turn_streams: HashMap::new(),
             active_btw_streams: HashMap::new(),
             active_btw_rpc_ids: HashMap::new(),
@@ -859,6 +857,17 @@ impl DaemonPump {
                         turn_index,
                         files_only,
                     });
+                }
+            }
+
+            TranslatedSessionUpdate::AvailableCommands {
+                session_id,
+                commands,
+            } => {
+                if self.is_primary_session(&session_id) {
+                    _ = self
+                        .daemon_tx
+                        .send(DaemonHostEvent::AvailableCommands(commands));
                 }
             }
 

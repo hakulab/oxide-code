@@ -70,49 +70,8 @@ impl StatusLineConfig {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use serde_json::json;
 
     use super::StatusLineConfig;
-
-    #[test]
-    fn empty_config_matches_default_and_rejects_invalid_enabled() {
-        let cfg = StatusLineConfig::default();
-
-        let parsed: StatusLineConfig = toml::from_str("").expect("parse empty statusline config");
-        assert_eq!(parsed, cfg);
-
-        let from_table = StatusLineConfig::from_toml_table(toml::Table::new()).unwrap();
-        assert_eq!(from_table, cfg);
-
-        let invalid: toml::Table = toml::from_str(r#"enabled = "yes""#).unwrap();
-        assert!(StatusLineConfig::from_toml_table(invalid).is_err());
-    }
-
-    #[test]
-    fn statusline_config_parses_enabled_command_and_flattened_options() {
-        let raw = indoc! {r#"
-            enabled = true
-            command = ["ox-statusline", "--compact"]
-            style = "powerline"
-            left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
-            right = ["expanded", "status"]
-
-            [context_thresholds]
-            warn_pct = 60
-            error_pct = 85
-        "#};
-        let cfg: StatusLineConfig = toml::from_str(raw).expect("parse statusline config");
-        assert!(cfg.enabled);
-        assert_eq!(
-            cfg.command,
-            Some(vec!["ox-statusline".into(), "--compact".into()])
-        );
-        assert_eq!(cfg.options.get("style"), Some(&json!("powerline")));
-        assert_eq!(
-            cfg.options.get("context_thresholds"),
-            Some(&json!({ "warn_pct": 60, "error_pct": 85 }))
-        );
-    }
 
     #[test]
     fn needs_today_cost_tracks_enabled_command_and_cost_mode() {

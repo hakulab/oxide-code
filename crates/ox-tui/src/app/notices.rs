@@ -42,11 +42,6 @@ impl App {
         false
     }
 
-    pub fn clear_pending_quit(&mut self) {
-        let now = self.task_clock_now();
-        _ = self.clear_pending_quit_at(now);
-    }
-
     pub(super) fn clear_pending_quit_at(&mut self, now: Instant) -> bool {
         let had_quit = self.pending_quit.take().is_some();
         let removed_notice = self.notices.remove_at(QUIT_PENDING_NOTICE_KEY, now);
@@ -73,7 +68,7 @@ impl App {
             }
         }
         let queued = self.pending_steering().len()
-            + usize::from(self.active_session().pending_submit.is_some());
+            + usize::from(self.sessions.root().pending_submit.is_some());
         if queued > 0 {
             let noun = crate::pluralize(queued, "message", "messages");
             parts.push(format!("{queued} queued {noun}"));

@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 
 use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL};
 use crate::app::SessionTarget;
+use crate::input::command::DaemonCommandSpec;
 use crate::permissions::PendingPermissionRequest;
 
 /// Pure translated representation of an inbound ACP `session/update` notification.
@@ -62,6 +63,11 @@ pub(crate) enum TranslatedSessionUpdate {
         session_id: String,
         turn_index: usize,
         files_only: bool,
+    },
+    /// Slash commands advertised by the daemon for the active session.
+    AvailableCommands {
+        session_id: String,
+        commands: Vec<DaemonCommandSpec>,
     },
     /// Ignored or unrecognized update kind.
     Ignored,
@@ -115,7 +121,7 @@ pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, Translat
         "current_mode_update" => update
             .get("currentModeId")
             .and_then(Value::as_str)
-            .and_then(parse_session_mode)
+            .and_then(|raw| raw.parse::<SessionMode>().ok())
             .map_or(TranslatedSessionUpdate::Ignored, |mode| {
                 TranslatedSessionUpdate::ModeUpdated { session_id, mode }
             }),
@@ -125,6 +131,7 @@ pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, Translat
             TranslatedSessionUpdate::Team,
         ),
         "session_rewound" => translate_session_rewound(&session_id, update),
+        "available_commands_update" => translate_available_commands_update(&session_id, update),
         _ => TranslatedSessionUpdate::Ignored,
     };
 
@@ -218,23 +225,13 @@ pub(super) fn parse_config_options(
             }
             "mode" => {
                 if let Some(val) = current {
-                    mode = parse_session_mode(val);
+                    mode = val.parse::<SessionMode>().ok();
                 }
             }
             _ => {}
         }
     }
     (model, effort, mode)
-}
-
-pub(super) fn parse_session_mode(raw: &str) -> Option<SessionMode> {
-    match raw {
-        "manual" => Some(SessionMode::Manual),
-        "plan" => Some(SessionMode::Plan),
-        "auto" => Some(SessionMode::Auto),
-        "yolo" => Some(SessionMode::Yolo),
-        _ => None,
-    }
 }
 
 pub(super) fn rpc_id_to_string(id: &Value) -> String {
@@ -319,6 +316,48 @@ fn translate_session_rewound(session_id: &str, update: &Value) -> TranslatedSess
         session_id: session_id.to_owned(),
         turn_index,
         files_only,
+    }
+}
+
+fn translate_available_commands_update(
+    session_id: &str,
+    update: &Value,
+) -> TranslatedSessionUpdate {
+    let Some(entries) = update.get("availableCommands").and_then(Value::as_array) else {
+        return TranslatedSessionUpdate::Ignored;
+    };
+    let commands = entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(|raw| raw.strip_prefix('/').unwrap_or(raw))
+                .filter(|raw| !raw.is_empty())?
+                .to_owned();
+            let description = entry
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let usage = entry
+                .get("input")
+                .and_then(|input| input.get("hint"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|hint| !hint.is_empty())
+                .map(str::to_owned);
+            Some(DaemonCommandSpec {
+                name,
+                description,
+                usage,
+            })
+        })
+        .collect();
+    TranslatedSessionUpdate::AvailableCommands {
+        session_id: session_id.to_owned(),
+        commands,
     }
 }
 

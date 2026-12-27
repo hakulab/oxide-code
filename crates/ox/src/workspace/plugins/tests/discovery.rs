@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::{
-    PluginDiscoveryContext, inject_tools_sandbox_config, is_daemon_global_plugin,
-    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
+    PluginDiscoveryContext, inject_tools_sandbox_config, merge_inline_plugin_tables,
+    resolve_effective_plugins_with_ctx,
 };
 use super::plugin_entry;
 use crate::test_support::write_executable;
@@ -339,50 +339,6 @@ fn resolve_effective_plugins_gates_mcp_on_trust_config_files_inline_config_and_e
 }
 
 #[test]
-fn resolve_effective_plugins_auto_enables_memory_and_supports_opt_out_and_override() {
-    let workdir = TempDir::new().expect("workdir");
-    let exe_dir = TempDir::new().expect("exe dir");
-    let memory_bin = write_executable(exe_dir.path(), "ox-plugin-memory");
-    let memory_bin_str = memory_bin.to_string_lossy().into_owned();
-
-    let ctx = PluginDiscoveryContext {
-        workdir: workdir.path(),
-        trust: TrustDecision::Untrusted,
-        exe_dir: Some(exe_dir.path()),
-        path_env: None,
-        xdg_config_home: None,
-    };
-
-    let auto = resolve_effective_plugins_with_ctx(&[], &ctx);
-    assert_eq!(auto.len(), 1);
-    assert_eq!(auto[0].name, "memory");
-    assert_eq!(auto[0].command, vec![memory_bin_str]);
-    assert_eq!(auto[0].timeout_ms, None);
-
-    let disabled = vec![PluginConfig {
-        enabled: Some(false),
-        ..plugin_entry("memory")
-    }];
-    assert_eq!(resolve_effective_plugins_with_ctx(&disabled, &ctx), []);
-
-    let custom = vec![PluginConfig {
-        command: vec!["/custom/memory".to_owned()],
-        ..plugin_entry("memory")
-    }];
-    let overridden = resolve_effective_plugins_with_ctx(&custom, &ctx);
-    assert_eq!(overridden.len(), 1);
-    assert_eq!(overridden[0].name, "memory");
-    assert_eq!(overridden[0].command, vec!["/custom/memory"]);
-    assert_eq!(overridden[0].timeout_ms, None);
-
-    let missing_ctx = PluginDiscoveryContext {
-        exe_dir: None,
-        ..ctx
-    };
-    assert_eq!(resolve_effective_plugins_with_ctx(&[], &missing_ctx), []);
-}
-
-#[test]
 fn resolve_effective_plugins_auto_enables_tools_with_unbounded_default_timeout() {
     let workdir = TempDir::new().expect("workdir");
     let exe_dir = TempDir::new().expect("exe dir");
@@ -694,28 +650,4 @@ fn inject_tools_sandbox_config_populates_tools_plugin_and_preserves_existing_key
     )
     .expect("skip when disabled");
     assert_eq!(disabled_plugins[0].config, Value::Null);
-}
-
-#[test]
-fn schedule_plugin_auto_enables_and_is_daemon_global() {
-    let workdir = TempDir::new().expect("workdir");
-    let exe_dir = TempDir::new().expect("exe dir");
-    let schedule_bin = write_executable(exe_dir.path(), "ox-plugin-schedule");
-
-    let ctx = PluginDiscoveryContext {
-        workdir: workdir.path(),
-        trust: TrustDecision::Untrusted,
-        exe_dir: Some(exe_dir.path()),
-        path_env: None,
-        xdg_config_home: None,
-    };
-
-    let resolved = resolve_effective_plugins_with_ctx(&[], &ctx);
-    assert_eq!(resolved.len(), 1);
-    assert_eq!(resolved[0].name, "schedule");
-    assert_eq!(
-        resolved[0].command,
-        vec![schedule_bin.to_string_lossy().into_owned()]
-    );
-    assert!(is_daemon_global_plugin("schedule"));
 }

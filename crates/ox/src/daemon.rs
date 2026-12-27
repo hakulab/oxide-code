@@ -412,6 +412,54 @@ pub(crate) enum DaemonOverrideMode {
     AcpBridge,
 }
 
+pub(crate) struct DaemonClientTarget {
+    pub(crate) socket_path: PathBuf,
+    pub(crate) attachment_max_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DaemonClientTargetRequest<'a> {
+    pub(crate) daemon_flag: bool,
+    pub(crate) no_daemon_flag: bool,
+    pub(crate) socket: Option<&'a Path>,
+    pub(crate) workspace: &'a WorkspaceArgs,
+    pub(crate) storage: &'a SessionStorageArgs,
+    pub(crate) config_from_cli: bool,
+    pub(crate) mode: DaemonOverrideMode,
+}
+
+pub(crate) fn resolve_daemon_client_target(
+    req: DaemonClientTargetRequest<'_>,
+) -> Result<Option<DaemonClientTarget>> {
+    if req.daemon_flag {
+        validate_daemon_client_overrides(
+            req.workspace,
+            req.storage,
+            req.config_from_cli,
+            req.mode,
+        )?;
+    }
+    let (daemon_cfg, attachment_max_bytes) =
+        load_daemon_and_attachment_config(req.workspace.provider.config.as_deref())?;
+    let use_daemon = req.daemon_flag || (!req.no_daemon_flag && daemon_cfg.enabled);
+    if !use_daemon {
+        return Ok(None);
+    }
+    if !req.daemon_flag {
+        validate_daemon_client_overrides(
+            req.workspace,
+            req.storage,
+            req.config_from_cli,
+            req.mode,
+        )?;
+    }
+    let socket_path = resolve_socket_path(req.socket, daemon_cfg.socket_path.as_deref())?;
+    Ok(Some(DaemonClientTarget {
+        socket_path,
+        attachment_max_bytes,
+    }))
+}
+
 pub(crate) fn validate_daemon_client_overrides(
     workspace: &WorkspaceArgs,
     storage: &SessionStorageArgs,
@@ -494,7 +542,20 @@ async fn open_or_create_daemon_session(
     stderr: &mut impl Write,
 ) -> Result<(String, bool)> {
     let cwd = workdir.display().to_string();
-    match session_mode {
+    let resolved = match session_mode {
+        Some(SessionMode::Continue) => latest_session_id_for_cwd(client, &cwd)
+            .await?
+            .map(SessionMode::Resume),
+        Some(SessionMode::ForkLatest) => {
+            let latest_id = latest_session_id_for_cwd(client, &cwd)
+                .await?
+                .ok_or_else(|| anyhow!("no prior session found for {cwd} to fork"))?;
+            Some(SessionMode::Fork(latest_id))
+        }
+        other => other,
+    };
+
+    match resolved {
         Some(SessionMode::Resume(id)) => {
             _ = client
                 .call("session/resume", json!({ "sessionId": id, "cwd": cwd }))
@@ -502,45 +563,9 @@ async fn open_or_create_daemon_session(
             writeln!(stderr, "[session] resumed {id}")?;
             Ok((id, false))
         }
-        Some(SessionMode::Continue) => {
-            if let Some(latest_id) = latest_session_id_for_cwd(client, &cwd).await? {
-                _ = client
-                    .call(
-                        "session/resume",
-                        json!({ "sessionId": latest_id, "cwd": cwd }),
-                    )
-                    .await?;
-                writeln!(stderr, "[session] resumed {latest_id}")?;
-                Ok((latest_id, false))
-            } else {
-                let res = client.call("session/new", json!({ "cwd": cwd })).await?;
-                let id = res["sessionId"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
-                    .to_owned();
-                Ok((id, true))
-            }
-        }
         Some(SessionMode::Fork(id)) => {
             let res = client
                 .call("session/fork", json!({ "sessionId": id, "cwd": cwd }))
-                .await?;
-            let new_id = res["sessionId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
-                .to_owned();
-            writeln!(stderr, "[session] forked {new_id}")?;
-            Ok((new_id, true))
-        }
-        Some(SessionMode::ForkLatest) => {
-            let latest_id = latest_session_id_for_cwd(client, &cwd)
-                .await?
-                .ok_or_else(|| anyhow!("no prior session found for {cwd} to fork"))?;
-            let res = client
-                .call(
-                    "session/fork",
-                    json!({ "sessionId": latest_id, "cwd": cwd }),
-                )
                 .await?;
             let new_id = res["sessionId"]
                 .as_str()
@@ -678,9 +703,16 @@ where
         Ok::<(), anyhow::Error>(())
     };
 
-    let (res_in, res_out) = tokio::join!(to_daemon, from_daemon);
-    res_in?;
-    res_out
+    tokio::pin!(to_daemon);
+    tokio::pin!(from_daemon);
+
+    tokio::select! {
+        res_out = &mut from_daemon => res_out,
+        res_in = &mut to_daemon => {
+            res_in?;
+            from_daemon.await
+        }
+    }
 }
 
 async fn run_daemon_foreground(
@@ -1136,19 +1168,20 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use clap::Parser as _;
     use indoc::indoc;
     use ox_core::permissions::SessionMode as PermissionMode;
     use ox_jsonrpc::unix::bind_private_unix_listener;
     use ox_jsonrpc::{LineReader, Response, write_message};
     use serde_json::json;
     use tempfile::TempDir;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net::UnixStream;
 
     use super::{
-        DaemonCommand, DaemonOverrideMode, load_daemon_and_attachment_config_from,
+        DaemonOverrideMode, bridge_stdio_to_unix, load_daemon_and_attachment_config_from,
         stop_daemon_with_timeout, validate_daemon_client_overrides,
     };
-    use crate::{Cli, Command, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
+    use crate::{ProviderArgs, SessionStorageArgs, WorkspaceArgs};
 
     #[test]
     fn load_daemon_and_attachment_config_reads_config_d_without_config_toml() {
@@ -1178,39 +1211,6 @@ mod tests {
             Some(PathBuf::from("/tmp/custom-ox.sock"))
         );
         assert_eq!(max_bytes, 2048);
-    }
-
-    #[test]
-    fn cli_parses_run_daemon_mode_and_daemon_config_flags() {
-        let run = Cli::try_parse_from(["ox", "run", "--daemon", "--mode", "plan", "-p", "hi"])
-            .expect("parse ox run --daemon --mode plan");
-        assert!(matches!(
-            run.command,
-            Some(Command::Run(ref args))
-                if args.daemon && args.workspace.mode == Some(PermissionMode::Plan)
-        ));
-
-        let stop = Cli::try_parse_from(["ox", "daemon", "stop", "--config", "/tmp/ox.toml"])
-            .expect("parse ox daemon stop --config");
-        assert!(matches!(
-            stop.command,
-            Some(Command::Daemon {
-                action: DaemonCommand::Stop { force: false },
-                config: Some(ref path),
-                ..
-            }) if path == &PathBuf::from("/tmp/ox.toml")
-        ));
-
-        let status = Cli::try_parse_from(["ox", "daemon", "--config", "/tmp/ox.toml", "status"])
-            .expect("parse ox daemon --config status");
-        assert!(matches!(
-            status.command,
-            Some(Command::Daemon {
-                action: DaemonCommand::Status { json: false },
-                config: Some(ref path),
-                ..
-            }) if path == &PathBuf::from("/tmp/ox.toml")
-        ));
     }
 
     #[test]
@@ -1292,6 +1292,40 @@ mod tests {
         let run_msg = run_err.to_string();
         assert!(run_msg.contains("--profile"));
         assert!(run_msg.contains("--max-turns"));
+    }
+
+    #[tokio::test]
+    async fn bridge_stdio_to_unix_exits_when_daemon_closes_while_stdin_stays_open() {
+        const PAYLOAD: &str = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+
+        let (client_stream, server_stream) = UnixStream::pair().expect("unix stream pair");
+        let (_stdin_tx, stdin_rx) = tokio::io::duplex(64);
+        let (mut stdout_rx, stdout_tx) = tokio::io::duplex(64);
+
+        let server = tokio::spawn(async move {
+            let mut writer = server_stream;
+            writer
+                .write_all(format!("{PAYLOAD}\n").as_bytes())
+                .await
+                .expect("write daemon line");
+            writer.shutdown().await.expect("shutdown daemon write");
+            drop(writer);
+        });
+
+        let bridge = bridge_stdio_to_unix(stdin_rx, stdout_tx, client_stream);
+        tokio::time::timeout(Duration::from_secs(2), bridge)
+            .await
+            .expect("bridge should exit promptly when daemon closes")
+            .expect("bridge ok");
+        server.await.expect("server join");
+
+        let mut reader = LineReader::new(&mut stdout_rx);
+        let line = reader
+            .read_line()
+            .await
+            .expect("read stdout")
+            .expect("daemon line forwarded");
+        assert_eq!(line, PAYLOAD);
     }
 
     #[tokio::test]

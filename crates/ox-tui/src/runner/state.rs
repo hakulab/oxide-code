@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::actions::{cancel_active_recap, spawn_plugin_load};
 use super::daemon_host::DaemonHostEvent;
-use super::events::{maybe_spawn_diff_refresh, request_today_cost_refresh};
+use super::events::{request_today_cost_refresh, spawn_diff_refresh_if_open};
 use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerHost};
 use super::statusline::StatuslineRefresher;
 use crate::app::{App, PluginLoadKind};
@@ -471,8 +471,8 @@ impl LoopState {
             && initial_size.0 >= WIDE_SPLIT_MIN_WIDTH
             && app.active_side_pane().is_none()
         {
-            let action = app.open_diff_pane(false);
-            maybe_spawn_diff_refresh(app, &action, &background_tx);
+            app.show_diff_pane(false);
+            spawn_diff_refresh_if_open(app, false, &background_tx);
         }
 
         if app.take_startup_plugin_load() {

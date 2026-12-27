@@ -18,7 +18,7 @@ use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     EnqueueDelivery, HostCallback, HostEmitHintResult, HostEnqueuePromptParams, HostLogLevel,
-    HostLogParams, HostNoticeParams, HostRequest, PluginHint, PluginNoticeEvent,
+    HostLogParams, HostNoticeParams, HostRequest, PluginClient, PluginHint, PluginNoticeEvent,
     PluginNoticeSeverity, PluginTaskEvent, RpcError,
 };
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamHandle};
@@ -39,6 +39,10 @@ pub(crate) type EnqueuePromptHandler =
     Arc<dyn Fn(HostEnqueuePromptParams) -> EnqueuePromptFuture + Send + Sync>;
 
 const MAX_PLUGIN_STANDING_HOOKS: usize = 65_535;
+const UNSCOPED_INSTANCE_ID: u64 = 0;
+
+type NoticeKey = (String, Option<String>);
+type ActiveNoticeKeys = HashMap<(u64, String), BTreeSet<NoticeKey>>;
 
 struct WorkspaceState {
     workdir: PathBuf,
@@ -53,9 +57,10 @@ struct WorkspaceState {
     wire: Arc<dyn Wire>,
     model: String,
     model_resolver: Option<Arc<dyn ModelResolver>>,
-    active_tasks: BTreeMap<(String, String), ActivePluginTask>,
-    active_notice_keys: HashMap<String, BTreeSet<(String, Option<String>)>>,
-    standing_counts: HashMap<String, usize>,
+    active_tasks: BTreeMap<(u64, String, String), ActivePluginTask>,
+    active_notice_keys: ActiveNoticeKeys,
+    plugin_instances: HashMap<usize, u64>,
+    standing_counts: HashMap<u64, usize>,
     last_standing_total: usize,
     workspace_standing_hooks: Option<WorkspaceStandingHooks>,
     shared_standing_hooks: Option<(Arc<AtomicUsize>, Arc<Notify>)>,
@@ -181,6 +186,7 @@ pub(crate) struct WorkspaceHostCallback {
     state: RwLock<WorkspaceState>,
     sessions: RwLock<HashMap<String, SessionCallbackContext>>,
     next_registration_token: AtomicU64,
+    next_plugin_instance_id: AtomicU64,
     session_id: Arc<RwLock<Option<String>>>,
     hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
@@ -210,6 +216,7 @@ impl WorkspaceHostCallback {
                 model_resolver,
                 active_tasks: BTreeMap::new(),
                 active_notice_keys: HashMap::new(),
+                plugin_instances: HashMap::new(),
                 standing_counts: HashMap::new(),
                 last_standing_total: 0,
                 workspace_standing_hooks: None,
@@ -219,6 +226,7 @@ impl WorkspaceHostCallback {
             }),
             sessions: RwLock::new(HashMap::new()),
             next_registration_token: AtomicU64::new(1),
+            next_plugin_instance_id: AtomicU64::new(1),
             session_id: Arc::new(RwLock::new(None)),
             hint_tx,
             task_event_tx: None,
@@ -338,15 +346,23 @@ impl WorkspaceHostCallback {
         ids
     }
 
-    pub(crate) fn update_standing_state(&self, plugin_name: &str, active_count: usize) {
+    fn next_plugin_instance_id(&self) -> u64 {
+        self.next_plugin_instance_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn register_plugin_instance(&self, client: &Arc<PluginClient>, instance_id: u64) {
+        self.write_state()
+            .plugin_instances
+            .insert(Arc::as_ptr(client) as usize, instance_id);
+    }
+
+    pub(crate) fn update_standing_state_for(&self, instance_id: u64, active_count: usize) {
         let clamped = active_count.min(MAX_PLUGIN_STANDING_HOOKS);
         let mut state = self.write_state();
         if clamped == 0 {
-            state.standing_counts.remove(plugin_name);
+            state.standing_counts.remove(&instance_id);
         } else {
-            state
-                .standing_counts
-                .insert(plugin_name.to_owned(), clamped);
+            state.standing_counts.insert(instance_id, clamped);
         }
         let new_total = state
             .standing_counts
@@ -379,7 +395,12 @@ impl WorkspaceHostCallback {
         self.write_state().notice_tx = tx;
     }
 
-    pub(super) fn emit_notice(&self, plugin_name: &str, mut params: HostNoticeParams) -> bool {
+    pub(super) fn emit_notice(
+        &self,
+        instance_id: u64,
+        plugin_name: &str,
+        mut params: HostNoticeParams,
+    ) -> bool {
         params.key.truncate(params.key.trim_end().len());
         let leading_ws = params.key.len() - params.key.trim_start().len();
         if leading_ws > 0 {
@@ -403,22 +424,38 @@ impl WorkspaceHostCallback {
             .is_some_and(|msg| !msg.is_empty());
         let notice_tx = {
             let mut state = self.write_state();
+            let entry_key = (instance_id, plugin_name.to_owned());
+            let mut forward = true;
             if is_active {
                 state
                     .active_notice_keys
-                    .entry(plugin_name.to_owned())
+                    .entry(entry_key)
                     .or_default()
                     .insert((params.key.clone(), params.session_id.clone()));
-            } else if let Some(keys) = state.active_notice_keys.get_mut(plugin_name) {
-                keys.retain(|(key, session_id)| {
-                    !(key == &params.key
-                        && (params.session_id.is_none() || session_id == &params.session_id))
-                });
-                if keys.is_empty() {
-                    state.active_notice_keys.remove(plugin_name);
+            } else {
+                if let Some(keys) = state.active_notice_keys.get_mut(&entry_key) {
+                    keys.retain(|(key, session_id)| {
+                        !(key == &params.key
+                            && (params.session_id.is_none() || session_id == &params.session_id))
+                    });
+                    if keys.is_empty() {
+                        state.active_notice_keys.remove(&entry_key);
+                    }
                 }
+                let still_held_by_other = state.active_notice_keys.iter().any(
+                    |((other_id, other_plugin), other_keys)| {
+                        *other_id != instance_id
+                            && other_plugin == plugin_name
+                            && other_keys.iter().any(|(key, session_id)| {
+                                key == &params.key
+                                    && (params.session_id.is_none()
+                                        || session_id == &params.session_id)
+                            })
+                    },
+                );
+                forward = !still_held_by_other;
             }
-            state.notice_tx.clone()
+            forward.then(|| state.notice_tx.clone()).flatten()
         };
         if let Some(tx) = notice_tx {
             _ = tx.send(PluginNoticeEvent {
@@ -429,19 +466,30 @@ impl WorkspaceHostCallback {
         true
     }
 
-    pub(super) fn clear_plugin_notices(&self, plugin_name: &str) {
-        let (keys, notice_tx) = {
+    pub(super) fn clear_plugin_notices_for(&self, instance_id: u64, plugin_name: &str) {
+        let (keys_to_clear, notice_tx) = {
             let mut state = self.write_state();
             let keys = state
                 .active_notice_keys
-                .remove(plugin_name)
+                .remove(&(instance_id, plugin_name.to_owned()))
                 .unwrap_or_default();
-            (keys, state.notice_tx.clone())
+            let keys_to_clear: Vec<_> = keys
+                .into_iter()
+                .filter(|key_and_session| {
+                    !state
+                        .active_notice_keys
+                        .iter()
+                        .any(|((_, other_plugin), other_keys)| {
+                            other_plugin == plugin_name && other_keys.contains(key_and_session)
+                        })
+                })
+                .collect();
+            (keys_to_clear, state.notice_tx.clone())
         };
         let Some(tx) = notice_tx else {
             return;
         };
-        for (key, session_id) in keys {
+        for (key, session_id) in keys_to_clear {
             _ = tx.send(PluginNoticeEvent {
                 plugin_name: plugin_name.to_owned(),
                 params: HostNoticeParams {
@@ -533,6 +581,7 @@ impl WorkspaceHostCallback {
 
     async fn handle_request_for(
         &self,
+        instance_id: u64,
         plugin_name: &str,
         hook_plugin_name: &str,
         method: &str,
@@ -553,9 +602,11 @@ impl WorkspaceHostCallback {
             Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg).await,
             Some(HostRequest::ListPeers(params)) => self.handle_list_peers(params).await,
             Some(HostRequest::StandingState(params)) => {
-                Ok(self.handle_standing_state(plugin_name, params.active_count))
+                Ok(self.handle_standing_state(instance_id, params.active_count))
             }
-            Some(HostRequest::Notice(params)) => self.handle_notice(hook_plugin_name, params),
+            Some(HostRequest::Notice(params)) => {
+                self.handle_notice(instance_id, hook_plugin_name, params)
+            }
             Some(HostRequest::EnqueuePrompt(params)) => {
                 self.handle_enqueue_prompt(plugin_name, params).await
             }
@@ -563,17 +614,18 @@ impl WorkspaceHostCallback {
         }
     }
 
-    fn handle_standing_state(&self, plugin_name: &str, active_count: usize) -> Value {
-        self.update_standing_state(plugin_name, active_count);
+    fn handle_standing_state(&self, instance_id: u64, active_count: usize) -> Value {
+        self.update_standing_state_for(instance_id, active_count);
         json!({})
     }
 
     fn handle_notice(
         &self,
+        instance_id: u64,
         plugin_name: &str,
         params: HostNoticeParams,
     ) -> Result<Value, RpcError> {
-        if !self.emit_notice(plugin_name, params) {
+        if !self.emit_notice(instance_id, plugin_name, params) {
             return Err(RpcError::invalid_params("`key` must not be empty"));
         }
         Ok(json!({}))
@@ -665,8 +717,15 @@ impl Drop for WorkspaceHostCallback {
 #[async_trait]
 impl HostCallback for WorkspaceHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.handle_request_for("plugin", "plugin", method, params, None)
-            .await
+        self.handle_request_for(
+            UNSCOPED_INSTANCE_ID,
+            "plugin",
+            "plugin",
+            method,
+            params,
+            None,
+        )
+        .await
     }
 
     async fn handle_request_cancellable(
@@ -675,22 +734,30 @@ impl HostCallback for WorkspaceHostCallback {
         params: Value,
         cancel: CancellationToken,
     ) -> Result<Value, RpcError> {
-        self.handle_request_for("plugin", "plugin", method, params, Some(cancel))
-            .await
+        self.handle_request_for(
+            UNSCOPED_INSTANCE_ID,
+            "plugin",
+            "plugin",
+            method,
+            params,
+            Some(cancel),
+        )
+        .await
     }
 
     async fn handle_notification(&self, method: &str, params: Value) {
-        self.handle_notification_for("plugin", "plugin", method, params);
+        self.handle_notification_for(UNSCOPED_INSTANCE_ID, "plugin", "plugin", method, params);
     }
 
     async fn handle_disconnect(&self) {
-        self.update_standing_state("plugin", 0);
-        self.fail_plugin_tasks("plugin", "plugin process disconnected");
-        self.clear_plugin_notices("plugin");
+        self.update_standing_state_for(UNSCOPED_INSTANCE_ID, 0);
+        self.fail_instance_tasks(UNSCOPED_INSTANCE_ID, "plugin process disconnected");
+        self.clear_plugin_notices_for(UNSCOPED_INSTANCE_ID, "plugin");
     }
 }
 
 pub(super) struct ScopedHostCallback {
+    instance_id: u64,
     plugin_name: String,
     manifest_name: OnceLock<String>,
     inner: Arc<WorkspaceHostCallback>,
@@ -698,11 +765,17 @@ pub(super) struct ScopedHostCallback {
 
 impl ScopedHostCallback {
     pub(super) fn new(plugin_name: String, inner: Arc<WorkspaceHostCallback>) -> Self {
+        let instance_id = inner.next_plugin_instance_id();
         Self {
+            instance_id,
             plugin_name,
             manifest_name: OnceLock::new(),
             inner,
         }
+    }
+
+    pub(super) const fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub(super) fn set_manifest_name(&self, name: String) {
@@ -721,7 +794,14 @@ impl HostCallback for ScopedHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let hook_plugin_name = self.effective_plugin_name();
         self.inner
-            .handle_request_for(&self.plugin_name, hook_plugin_name, method, params, None)
+            .handle_request_for(
+                self.instance_id,
+                &self.plugin_name,
+                hook_plugin_name,
+                method,
+                params,
+                None,
+            )
             .await
     }
 
@@ -734,6 +814,7 @@ impl HostCallback for ScopedHostCallback {
         let hook_plugin_name = self.effective_plugin_name();
         self.inner
             .handle_request_for(
+                self.instance_id,
                 &self.plugin_name,
                 hook_plugin_name,
                 method,
@@ -745,6 +826,7 @@ impl HostCallback for ScopedHostCallback {
 
     async fn handle_notification(&self, method: &str, params: Value) {
         self.inner.handle_notification_for(
+            self.instance_id,
             &self.plugin_name,
             self.effective_plugin_name(),
             method,
@@ -754,10 +836,15 @@ impl HostCallback for ScopedHostCallback {
 
     async fn handle_disconnect(&self) {
         let effective = self.effective_plugin_name();
-        self.inner.update_standing_state(&self.plugin_name, 0);
         self.inner
-            .fail_plugin_tasks(effective, "plugin process disconnected");
-        self.inner.clear_plugin_notices(effective);
+            .write_state()
+            .plugin_instances
+            .retain(|_, id| *id != self.instance_id);
+        self.inner.update_standing_state_for(self.instance_id, 0);
+        self.inner
+            .fail_instance_tasks(self.instance_id, "plugin process disconnected");
+        self.inner
+            .clear_plugin_notices_for(self.instance_id, effective);
     }
 }
 

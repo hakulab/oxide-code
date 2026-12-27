@@ -1,7 +1,7 @@
 use std::pin::Pin;
 
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::{PluginCommandOutputMode, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
+use ox_core::plugin::{PluginLifecycleEvent, PluginTaskEvent};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -10,7 +10,7 @@ use super::today_cost::{
     apply_today_cost_outcome, handle_plugin_lifecycle_today_cost, request_today_cost_refresh,
 };
 use super::{drain_unbounded_events, schedule_agent_redraw};
-use crate::app::{App, AppAction};
+use crate::app::App;
 use crate::runner::actions::{
     apply_clipboard_paste_outcome, apply_compact_outcome, apply_plugin_command_outcome,
     apply_plugin_load_outcome, apply_recap_outcome, apply_service_restart_outcome,
@@ -26,16 +26,13 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
 ) {
     match event {
         BackgroundEvent::PluginCommand(outcome) => {
-            if !app.is_busy()
-                && matches!(
-                    &outcome.result,
-                    Ok(out) if out.mode == PluginCommandOutputMode::Prompt
-                )
-            {
-                state.active_idle_compact.cancel_and_clear();
-            }
-            let applied_view =
-                apply_plugin_command_outcome(app, *outcome, &mut state.active_turn, host);
+            let applied_view = apply_plugin_command_outcome(
+                app,
+                *outcome,
+                &mut state.active_turn,
+                &mut state.active_idle_compact,
+                host,
+            );
             if applied_view && state.plugin_view_resize_deadline.is_none() {
                 flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
             }
@@ -62,10 +59,7 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             } else {
                 app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, false);
             }
-            if app.is_diff_pane_open() {
-                let action = app.request_diff_refresh(false);
-                maybe_spawn_diff_refresh(app, &action, &state.background_tx);
-            }
+            spawn_diff_refresh_if_open(app, false, &state.background_tx);
         }
         BackgroundEvent::ClipboardPaste(outcome) => {
             apply_clipboard_paste_outcome(app, outcome);
@@ -136,31 +130,6 @@ fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(in crate::runner) fn handle_plugin_hint_event(
-    maybe_hint: Option<(String, PluginHint)>,
-    app: &mut App,
-    plugin_hint_rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
-) {
-    match maybe_hint {
-        Some((plugin_name, hint)) => {
-            if let Err(reason) = app.push_plugin_hint(&plugin_name, &hint) {
-                tracing::warn!(
-                    plugin = %plugin_name,
-                    hint_id = %hint.id,
-                    reason,
-                    "ignoring dynamic plugin hint"
-                );
-            } else {
-                app.evaluate_hints();
-            }
-        }
-
-        None => {
-            *plugin_hint_rx = None;
-        }
-    }
-}
-
 pub(in crate::runner) fn handle_plugin_task_select(
     maybe_task: Option<PluginTaskEvent>,
     app: &mut App,
@@ -196,17 +165,13 @@ pub(in crate::runner) fn flush_plugin_view_resize_debounce(
     spawn_plugin_view_resize_refresh(app, tx, plugin, command, args, terminal_size, generation);
 }
 
-pub(in crate::runner) fn maybe_spawn_diff_refresh(
-    app: &App,
-    action: &AppAction,
+pub(in crate::runner) fn spawn_diff_refresh_if_open(
+    app: &mut App,
+    manual: bool,
     background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
-    if let &AppAction::RefreshDiff {
-        scope,
-        generation,
-        manual,
-    } = action
-    {
+    if app.is_diff_pane_open() {
+        let (scope, generation) = app.begin_diff_refresh();
         spawn_diff_refresh(app, scope, generation, manual, background_tx);
     }
 }

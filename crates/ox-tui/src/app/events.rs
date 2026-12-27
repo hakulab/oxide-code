@@ -64,18 +64,7 @@ impl App {
         text: String,
         attachments: Vec<ContentBlock>,
     ) -> Vec<Message> {
-        self.submit_user_message_with_skills(text, attachments, Vec::new())
-    }
-
-    pub fn submit_user_message_with_skills(
-        &mut self,
-        text: String,
-        attachments: Vec<ContentBlock>,
-        loaded_skills: Vec<String>,
-    ) -> Vec<Message> {
-        self.record_submitted_user_message(
-            Message::user_with_attachments(text, attachments).with_loaded_skills(loaded_skills),
-        )
+        self.record_submitted_user_message(Message::user_with_attachments(text, attachments))
     }
 
     pub fn submit_prebuilt_user_message(&mut self, message: Message) -> Vec<Message> {
@@ -603,8 +592,7 @@ impl App {
             .clear_screen(keep_turns);
     }
 
-    /// Rewinds history to before zero-based `turn_index`, returning the removed user prompt if
-    /// found.
+    /// Rewinds history before zero-based `turn_index`, returning the removed user prompt.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
         let target = self.sessions.focused().clone();
         self.apply_rewind_for(&target, turn_index, prefill)

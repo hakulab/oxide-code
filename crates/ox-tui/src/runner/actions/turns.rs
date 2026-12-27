@@ -159,6 +159,7 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(host.start_turn(messages, rx, cancel, detach, origin));
+    app.set_root_busy(true);
 }
 
 pub(in crate::runner) fn persist_agent_turn_messages(

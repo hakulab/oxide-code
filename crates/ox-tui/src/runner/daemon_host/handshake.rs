@@ -8,7 +8,7 @@ use ox_core::permissions::SessionMode;
 use ox_daemon::{DaemonAttachMode, DaemonClient, SESSION_FORK_METHOD};
 use serde_json::{Value, json};
 
-use super::translate::{parse_config_options, parse_session_mode};
+use super::translate::parse_config_options;
 use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL, DaemonSessionStartup};
 
 #[derive(Default)]
@@ -165,7 +165,7 @@ pub(super) fn extract_modes_and_config(
         .and_then(|m| m.get("currentModeId"))
         .and_then(Value::as_str)
     {
-        *mode = parse_session_mode(mode_id);
+        *mode = mode_id.parse::<SessionMode>().ok();
     }
     if let Some(opts) = config_options.and_then(Value::as_array) {
         let (parsed_model, parsed_effort, parsed_mode) = parse_config_options(opts);

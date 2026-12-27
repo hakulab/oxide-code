@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(history.next(), Some("draft text".into()));
         assert_eq!(history.next(), None);
 
-        // Overflow trims oldest entries; max_entries == 0 is a no-op.
+        // Overflow trims oldest entries, and max_entries == 0 is a no-op.
         let mut bounded = PromptHistory::default();
         bounded.push("ignored".into(), 0);
         assert_eq!(bounded.entries(), [] as [&str; 0]);

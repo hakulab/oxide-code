@@ -50,14 +50,6 @@ impl RewindState {
     }
 
     #[must_use]
-    pub fn files_for_turn(&self, turn_idx: usize) -> usize {
-        self.per_turn_file_counts
-            .get(turn_idx)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    #[must_use]
     pub(crate) fn per_turn_file_counts(&self) -> &[usize] {
         &self.per_turn_file_counts
     }
@@ -103,12 +95,7 @@ impl RewindState {
 
 impl App {
     pub(super) fn open_rewind_picker(&mut self, prefill: bool) {
-        if self.active_session().is_read_only() {
-            self.push_notice(
-                "read-only",
-                NoticeSeverity::Warn,
-                "Read-only observer mode: cannot rewind session.",
-            );
+        if self.guard_read_only_command() {
             return;
         }
         if self.is_busy() {

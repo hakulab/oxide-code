@@ -674,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn task_export_escapes_shell_commands_in_html_summaries() {
+    fn summary_export_collapses_newlines_controls_and_escapes_tool_names() {
         let task = BackgroundTaskNotification {
             task_id: "bg-1".into(),
             kind: "bash".into(),
@@ -690,10 +690,7 @@ mod tests {
         assert!(
             exported.contains("<code>echo '&lt;/summary&gt;' &amp;&amp; exit 1</code> (exit 1)")
         );
-    }
 
-    #[test]
-    fn summary_export_collapses_newlines_controls_and_escapes_tool_names() {
         let tool = format_tool_call(
             concat!("\x1b[31m", "read\n</summary>\r\t<img src=x>&", "\x1b[0m"),
             "",

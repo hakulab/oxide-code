@@ -216,10 +216,10 @@ fn collect_text_runs(buffer: &Buffer, row: u16, canvas: CanvasPalette) -> Vec<Te
         };
         if let Some(last) = runs.last_mut()
             && last.style == style
-            && last.start_col + last.cols == col
+            && last.start_col.saturating_add(last.cols) == col
         {
             last.text.push_str(symbol);
-            last.cols += cell_cols;
+            last.cols = last.cols.saturating_add(cell_cols);
         } else {
             runs.push(TextRun {
                 start_col: col,
@@ -228,7 +228,7 @@ fn collect_text_runs(buffer: &Buffer, row: u16, canvas: CanvasPalette) -> Vec<Te
                 text: symbol.to_owned(),
             });
         }
-        col += cell_cols;
+        col = col.saturating_add(cell_cols);
     }
     runs
 }
@@ -319,6 +319,7 @@ fn write_escaped_xml(out: &mut String, input: &str) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
+            ch if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') => {}
             _ => out.push(ch),
         }
     }

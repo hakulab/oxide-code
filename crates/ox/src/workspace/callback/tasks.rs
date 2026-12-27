@@ -1,6 +1,7 @@
 //! Background plugin task tracking and notification handling.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID, peer_name_from_agent_id};
@@ -8,8 +9,8 @@ use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HostLogParams,
     HostNoticeParams, HostStandingStateParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
-    METHOD_TASK_STARTED, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskStartedParams,
+    METHOD_TASK_STARTED, PluginClient, PluginTaskEvent, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskStartedParams,
 };
 use serde_json::Value;
 
@@ -26,13 +27,41 @@ pub(super) struct ActivePluginTask {
 }
 
 impl WorkspaceHostCallback {
+    pub(crate) fn fail_client_tasks(&self, client: &Arc<PluginClient>, reason: &str) {
+        let instance_id = self
+            .write_state()
+            .plugin_instances
+            .remove(&(Arc::as_ptr(client) as usize));
+        if let Some(instance_id) = instance_id {
+            self.fail_instance_tasks(instance_id, reason);
+        }
+    }
+
+    pub(super) fn fail_instance_tasks(&self, instance_id: u64, reason: &str) {
+        self.fail_tasks_where(reason, |(id, _, _)| *id == instance_id);
+    }
+
+    #[cfg(test)]
     pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
+        self.fail_tasks_where(reason, |(_, plugin, _)| plugin == plugin_name);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_all_tasks(&self, reason: &str) {
+        self.fail_tasks_where(reason, |_| true);
+    }
+
+    fn fail_tasks_where(
+        &self,
+        reason: &str,
+        mut predicate: impl FnMut(&(u64, String, String)) -> bool,
+    ) {
         let orphaned = {
             let mut state = self.write_state();
-            let keys: Vec<(String, String)> = state
+            let keys: Vec<(u64, String, String)> = state
                 .active_tasks
                 .keys()
-                .filter(|(plugin, _)| plugin == plugin_name)
+                .filter(|key| predicate(key))
                 .cloned()
                 .collect();
             keys.into_iter()
@@ -42,18 +71,9 @@ impl WorkspaceHostCallback {
         self.fail_orphaned_tasks(orphaned, reason);
     }
 
-    pub(crate) fn fail_all_tasks(&self, reason: &str) {
-        let orphaned = {
-            let mut state = self.write_state();
-            std::mem::take(&mut state.active_tasks)
-                .into_iter()
-                .collect()
-        };
-        self.fail_orphaned_tasks(orphaned, reason);
-    }
-
     pub(super) fn handle_notification_for(
         &self,
+        instance_id: u64,
         configured_plugin_name: &str,
         plugin_name: &str,
         method: &str,
@@ -69,7 +89,7 @@ impl WorkspaceHostCallback {
             HOST_METHOD_STANDING_STATE => {
                 match serde_json::from_value::<HostStandingStateParams>(params) {
                     Ok(state) => {
-                        self.update_standing_state(configured_plugin_name, state.active_count);
+                        self.update_standing_state_for(instance_id, state.active_count);
                     }
                     Err(err) => {
                         tracing::debug!(
@@ -83,7 +103,7 @@ impl WorkspaceHostCallback {
 
             HOST_METHOD_NOTICE => match serde_json::from_value::<HostNoticeParams>(params) {
                 Ok(notice) => {
-                    _ = self.emit_notice(plugin_name, notice);
+                    _ = self.emit_notice(instance_id, plugin_name, notice);
                 }
                 Err(err) => {
                     tracing::debug!(
@@ -95,7 +115,7 @@ impl WorkspaceHostCallback {
             },
 
             METHOD_TASK_STARTED => match serde_json::from_value::<TaskStartedParams>(params) {
-                Ok(started) => self.handle_task_started(plugin_name, started),
+                Ok(started) => self.handle_task_started(instance_id, plugin_name, started),
                 Err(err) => {
                     tracing::debug!(
                         plugin = plugin_name,
@@ -117,7 +137,7 @@ impl WorkspaceHostCallback {
             },
 
             METHOD_TASK_FINISHED => match serde_json::from_value::<TaskFinishedParams>(params) {
-                Ok(finished) => self.handle_task_finished(plugin_name, finished),
+                Ok(finished) => self.handle_task_finished(instance_id, plugin_name, finished),
                 Err(err) => {
                     tracing::debug!(
                         plugin = plugin_name,
@@ -133,10 +153,10 @@ impl WorkspaceHostCallback {
 
     fn fail_orphaned_tasks(
         &self,
-        orphaned: Vec<((String, String), ActivePluginTask)>,
+        orphaned: Vec<((u64, String, String), ActivePluginTask)>,
         reason: &str,
     ) {
-        for ((plugin_name, task_id), task) in orphaned {
+        for ((_, plugin_name, task_id), task) in orphaned {
             let params = TaskFinishedParams {
                 task_id,
                 state: TaskFinalState::Failed,
@@ -160,7 +180,7 @@ impl WorkspaceHostCallback {
         }
     }
 
-    fn handle_task_started(&self, plugin_name: &str, params: TaskStartedParams) {
+    fn handle_task_started(&self, instance_id: u64, plugin_name: &str, params: TaskStartedParams) {
         if params.task_id.trim().is_empty() {
             tracing::debug!(
                 plugin = plugin_name,
@@ -184,10 +204,10 @@ impl WorkspaceHostCallback {
             session_id: params.session_id.clone(),
             started_at: Instant::now(),
         };
-        _ = self
-            .write_state()
-            .active_tasks
-            .insert((plugin_name.to_owned(), params.task_id.clone()), entry);
+        _ = self.write_state().active_tasks.insert(
+            (instance_id, plugin_name.to_owned(), params.task_id.clone()),
+            entry,
+        );
         self.emit_task_event(PluginTaskEvent::Started {
             plugin_name: plugin_name.to_owned(),
             params,
@@ -208,7 +228,12 @@ impl WorkspaceHostCallback {
         });
     }
 
-    fn handle_task_finished(&self, plugin_name: &str, params: TaskFinishedParams) {
+    fn handle_task_finished(
+        &self,
+        instance_id: u64,
+        plugin_name: &str,
+        params: TaskFinishedParams,
+    ) {
         if params.task_id.trim().is_empty() {
             tracing::debug!(
                 plugin = plugin_name,
@@ -216,10 +241,11 @@ impl WorkspaceHostCallback {
             );
             return;
         }
-        let task = self
-            .write_state()
-            .active_tasks
-            .remove(&(plugin_name.to_owned(), params.task_id.clone()));
+        let task = self.write_state().active_tasks.remove(&(
+            instance_id,
+            plugin_name.to_owned(),
+            params.task_id.clone(),
+        ));
         let mailbox = self.resolve_mailbox(
             task.as_ref()
                 .and_then(|t| t.session_id.as_deref())

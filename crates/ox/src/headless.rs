@@ -28,35 +28,21 @@ use crate::workspace::{
 };
 
 pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result<()> {
-    if args.daemon {
-        crate::daemon::validate_daemon_client_overrides(
-            &args.workspace,
-            &args.session.storage,
+    if let Some(target) =
+        crate::daemon::resolve_daemon_client_target(crate::daemon::DaemonClientTargetRequest {
+            daemon_flag: args.daemon,
+            no_daemon_flag: args.no_daemon,
+            socket: args.socket.as_deref(),
+            workspace: &args.workspace,
+            storage: &args.session.storage,
             config_from_cli,
-            crate::daemon::DaemonOverrideMode::Run,
-        )?;
-    }
-    let (daemon_cfg, attachment_max_bytes) = crate::daemon::load_daemon_and_attachment_config(
-        args.workspace.provider.config.as_deref(),
-    )?;
-    let use_daemon = args.daemon || (daemon_cfg.enabled && !args.no_daemon);
-    if use_daemon {
-        if !args.daemon {
-            crate::daemon::validate_daemon_client_overrides(
-                &args.workspace,
-                &args.session.storage,
-                config_from_cli,
-                crate::daemon::DaemonOverrideMode::Run,
-            )?;
-        }
-        let socket_path = ox_daemon::resolve_socket_path(
-            args.socket.as_deref(),
-            daemon_cfg.socket_path.as_deref(),
-        )?;
+            mode: crate::daemon::DaemonOverrideMode::Run,
+        })?
+    {
         return crate::daemon::run_headless_via_daemon(
             args,
-            &socket_path,
-            attachment_max_bytes,
+            &target.socket_path,
+            target.attachment_max_bytes,
             std::io::stdout(),
             std::io::stderr(),
         )

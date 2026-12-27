@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -72,13 +72,21 @@ use crate::test_support::{
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
     let mut app = test_app();
+    let busy_flag = app.root_busy_flag();
+    assert!(!busy_flag.load(Ordering::Acquire));
 
     let agent = AgentTestBuilder::new(".")
         .turns([text_turn_with_usage("pong", 10, 5)])
         .build();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
+    let busy_during_render = Arc::new(AtomicBool::new(false));
+    let busy_flag_render = Arc::clone(&busy_flag);
+    let busy_during_render_hook = Arc::clone(&busy_during_render);
+    let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), move |text| {
+        if busy_flag_render.load(Ordering::Acquire) {
+            busy_during_render_hook.store(true, Ordering::Release);
+        }
         text.contains("pong") && !text.contains("Thinking...")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
@@ -111,6 +119,8 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
     .expect("run_loop should quit once response finishes")
     .expect("run_loop should succeed");
 
+    assert!(busy_during_render.load(Ordering::Acquire));
+    assert!(!busy_flag.load(Ordering::Acquire));
     assert!(app.should_quit());
     assert_eq!(app.status(), &AppStatus::Idle);
     assert_eq!(
