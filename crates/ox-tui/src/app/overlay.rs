@@ -918,13 +918,94 @@ fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
     message
 }
 
+const PERMISSION_ARG_PRIMARY_KEYS: &[&str] =
+    &["command", "path", "file_path", "pattern", "url", "query"];
+const PERMISSION_ARG_MAX_CHARS: usize = 240;
+const PERMISSION_ARG_MAX_LINES: usize = 4;
+
 fn format_permission_prompt(request: &PendingPermissionRequest) -> (String, Option<String>) {
     let mut message = format!("Allow tool `{}` to run?", request.tool_name);
     if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
         message.push_str("\n\n");
         message.push_str(reason.trim());
     }
-    let arguments = (!request.arguments.is_null() && request.arguments != serde_json::json!({}))
-        .then(|| request.arguments.to_string());
+    let arguments = format_permission_arguments(&request.arguments);
     (message, arguments)
+}
+
+pub(super) fn format_permission_arguments(args: &Value) -> Option<String> {
+    match args {
+        Value::Null => None,
+        Value::Object(map) => {
+            let mut entries: Vec<(&str, &Value)> = map
+                .iter()
+                .filter(|(_, val)| !is_empty_permission_arg(val))
+                .map(|(k, v)| (k.as_str(), v))
+                .collect();
+            if entries.is_empty() {
+                return None;
+            }
+            entries.sort_by(|(a, _), (b, _)| {
+                let rank_a = PERMISSION_ARG_PRIMARY_KEYS
+                    .iter()
+                    .position(|&key| key == *a);
+                let rank_b = PERMISSION_ARG_PRIMARY_KEYS
+                    .iter()
+                    .position(|&key| key == *b);
+                match (rank_a, rank_b) {
+                    (Some(ra), Some(rb)) => ra.cmp(&rb),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.cmp(b),
+                }
+            });
+            let lines: Vec<String> = entries
+                .into_iter()
+                .map(|(key, val)| {
+                    let raw = match val {
+                        Value::String(s) => s.clone(),
+                        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                            val.to_string()
+                        }
+                        Value::Null => String::new(),
+                    };
+                    let formatted = truncate_permission_arg_value(&raw);
+                    format!("{key}: {formatted}")
+                })
+                .collect();
+            Some(lines.join("\n"))
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+fn is_empty_permission_arg(val: &Value) -> bool {
+    match val {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(arr) => arr.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn truncate_permission_arg_value(raw: &str) -> String {
+    let mut lines = raw.lines();
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    for line in lines.by_ref().take(PERMISSION_ARG_MAX_LINES) {
+        kept.push(line);
+    }
+    if lines.next().is_some() {
+        truncated = true;
+    }
+    let joined = kept.join("\n");
+    if joined.chars().count() > PERMISSION_ARG_MAX_CHARS {
+        let prefix: String = joined.chars().take(PERMISSION_ARG_MAX_CHARS).collect();
+        format!("{prefix}...")
+    } else if truncated {
+        format!("{joined}...")
+    } else {
+        joined
+    }
 }

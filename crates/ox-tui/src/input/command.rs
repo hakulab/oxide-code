@@ -98,6 +98,7 @@ pub enum CommandEffect {
     SubmitPrompt {
         text: String,
         loaded_skills: Vec<String>,
+        display_text: Option<String>,
     },
     /// Ephemeral read-only side question that does not modify conversation history.
     AskSideQuestion(String),
@@ -296,6 +297,7 @@ impl CommandRegistry {
                     CommandEffect::SubmitPrompt {
                         text,
                         loaded_skills: Vec::new(),
+                        display_text: None,
                     }
                 },
             );
@@ -331,11 +333,20 @@ impl CommandRegistry {
                     source: CommandSource::Skill,
                     execution: CommandExecution::Queued,
                 },
-                move |args, _| match registry.load_body(&skill_name) {
-                    Ok(body) => CommandEffect::SubmitPrompt {
-                        text: ox_core::skills::format_skill_prompt(&skill_name, &body, args),
-                        loaded_skills: vec![skill_name.clone()],
-                    },
+                move |args, ctx| match registry.load_body(&skill_name) {
+                    Ok(body) => {
+                        let prefix = ctx.command_prefix;
+                        let display = if args.is_empty() {
+                            format!("{prefix}{skill_name}")
+                        } else {
+                            format!("{prefix}{skill_name} {args}")
+                        };
+                        CommandEffect::SubmitPrompt {
+                            text: ox_core::skills::format_skill_prompt(&skill_name, &body, args),
+                            loaded_skills: vec![skill_name.clone()],
+                            display_text: Some(display),
+                        }
+                    }
 
                     Err(err) => CommandEffect::system_message(format!(
                         "failed to load skill `{skill_name}`: {err}"

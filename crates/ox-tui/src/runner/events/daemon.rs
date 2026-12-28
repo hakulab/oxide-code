@@ -5,7 +5,7 @@ use ox_core::message::Message;
 
 use crate::app::App;
 use crate::notices::NoticeSeverity;
-use crate::runner::daemon_host::DaemonHostEvent;
+use crate::runner::daemon_host::{DaemonConfigUpdate, DaemonHostEvent, EffortUpdate};
 use crate::runner::{LoopControl, LoopState};
 
 const DAEMON_NOTICE_KEY: &str = "daemon.notice";
@@ -82,20 +82,8 @@ pub(in crate::runner) fn apply_daemon_host_event(
             app.set_session_mode_silent(mode);
         }
 
-        DaemonHostEvent::ConfigOptionsUpdated {
-            model,
-            effort,
-            mode,
-        } => {
-            if let Some(model) = model {
-                app.set_daemon_model(model);
-            }
-            if let Some(effort) = effort {
-                app.set_reasoning_effort(Some(effort));
-            }
-            if let Some(mode) = mode {
-                app.set_session_mode_silent(mode);
-            }
+        DaemonHostEvent::ConfigOptionsUpdated(update) => {
+            apply_daemon_config_update(app, update);
         }
 
         DaemonHostEvent::TeamEvent(team_event) => {
@@ -141,6 +129,23 @@ pub(in crate::runner) fn apply_daemon_host_event(
         }
     }
     LoopControl::Continue
+}
+
+fn apply_daemon_config_update(app: &mut App, update: DaemonConfigUpdate) {
+    if let Some(model) = update.model {
+        app.set_daemon_model(model);
+    }
+    if !update.model_options.is_empty() {
+        app.set_daemon_model_options(update.model_options);
+    }
+    match update.effort {
+        EffortUpdate::Unchanged => {}
+        EffortUpdate::Clear => app.set_reasoning_effort(None),
+        EffortUpdate::Set(effort) => app.set_reasoning_effort(Some(effort)),
+    }
+    if let Some(mode) = update.mode {
+        app.set_session_mode_silent(mode);
+    }
 }
 
 fn apply_daemon_notice(

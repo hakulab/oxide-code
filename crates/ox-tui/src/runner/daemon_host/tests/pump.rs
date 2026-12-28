@@ -983,3 +983,220 @@ async fn observer_quit_and_interactive_detach_never_send_session_close() {
     assert!(methods.contains(&DAEMON_DETACH_METHOD.to_owned()));
     assert!(!methods.contains(&SESSION_CLOSE_METHOD.to_owned()));
 }
+
+#[tokio::test]
+async fn handshake_fails_fast_when_initial_model_is_rejected() {
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            match req.method.as_str() {
+                "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+                "session/new" => send_ok(w, &req, default_session_payload("s-new")).await,
+                "session/set_config_option" => {
+                    if let Some(id) = req.id.clone() {
+                        _ = write_message(
+                            w,
+                            &RpcResponse::err(
+                                id,
+                                RpcError::new(
+                                    -32602,
+                                    "unknown model `missing-model`: expected one of primary, alt",
+                                ),
+                            ),
+                        )
+                        .await;
+                    }
+                }
+                _ => send_ok(w, &req, json!({})).await,
+            }
+            true
+        })
+    });
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: Some("missing-model".to_owned()),
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let err = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .err()
+        .expect("unknown initial model must fail handshake");
+    let chain = format!("{err:#}");
+    assert!(
+        chain.contains("unknown model `missing-model`: expected one of primary, alt"),
+        "expected daemon error detail in handshake failure: {chain}"
+    );
+}
+
+fn spawn_model_switch_daemon() -> MockDaemon {
+    MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            match req.method.as_str() {
+                "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+                "session/new" => {
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "sessionId": "s-models",
+                            "modes": { "currentModeId": "manual" },
+                            "configOptions": [
+                                {
+                                    "id": "model",
+                                    "currentValue": "primary",
+                                    "options": [
+                                        { "value": "primary", "name": "primary", "description": "Primary model" },
+                                        { "value": "alt", "name": "alt", "description": "Alt model" }
+                                    ]
+                                },
+                                { "id": "thought_level", "currentValue": "high" }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "session/set_config_option" => {
+                    let target = req
+                        .params
+                        .as_ref()
+                        .and_then(|p| p["value"].as_str())
+                        .unwrap_or_default();
+                    if target == "alt" {
+                        send_ok(
+                            w,
+                            &req,
+                            json!({
+                                "configOptions": [
+                                    {
+                                        "id": "model",
+                                        "currentValue": "alt",
+                                        "options": [
+                                            { "value": "primary", "name": "primary", "description": "Primary model" },
+                                            { "value": "alt", "name": "alt", "description": "Alt model" }
+                                        ]
+                                    }
+                                ]
+                            }),
+                        )
+                        .await;
+                    } else if let Some(id) = req.id.clone() {
+                        _ = write_message(
+                            w,
+                            &RpcResponse::err(
+                                id,
+                                RpcError::new(
+                                    -32602,
+                                    "unknown model `missing-model`: expected one of primary, alt",
+                                ),
+                            ),
+                        )
+                        .await;
+                    }
+                }
+                SESSION_CONTEXT_METADATA_METHOD => {
+                    send_ok(
+                        w,
+                        &req,
+                        serde_json::to_value(ox_core::context::AgentContextMetadata::default())
+                            .expect("meta"),
+                    )
+                    .await;
+                }
+                "shutdown" => {
+                    send_ok(w, &req, json!({ "ok": true })).await;
+                    return false;
+                }
+                _ => send_ok(w, &req, json!({ "ok": true })).await,
+            }
+            true
+        })
+    })
+}
+
+#[tokio::test]
+async fn runtime_model_switch_confirms_on_ok_and_preserves_model_on_error() {
+    let daemon = spawn_model_switch_daemon();
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    assert_eq!(res.initial_model.as_deref(), Some("primary"));
+    assert_eq!(res.initial_model_options.len(), 2);
+    assert_eq!(res.initial_model_options[0].value, "primary");
+    assert_eq!(res.initial_model_options[1].value, "alt");
+
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
+
+    assert_eq!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "alt"),
+        Some(Ok(()))
+    );
+    let mut saw_config = false;
+    let mut saw_notice = false;
+    let mut saw_meta = false;
+    while !(saw_config && saw_notice && saw_meta) {
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("timeout waiting for model switch events")
+            .expect("daemon event");
+        match ev {
+            DaemonHostEvent::ConfigOptionsUpdated(update) => {
+                assert_eq!(update.model.as_deref(), Some("alt"));
+                assert_eq!(update.model_options.len(), 2);
+                assert_eq!(update.effort, super::super::EffortUpdate::Clear);
+                saw_config = true;
+            }
+            DaemonHostEvent::Notice {
+                key,
+                level,
+                message,
+                ..
+            } => {
+                assert_eq!(key.as_deref(), Some("model.switch"));
+                assert_eq!(level, "info");
+                assert_eq!(message.as_deref(), Some("Model: alt"));
+                saw_notice = true;
+            }
+            DaemonHostEvent::ContextMetadata(_) => saw_meta = true,
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "missing-model"),
+        Some(Ok(()))
+    );
+    let err_ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timeout waiting for model switch error notice")
+        .expect("daemon event");
+    match err_ev {
+        DaemonHostEvent::Notice {
+            key,
+            level,
+            message,
+            ..
+        } => {
+            assert_eq!(key.as_deref(), Some("model.switch"));
+            assert_eq!(level, "error");
+            assert!(
+                message.as_deref().is_some_and(
+                    |m| m.contains("Failed to switch model:") && m.contains("missing-model")
+                ),
+                "unexpected error notice: {message:?}"
+            );
+        }
+        other => panic!("expected error Notice, got {other:?}"),
+    }
+
+    _ = res.host.finish().await;
+}

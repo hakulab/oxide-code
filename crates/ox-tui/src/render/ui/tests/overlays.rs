@@ -966,8 +966,8 @@ fn permission_overlay_preserves_arguments_after_html_like_reason() {
 
     let rendered = render_to_string(&app, 90, 16);
     assert!(
-        rendered.contains(r#"{"command":"echo visible-after-html"}"#),
-        "HTML-like hook reason must not hide serialized arguments:\n{rendered}"
+        rendered.contains("command: echo visible-after-html"),
+        "HTML-like hook reason must not hide formatted arguments:\n{rendered}"
     );
 }
 

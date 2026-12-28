@@ -299,16 +299,29 @@ fn translate_session_update_routes_btw_mode_config_and_rewind() {
             json!({
                 "sessionUpdate": "config_option_update",
                 "configOptions": [
-                    { "id": "model", "currentValue": "test-model" },
+                    {
+                        "id": "model",
+                        "currentValue": "test-model",
+                        "options": [
+                            { "value": "test-model", "name": "test-model", "description": "Default" }
+                        ]
+                    },
                     { "id": "thought_level", "currentValue": "high" },
                     { "id": "mode", "currentValue": "yolo" }
                 ]
             }),
             TranslatedSessionUpdate::ConfigOptionsUpdated {
                 session_id: "s1".to_owned(),
-                model: Some("test-model".to_owned()),
-                effort: Some(ReasoningEffort::High),
-                mode: Some(SessionMode::Yolo),
+                update: super::DaemonConfigUpdate {
+                    model: Some("test-model".to_owned()),
+                    model_options: vec![crate::app::DaemonModelOption {
+                        value: "test-model".to_owned(),
+                        name: "test-model".to_owned(),
+                        description: Some("Default".to_owned()),
+                    }],
+                    effort: super::EffortUpdate::Set(ReasoningEffort::High),
+                    mode: Some(SessionMode::Yolo),
+                },
             },
         ),
         (
@@ -324,6 +337,45 @@ fn translate_session_update_routes_btw_mode_config_and_rewind() {
     for (label, update, expected) in cases {
         assert_eq!(translate_update(&update), expected, "case `{label}`");
     }
+}
+
+#[test]
+fn translate_config_option_update_clears_effort_on_default_or_absent_thought_level() {
+    assert_eq!(
+        translate_update(&json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                { "id": "model", "currentValue": "test-model" },
+                { "id": "thought_level", "currentValue": "default" }
+            ]
+        })),
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                model: Some("test-model".to_owned()),
+                model_options: Vec::new(),
+                effort: super::EffortUpdate::Clear,
+                mode: None,
+            },
+        }
+    );
+    assert_eq!(
+        translate_update(&json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                { "id": "model", "currentValue": "test-model" }
+            ]
+        })),
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                model: Some("test-model".to_owned()),
+                model_options: Vec::new(),
+                effort: super::EffortUpdate::Clear,
+                mode: None,
+            },
+        }
+    );
 }
 
 #[test]
@@ -796,11 +848,12 @@ fn apply_daemon_host_event_covers_all_variants() {
     assert_eq!(app.session_mode(), SessionMode::Auto);
 
     _ = apply_daemon_host_event(
-        DaemonHostEvent::ConfigOptionsUpdated {
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
             model: Some("next-model".to_owned()),
-            effort: Some(ReasoningEffort::Medium),
+            model_options: Vec::new(),
+            effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
             mode: Some(SessionMode::Yolo),
-        },
+        }),
         &mut app,
     );
     assert_eq!(app.model(), "next-model");

@@ -224,6 +224,7 @@ fn apply_daemon_handshake(
         initial_read_only,
         initial_mode,
         initial_model,
+        initial_model_options,
         initial_effort,
         context_metadata,
     } = handshake;
@@ -237,6 +238,9 @@ fn apply_daemon_handshake(
     }
     if let Some(model) = initial_model {
         app.set_daemon_model(model);
+    }
+    if !initial_model_options.is_empty() {
+        app.set_daemon_model_options(initial_model_options);
     }
     if let Some(effort) = initial_effort {
         app.set_reasoning_effort(Some(effort));

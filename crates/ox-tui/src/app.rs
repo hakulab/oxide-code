@@ -85,7 +85,8 @@ pub use self::types::{
     PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
 };
 pub(crate) use self::types::{
-    CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind, ViewerLinesCache,
+    CachedEntryViewerLines, DaemonModelOption, EntryViewerCacheKey, PendingCompact, PluginLoadKind,
+    ViewerLinesCache,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::{CommandRegistry, DaemonCommandSpec};
@@ -174,6 +175,7 @@ pub struct App {
     mouse_gesture: MouseGesture,
     last_click: Option<LastClick>,
     daemon_mode: bool,
+    daemon_model_options: Vec<DaemonModelOption>,
     should_quit: bool,
 }
 
@@ -224,6 +226,7 @@ impl App {
             mouse_gesture: MouseGesture::Idle,
             last_click: None,
             daemon_mode: false,
+            daemon_model_options: Vec::new(),
             should_quit: false,
         }
     }
@@ -241,6 +244,15 @@ impl App {
     #[must_use]
     pub const fn is_daemon_mode(&self) -> bool {
         self.daemon_mode
+    }
+
+    pub(crate) fn set_daemon_model_options(&mut self, options: Vec<DaemonModelOption>) {
+        self.daemon_model_options = options;
+    }
+
+    #[must_use]
+    pub(crate) fn daemon_model_options(&self) -> &[DaemonModelOption] {
+        &self.daemon_model_options
     }
 
     #[must_use]

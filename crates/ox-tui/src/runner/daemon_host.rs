@@ -40,6 +40,7 @@ use tokio::task::JoinHandle;
 
 use self::handshake::{StartupReplay, apply_initial_session_options, perform_startup_session};
 use self::pump::{DaemonPump, DaemonPumpInit, DaemonPumpStartup};
+pub(crate) use self::translate::{DaemonConfigUpdate, EffortUpdate};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
     CompactPrepared, DetachedCompactFuture, EditorOutcome, ForkSessionFuture, RewindFuture,
@@ -49,7 +50,7 @@ use super::state::BackgroundEvent;
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
-use crate::app::App;
+use crate::app::{App, DaemonModelOption};
 use crate::clipboard::CopySummary;
 use crate::input::command::DaemonCommandSpec;
 use crate::notices::NoticeSeverity;
@@ -150,11 +151,7 @@ pub(super) enum DaemonHostEvent {
     /// Session mode changed by the daemon or another attached client.
     ModeUpdated { mode: SessionMode },
     /// Session configuration options updated by the daemon.
-    ConfigOptionsUpdated {
-        model: Option<String>,
-        effort: Option<ReasoningEffort>,
-        mode: Option<SessionMode>,
-    },
+    ConfigOptionsUpdated(DaemonConfigUpdate),
     /// Background subagent or team event emitted by the daemon.
     TeamEvent(TeamEvent),
     /// Session was rewound on the daemon.
@@ -291,6 +288,7 @@ pub(super) struct DaemonHandshakeResult {
     pub(super) initial_read_only: bool,
     pub(super) initial_mode: Option<SessionMode>,
     pub(super) initial_model: Option<String>,
+    pub(super) initial_model_options: Vec<DaemonModelOption>,
     pub(super) initial_effort: Option<ReasoningEffort>,
     pub(super) context_metadata: Option<AgentContextMetadata>,
 }
@@ -329,7 +327,7 @@ impl DaemonRunnerHost {
                 options.initial_mode,
                 &mut startup,
             )
-            .await;
+            .await?;
         }
         let context_metadata = match startup.session_id.as_deref() {
             Some(sid) => client.session_context_metadata(sid).await.ok(),
@@ -397,6 +395,7 @@ impl DaemonRunnerHost {
             initial_read_only: read_only,
             initial_mode: startup.mode,
             initial_model: startup.model,
+            initial_model_options: startup.model_options,
             initial_effort: startup.effort,
             context_metadata,
         })
@@ -545,15 +544,17 @@ where
         if self.read_only {
             return Some(Err(READ_ONLY_ERROR.to_owned()));
         }
-        if let Some(session_id) = self.current_session_id()
-            && self
-                .cmd_tx
-                .send(DaemonCommand::SetConfigOption {
-                    session_id,
-                    config_id: ACP_CONFIG_ID_MODEL.to_owned(),
-                    value: Value::String(target.to_owned()),
-                })
-                .is_err()
+        let Some(session_id) = self.current_session_id() else {
+            return Some(Err("no active daemon session".to_owned()));
+        };
+        if self
+            .cmd_tx
+            .send(DaemonCommand::SetConfigOption {
+                session_id,
+                config_id: ACP_CONFIG_ID_MODEL.to_owned(),
+                value: Value::String(target.to_owned()),
+            })
+            .is_err()
         {
             return Some(Err("daemon connection closed".to_owned()));
         }

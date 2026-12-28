@@ -13,9 +13,37 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL};
-use crate::app::SessionTarget;
+use crate::app::{DaemonModelOption, SessionTarget};
 use crate::input::command::DaemonCommandSpec;
 use crate::permissions::PendingPermissionRequest;
+
+/// Tri-state reasoning-effort delta decoded from ACP `configOptions`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EffortUpdate {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(ReasoningEffort),
+}
+
+impl EffortUpdate {
+    pub(crate) fn apply_to(self, target: &mut Option<ReasoningEffort>) {
+        match self {
+            Self::Unchanged => {}
+            Self::Clear => *target = None,
+            Self::Set(effort) => *target = Some(effort),
+        }
+    }
+}
+
+/// Decoded session configuration update from ACP `configOptions`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct DaemonConfigUpdate {
+    pub(crate) model: Option<String>,
+    pub(crate) model_options: Vec<DaemonModelOption>,
+    pub(crate) effort: EffortUpdate,
+    pub(crate) mode: Option<SessionMode>,
+}
 
 /// Pure translated representation of an inbound ACP `session/update` notification.
 #[derive(Debug, PartialEq)]
@@ -52,9 +80,7 @@ pub(crate) enum TranslatedSessionUpdate {
     /// Config options update.
     ConfigOptionsUpdated {
         session_id: String,
-        model: Option<String>,
-        effort: Option<ReasoningEffort>,
-        mode: Option<SessionMode>,
+        update: DaemonConfigUpdate,
     },
     /// Structured team update.
     Team(TeamEvent),
@@ -201,12 +227,11 @@ pub(crate) fn build_permission_request_from_rpc(
     Some((pending, allow_always_offered, reply_rx, scope_rx))
 }
 
-pub(super) fn parse_config_options(
-    options: &[Value],
-) -> (Option<String>, Option<ReasoningEffort>, Option<SessionMode>) {
-    let mut model = None;
-    let mut effort = None;
-    let mut mode = None;
+pub(super) fn parse_config_options(options: &[Value]) -> DaemonConfigUpdate {
+    let mut parsed = DaemonConfigUpdate::default();
+    let mut has_model_option = false;
+    let mut has_thought_level = false;
+
     for opt in options {
         let Some(id) = opt.get("id").and_then(Value::as_str) else {
             continue;
@@ -214,24 +239,64 @@ pub(super) fn parse_config_options(
         let current = opt.get("currentValue").and_then(Value::as_str);
         match id {
             ACP_CONFIG_ID_MODEL => {
+                has_model_option = true;
                 if let Some(val) = current.filter(|v| !v.is_empty()) {
-                    model = Some(val.to_owned());
+                    parsed.model = Some(val.to_owned());
+                }
+                if let Some(entries) = opt.get("options").and_then(Value::as_array) {
+                    parsed.model_options = entries
+                        .iter()
+                        .filter_map(|item| {
+                            let value = item
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .filter(|v| !v.is_empty())?;
+                            let name = item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .filter(|v| !v.is_empty())
+                                .unwrap_or(value);
+                            let description = item
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_owned);
+                            Some(DaemonModelOption {
+                                value: value.to_owned(),
+                                name: name.to_owned(),
+                                description,
+                            })
+                        })
+                        .collect();
                 }
             }
             ACP_CONFIG_ID_THOUGHT_LEVEL => {
+                has_thought_level = true;
                 if let Some(val) = current {
-                    effort = serde_json::from_value(Value::String(val.to_owned())).ok();
+                    if val == "default" {
+                        parsed.effort = EffortUpdate::Clear;
+                    } else if let Ok(effort) =
+                        serde_json::from_value::<ReasoningEffort>(Value::String(val.to_owned()))
+                    {
+                        parsed.effort = EffortUpdate::Set(effort);
+                    }
                 }
             }
             "mode" => {
                 if let Some(val) = current {
-                    mode = val.parse::<SessionMode>().ok();
+                    parsed.mode = val.parse::<SessionMode>().ok();
                 }
             }
             _ => {}
         }
     }
-    (model, effort, mode)
+
+    if has_model_option && !has_thought_level && parsed.effort == EffortUpdate::Unchanged {
+        parsed.effort = EffortUpdate::Clear;
+    }
+
+    parsed
 }
 
 pub(super) fn rpc_id_to_string(id: &Value) -> String {
@@ -633,12 +698,9 @@ fn translate_config_option_update(session_id: &str, update: &Value) -> Translate
     let Some(options) = update.get("configOptions").and_then(Value::as_array) else {
         return TranslatedSessionUpdate::Ignored;
     };
-    let (model, effort, mode) = parse_config_options(options);
     TranslatedSessionUpdate::ConfigOptionsUpdated {
         session_id: session_id.to_owned(),
-        model,
-        effort,
-        mode,
+        update: parse_config_options(options),
     }
 }
 

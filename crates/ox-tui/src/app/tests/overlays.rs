@@ -18,6 +18,7 @@ use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use serde_json::json;
 use tempfile::TempDir;
 
+use super::super::overlay::format_permission_arguments;
 use super::super::{
     App, AppAction, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, TranscriptEntry,
 };
@@ -2210,6 +2211,70 @@ fn palette_prefills_required_arg_commands_and_read_only_overlays_copy_with_y() {
     assert!(
         matches!(copied, Some(AppAction::CopyToClipboard(ref text)) if text.contains("alpha")),
         "pressing y in inspector must copy selected item, got: {copied:?}"
+    );
+}
+
+#[test]
+fn format_permission_arguments_filters_orders_and_truncates() {
+    assert_eq!(format_permission_arguments(&serde_json::Value::Null), None);
+    assert_eq!(format_permission_arguments(&serde_json::json!({})), None);
+    assert_eq!(
+        format_permission_arguments(&serde_json::json!({
+            "empty_str": "   ",
+            "empty_arr": [],
+            "empty_obj": {},
+            "null_val": null
+        })),
+        None
+    );
+
+    let ordered = format_permission_arguments(&serde_json::json!({
+        "zeta": true,
+        "alpha": 42,
+        "command": "cargo test",
+        "path": "/repo/src",
+        "nested": ["a", "b"],
+        "ignored": ""
+    }))
+    .expect("formatted arguments");
+    assert_eq!(
+        ordered,
+        indoc! {r#"
+            command: cargo test
+            path: /repo/src
+            alpha: 42
+            nested: ["a","b"]
+            zeta: true"#}
+    );
+
+    let long_utf8 = "测".repeat(250);
+    let truncated_chars = format_permission_arguments(&serde_json::json!({
+        "command": long_utf8
+    }))
+    .expect("truncated chars");
+    assert!(truncated_chars.starts_with("command: "));
+    assert!(truncated_chars.ends_with("..."));
+    assert_eq!(
+        truncated_chars
+            .strip_prefix("command: ")
+            .unwrap()
+            .strip_suffix("...")
+            .unwrap()
+            .chars()
+            .count(),
+        240
+    );
+
+    let many_lines = "l1\nl2\nl3\nl4\nl5\nl6";
+    let truncated_lines = format_permission_arguments(&serde_json::json!({
+        "query": many_lines
+    }))
+    .expect("truncated lines");
+    assert_eq!(truncated_lines, "query: l1\nl2\nl3\nl4...");
+
+    assert_eq!(
+        format_permission_arguments(&serde_json::json!(["raw", 1])),
+        Some(r#"["raw",1]"#.to_owned())
     );
 }
 

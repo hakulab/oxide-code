@@ -3184,6 +3184,57 @@ fn exit_guard_protects_unfinished_work_across_quit_ctrl_d_fullscreen_and_active_
     );
 }
 
+#[test]
+fn ctrl_u_clears_slash_command_after_esc_dismisses_popup_and_after_armed_esc_chord() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.commands_mut()
+        .register("plan", "Switch to plan mode", |_| {
+            crate::input::command::CommandEffect::system_message("plan")
+        });
+    for (idx, ch) in "/plan".chars().enumerate() {
+        let now = t0 + Duration::from_millis(u64::try_from(idx).expect("small idx") * 10);
+        assert_eq!(app.handle_key_at(key(ch), now), None);
+    }
+    assert!(
+        app.active_trigger().is_some(),
+        "typing /plan should activate the slash completion popup"
+    );
+
+    // First Esc dismisses the slash popup while keeping the draft.
+    let t1 = t0 + Duration::from_millis(100);
+    assert_eq!(app.handle_key_at(key(KeyCode::Esc), t1), None);
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.input(), "/plan");
+
+    // Ctrl+U immediately clears the line after popup dismissal.
+    assert_eq!(
+        app.handle_key_at(ctrl('u'), t1 + Duration::from_millis(20)),
+        None
+    );
+    assert_eq!(app.input(), "");
+
+    // Second scenario: Esc dismisses popup, another Esc arms the Esc-Esc chord, and Ctrl+U still
+    // replays and clears the draft without getting swallowed by the pending Esc prefix.
+    for (idx, ch) in "/plan".chars().enumerate() {
+        let now = t1 + Duration::from_millis(100 + u64::try_from(idx).expect("small idx") * 10);
+        assert_eq!(app.handle_key_at(key(ch), now), None);
+    }
+    assert!(app.active_trigger().is_some());
+    let t2 = t1 + Duration::from_millis(200);
+    assert_eq!(app.handle_key_at(key(KeyCode::Esc), t2), None);
+    assert!(app.active_trigger().is_none());
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Esc), t2 + Duration::from_millis(20)),
+        None
+    );
+    assert_eq!(
+        app.handle_key_at(ctrl('u'), t2 + Duration::from_millis(40)),
+        None
+    );
+    assert_eq!(app.input(), "");
+}
+
 fn test_app_no_hint_cooldown() -> App {
     let mut cfg = TuiConfig::default();
     cfg.hints.cooldown_secs = 0;
