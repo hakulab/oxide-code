@@ -525,7 +525,7 @@ impl SessionWorker {
             }
 
             SessionCommand::Close { id, reply_to } => {
-                self.handle_close_idle(id, &reply_to).await;
+                self.handle_close_idle(&reply_to, id).await;
                 true
             }
 
@@ -540,7 +540,7 @@ impl SessionWorker {
         }
     }
 
-    async fn handle_close_idle(&mut self, id: Option<Value>, reply_to: &OutboundWriter) {
+    async fn handle_close_idle(&mut self, reply_to: &OutboundWriter, id: Option<Value>) {
         self.session_cancel.cancel();
         _ = self.cancel_queued_prompts().await;
         self.cleanup_session().await;

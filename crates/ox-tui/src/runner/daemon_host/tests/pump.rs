@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, CancellationToken, DetachHandle, SteeringMessage, SteeringMode, SteeringOrigin,
     steering_channel,
@@ -16,7 +17,8 @@ use ox_core::session::ForkPoint;
 use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonClient, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
-    SESSION_CONTEXT_METADATA_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
+    SESSION_CONTEXT_METADATA_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
+    SESSION_REWIND_METHOD,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
@@ -1391,7 +1393,7 @@ fn spawn_model_switch_daemon() -> MockDaemon {
 
 #[tokio::test]
 async fn pump_inject_context_sends_rpc_and_surfaces_error_notice() {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let daemon = spawn_inject_context_daemon(Arc::clone(&seen));
 
     let client = daemon.connect().await;
@@ -1407,18 +1409,45 @@ async fn pump_inject_context_sends_rpc_and_surfaces_error_notice() {
         .expect("connect");
     let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
 
+    let ok_body = indoc! {"
+        $ echo ok
+        (exit 0)
+        ok"
+    };
+    let busy_body = indoc! {"
+        $ echo busy
+        (exit 0)
+        busy"
+    };
     assert_eq!(
-        RunnerHost::<TestBackend>::inject_daemon_context(
-            &mut res.host,
-            "$ echo ok\n(exit 0)\nok".to_owned(),
-        ),
+        RunnerHost::<TestBackend>::inject_daemon_context(&mut res.host, ok_body.to_owned()),
         Some(Ok(()))
     );
+
+    // Wait for the marker emitted right after the first RPC succeeds and confirm no spurious
+    // `shell.inject` notice was emitted.
+    let mut saw_marker = false;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        match ev {
+            DaemonHostEvent::Notice {
+                key: Some(ref key), ..
+            } if key == "shell.inject" => {
+                panic!("unexpected shell.inject notice on successful RPC");
+            }
+            DaemonHostEvent::Notice {
+                message: Some(ref msg),
+                ..
+            } if msg == "inject-ok-marker" => {
+                saw_marker = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_marker, "expected marker after first inject RPC");
+
     assert_eq!(
-        RunnerHost::<TestBackend>::inject_daemon_context(
-            &mut res.host,
-            "$ echo busy\n(exit 0)\nbusy".to_owned(),
-        ),
+        RunnerHost::<TestBackend>::inject_daemon_context(&mut res.host, busy_body.to_owned()),
         Some(Ok(()))
     );
 
@@ -1447,18 +1476,94 @@ async fn pump_inject_context_sends_rpc_and_surfaces_error_notice() {
     assert_eq!(
         recorded,
         vec![
-            ("s-inject".to_owned(), "$ echo ok\n(exit 0)\nok".to_owned()),
-            (
-                "s-inject".to_owned(),
-                "$ echo busy\n(exit 0)\nbusy".to_owned()
-            ),
+            ("s-inject".to_owned(), ok_body.to_owned()),
+            ("s-inject".to_owned(), busy_body.to_owned()),
         ]
     );
 
     _ = res.host.finish().await;
 }
 
-fn spawn_inject_context_daemon(seen: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> MockDaemon {
+#[tokio::test]
+async fn pump_inject_context_rejects_observer_and_lazy_creates_session_when_unbound() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let daemon = spawn_inject_context_daemon(Arc::clone(&seen));
+
+    // Read-only observer mode rejects locally without sending an RPC.
+    let obs_client = daemon.connect().await;
+    let obs_opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::Attach {
+            session_id: "s-inject".to_owned(),
+            mode: DaemonAttachMode::Observer,
+        },
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut obs = DaemonRunnerHost::connect(obs_client, obs_opts, None, false)
+        .await
+        .expect("observer connect");
+    let err = RunnerHost::<TestBackend>::inject_daemon_context(&mut obs.host, "blocked".to_owned())
+        .expect("daemon mode returns Some")
+        .expect_err("observer mode must fail");
+    assert!(err.contains("read-only observer mode"));
+    _ = obs.host.finish().await;
+    assert!(
+        seen.lock().expect("lock").is_empty(),
+        "observer rejection must not send _session/inject_context"
+    );
+
+    // Unbound startup (`Pick` / after `/new`) lazily creates a session before injecting.
+    let pick_daemon = spawn_inject_context_daemon(Arc::clone(&seen));
+    let pick_client = pick_daemon.connect().await;
+    let pick_opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::Pick,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut pick = DaemonRunnerHost::connect(pick_client, pick_opts, None, false)
+        .await
+        .expect("pick connect");
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut pick.host).expect("rx");
+    let body = indoc! {"
+        $ pwd
+        (exit 0)
+        /work"
+    };
+    assert_eq!(
+        RunnerHost::<TestBackend>::inject_daemon_context(&mut pick.host, body.to_owned()),
+        Some(Ok(()))
+    );
+
+    let mut bound_sid = None;
+    let mut saw_marker = false;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        match ev {
+            DaemonHostEvent::SessionBound { session_id } => bound_sid = Some(session_id),
+            DaemonHostEvent::Notice {
+                message: Some(ref msg),
+                ..
+            } if msg == "inject-ok-marker" => {
+                saw_marker = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(bound_sid.as_deref(), Some("s-inject"));
+    assert!(saw_marker);
+    assert_eq!(
+        *seen.lock().expect("lock"),
+        vec![("s-inject".to_owned(), body.to_owned())]
+    );
+
+    _ = pick.host.finish().await;
+}
+
+fn spawn_inject_context_daemon(seen: Arc<Mutex<Vec<(String, String)>>>) -> MockDaemon {
     MockDaemon::spawn(move |req, w| {
         let seen = Arc::clone(&seen);
         Box::pin(async move {
@@ -1476,17 +1581,45 @@ fn spawn_inject_context_daemon(seen: Arc<std::sync::Mutex<Vec<(String, String)>>
                     )
                     .await;
                 }
-                ox_daemon::SESSION_INJECT_CONTEXT_METHOD => {
+                DAEMON_ATTACH_METHOD => {
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "sessionId": "s-inject",
+                            "mode": "observer",
+                            "state": "idle",
+                            "latestSeq": 0,
+                            "replayedFrom": "delta",
+                            "modes": { "currentModeId": "manual" },
+                            "configOptions": []
+                        }),
+                    )
+                    .await;
+                }
+                SESSION_INJECT_CONTEXT_METHOD => {
                     let params = req.params.clone().unwrap_or(Value::Null);
                     let sid = params["sessionId"].as_str().unwrap_or("").to_owned();
                     let content = params["content"].as_str().unwrap_or("").to_owned();
                     let count = {
                         let mut guard = seen.lock().expect("lock");
-                        guard.push((sid, content));
+                        guard.push((sid.clone(), content));
                         guard.len()
                     };
                     if count == 1 {
                         send_ok(w, &req, json!({ "messageCount": 1 })).await;
+                        let marker = RpcNotification::new(
+                            "session/update",
+                            json!({
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "notice",
+                                    "level": "info",
+                                    "message": "inject-ok-marker"
+                                }
+                            }),
+                        );
+                        _ = write_message(w, &marker).await;
                     } else if let Some(id) = req.id.clone() {
                         _ = write_message(
                             w,

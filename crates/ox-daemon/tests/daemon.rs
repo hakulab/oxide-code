@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use indoc::indoc;
 use ox_acp::{
     AcpSession, AcpSessionRequest, DetachedPermissionPolicy, SessionFactory, SessionHost,
     SessionHostConfig,
@@ -980,6 +981,12 @@ async fn assert_observer_session_extension_access(
             .is_err()
     );
     assert!(observer.session_detach_task(session_id).await.is_err());
+    assert!(
+        observer
+            .session_inject_context(session_id, "blocked")
+            .await
+            .is_err()
+    );
     observer.close_connection().await
 }
 
@@ -1225,7 +1232,11 @@ async fn session_inject_context_roundtrip_persists_replays_and_rejects_observer(
         .expect("session/new");
     let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
 
-    let injected = "$ pwd\n(exit 0)\n/work";
+    let injected = indoc! {"
+        $ pwd
+        (exit 0)
+        /work"
+    };
     let res = c1
         .session_inject_context(&session_id, injected)
         .await

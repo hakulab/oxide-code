@@ -1855,6 +1855,13 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         else {
             return Ok(());
         };
+        if parsed.content.trim().is_empty() {
+            _ = self
+                .writer
+                .send_error(id, RpcError::invalid_params("content must not be empty"))
+                .await?;
+            return Ok(());
+        }
         let cmd = SessionCommand::InjectContext {
             id: id.clone(),
             reply_to: self.writer.clone(),
@@ -2691,6 +2698,7 @@ mod tests {
     use anyhow::Result;
     use async_trait::async_trait;
     use futures_util::StreamExt as _;
+    use indoc::indoc;
     use ox_core::agent::AgentConfig;
     use ox_core::catalog::ModelPricing;
     use ox_core::client::{
@@ -2709,7 +2717,7 @@ mod tests {
         AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
     };
     use ox_core::tools::ToolRegistry;
-    use ox_jsonrpc::INVALID_REQUEST;
+    use ox_jsonrpc::{INVALID_PARAMS, INVALID_REQUEST};
     use ox_protocol::plugin::EnqueueDelivery;
     use ox_protocol::session::{
         SESSION_CLOSE_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_STEERING_METHOD,
@@ -2930,6 +2938,11 @@ mod tests {
                 8,
                 SESSION_CLOSE_METHOD,
                 json!({ "sessionId": session_id, "ifLastClient": true }),
+            ),
+            (
+                9,
+                SESSION_INJECT_CONTEXT_METHOD,
+                json!({ "sessionId": session_id, "content": "blocked" }),
             ),
         ];
 
@@ -4088,33 +4101,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_inject_context_persists_replays_preserves_title_and_rejects_observer() {
+    async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
         let dir = TempDir::new().expect("tempdir");
         let store = Arc::new(Mutex::new(
             SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
         ));
-        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
-        cfg.session_store = Some(Arc::clone(&store));
-        let host = SessionHost::new(
-            cfg,
-            Arc::new(SimpleFactory {
-                workdir: dir.path().to_path_buf(),
-            }),
-        );
-
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let host = spawn_capturing_inject_host(&dir, &store, &captured);
         let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
-        let (mut obs_w, mut obs_r, obs_task) =
-            spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+        let init = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } }),
+        )
+        .await;
+        assert_eq!(
+            init["result"]["agentCapabilities"]["_meta"]["injectContext"],
+            json!(true)
+        );
 
         let created = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "session/new",
-                "params": { "cwd": dir.path().display().to_string() }
-            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": dir.path().display().to_string() } }),
         )
         .await;
         let session_id = created["result"]["sessionId"]
@@ -4122,68 +4132,115 @@ mod tests {
             .expect("sessionId")
             .to_owned();
 
-        let injected_text = "$ echo hi\n(exit 0)\nhi";
+        let empty_err = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": SESSION_INJECT_CONTEXT_METHOD, "params": { "sessionId": session_id, "content": "  \n\t " } }),
+        )
+        .await;
+        assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
+
+        let injected_text = indoc! {"
+            $ echo hi
+            (exit 0)
+            hi"
+        };
         let resp = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": SESSION_INJECT_CONTEXT_METHOD,
-                "params": { "sessionId": session_id, "content": injected_text }
-            }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": SESSION_INJECT_CONTEXT_METHOD, "params": { "sessionId": session_id, "content": injected_text } }),
         )
         .await;
         let result: SessionInjectContextResult =
             serde_json::from_value(resp["result"].clone()).expect("decode inject result");
         assert_eq!(result, SessionInjectContextResult { message_count: 1 });
+        assert_session_title(&store, &session_id, super::DEFAULT_ACP_SESSION_TITLE);
+        assert_eq!(host.list_live_sessions(None)[0].title, None);
 
+        assert_snapshot_replays_user_message(&host, &session_id, injected_text).await;
+
+        let prompt_resp = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "session/prompt",
+                "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": "explain this" }] }
+            }),
+        )
+        .await;
+        assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+
+        assert_eq!(
+            *lock_unpoisoned(&captured),
+            vec![vec![
+                ox_core::message::Message::user(injected_text),
+                ox_core::message::Message::user("explain this"),
+            ]]
+        );
         let persisted = lock_unpoisoned(&store)
             .load_hydrated_active_messages(&session_id)
             .expect("load persisted");
         assert_eq!(
             persisted,
-            vec![ox_core::message::Message::user(injected_text)]
+            vec![
+                ox_core::message::Message::user(injected_text),
+                ox_core::message::Message::user("explain this"),
+                ox_core::message::Message::assistant("explained"),
+            ]
         );
-        let record = lock_unpoisoned(&store)
-            .get_session(&session_id)
-            .expect("get session")
-            .expect("session record");
-        assert_eq!(record.title, super::DEFAULT_ACP_SESSION_TITLE);
-        assert_eq!(host.list_live_sessions(None)[0].title, None);
-
-        assert_snapshot_replays_user_message(&host, &session_id, injected_text).await;
-
-        let attached = send_test_rpc(
-            &mut obs_w,
-            &mut obs_r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "test/attach_observer",
-                "params": { "sessionId": session_id }
-            }),
-        )
-        .await;
-        assert!(attached.get("result").is_some());
-        let obs_err = send_test_rpc(
-            &mut obs_w,
-            &mut obs_r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": SESSION_INJECT_CONTEXT_METHOD,
-                "params": { "sessionId": session_id, "content": "blocked" }
-            }),
-        )
-        .await;
-        assert!(obs_err.get("error").is_some(), "observer must be rejected");
+        assert_session_title(&store, &session_id, "explain this");
 
         drop(c1_w);
-        drop(obs_w);
         c1_task.await.expect("c1 join").expect("c1 ok");
-        obs_task.await.expect("obs join").expect("obs ok");
         host.shutdown_all().await;
+    }
+
+    fn assert_session_title(store: &Mutex<SessionStore>, session_id: &str, expected: &str) {
+        let title = lock_unpoisoned(store)
+            .get_session(session_id)
+            .expect("get session")
+            .expect("session record")
+            .title;
+        assert_eq!(title, expected);
+    }
+
+    fn spawn_capturing_inject_host(
+        dir: &TempDir,
+        store: &Arc<Mutex<SessionStore>>,
+        captured: &Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+    ) -> Arc<SessionHost> {
+        struct CapturingWire {
+            captured: Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+        }
+
+        #[async_trait]
+        impl Wire for CapturingWire {
+            async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
+                lock_unpoisoned(&self.captured).push(req.messages);
+                let events = vec![
+                    Ok(ResponseEvent::TextDelta("explained".to_owned())),
+                    Ok(ResponseEvent::Done(StopReason::EndTurn)),
+                ];
+                Ok(Box::pin(futures_util::stream::iter(events)))
+            }
+        }
+
+        let wire_captured = Arc::clone(captured);
+        let workdir = dir.path().to_path_buf();
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(store));
+        SessionHost::new(
+            cfg,
+            Arc::new(ClosureSessionFactory(move |_req| {
+                let wire = Arc::new(CapturingWire {
+                    captured: Arc::clone(&wire_captured),
+                });
+                let agent = AgentTestBuilder::new(workdir.clone()).wire(wire).build();
+                Ok(AcpSession::new(agent))
+            })),
+        )
     }
 
     async fn assert_snapshot_replays_user_message(

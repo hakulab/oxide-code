@@ -42,6 +42,7 @@ use super::{
     ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
     encode_content_blocks,
 };
+use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
 
 pub(super) struct DaemonPumpStartup {
     pub(super) replayed_from_snapshot: bool,
@@ -89,6 +90,9 @@ enum PendingRpcKind {
         reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
     },
     ContextMetadata,
+    NewSessionForInjectContext {
+        content: String,
+    },
     InjectContext,
     SetConfigOption {
         session_id: String,
@@ -395,8 +399,9 @@ impl DaemonPump {
             }
             DaemonCommand::InjectContext {
                 session_id,
+                cwd,
                 content,
-            } => self.cmd_inject_context(session_id, content).await,
+            } => self.cmd_inject_context(session_id, cwd, content).await,
             DaemonCommand::DetachAndClose { session_id, ack_tx } => {
                 self.cmd_detach_and_close(session_id, ack_tx).await
             }
@@ -508,16 +513,31 @@ impl DaemonPump {
         .await
     }
 
-    async fn cmd_inject_context(&mut self, session_id: String, content: String) -> bool {
-        self.send_typed_rpc(
-            SESSION_INJECT_CONTEXT_METHOD,
-            SessionInjectContextParams {
-                session_id,
-                content,
-            },
-            PendingRpcKind::InjectContext,
-        )
-        .await
+    async fn cmd_inject_context(
+        &mut self,
+        session_id: Option<String>,
+        cwd: String,
+        content: String,
+    ) -> bool {
+        let target_sid = session_id.or_else(|| self.primary_session_id.clone());
+        if let Some(sid) = target_sid {
+            self.send_typed_rpc(
+                SESSION_INJECT_CONTEXT_METHOD,
+                SessionInjectContextParams {
+                    session_id: sid,
+                    content,
+                },
+                PendingRpcKind::InjectContext,
+            )
+            .await
+        } else {
+            self.send_rpc_or_disconnect(
+                "session/new",
+                json!({ "cwd": cwd }),
+                PendingRpcKind::NewSessionForInjectContext { content },
+            )
+            .await
+        }
     }
 
     async fn cmd_start_prompt(
@@ -1064,6 +1084,11 @@ impl DaemonPump {
                     _ = self.daemon_tx.send(DaemonHostEvent::ContextMetadata(meta));
                 }
             }
+            PendingRpcKind::NewSessionForInjectContext { content } => {
+                return self
+                    .resp_new_session_for_inject_context(content, resp)
+                    .await;
+            }
             PendingRpcKind::InjectContext => {
                 self.resp_inject_context(resp);
             }
@@ -1247,18 +1272,53 @@ impl DaemonPump {
         _ = reply_tx.send(Ok(()));
     }
 
+    async fn resp_new_session_for_inject_context(
+        &mut self,
+        content: String,
+        resp: RpcResponse,
+    ) -> bool {
+        if let Some(err) = resp.error {
+            self.emit_shell_inject_error(&err.message);
+            return true;
+        }
+        let Some(sid) = resp
+            .result
+            .as_ref()
+            .and_then(|r| r.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            self.emit_shell_inject_error("session/new response missing sessionId");
+            return true;
+        };
+        self.set_primary_session_id(Some(sid.clone()));
+        _ = self.daemon_tx.send(DaemonHostEvent::SessionBound {
+            session_id: sid.clone(),
+        });
+        self.send_typed_rpc(
+            SESSION_INJECT_CONTEXT_METHOD,
+            SessionInjectContextParams {
+                session_id: sid,
+                content,
+            },
+            PendingRpcKind::InjectContext,
+        )
+        .await
+    }
+
     fn resp_inject_context(&self, resp: RpcResponse) {
         if let Some(err) = resp.error {
-            let message = err.message;
-            _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-                key: Some("shell.inject".to_owned()),
-                level: "error".to_owned(),
-                message: Some(format!(
-                    "Failed to inject shell output into daemon session: {message}"
-                )),
-                started_at_ms: None,
-            });
+            self.emit_shell_inject_error(&err.message);
         }
+    }
+
+    fn emit_shell_inject_error(&self, err: &str) {
+        _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+            key: Some(SHELL_INJECT_NOTICE_KEY.to_owned()),
+            level: "error".to_owned(),
+            message: Some(format_shell_inject_error(err)),
+            started_at_ms: None,
+        });
     }
 
     async fn resp_set_config_option(

@@ -254,7 +254,8 @@ pub(super) enum DaemonCommand {
         session_id: String,
     },
     InjectContext {
-        session_id: String,
+        session_id: Option<String>,
+        cwd: String,
         content: String,
     },
     DetachAndClose {
@@ -574,13 +575,13 @@ where
         if self.read_only {
             return Some(Err(READ_ONLY_ERROR.to_owned()));
         }
-        let Some(session_id) = self.current_session_id() else {
-            return Some(Err("no active daemon session".to_owned()));
-        };
+        let session_id = self.current_session_id();
+        let cwd = self.cwd.display().to_string();
         if self
             .cmd_tx
             .send(DaemonCommand::InjectContext {
                 session_id,
+                cwd,
                 content,
             })
             .is_err()

@@ -3796,6 +3796,48 @@ async fn daemon_mode_injected_shell_forwards_via_inject_context_and_keeps_local_
 }
 
 #[tokio::test]
+async fn daemon_mode_injected_shell_sync_error_surfaces_notice_without_pushing_user_message() {
+    let mut app = test_app();
+    app.set_session_id("daemon-s1");
+    let mut host = TestHost::<TestBackend> {
+        daemon_mode: true,
+        on_inject_daemon_context: Box::new(|_| {
+            Some(Err(
+                "Session is attached in read-only observer mode.".to_owned()
+            ))
+        }),
+        ..Default::default()
+    };
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    handle_background_event(
+        shell_outcome("echo hi", "hi", true, state.session_generation),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+
+    assert!(
+        app.messages().is_empty(),
+        "failed daemon injection must not push an unpersisted user message"
+    );
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::Shell {
+            command,
+            output,
+            injected: false,
+            ..
+        } if command == "echo hi" && output == "hi"
+    )));
+    assert!(app.notices().iter().any(|notice| {
+        notice.key == "shell.inject"
+            && notice.severity == crate::notices::NoticeSeverity::Error
+            && notice.message.contains("read-only observer mode")
+    }));
+}
+
+#[tokio::test]
 async fn idle_injected_shell_persists_before_fork_and_clear() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Arc::new(Mutex::new(
