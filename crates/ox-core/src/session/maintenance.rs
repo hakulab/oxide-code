@@ -139,7 +139,7 @@ impl SessionStore {
         };
         let tx = Transaction::new_unchecked(&self.conn, behavior)?;
 
-        let scoped_sessions = load_scoped_sessions(&tx, policy.archived_only)?;
+        let scoped_sessions = load_scoped_sessions(&tx, policy.archived_only, &self.schema)?;
         let skip_latest = policy.keep_latest.unwrap_or(0);
         let mut candidates = Vec::new();
         let mut skipped_excluded = 0usize;
@@ -251,17 +251,34 @@ impl SessionStore {
 fn load_scoped_sessions(
     tx: &Transaction<'_>,
     archived_only: bool,
+    schema: &SchemaCaps,
 ) -> Result<Vec<PrunedSession>, SessionError> {
-    let cte = EFFECTIVE_ARCHIVED_CTE;
-    let predicate = if archived_only {
-        SessionArchiveFilter::Archived.sql_predicate(true)
+    let has_archived_at = schema.has_archived_at();
+    let cte = if has_archived_at {
+        EFFECTIVE_ARCHIVED_CTE
     } else {
-        SessionArchiveFilter::All.sql_predicate(true)
+        ""
+    };
+    let filter = if archived_only {
+        SessionArchiveFilter::Archived
+    } else {
+        SessionArchiveFilter::All
+    };
+    let predicate = filter.sql_predicate_for(true, has_archived_at);
+    let archived_at_expr = if has_archived_at {
+        "s.archived_at"
+    } else {
+        "NULL"
+    };
+    let effectively_archived_expr = if has_archived_at {
+        "s.id IN (SELECT id FROM effective_archived)"
+    } else {
+        "0"
     };
     let sql = formatdoc! {"
-        {cte}SELECT s.id, s.title, s.updated_at, s.archived_at,
+        {cte}SELECT s.id, s.title, s.updated_at, {archived_at_expr},
                (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
-               s.id IN (SELECT id FROM effective_archived)
+               {effectively_archived_expr}
         FROM sessions s
         WHERE {predicate}
         ORDER BY s.updated_at DESC, s.id ASC
