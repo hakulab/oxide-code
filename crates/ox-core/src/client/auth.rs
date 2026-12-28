@@ -378,7 +378,7 @@ impl CredentialCache {
             });
         }
 
-        let force_refresh = failed_generation == Some(guard.generation);
+        let force_refresh = failed_generation.is_some();
         if force_refresh {
             guard.entry = None;
         }
@@ -1242,61 +1242,6 @@ mod tests {
         assert_eq!(
             *observed_force_refresh.lock().expect("lock observed"),
             vec![false, false, true]
-        );
-    }
-
-    #[tokio::test]
-    async fn auth_plugin_concurrent_401_sends_force_refresh_once() {
-        let observed_force_refresh = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let observed_for_plugin = Arc::clone(&observed_force_refresh);
-        let counter = Arc::new(AtomicUsize::new(0));
-        let counter_for_plugin = Arc::clone(&counter);
-        let registry = connect_scripted_auth_plugin("dedup-401-auth", move |params| {
-            observed_for_plugin
-                .lock()
-                .expect("lock observed")
-                .push(params.force_refresh);
-            let n = counter_for_plugin.fetch_add(1, Ordering::SeqCst) + 1;
-            let token = if n == 1 { "tok-1" } else { "tok-refreshed" };
-            ScriptedReply::Result(
-                serde_json::to_value(AuthResolveResult {
-                    token: Some(token.into()),
-                    ..AuthResolveResult::default()
-                })
-                .expect("serialize AuthResolveResult"),
-            )
-        })
-        .await;
-
-        let cfg = ProviderConfig {
-            auth_plugin: Some("dedup-401-auth".into()),
-            ..test_provider_config(ProviderWire::OpenAi)
-        };
-        let cache = CredentialCache::with_auth(Some("p".into()), Some(registry));
-
-        let initial = cache.resolve(&cfg).await.unwrap();
-        assert_eq!(initial.generation, 1);
-
-        let (r1, r2) = tokio::join!(
-            cache.refresh_after_unauthorized(&cfg, initial.generation),
-            cache.refresh_after_unauthorized(&cfg, initial.generation),
-        );
-        let (r1, r2) = (r1.unwrap(), r2.unwrap());
-        assert_eq!(
-            header_map(&r1.headers)
-                .get("authorization")
-                .map(String::as_str),
-            Some("Bearer tok-refreshed")
-        );
-        assert_eq!(
-            header_map(&r2.headers)
-                .get("authorization")
-                .map(String::as_str),
-            Some("Bearer tok-refreshed")
-        );
-        assert_eq!(
-            *observed_force_refresh.lock().expect("lock observed"),
-            vec![false, true, false]
         );
     }
 

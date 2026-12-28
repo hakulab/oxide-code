@@ -293,6 +293,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn read_unlocked_handles_missing_entries_and_reads_while_lock_held() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("openai-auth.json");
+        let store = TokenStore::new(path);
+        let token = sample_token();
+
+        assert_eq!(store.read_unlocked("default").expect("missing file"), None);
+
+        store.save("default", token.clone()).await.expect("save");
+        assert_eq!(store.read_unlocked("other").expect("missing key"), None);
+
+        let _guard = store.lock().await.expect("exclusive lock");
+        assert_eq!(
+            store
+                .read_unlocked("default")
+                .expect("unlocked read while locked"),
+            Some(token)
+        );
+    }
+
     #[test]
     fn stored_token_debug_redacts_secrets() {
         let token = sample_token();

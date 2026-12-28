@@ -88,10 +88,10 @@ impl AuthProvider {
         let key = account_key(params.account.as_deref());
         let now = unix_now_secs();
         let snapshot_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
-            if !params.force_refresh && !needs_refresh(&token, now) {
+            if can_reuse_token(&token, now, params.force_refresh, None) {
                 return Ok(self.build_resolve_result(&token));
             }
-            Some(token.access_token)
+            params.force_refresh.then_some(token.access_token)
         } else {
             None
         };
@@ -103,22 +103,17 @@ impl AuthProvider {
 
         let now = unix_now_secs();
         let rejected_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
-            if !params.force_refresh && !needs_refresh(&token, now) {
+            if can_reuse_token(
+                &token,
+                now,
+                params.force_refresh,
+                snapshot_access_token.as_deref(),
+            ) {
                 return Ok(self.build_resolve_result(&token));
             }
-            if params.force_refresh
-                && snapshot_access_token
-                    .as_deref()
-                    .is_some_and(|snap| token.access_token != snap)
-                && !needs_refresh(&token, now)
-            {
-                return Ok(self.build_resolve_result(&token));
-            }
-            if params.force_refresh {
-                snapshot_access_token.or(Some(token.access_token))
-            } else {
-                None
-            }
+            params
+                .force_refresh
+                .then(|| snapshot_access_token.unwrap_or(token.access_token))
         } else {
             snapshot_access_token.filter(|_| params.force_refresh)
         };
@@ -151,17 +146,10 @@ impl AuthProvider {
             ));
         };
 
-        let now = unix_now_secs();
-        if !force_refresh && !needs_refresh(&disk_token, now) {
-            return Ok(disk_token);
-        }
-
         // Double-check after acquiring the cross-process lock: if another process already rotated
         // the token, adopt it instead of double-spending a rotating refresh token.
-        if force_refresh
-            && rejected_access_token.is_some_and(|rejected| disk_token.access_token != rejected)
-            && !needs_refresh(&disk_token, now)
-        {
+        let now = unix_now_secs();
+        if can_reuse_token(&disk_token, now, force_refresh, rejected_access_token) {
             return Ok(disk_token);
         }
 
@@ -462,6 +450,18 @@ fn account_key(account: Option<&str>) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| DEFAULT_ACCOUNT_KEY.to_owned(), str::to_owned)
+}
+
+fn can_reuse_token(
+    token: &StoredToken,
+    now_secs: i64,
+    force_refresh: bool,
+    rejected_access_token: Option<&str>,
+) -> bool {
+    if needs_refresh(token, now_secs) {
+        return false;
+    }
+    !force_refresh || rejected_access_token.is_some_and(|rejected| token.access_token != rejected)
 }
 
 fn needs_refresh(token: &StoredToken, now_secs: i64) -> bool {
@@ -837,11 +837,11 @@ mod tests {
             .expect("provider"),
         );
 
-        let warm = provider
+        let initial = provider
             .resolve(&resolve_params(false, None), &CancellationToken::new())
             .await
             .expect("initial resolve");
-        assert_eq!(warm.token.as_deref(), Some("initial-tok"));
+        assert_eq!(initial.token.as_deref(), Some("initial-tok"));
 
         let params = resolve_params(true, None);
         let cancel = CancellationToken::new();
@@ -977,9 +977,17 @@ mod tests {
                 async move { provider.resolve(&resolve_params(true, None), &cancel).await },
             )
         };
-        while provider.refresh_lock.try_lock().is_ok() {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while provider.refresh_lock.try_lock().is_ok() {
+                assert!(
+                    !resolve_task.is_finished(),
+                    "resolve task exited before acquiring refresh_lock"
+                );
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("timed out waiting for resolve task to acquire refresh_lock");
 
         let rotated = StoredToken {
             access_token: "token-v2".to_owned(),
