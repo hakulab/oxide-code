@@ -242,11 +242,33 @@ struct HostedSession {
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
 }
 
+impl HostedSession {
+    fn detach_handles(&self) -> SessionDetachHandles {
+        SessionDetachHandles {
+            event_bus: Arc::clone(&self.event_bus),
+            client_router: Arc::clone(&self.client_router),
+            capability_router: Arc::clone(&self.capability_router),
+        }
+    }
+}
+
+struct SessionDetachHandles {
+    event_bus: Arc<SessionEventBus>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+}
+
+impl SessionDetachHandles {
+    fn detach(self, client_id: ClientId) {
+        self.event_bus.unsubscribe(client_id);
+        self.capability_router.detach_client(client_id);
+        self.client_router.detach(client_id);
+    }
+}
+
 enum SessionCloseAction {
     Detach {
-        event_bus: Arc<SessionEventBus>,
-        client_router: Arc<AttachedClientRouter>,
-        capability_router: Arc<CapabilityRouter>,
+        handles: SessionDetachHandles,
         remaining_clients: usize,
     },
     Close(HostedSession),
@@ -742,7 +764,7 @@ impl SessionHost {
         client_id: ClientId,
         session_id: &str,
     ) -> std::result::Result<(), RpcError> {
-        let (event_bus, client_router, capability_router) = {
+        let handles = {
             let mut guard = lock_unpoisoned(&self.state);
             if let Some(set) = guard.client_attachments.get_mut(&client_id) {
                 set.remove(session_id);
@@ -752,26 +774,16 @@ impl SessionHost {
                     "unknown live session `{session_id}`"
                 )));
             };
-            (
-                Arc::clone(&hosted.event_bus),
-                Arc::clone(&hosted.client_router),
-                Arc::clone(&hosted.capability_router),
-            )
+            hosted.detach_handles()
         };
 
-        event_bus.unsubscribe(client_id);
-        capability_router.detach_client(client_id);
-        client_router.detach(client_id);
+        handles.detach(client_id);
         Ok(())
     }
 
     /// Detaches `client_id` from all sessions it was attached to (called on client disconnect).
     pub fn detach_client_all(&self, client_id: ClientId) {
-        let targets: Vec<(
-            Arc<SessionEventBus>,
-            Arc<AttachedClientRouter>,
-            Arc<CapabilityRouter>,
-        )> = {
+        let targets: Vec<SessionDetachHandles> = {
             let mut guard = lock_unpoisoned(&self.state);
             let session_ids = guard
                 .client_attachments
@@ -779,22 +791,12 @@ impl SessionHost {
                 .unwrap_or_default();
             session_ids
                 .into_keys()
-                .filter_map(|sid| {
-                    guard.sessions.get(&sid).map(|hosted| {
-                        (
-                            Arc::clone(&hosted.event_bus),
-                            Arc::clone(&hosted.client_router),
-                            Arc::clone(&hosted.capability_router),
-                        )
-                    })
-                })
+                .filter_map(|sid| guard.sessions.get(&sid).map(HostedSession::detach_handles))
                 .collect()
         };
 
-        for (bus, router, cap_router) in targets {
-            bus.unsubscribe(client_id);
-            cap_router.detach_client(client_id);
-            router.detach(client_id);
+        for handles in targets {
+            handles.detach(client_id);
         }
     }
 
@@ -1457,14 +1459,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         let hosted = match self.take_session_close_action(&parsed.session_id, parsed.if_last_client)
         {
             Ok(SessionCloseAction::Detach {
-                event_bus,
-                client_router,
-                capability_router,
+                handles,
                 remaining_clients,
             }) => {
-                event_bus.unsubscribe(self.client_id);
-                capability_router.detach_client(self.client_id);
-                client_router.detach(self.client_id);
+                handles.detach(self.client_id);
                 if let Some(id) = id {
                     let result = serde_json::to_value(SessionCloseResult {
                         closed: false,
@@ -1540,9 +1538,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Ok(guard.sessions.get(session_id).map_or(
                 SessionCloseAction::NotFound,
                 |hosted| SessionCloseAction::Detach {
-                    event_bus: Arc::clone(&hosted.event_bus),
-                    client_router: Arc::clone(&hosted.client_router),
-                    capability_router: Arc::clone(&hosted.capability_router),
+                    handles: hosted.detach_handles(),
                     remaining_clients: other_clients,
                 },
             ));
@@ -2878,7 +2874,12 @@ mod tests {
                 json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "steer" }] }),
             ),
             (6, "session/cancel", json!({ "sessionId": session_id })),
-            (7, "session/close", json!({ "sessionId": session_id })),
+            (7, SESSION_CLOSE_METHOD, json!({ "sessionId": session_id })),
+            (
+                8,
+                SESSION_CLOSE_METHOD,
+                json!({ "sessionId": session_id, "ifLastClient": true }),
+            ),
         ];
 
         for (req_id, method, params) in mutating_cases {
@@ -4012,7 +4013,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": SESSION_CLOSE_METHOD,
-                "params": { "sessionId": session_id, "ifLastClient": false }
+                "params": { "sessionId": session_id }
             }),
         )
         .await;

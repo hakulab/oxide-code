@@ -866,9 +866,17 @@ async fn quit_closes_when_last_client_and_detaches_when_other_clients_remain() {
     assert_eq!(exit.detached_other_clients, 0);
     assert_eq!(exit.detach_notice(), None);
     let recorded = daemon.recorded.lock().expect("lock").clone();
-    assert!(recorded.iter().any(|(m, p)| {
-        m == SESSION_CLOSE_METHOD && p["sessionId"] == "s-new" && p["ifLastClient"] == true
-    }));
+    let close_idx = recorded
+        .iter()
+        .position(|(m, p)| {
+            m == SESSION_CLOSE_METHOD && p["sessionId"] == "s-new" && p["ifLastClient"] == true
+        })
+        .expect("session/close with ifLastClient: true must be recorded");
+    let shutdown_idx = recorded
+        .iter()
+        .position(|(m, _)| m == "shutdown")
+        .expect("shutdown must be recorded after session/close");
+    assert!(shutdown_idx > close_idx);
     assert!(!recorded.iter().any(|(m, _)| m == DAEMON_DETACH_METHOD));
 
     // Multi-client interactive `/quit` reports detached session + remaining clients.
@@ -907,6 +915,17 @@ async fn quit_closes_when_last_client_and_detaches_when_other_clients_remain() {
         exit.detach_notice().as_deref(),
         Some(
             "[daemon] detached from s-new (2 other clients still attached, re-attach with: ox attach s-new)"
+        )
+    );
+    assert_eq!(
+        super::super::DaemonTuiExit {
+            detached_session_id: Some("s-new".to_owned()),
+            detached_other_clients: 1,
+        }
+        .detach_notice()
+        .as_deref(),
+        Some(
+            "[daemon] detached from s-new (1 other client still attached, re-attach with: ox attach s-new)"
         )
     );
 }

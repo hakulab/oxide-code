@@ -24,7 +24,7 @@ use ox_core::test_support::{
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig,
-    SessionForkParams, SessionRewindParams,
+    SessionCloseResult, SessionForkParams, SessionRewindParams,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1112,4 +1112,83 @@ async fn wait_for_available_commands_update(client: &mut DaemonClient, session_i
             return;
         }
     }
+}
+
+#[tokio::test]
+async fn session_close_if_last_client_roundtrip_detaches_rejects_observer_and_closes_last() {
+    let dir = TempDir::new().expect("tempdir");
+    let (socket_path, shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        |_req, cwd| {
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+            let agent = AgentTestBuilder::new(cwd).wire(wire).build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("c1 init");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("c2 init");
+    _ = c2
+        .attach(&session_id, DaemonAttachMode::Interactive, None)
+        .await
+        .expect("c2 attach interactive");
+
+    let mut obs = connect_ready(&socket_path).await;
+    _ = obs.initialize(None).await.expect("obs init");
+    _ = obs
+        .attach(&session_id, DaemonAttachMode::Observer, None)
+        .await
+        .expect("obs attach");
+
+    // Observer cannot close even with `if_last_client = true`.
+    assert!(obs.session_close(&session_id, true).await.is_err());
+
+    // Client 1 closes with `if_last_client = true`: detaches while c2 and obs remain attached.
+    let res1 = c1
+        .session_close(&session_id, true)
+        .await
+        .expect("c1 session_close");
+    assert_eq!(
+        res1,
+        SessionCloseResult {
+            closed: false,
+            detached: true,
+            remaining_clients: 2,
+        }
+    );
+    assert_eq!(c2.status().await.expect("status").live_sessions, 1);
+
+    // Observer detaches; c2 is now the sole remaining client and closes the session.
+    obs.detach(&session_id).await.expect("obs detach");
+    let res2 = c2
+        .session_close(&session_id, true)
+        .await
+        .expect("c2 session_close");
+    assert_eq!(
+        res2,
+        SessionCloseResult {
+            closed: true,
+            detached: false,
+            remaining_clients: 0,
+        }
+    );
+    assert_eq!(c2.status().await.expect("status").live_sessions, 0);
+
+    shutdown.cancel();
+    server_task.await.expect("join").expect("server ok");
 }

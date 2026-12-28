@@ -1,5 +1,5 @@
-//! Shared ACP `_session/*` and `session/fork` wire constants, DTOs, context metadata types, and
-//! pure ACP prompt content-block encoding helpers.
+//! Shared ACP `_session/*`, `session/fork`, and `session/close` wire constants, DTOs, context
+//! metadata types, and pure ACP prompt content-block encoding helpers.
 //!
 //! These types live outside [`crate::plugin`] so the frozen v1 plugin wire schema
 //! (`wire-schema.json`) remains unchanged while `ox-core`, `ox-acp`, and `ox-daemon` (`client`

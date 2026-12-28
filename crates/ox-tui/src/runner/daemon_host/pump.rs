@@ -36,8 +36,7 @@ use super::translate::{
     translate_session_update,
 };
 use super::{
-    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonHostEvent, DaemonQuitOutcome,
-    encode_content_blocks,
+    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonHostEvent, DaemonTuiExit, encode_content_blocks,
 };
 
 pub(super) struct DaemonPumpStartup {
@@ -91,11 +90,11 @@ enum PendingRpcKind {
     },
     CloseBeforeShutdown {
         session_id: String,
-        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+        ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
     QuitAck {
-        outcome: DaemonQuitOutcome,
-        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+        exit: DaemonTuiExit,
+        ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
     FireAndForget,
 }
@@ -734,16 +733,31 @@ impl DaemonPump {
 
     async fn cmd_close_and_shutdown(
         &mut self,
-        session_id: String,
-        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+        session_id: Option<String>,
+        ack_tx: oneshot::Sender<DaemonTuiExit>,
     ) -> bool {
-        self.send_typed_rpc(
-            SESSION_CLOSE_METHOD,
-            SessionCloseParams {
-                session_id: session_id.clone(),
-                if_last_client: true,
+        if let Some(sid) = session_id.or_else(|| self.primary_session_id.clone()) {
+            return self
+                .send_typed_rpc(
+                    SESSION_CLOSE_METHOD,
+                    SessionCloseParams {
+                        session_id: sid.clone(),
+                        if_last_client: true,
+                    },
+                    PendingRpcKind::CloseBeforeShutdown {
+                        session_id: sid,
+                        ack_tx,
+                    },
+                )
+                .await;
+        }
+        self.send_rpc_or_disconnect(
+            "shutdown",
+            json!({}),
+            PendingRpcKind::QuitAck {
+                exit: DaemonTuiExit::default(),
+                ack_tx,
             },
-            PendingRpcKind::CloseBeforeShutdown { session_id, ack_tx },
         )
         .await
     }
@@ -1015,29 +1029,23 @@ impl DaemonPump {
                 return false;
             }
             PendingRpcKind::CloseBeforeShutdown { session_id, ack_tx } => {
-                let outcome = match decode_rpc_result::<SessionCloseResult>(resp) {
-                    Ok(res) if res.detached => DaemonQuitOutcome {
-                        closed: false,
+                let exit = match decode_rpc_result::<SessionCloseResult>(resp) {
+                    Ok(res) if res.detached => DaemonTuiExit {
                         detached_session_id: Some(session_id),
                         detached_other_clients: res.remaining_clients,
                     },
-                    Ok(res) => DaemonQuitOutcome {
-                        closed: res.closed,
-                        detached_session_id: None,
-                        detached_other_clients: 0,
-                    },
-                    Err(_) => DaemonQuitOutcome::default(),
+                    _ => DaemonTuiExit::default(),
                 };
                 return self
                     .send_rpc_or_disconnect(
                         "shutdown",
                         json!({}),
-                        PendingRpcKind::QuitAck { outcome, ack_tx },
+                        PendingRpcKind::QuitAck { exit, ack_tx },
                     )
                     .await;
             }
-            PendingRpcKind::QuitAck { outcome, ack_tx } => {
-                _ = ack_tx.send(outcome);
+            PendingRpcKind::QuitAck { exit, ack_tx } => {
+                _ = ack_tx.send(exit);
                 return false;
             }
             PendingRpcKind::FireAndForget => {}

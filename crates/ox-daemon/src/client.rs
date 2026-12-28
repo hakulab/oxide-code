@@ -280,20 +280,6 @@ impl DaemonClient {
         Ok(())
     }
 
-    /// Closes live session `session_id` via `session/close`. When `if_last_client` is `true` and
-    /// other clients remain attached, detaches this client while leaving the session live.
-    pub async fn session_close(
-        &mut self,
-        session_id: impl Into<String>,
-        if_last_client: bool,
-    ) -> Result<SessionCloseResult> {
-        let params = serde_json::to_value(SessionCloseParams {
-            session_id: session_id.into(),
-            if_last_client,
-        })?;
-        self.call_typed(SESSION_CLOSE_METHOD, params).await
-    }
-
     /// Requests daemon shutdown (`daemon/shutdown`).
     pub async fn shutdown(&mut self, force: bool) -> Result<()> {
         let params = serde_json::to_value(DaemonShutdownParams { force })?;
@@ -383,6 +369,20 @@ impl DaemonClient {
     pub async fn session_fork(&mut self, params: SessionForkParams) -> Result<SessionForkResult> {
         let value = serde_json::to_value(params)?;
         self.call_typed(SESSION_FORK_METHOD, value).await
+    }
+
+    /// Closes live session `session_id` via `session/close`. When `if_last_client` is `true` and
+    /// other clients remain attached, detaches this client while leaving the session live.
+    pub async fn session_close(
+        &mut self,
+        session_id: impl Into<String>,
+        if_last_client: bool,
+    ) -> Result<SessionCloseResult> {
+        let params = serde_json::to_value(SessionCloseParams {
+            session_id: session_id.into(),
+            if_last_client,
+        })?;
+        self.call_typed(SESSION_CLOSE_METHOD, params).await
     }
 
     async fn write_json<T: serde::Serialize>(&mut self, value: &T) -> Result<()> {

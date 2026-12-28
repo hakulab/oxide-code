@@ -105,15 +105,15 @@ impl DaemonTuiExit {
     #[must_use]
     pub fn detach_notice(&self) -> Option<String> {
         let session_id = self.detached_session_id.as_deref()?;
-        if self.detached_other_clients > 0 {
-            let noun = if self.detached_other_clients == 1 {
+        let other_clients = self.detached_other_clients;
+        if other_clients > 0 {
+            let noun = if other_clients == 1 {
                 "client"
             } else {
                 "clients"
             };
             Some(format!(
-                "[daemon] detached from {session_id} ({} other {noun} still attached, re-attach with: ox attach {session_id})",
-                self.detached_other_clients
+                "[daemon] detached from {session_id} ({other_clients} other {noun} still attached, re-attach with: ox attach {session_id})"
             ))
         } else {
             Some(format!(
@@ -121,13 +121,6 @@ impl DaemonTuiExit {
             ))
         }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct DaemonQuitOutcome {
-    pub(super) closed: bool,
-    pub(super) detached_session_id: Option<String>,
-    pub(super) detached_other_clients: usize,
 }
 
 /// Out-of-band events delivered from the daemon socket-pump task to the TUI event loop.
@@ -265,14 +258,14 @@ pub(super) enum DaemonCommand {
         ack_tx: oneshot::Sender<()>,
     },
     CloseAndShutdown {
-        session_id: String,
-        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+        session_id: Option<String>,
+        ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
 }
 
 enum PendingExitAck {
     Detach(oneshot::Receiver<()>),
-    Quit(oneshot::Receiver<DaemonQuitOutcome>),
+    Quit(oneshot::Receiver<DaemonTuiExit>),
 }
 
 /// [`RunnerHost`] implementation backed by an `ox daemon` Unix-socket connection.
@@ -446,24 +439,13 @@ impl DaemonRunnerHost {
         if self.disconnected.load(Ordering::Acquire) {
             return true;
         }
-        let Some(session_id) = self.current_session_id() else {
-            let (ack_tx, ack_rx) = oneshot::channel();
-            if self
-                .cmd_tx
-                .send(DaemonCommand::DetachAndClose {
-                    session_id: None,
-                    ack_tx,
-                })
-                .is_ok()
-            {
-                self.exit_ack_rx = Some(PendingExitAck::Detach(ack_rx));
-            }
-            return true;
-        };
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
-            .send(DaemonCommand::CloseAndShutdown { session_id, ack_tx })
+            .send(DaemonCommand::CloseAndShutdown {
+                session_id: self.current_session_id(),
+                ack_tx,
+            })
             .is_ok()
         {
             self.exit_ack_rx = Some(PendingExitAck::Quit(ack_rx));
@@ -491,14 +473,7 @@ impl DaemonRunnerHost {
             }
             Some(PendingExitAck::Quit(ack_rx)) => {
                 match tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await {
-                    Ok(Ok(outcome))
-                        if !self.disconnected.load(Ordering::Acquire) && !outcome.closed =>
-                    {
-                        DaemonTuiExit {
-                            detached_session_id: outcome.detached_session_id,
-                            detached_other_clients: outcome.detached_other_clients,
-                        }
-                    }
+                    Ok(Ok(exit)) if !self.disconnected.load(Ordering::Acquire) => exit,
                     _ => DaemonTuiExit::default(),
                 }
             }
