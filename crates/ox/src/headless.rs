@@ -1327,6 +1327,10 @@ mod tests {
             bg_finished: Arc::clone(&bg_finished),
         });
         let mut ws = test_workspace_with_wire(wire, dir.path());
+        ws.runtime.subagent.profiles.insert(
+            "worker".to_owned(),
+            ox_core::config::AgentProfile::default(),
+        );
         ws.runtime
             .extensions
             .hooks
@@ -1410,6 +1414,10 @@ mod tests {
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
         let mut ws = test_workspace_with_wire(Arc::new(BackgroundChildWire), dir.path());
+        ws.runtime.subagent.profiles.insert(
+            "worker".to_owned(),
+            ox_core::config::AgentProfile::default(),
+        );
         ws.runtime
             .extensions
             .hooks

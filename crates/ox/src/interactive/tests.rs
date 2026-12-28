@@ -150,7 +150,7 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
         ws: WorkspaceRuntime {
             workdir: dir.path().to_path_buf(),
             trust: TrustDecision::Untrusted,
-            runtime: test_resolved_runtime(),
+            runtime: test_resolved_runtime_with_worker(),
             wire,
         },
         plugins: WorkspacePlugins {
@@ -1751,7 +1751,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
     let model_a = test_catalog_model(TEST_MODEL, ProviderWire::OpenAi, false);
     let model_b = test_catalog_model(TEST_MODEL_ALT, ProviderWire::Anthropic, true);
 
-    let mut runtime = test_resolved_runtime();
+    let mut runtime = test_resolved_runtime_with_worker();
     runtime.model.catalog_model = Some(model_a.clone());
     let ws = WorkspaceRuntime {
         workdir: dir.path().to_path_buf(),
@@ -2063,6 +2063,19 @@ fn test_multi_model_runtime() -> ResolvedRuntime {
             reasoning_effort: None,
             pricing: None,
         },
+    );
+    runtime
+}
+
+fn test_resolved_runtime_with_worker() -> ResolvedRuntime {
+    let mut runtime = test_resolved_runtime();
+    runtime.subagent.base_profiles.insert(
+        "worker".to_owned(),
+        ox_core::config::AgentProfile::default(),
+    );
+    runtime.subagent.profiles.insert(
+        "worker".to_owned(),
+        ox_core::config::AgentProfile::default(),
     );
     runtime
 }

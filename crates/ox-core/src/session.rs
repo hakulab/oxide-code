@@ -195,14 +195,27 @@ pub enum SessionArchiveFilter {
 }
 
 impl SessionArchiveFilter {
-    pub(super) const fn sql_cte(self) -> &'static str {
+    pub(super) const fn sql_cte_for(self, has_archived_at: bool) -> &'static str {
+        if !has_archived_at {
+            return "";
+        }
         match self {
             Self::Active | Self::Archived => EFFECTIVE_ARCHIVED_CTE,
             Self::All => "",
         }
     }
 
-    pub(super) const fn sql_predicate(self, qualified: bool) -> &'static str {
+    pub(super) const fn sql_predicate_for(
+        self,
+        qualified: bool,
+        has_archived_at: bool,
+    ) -> &'static str {
+        if !has_archived_at {
+            return match self {
+                Self::Active | Self::All => "1 = 1",
+                Self::Archived => "1 = 0",
+            };
+        }
         match (self, qualified) {
             (Self::Active, false) => "id NOT IN (SELECT id FROM effective_archived)",
             (Self::Archived, false) => "id IN (SELECT id FROM effective_archived)",
@@ -541,10 +554,11 @@ impl SessionStore {
 
     /// Fetches a single session by identifier, returning `None` when it does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
+        let archived_at_expr = self.schema.archived_at_expr(false);
         let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, archived_at, {cost_expr}
+                   created_at, updated_at, {archived_at_expr}, {cost_expr}
             FROM sessions
             WHERE id = ?1
         "};
@@ -560,12 +574,14 @@ impl SessionStore {
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionRecord>, SessionError> {
-        let cte = filter.sql_cte();
-        let predicate = filter.sql_predicate(false);
+        let has_archived_at = self.schema.has_archived_at();
+        let cte = filter.sql_cte_for(has_archived_at);
+        let predicate = filter.sql_predicate_for(false, has_archived_at);
+        let archived_at_expr = self.schema.archived_at_expr(false);
         let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, archived_at, {cost_expr}
+                   created_at, updated_at, {archived_at_expr}, {cost_expr}
             FROM sessions
             WHERE {predicate}
             ORDER BY updated_at DESC, id ASC
@@ -623,17 +639,19 @@ impl SessionStore {
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
-        let cte = filter.sql_cte();
-        let predicate = filter.sql_predicate(false);
+        let has_archived_at = self.schema.has_archived_at();
+        let cte = filter.sql_cte_for(has_archived_at);
+        let predicate = filter.sql_predicate_for(false, has_archived_at);
         let root_predicate = if roots_only {
             "AND parent_session_id IS NULL"
         } else {
             ""
         };
+        let archived_at_expr = self.schema.archived_at_expr(false);
         let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, archived_at, {cost_expr}
+                   created_at, updated_at, {archived_at_expr}, {cost_expr}
             FROM sessions
             WHERE {predicate}
               AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
@@ -677,11 +695,13 @@ impl SessionStore {
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let cte = filter.sql_cte();
-        let predicate = filter.sql_predicate(true);
+        let has_archived_at = self.schema.has_archived_at();
+        let cte = filter.sql_cte_for(has_archived_at);
+        let predicate = filter.sql_predicate_for(true, has_archived_at);
+        let archived_at_expr = self.schema.archived_at_expr(true);
         let sql = formatdoc! {"
             {cte}SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at, s.archived_at,
+                   s.created_at, s.updated_at, {archived_at_expr},
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
             FROM sessions s
@@ -701,15 +721,17 @@ impl SessionStore {
         &self,
         parent_id: &str,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
+        let archived_at_expr = self.schema.archived_at_expr(true);
+        let sql = formatdoc! {"
             SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at, s.archived_at,
+                   s.created_at, s.updated_at, {archived_at_expr},
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
             FROM sessions s
             WHERE s.parent_session_id = ?1
             ORDER BY s.updated_at DESC, s.id ASC
-        "})?;
+        "};
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(params![parent_id], row_to_session_summary)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -739,6 +761,9 @@ impl SessionStore {
     /// Returns the identifier of an archived ancestor of `id`, or `None` if no ancestor is
     /// archived.
     pub fn archived_ancestor_id(&self, id: &str) -> Result<Option<String>, SessionError> {
+        if !self.schema.has_archived_at() {
+            return Ok(None);
+        }
         archived_ancestor_id_conn(&self.conn, id)
     }
 

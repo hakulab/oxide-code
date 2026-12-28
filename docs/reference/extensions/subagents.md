@@ -99,7 +99,7 @@ The root agent starts at depth `0`. An agent at `max_depth` (default `3`) can ru
 
 ## `invoke_subagent` Tool
 
-Use `invoke_subagent` to delegate a task to a child agent. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description. When configured `[models.<name>]` entries are present, it also appends a bounded `Available model keys:` summary showing each key and its provider alias.
+Use `invoke_subagent` to delegate a task to a child agent. `invoke_subagent` is registered only when at least one agent profile is configured. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description. When configured `[models.<name>]` entries are present, it also appends a bounded `Available model keys:` summary showing each key and its provider alias.
 
 | Argument             | Type              | Default                                                                           | Description                                                                                                                                                                       |
 | -------------------- | ----------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -32,6 +32,7 @@ pub(super) struct SchemaCaps {
     pub(super) has_file_snapshots: bool,
     message_loaded_skills_expr: &'static str,
     message_display_expr: &'static str,
+    session_archived_at_expr: &'static str,
     session_cost_expr: &'static str,
     compaction_select_columns: Cow<'static, str>,
 }
@@ -44,6 +45,7 @@ impl SchemaCaps {
             has_file_snapshots: true,
             message_loaded_skills_expr: "loaded_skills",
             message_display_expr: "display",
+            session_archived_at_expr: "archived_at",
             session_cost_expr: "cost_micros",
             compaction_select_columns: Cow::Borrowed(FULL_COMPACTION_SELECT_COLUMNS),
         }
@@ -59,6 +61,8 @@ impl SchemaCaps {
         let message_loaded_skills_expr =
             column_or_default(&message_cols, MESSAGE_V2_COLUMNS, "loaded_skills");
         let message_display_expr = column_or_default(&message_cols, MESSAGE_V2_COLUMNS, "display");
+        let session_archived_at_expr =
+            column_or_default(&session_cols, SESSION_V2_COLUMNS, "archived_at");
         let session_cost_expr = column_or_default(&session_cols, SESSION_V2_COLUMNS, "cost_micros");
 
         let compaction_select_columns = if COMPACTION_V2_COLUMNS
@@ -85,6 +89,7 @@ impl SchemaCaps {
             has_file_snapshots,
             message_loaded_skills_expr,
             message_display_expr,
+            session_archived_at_expr,
             session_cost_expr,
             compaction_select_columns,
         })
@@ -96,6 +101,18 @@ impl SchemaCaps {
 
     pub(super) const fn display_expr(&self) -> &'static str {
         self.message_display_expr
+    }
+
+    pub(super) fn has_archived_at(&self) -> bool {
+        self.session_archived_at_expr == "archived_at"
+    }
+
+    pub(super) fn archived_at_expr(&self, qualified: bool) -> &'static str {
+        match (self.has_archived_at(), qualified) {
+            (true, true) => "s.archived_at",
+            (true, false) => "archived_at",
+            (false, _) => "NULL",
+        }
     }
 
     pub(super) const fn cost_expr(&self) -> &'static str {
@@ -111,7 +128,10 @@ impl SchemaCaps {
 /// between schema migration and read-only probing.
 type ColumnUpgrade = (&'static str, &'static str, &'static str);
 
-const SESSION_V2_COLUMNS: &[ColumnUpgrade] = &[("cost_micros", "INTEGER", "NULL")];
+const SESSION_V2_COLUMNS: &[ColumnUpgrade] = &[
+    ("archived_at", "INTEGER", "NULL"),
+    ("cost_micros", "INTEGER", "NULL"),
+];
 
 const MESSAGE_V2_COLUMNS: &[ColumnUpgrade] = &[
     ("loaded_skills", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
@@ -147,9 +167,6 @@ const FRESH_V2_CORE_DDL: &str = indoc! {"
 
     CREATE INDEX IF NOT EXISTS idx_sessions_parent_id
         ON sessions (parent_session_id, updated_at DESC, id ASC);
-
-    CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
-        ON sessions (archived_at, updated_at DESC, id ASC);
 
     CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -191,6 +208,11 @@ const FRESH_V2_CORE_DDL: &str = indoc! {"
         ON compactions (session_id, up_to_seq DESC, id DESC);
 "};
 
+const SESSION_ARCHIVED_INDEX_DDL: &str = indoc! {"
+    CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
+        ON sessions (archived_at, updated_at DESC, id ASC);
+"};
+
 const FILE_SNAPSHOTS_DDL: &str = indoc! {"
     CREATE TABLE IF NOT EXISTS file_snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,16 +252,16 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
 
     if version == 0 {
         tx.execute_batch(FRESH_V2_CORE_DDL)?;
-        tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
     } else {
         ensure_table_columns(&tx, "sessions", SESSION_V2_COLUMNS)?;
         ensure_table_columns(&tx, "messages", MESSAGE_V2_COLUMNS)?;
         ensure_table_columns(&tx, "compactions", COMPACTION_V2_COLUMNS)?;
-        tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
         if version < 2 {
             unwrap_v1_compaction_summaries(&tx)?;
         }
     }
+    tx.execute_batch(SESSION_ARCHIVED_INDEX_DDL)?;
+    tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
 
     tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;
