@@ -24,7 +24,7 @@ use ox_core::test_support::{
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig,
-    SessionCloseResult, SessionForkParams, SessionRewindParams,
+    SessionCloseResult, SessionForkParams, SessionInjectContextResult, SessionRewindParams,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1190,6 +1190,89 @@ async fn session_close_if_last_client_roundtrip_detaches_rejects_observer_and_cl
         }
     );
     assert_eq!(c2.status().await.expect("status").live_sessions, 0);
+
+    shutdown.cancel();
+    server_task.await.expect("join").expect("server ok");
+}
+
+#[tokio::test]
+async fn session_inject_context_roundtrip_persists_replays_and_rejects_observer() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+    ));
+    let (socket_path, shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        Some(Arc::clone(&store)),
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        |_req, cwd| {
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+            let agent = AgentTestBuilder::new(cwd).wire(wire).build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("c1 init");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let injected = "$ pwd\n(exit 0)\n/work";
+    let res = c1
+        .session_inject_context(&session_id, injected)
+        .await
+        .expect("session_inject_context");
+    assert_eq!(res, SessionInjectContextResult { message_count: 1 });
+
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&session_id)
+        .expect("load persisted");
+    assert_eq!(persisted, vec![ox_core::message::Message::user(injected)]);
+
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("c2 init");
+    let attached = c2
+        .attach(&session_id, DaemonAttachMode::Interactive, None)
+        .await
+        .expect("c2 attach");
+    assert_eq!(attached.replayed_from, "snapshot");
+    let mut saw_injected = false;
+    while let Ok(Ok(Some(frame))) =
+        tokio::time::timeout(Duration::from_secs(2), c2.next_frame()).await
+    {
+        if let DaemonFrame::Notification(n) = frame
+            && n.method == "session/update"
+            && let Some(params) = n.params
+            && params["update"]["sessionUpdate"] == "user_message_chunk"
+            && params["update"]["content"]["text"] == injected
+        {
+            saw_injected = true;
+            break;
+        }
+    }
+    assert!(saw_injected, "expected replayed injected user message");
+
+    let mut obs = connect_ready(&socket_path).await;
+    _ = obs.initialize(None).await.expect("obs init");
+    _ = obs
+        .attach(&session_id, DaemonAttachMode::Observer, None)
+        .await
+        .expect("obs attach");
+    assert!(
+        obs.session_inject_context(&session_id, "blocked")
+            .await
+            .is_err()
+    );
 
     shutdown.cancel();
     server_task.await.expect("join").expect("server ok");

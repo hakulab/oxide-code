@@ -60,6 +60,7 @@ Persistence-backed session methods (`session/list`, `session/load`, `session/res
 | `_session/btw`                         | Client → Server | Runs an ephemeral read-only fork without persisting to SQLite, streaming `session/update` frames tagged with `params._meta.btwId`                                                                   |
 | `_session/detach_task`                 | Client → Server | Requests foreground-to-background promotion for the active turn's armed tool call (request or notification)                                                                                         |
 | `_session/context_metadata`            | Client → Server | Returns static session context metadata covering prompt token breakdown, tool schema tokens, tool counts, and compaction thresholds                                                                 |
+| `_session/inject_context`              | Client → Server | Appends a user context message to an idle live session without starting a turn or overwriting its title, persisting to SQLite when enabled                                                          |
 | `session/cancel`                       | Client → Server | Cancels the session's active and queued prompts, or acknowledges an idle session                                                                                                                    |
 | `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a single active or queued prompt matching `params.requestId` or `params.id` (no-op when unmatched)                                                                                          |
 | `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                                                           |
@@ -95,7 +96,7 @@ Each live ACP session runs on its own background worker task, and outbound frame
 
 ## Private Session Extensions
 
-In addition to `steering`, `initialize` advertises `rewind`, `compact`, `btw`, `detachTask`, and `contextMetadata` under `agentCapabilities._meta`:
+In addition to `steering`, `initialize` advertises `rewind`, `compact`, `btw`, `detachTask`, `contextMetadata`, and `injectContext` under `agentCapabilities._meta`:
 
 - **`_session/rewind`**: Rewinds an idle session before zero-based active user turn `turnIndex`, emits `session_rewound`, and resolves with `{ turnIndex, messageCount, messages, restoredFiles, bashCommands }` (returns `-32600` while a prompt turn is active):
 
@@ -111,6 +112,8 @@ In addition to `steering`, `initialize` advertises `rewind`, `compact`, `btw`, `
 - **`_session/detach_task`**: Signals the active turn to promote any armed backgroundable foreground tool call to the background. Accepts either a JSON-RPC request (resolving with `{ detached }`) or a fire-and-forget notification.
 
 - **`_session/context_metadata`**: Returns static context metadata for `sessionId`, including `promptBreakdown`, `toolSchemaTokens`, `toolCount`, `deferredToolsLoaded`, and optional compaction thresholds. Read-only observers can call this method without mutation access.
+
+- **`_session/inject_context`**: Appends `{ sessionId, content }` as a user message to an idle live session without starting a turn or overwriting the session title, persists it to SQLite when persistence is enabled, updates snapshot replay history, and resolves with `{ messageCount }`. Rejects read-only observers and returns `-32600` while a turn is running.
 
 ## Session Modes and Configuration Options
 

@@ -38,6 +38,10 @@ pub const SESSION_DETACH_TASK_METHOD: &str = "_session/detach_task";
 /// Private ACP JSON-RPC method querying static context metadata.
 pub const SESSION_CONTEXT_METADATA_METHOD: &str = "_session/context_metadata";
 
+/// Private ACP JSON-RPC method appending a user context message (such as `!cmd` shell output) to
+/// an idle live session without starting a turn.
+pub const SESSION_INJECT_CONTEXT_METHOD: &str = "_session/inject_context";
+
 /// Per-source estimated token breakdown of a rendered system prompt.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -324,6 +328,24 @@ pub struct SessionDetachTaskResult {
 pub struct SessionContextMetadataParams {
     /// Live session identifier to inspect.
     pub session_id: String,
+}
+
+/// Request parameters for `_session/inject_context`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInjectContextParams {
+    /// Live session identifier to append context to.
+    pub session_id: String,
+    /// User message text to append to the session history.
+    pub content: String,
+}
+
+/// Response payload for `_session/inject_context`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInjectContextResult {
+    /// Number of active messages in the session after appending the injected message.
+    pub message_count: usize,
 }
 
 /// Pure ACP `session/prompt` content block input for encoding without `ox-acp` or `ox-core`.

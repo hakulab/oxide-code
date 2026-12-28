@@ -15,11 +15,11 @@ use ox_daemon::{
     DaemonAttachParams, DaemonAttachResult, DaemonDetachParams, DaemonFrame,
     DaemonListSessionsParams, DaemonListSessionsResult, DaemonSessionInfo, SESSION_BTW_METHOD,
     SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
-    SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams, SessionCloseResult,
-    SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
+    SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams,
+    SessionCloseResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
     SessionContextMetadataResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
-    SessionRewindResult,
+    SessionInjectContextParams, SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -89,6 +89,7 @@ enum PendingRpcKind {
         reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
     },
     ContextMetadata,
+    InjectContext,
     SetConfigOption {
         session_id: String,
         config_id: String,
@@ -392,6 +393,10 @@ impl DaemonPump {
             DaemonCommand::QueryContextMetadata { session_id } => {
                 self.cmd_query_context_metadata(session_id).await
             }
+            DaemonCommand::InjectContext {
+                session_id,
+                content,
+            } => self.cmd_inject_context(session_id, content).await,
             DaemonCommand::DetachAndClose { session_id, ack_tx } => {
                 self.cmd_detach_and_close(session_id, ack_tx).await
             }
@@ -499,6 +504,18 @@ impl DaemonPump {
             SESSION_CONTEXT_METADATA_METHOD,
             SessionContextMetadataParams { session_id },
             PendingRpcKind::ContextMetadata,
+        )
+        .await
+    }
+
+    async fn cmd_inject_context(&mut self, session_id: String, content: String) -> bool {
+        self.send_typed_rpc(
+            SESSION_INJECT_CONTEXT_METHOD,
+            SessionInjectContextParams {
+                session_id,
+                content,
+            },
+            PendingRpcKind::InjectContext,
         )
         .await
     }
@@ -1047,6 +1064,9 @@ impl DaemonPump {
                     _ = self.daemon_tx.send(DaemonHostEvent::ContextMetadata(meta));
                 }
             }
+            PendingRpcKind::InjectContext => {
+                self.resp_inject_context(resp);
+            }
             PendingRpcKind::SetConfigOption {
                 session_id,
                 config_id,
@@ -1061,19 +1081,8 @@ impl DaemonPump {
                 return false;
             }
             PendingRpcKind::CloseBeforeShutdown { session_id, ack_tx } => {
-                let exit = match decode_rpc_result::<SessionCloseResult>(resp) {
-                    Ok(res) if res.detached => DaemonTuiExit {
-                        detached_session_id: Some(session_id),
-                        detached_other_clients: res.remaining_clients,
-                    },
-                    _ => DaemonTuiExit::default(),
-                };
                 return self
-                    .send_rpc_or_disconnect(
-                        "shutdown",
-                        json!({}),
-                        PendingRpcKind::QuitAck { exit, ack_tx },
-                    )
+                    .resp_close_before_shutdown(session_id, ack_tx, resp)
                     .await;
             }
             PendingRpcKind::QuitAck { exit, ack_tx } => {
@@ -1238,6 +1247,20 @@ impl DaemonPump {
         _ = reply_tx.send(Ok(()));
     }
 
+    fn resp_inject_context(&self, resp: RpcResponse) {
+        if let Some(err) = resp.error {
+            let message = err.message;
+            _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+                key: Some("shell.inject".to_owned()),
+                level: "error".to_owned(),
+                message: Some(format!(
+                    "Failed to inject shell output into daemon session: {message}"
+                )),
+                started_at_ms: None,
+            });
+        }
+    }
+
     async fn resp_set_config_option(
         &mut self,
         session_id: &str,
@@ -1295,6 +1318,27 @@ impl DaemonPump {
         }
 
         true
+    }
+
+    async fn resp_close_before_shutdown(
+        &mut self,
+        session_id: String,
+        ack_tx: oneshot::Sender<DaemonTuiExit>,
+        resp: RpcResponse,
+    ) -> bool {
+        let exit = match decode_rpc_result::<SessionCloseResult>(resp) {
+            Ok(res) if res.detached => DaemonTuiExit {
+                detached_session_id: Some(session_id),
+                detached_other_clients: res.remaining_clients,
+            },
+            _ => DaemonTuiExit::default(),
+        };
+        self.send_rpc_or_disconnect(
+            "shutdown",
+            json!({}),
+            PendingRpcKind::QuitAck { exit, ack_tx },
+        )
+        .await
     }
 }
 

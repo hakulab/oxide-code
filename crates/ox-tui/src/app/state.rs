@@ -1012,12 +1012,7 @@ impl TranscriptState {
         injected: bool,
     ) {
         if injected {
-            let status = exit_code.map_or_else(|| "error".to_owned(), |code| code.to_string());
-            let body = if output.is_empty() {
-                format!("$ {command}\n(exit {status})")
-            } else {
-                format!("$ {command}\n(exit {status})\n{output}")
-            };
+            let body = format_injected_shell_body(&command, &output, exit_code);
             self.messages.push(Message::user(body));
         }
         self.entries.push(TranscriptEntry::Shell {
@@ -1686,6 +1681,19 @@ impl Default for PermissionQueue {
             queued: VecDeque::new(),
             next_id: 1,
         }
+    }
+}
+
+pub(crate) fn format_injected_shell_body(
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+) -> String {
+    let status = exit_code.map_or_else(|| "error".to_owned(), |code| code.to_string());
+    if output.is_empty() {
+        format!("$ {command}\n(exit {status})")
+    } else {
+        format!("$ {command}\n(exit {status})\n{output}")
     }
 }
 

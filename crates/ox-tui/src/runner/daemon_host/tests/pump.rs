@@ -1388,3 +1388,125 @@ fn spawn_model_switch_daemon() -> MockDaemon {
         })
     })
 }
+
+#[tokio::test]
+async fn pump_inject_context_sends_rpc_and_surfaces_error_notice() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let daemon = spawn_inject_context_daemon(Arc::clone(&seen));
+
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
+
+    assert_eq!(
+        RunnerHost::<TestBackend>::inject_daemon_context(
+            &mut res.host,
+            "$ echo ok\n(exit 0)\nok".to_owned(),
+        ),
+        Some(Ok(()))
+    );
+    assert_eq!(
+        RunnerHost::<TestBackend>::inject_daemon_context(
+            &mut res.host,
+            "$ echo busy\n(exit 0)\nbusy".to_owned(),
+        ),
+        Some(Ok(()))
+    );
+
+    let mut saw_error_notice = false;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        if let DaemonHostEvent::Notice {
+            key,
+            level,
+            message: Some(msg),
+            ..
+        } = ev
+            && key.as_deref() == Some("shell.inject")
+            && level == "error"
+            && msg.contains("cannot inject context while a turn is running")
+        {
+            saw_error_notice = true;
+            break;
+        }
+    }
+    assert!(
+        saw_error_notice,
+        "expected error notice on inject RPC error"
+    );
+
+    let recorded = seen.lock().expect("lock").clone();
+    assert_eq!(
+        recorded,
+        vec![
+            ("s-inject".to_owned(), "$ echo ok\n(exit 0)\nok".to_owned()),
+            (
+                "s-inject".to_owned(),
+                "$ echo busy\n(exit 0)\nbusy".to_owned()
+            ),
+        ]
+    );
+
+    _ = res.host.finish().await;
+}
+
+fn spawn_inject_context_daemon(seen: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> MockDaemon {
+    MockDaemon::spawn(move |req, w| {
+        let seen = Arc::clone(&seen);
+        Box::pin(async move {
+            match req.method.as_str() {
+                "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+                "session/new" => {
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "sessionId": "s-inject",
+                            "modes": { "currentModeId": "manual" },
+                            "configOptions": []
+                        }),
+                    )
+                    .await;
+                }
+                ox_daemon::SESSION_INJECT_CONTEXT_METHOD => {
+                    let params = req.params.clone().unwrap_or(Value::Null);
+                    let sid = params["sessionId"].as_str().unwrap_or("").to_owned();
+                    let content = params["content"].as_str().unwrap_or("").to_owned();
+                    let count = {
+                        let mut guard = seen.lock().expect("lock");
+                        guard.push((sid, content));
+                        guard.len()
+                    };
+                    if count == 1 {
+                        send_ok(w, &req, json!({ "messageCount": 1 })).await;
+                    } else if let Some(id) = req.id.clone() {
+                        _ = write_message(
+                            w,
+                            &RpcResponse::err(
+                                id,
+                                RpcError::invalid_request(
+                                    "cannot inject context while a turn is running",
+                                ),
+                            ),
+                        )
+                        .await;
+                    }
+                }
+                "shutdown" => {
+                    send_ok(w, &req, json!({ "ok": true })).await;
+                    return false;
+                }
+                _ => send_ok(w, &req, json!({ "ok": true })).await,
+            }
+            true
+        })
+    })
+}

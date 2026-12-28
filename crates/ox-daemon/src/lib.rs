@@ -28,12 +28,13 @@ pub use protocol::{
     DaemonSessionInfo, DaemonShutdownParams, DaemonStatusResult, RestoredFileEntry,
     SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
     SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD,
-    SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionBtwResult,
-    SessionCloseParams, SessionCloseResult, SessionCompactParams, SessionCompactResult,
-    SessionContextMetadataParams, SessionContextMetadataResult, SessionDetachTaskParams,
-    SessionDetachTaskResult, SessionForkParams, SessionForkResult, SessionPromptTokenBreakdown,
-    SessionRewindParams, SessionRewindResult, encode_base64_attachment_block, encode_prompt_block,
-    encode_prompt_blocks,
+    SESSION_INJECT_CONTEXT_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD,
+    SessionBtwParams, SessionBtwResult, SessionCloseParams, SessionCloseResult,
+    SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SessionContextMetadataResult, SessionDetachTaskParams, SessionDetachTaskResult,
+    SessionForkParams, SessionForkResult, SessionInjectContextParams, SessionInjectContextResult,
+    SessionPromptTokenBreakdown, SessionRewindParams, SessionRewindResult,
+    encode_base64_attachment_block, encode_prompt_block, encode_prompt_blocks,
 };
 #[cfg(feature = "server")]
 pub use server::{DaemonServer, DaemonServerConfig};

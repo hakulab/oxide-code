@@ -29,7 +29,9 @@ use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
 use ox_protocol::plugin::EnqueueDelivery;
-use ox_protocol::session::{SessionCloseResult, SessionCompactResult, SessionDetachTaskResult};
+use ox_protocol::session::{
+    SessionCloseResult, SessionCompactResult, SessionDetachTaskResult, SessionInjectContextResult,
+};
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -193,6 +195,11 @@ pub(crate) enum SessionCommand {
     ContextMetadata {
         id: Option<Value>,
         reply_to: OutboundWriter,
+    },
+    InjectContext {
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        content: String,
     },
     SetMode {
         id: Option<Value>,
@@ -487,6 +494,12 @@ impl SessionWorker {
                 self.send_optional_result(&reply_to, id, result).await
             }
 
+            SessionCommand::InjectContext {
+                id,
+                reply_to,
+                content,
+            } => self.handle_inject_context(&reply_to, id, content).await == WriteStatus::Closed,
+
             SessionCommand::CancelSession { id, reply_to } => {
                 self.in_flight_commands.cancel_all();
                 self.client_router.deny_session_scoped_permissions().await;
@@ -512,20 +525,7 @@ impl SessionWorker {
             }
 
             SessionCommand::Close { id, reply_to } => {
-                self.session_cancel.cancel();
-                _ = self.cancel_queued_prompts().await;
-                self.cleanup_session().await;
-                self.session.agent().run_session_end_hooks().await;
-                self.session_lease = None;
-                if let Some(id) = id {
-                    let result = serde_json::to_value(SessionCloseResult {
-                        closed: true,
-                        detached: false,
-                        remaining_clients: 0,
-                    })
-                    .expect("serialize close result");
-                    _ = self.send_result_to(&reply_to, id, result).await;
-                }
+                self.handle_close_idle(id, &reply_to).await;
                 true
             }
 
@@ -537,6 +537,23 @@ impl SessionWorker {
             }
 
             shared => self.handle_shared_command(shared).await == WriteStatus::Closed,
+        }
+    }
+
+    async fn handle_close_idle(&mut self, id: Option<Value>, reply_to: &OutboundWriter) {
+        self.session_cancel.cancel();
+        _ = self.cancel_queued_prompts().await;
+        self.cleanup_session().await;
+        self.session.agent().run_session_end_hooks().await;
+        self.session_lease = None;
+        if let Some(id) = id {
+            let result = serde_json::to_value(SessionCloseResult {
+                closed: true,
+                detached: false,
+                remaining_clients: 0,
+            })
+            .expect("serialize close result");
+            _ = self.send_result_to(reply_to, id, result).await;
         }
     }
 
@@ -1037,6 +1054,16 @@ impl SessionWorker {
                     .then_some(WorkerControl::OutputClosed)
             }
 
+            SessionCommand::InjectContext { id, reply_to, .. } => (self
+                .send_error_to(
+                    &reply_to,
+                    id,
+                    RpcError::invalid_request("cannot inject context while a turn is running"),
+                )
+                .await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
             SessionCommand::CancelSession { id, reply_to } => {
                 if let Some(cancel_id) = id
                     && self.send_result_to(&reply_to, cancel_id, json!({})).await
@@ -1349,6 +1376,41 @@ impl SessionWorker {
             }
         }
         self.write_status()
+    }
+
+    async fn handle_inject_context(
+        &mut self,
+        reply_to: &OutboundWriter,
+        id: Option<Value>,
+        content: String,
+    ) -> WriteStatus {
+        let msg = Message::user(content);
+        let persist_err = self.session_store.as_ref().and_then(|store| {
+            lock_unpoisoned(store)
+                .append_message(&self.session_id, &msg)
+                .err()
+        });
+        if let Some(err) = persist_err {
+            return self
+                .send_error_to(
+                    reply_to,
+                    id,
+                    crate::internal_error(format!("failed to persist injected context: {err}")),
+                )
+                .await;
+        }
+        self.messages.push(msg);
+        self.event_bus.set_committed_messages(self.messages.clone());
+        lock_unpoisoned(&self.runtime_meta).updated_at_ms = Timestamp::now().as_millisecond();
+
+        let result = serde_json::to_value(SessionInjectContextResult {
+            message_count: self.messages.len(),
+        })
+        .expect("serialize inject context result");
+        match id {
+            Some(id) => self.send_result_to(reply_to, id, result).await,
+            None => self.write_status(),
+        }
     }
 
     async fn handle_set_mode(

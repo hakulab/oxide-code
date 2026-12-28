@@ -304,6 +304,15 @@ pub(super) trait RunnerHost<B: Backend> {
         None
     }
 
+    /// Appends a user context message (such as `!cmd` shell output) to an idle daemon session via
+    /// `_session/inject_context`.
+    fn inject_daemon_context(
+        &mut self,
+        _content: String,
+    ) -> Option<std::result::Result<(), String>> {
+        None
+    }
+
     fn take_daemon_event_rx(
         &mut self,
     ) -> Option<tokio::sync::mpsc::UnboundedReceiver<DaemonHostEvent>> {

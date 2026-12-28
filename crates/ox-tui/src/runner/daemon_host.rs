@@ -253,6 +253,10 @@ pub(super) enum DaemonCommand {
     QueryContextMetadata {
         session_id: String,
     },
+    InjectContext {
+        session_id: String,
+        content: String,
+    },
     DetachAndClose {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<()>,
@@ -555,6 +559,29 @@ where
                 session_id,
                 config_id: ACP_CONFIG_ID_MODEL.to_owned(),
                 value: Value::String(target.to_owned()),
+            })
+            .is_err()
+        {
+            return Some(Err("daemon connection closed".to_owned()));
+        }
+        Some(Ok(()))
+    }
+
+    fn inject_daemon_context(
+        &mut self,
+        content: String,
+    ) -> Option<std::result::Result<(), String>> {
+        if self.read_only {
+            return Some(Err(READ_ONLY_ERROR.to_owned()));
+        }
+        let Some(session_id) = self.current_session_id() else {
+            return Some(Err("no active daemon session".to_owned()));
+        };
+        if self
+            .cmd_tx
+            .send(DaemonCommand::InjectContext {
+                session_id,
+                content,
             })
             .is_err()
         {

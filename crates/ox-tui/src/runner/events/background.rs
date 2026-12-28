@@ -10,7 +10,8 @@ use super::today_cost::{
     apply_today_cost_outcome, handle_plugin_lifecycle_today_cost, request_today_cost_refresh,
 };
 use super::{drain_unbounded_events, schedule_agent_redraw};
-use crate::app::App;
+use crate::app::{App, format_injected_shell_body};
+use crate::notices::NoticeSeverity;
 use crate::runner::actions::{
     apply_auth_login_outcome, apply_clipboard_paste_outcome, apply_compact_outcome,
     apply_plugin_command_outcome, apply_plugin_load_outcome, apply_recap_outcome,
@@ -126,7 +127,20 @@ fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
     host: &mut H,
     outcome: ShellCommandOutcome,
 ) {
+    let injected_body = host
+        .is_daemon_mode()
+        .then(|| format_injected_shell_body(&outcome.command, &outcome.output, outcome.exit_code));
     app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, true);
+    if let Some(body) = injected_body {
+        if let Some(Err(err)) = host.inject_daemon_context(body) {
+            app.push_notice(
+                "shell.inject",
+                NoticeSeverity::Error,
+                format!("Failed to inject shell output into daemon session: {err}"),
+            );
+        }
+        return;
+    }
     if app.root_session_id().is_some() {
         persist_completed_turn(app, turn_persistence, host, false);
     } else if app.session_store().is_some() {
