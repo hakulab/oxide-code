@@ -918,13 +918,63 @@ fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
     message
 }
 
+const PERMISSION_ARG_PRIMARY_KEYS: &[&str] =
+    &["command", "path", "file_path", "pattern", "url", "query"];
+
 fn format_permission_prompt(request: &PendingPermissionRequest) -> (String, Option<String>) {
     let mut message = format!("Allow tool `{}` to run?", request.tool_name);
     if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
         message.push_str("\n\n");
         message.push_str(reason.trim());
     }
-    let arguments = (!request.arguments.is_null() && request.arguments != serde_json::json!({}))
-        .then(|| request.arguments.to_string());
+    let arguments = format_permission_arguments(&request.arguments);
     (message, arguments)
+}
+
+pub(super) fn format_permission_arguments(args: &Value) -> Option<String> {
+    match args {
+        Value::Null => None,
+        Value::Object(map) => {
+            let mut entries: Vec<(&str, &Value)> = map
+                .iter()
+                .filter(|(_, val)| !is_empty_permission_arg(val))
+                .map(|(k, v)| (k.as_str(), v))
+                .collect();
+            if entries.is_empty() {
+                return None;
+            }
+            entries.sort_by_key(|(key, _)| {
+                let rank = PERMISSION_ARG_PRIMARY_KEYS
+                    .iter()
+                    .position(|&primary| primary == *key)
+                    .unwrap_or(PERMISSION_ARG_PRIMARY_KEYS.len());
+                (rank, *key)
+            });
+            let lines: Vec<String> = entries
+                .into_iter()
+                .map(|(key, val)| {
+                    let formatted = match val {
+                        Value::String(s) => Cow::Borrowed(s.as_str()),
+                        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                            Cow::Owned(val.to_string())
+                        }
+                        Value::Null => Cow::Borrowed(""),
+                    };
+                    format!("{key}: {formatted}")
+                })
+                .collect();
+            Some(lines.join("\n"))
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+fn is_empty_permission_arg(val: &Value) -> bool {
+    match val {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(arr) => arr.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
 }

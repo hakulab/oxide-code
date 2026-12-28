@@ -489,6 +489,39 @@ fn welcome_screen_handles_zero_and_tiny_viewports_without_panicking() {
     }
 }
 
+#[test]
+fn welcome_screen_renders_daemon_badge_only_in_daemon_mode() {
+    let standalone = welcome_app().with_daemon_mode(false);
+    let standalone_rendered = render_to_string(&standalone, 100, 18);
+    assert!(
+        !standalone_rendered.contains("daemon"),
+        "standalone welcome banner must omit daemon badge:\n{standalone_rendered}"
+    );
+
+    let daemon_unicode = welcome_app().with_daemon_mode(true);
+    let unicode_rendered = render_to_string(&daemon_unicode, 100, 18);
+    assert!(
+        unicode_rendered.contains("● daemon"),
+        "daemon welcome banner must render Unicode daemon badge:\n{unicode_rendered}"
+    );
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii config");
+    let daemon_ascii = welcome_app()
+        .with_daemon_mode(true)
+        .with_tui_config(ascii_cfg);
+    let ascii_rendered = render_to_string(&daemon_ascii, 100, 18);
+    assert!(
+        ascii_rendered.contains("sandbox on | daemon"),
+        "daemon welcome banner must render ASCII daemon badge:\n{ascii_rendered}"
+    );
+    assert!(
+        !ascii_rendered.contains("● daemon"),
+        "ASCII preset must not emit Unicode bullet:\n{ascii_rendered}"
+    );
+}
+
 fn welcome_app() -> App {
     let mut app = App::new(TEST_MODEL)
         .with_app_version("0.3.0")

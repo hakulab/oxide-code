@@ -350,14 +350,17 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
 
     spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
 
+    let active_badge_style = theme
+        .diff
+        .added
+        .fg
+        .or(theme.code.string.fg)
+        .map_or(theme.tool.ok, |fg| Style::default().fg(fg));
     let (sandbox_text, sandbox_style) = if app.sandbox_enabled() {
-        let style = theme
-            .diff
-            .added
-            .fg
-            .or(theme.code.string.fg)
-            .map_or(theme.tool.ok, |fg| Style::default().fg(fg));
-        (if ascii { "sandbox on" } else { "● sandbox" }, style)
+        (
+            if ascii { "sandbox on" } else { "● sandbox" },
+            active_badge_style,
+        )
     } else {
         (
             if ascii {
@@ -372,6 +375,15 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
         Span::styled(sandbox_text, sandbox_style),
         HitTarget::WelcomeAction(WelcomeAction::Doctor),
     ));
+
+    if app.is_daemon_mode() {
+        let daemon_text = if ascii { "daemon" } else { "● daemon" };
+        spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
+        spans.push(WelcomeSpan::plain(Span::styled(
+            daemon_text,
+            active_badge_style,
+        )));
+    }
 
     spans
 }

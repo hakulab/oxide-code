@@ -10,7 +10,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │                                                                                        │
 │ confirm shell                                                                          │
 │                                                                                        │
-│ {"command":"echo rewritten-safe"}                                                      │
+│ command: echo rewritten-safe                                                           │
 │                                                                                        │
 │  [y] Allow once    [n] Deny                                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯

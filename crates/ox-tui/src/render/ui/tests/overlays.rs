@@ -966,8 +966,41 @@ fn permission_overlay_preserves_arguments_after_html_like_reason() {
 
     let rendered = render_to_string(&app, 90, 16);
     assert!(
-        rendered.contains(r#"{"command":"echo visible-after-html"}"#),
-        "HTML-like hook reason must not hide serialized arguments:\n{rendered}"
+        rendered.contains("command: echo visible-after-html"),
+        "HTML-like hook reason must not hide formatted arguments:\n{rendered}"
+    );
+}
+
+#[test]
+fn permission_overlay_preserves_multiline_and_multikey_argument_lines() {
+    let mut app = test_app();
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        "bash",
+        json!({
+            "command": "echo first\necho second",
+            "timeout": 30
+        }),
+        None,
+        reply_tx,
+    ));
+
+    let rendered = render_to_string(&app, 90, 18);
+    assert!(
+        rendered.contains("command: echo first"),
+        "missing first command line:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("echo second"),
+        "missing second command line:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("timeout: 30"),
+        "missing separate timeout line:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("secondtimeout"),
+        "newlines between argument lines must not be stripped:\n{rendered}"
     );
 }
 

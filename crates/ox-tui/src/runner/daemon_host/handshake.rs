@@ -8,7 +8,7 @@ use ox_core::permissions::SessionMode;
 use ox_daemon::{DaemonAttachMode, DaemonClient, SESSION_FORK_METHOD};
 use serde_json::{Value, json};
 
-use super::translate::parse_config_options;
+use super::translate::{DaemonConfigUpdate, EffortUpdate, parse_config_options};
 use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL, DaemonSessionStartup};
 
 #[derive(Default)]
@@ -25,9 +25,7 @@ pub(super) enum StartupReplay {
 pub(super) struct StartupSessionState {
     pub(super) session_id: Option<String>,
     pub(super) read_only: bool,
-    pub(super) mode: Option<SessionMode>,
-    pub(super) model: Option<String>,
-    pub(super) effort: Option<ReasoningEffort>,
+    pub(super) config: DaemonConfigUpdate,
     pub(super) replay: StartupReplay,
 }
 
@@ -52,13 +50,10 @@ pub(super) async fn perform_startup_session(
                 replayed_from_snapshot: attached.replayed_from == "snapshot",
                 is_busy: attached.state != "idle",
             };
-            extract_modes_and_config(
+            state.config.merge(extract_modes_and_config(
                 Some(&attached.modes),
                 Some(&attached.config_options),
-                &mut state.mode,
-                &mut state.model,
-                &mut state.effort,
-            );
+            ));
         }
         DaemonSessionStartup::Resume(session_id) => {
             attach_or_load_into(client, &session_id, cwd_str, &mut state).await?;
@@ -88,12 +83,9 @@ pub(super) async fn perform_startup_session(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            extract_modes_and_config_from_value(
-                &res,
-                &mut state.mode,
-                &mut state.model,
-                &mut state.effort,
-            );
+            state
+                .config
+                .merge(extract_modes_and_config_from_value(&res));
         }
         DaemonSessionStartup::Pick => {}
     }
@@ -107,78 +99,78 @@ pub(super) async fn apply_initial_session_options(
     initial_effort: Option<ReasoningEffort>,
     initial_mode: Option<SessionMode>,
     state: &mut StartupSessionState,
-) {
+) -> Result<()> {
     if let Some(model) = initial_model {
-        _ = client
+        let res = client
             .call(
                 "session/set_config_option",
                 json!({ "sessionId": sid, "configId": ACP_CONFIG_ID_MODEL, "value": model }),
             )
-            .await;
-        state.model = Some(model);
+            .await
+            .with_context(|| format!("failed to select model `{model}`"))?;
+        let extracted = extract_modes_and_config_from_value(&res);
+        let has_model = extracted.model.is_some();
+        state.config.merge(extracted);
+        if !has_model {
+            state.config.model = Some(model);
+        }
     }
     if let Some(effort) = initial_effort {
-        if let Ok(val) = serde_json::to_value(effort) {
-            _ = client
-                .call(
-                    "session/set_config_option",
-                    json!({ "sessionId": sid, "configId": ACP_CONFIG_ID_THOUGHT_LEVEL, "value": val }),
-                )
-                .await;
+        let val = serde_json::to_value(effort)
+            .with_context(|| format!("failed to serialize reasoning effort `{effort}`"))?;
+        let res = client
+            .call(
+                "session/set_config_option",
+                json!({ "sessionId": sid, "configId": ACP_CONFIG_ID_THOUGHT_LEVEL, "value": val }),
+            )
+            .await
+            .with_context(|| format!("failed to set reasoning effort `{effort}`"))?;
+        let extracted = extract_modes_and_config_from_value(&res);
+        let has_effort = extracted.effort != EffortUpdate::Unchanged;
+        state.config.merge(extracted);
+        if !has_effort {
+            state.config.effort = EffortUpdate::Set(effort);
         }
-        state.effort = Some(effort);
     }
     if let Some(mode) = initial_mode {
+        let mode_str = mode.as_str();
         _ = client
             .call(
                 "session/set_mode",
-                json!({ "sessionId": sid, "modeId": mode.as_str() }),
+                json!({ "sessionId": sid, "modeId": mode_str }),
             )
-            .await;
-        state.mode = Some(mode);
+            .await
+            .with_context(|| format!("failed to set session mode `{mode_str}`"))?;
+        state.config.mode = Some(mode);
     }
+    Ok(())
 }
 
-pub(super) fn extract_modes_and_config_from_value(
-    res: &Value,
-    mode: &mut Option<SessionMode>,
-    model: &mut Option<String>,
-    effort: &mut Option<ReasoningEffort>,
-) {
-    extract_modes_and_config(
-        res.get("modes"),
-        res.get("configOptions"),
-        mode,
-        model,
-        effort,
-    );
+pub(super) fn extract_modes_and_config_from_value(res: &Value) -> DaemonConfigUpdate {
+    extract_modes_and_config(res.get("modes"), res.get("configOptions"))
 }
 
 pub(super) fn extract_modes_and_config(
     modes_val: Option<&Value>,
     config_options: Option<&Value>,
-    mode: &mut Option<SessionMode>,
-    model: &mut Option<String>,
-    effort: &mut Option<ReasoningEffort>,
-) {
+) -> DaemonConfigUpdate {
+    let mut extracted = DaemonConfigUpdate::default();
     if let Some(mode_id) = modes_val
         .and_then(|m| m.get("currentModeId"))
         .and_then(Value::as_str)
     {
-        *mode = mode_id.parse::<SessionMode>().ok();
+        extracted.mode = mode_id.parse::<SessionMode>().ok();
     }
     if let Some(opts) = config_options.and_then(Value::as_array) {
-        let (parsed_model, parsed_effort, parsed_mode) = parse_config_options(opts);
-        if parsed_model.is_some() {
-            *model = parsed_model;
-        }
-        if parsed_effort.is_some() {
-            *effort = parsed_effort;
-        }
-        if mode.is_none() {
-            *mode = parsed_mode;
+        let parsed = parse_config_options(opts);
+        extracted.model = parsed.model;
+        extracted.model_options = parsed.model_options;
+        extracted.effort = parsed.effort;
+        if extracted.mode.is_none() {
+            extracted.mode = parsed.mode;
         }
     }
+    extracted
 }
 
 async fn create_new_daemon_session(
@@ -194,7 +186,9 @@ async fn create_new_daemon_session(
         .get("sessionId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    extract_modes_and_config_from_value(&res, &mut state.mode, &mut state.model, &mut state.effort);
+    state
+        .config
+        .merge(extract_modes_and_config_from_value(&res));
     Ok(())
 }
 
@@ -210,18 +204,14 @@ async fn attach_or_load_into(
         replayed_from_snapshot: attached.replayed_from_snapshot,
         is_busy: attached.is_busy,
     };
-    state.mode = attached.mode;
-    state.model = attached.model;
-    state.effort = attached.effort;
+    state.config.merge(attached.config);
     Ok(())
 }
 
 struct AttachOrLoadOutcome {
     replayed_from_snapshot: bool,
     is_busy: bool,
-    mode: Option<SessionMode>,
-    model: Option<String>,
-    effort: Option<ReasoningEffort>,
+    config: DaemonConfigUpdate,
 }
 
 async fn try_attach_or_load(
@@ -233,22 +223,12 @@ async fn try_attach_or_load(
         .attach(session_id, DaemonAttachMode::Interactive, None)
         .await
     {
-        let mut mode = None;
-        let mut model = None;
-        let mut effort = None;
-        extract_modes_and_config(
-            Some(&attached.modes),
-            Some(&attached.config_options),
-            &mut mode,
-            &mut model,
-            &mut effort,
-        );
+        let config =
+            extract_modes_and_config(Some(&attached.modes), Some(&attached.config_options));
         return Ok(AttachOrLoadOutcome {
             replayed_from_snapshot: attached.replayed_from == "snapshot",
             is_busy: attached.state != "idle",
-            mode,
-            model,
-            effort,
+            config,
         });
     }
 
@@ -259,16 +239,11 @@ async fn try_attach_or_load(
         )
         .await
         .with_context(|| format!("failed to load daemon session {session_id}"))?;
-    let mut mode = None;
-    let mut model = None;
-    let mut effort = None;
-    extract_modes_and_config_from_value(&res, &mut mode, &mut model, &mut effort);
+    let config = extract_modes_and_config_from_value(&res);
     Ok(AttachOrLoadOutcome {
         replayed_from_snapshot: true,
         is_busy: false,
-        mode,
-        model,
-        effort,
+        config,
     })
 }
 

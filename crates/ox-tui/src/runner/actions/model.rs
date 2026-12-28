@@ -14,25 +14,13 @@ where
     H: RunnerHost<B>,
 {
     if let Some(daemon_res) = ctx.host.switch_daemon_model(target) {
-        match daemon_res {
-            Ok(()) => {
-                ctx.app.set_daemon_model(target.to_owned());
-                ctx.host.sync_context_metadata(ctx.app);
-                upsert_model_notice(
-                    ctx.app,
-                    MODEL_SWITCH_NOTICE_KEY,
-                    NoticeSeverity::Info,
-                    format!("Model: {target}"),
-                );
-            }
-            Err(err) => {
-                upsert_model_notice(
-                    ctx.app,
-                    MODEL_SWITCH_NOTICE_KEY,
-                    NoticeSeverity::Error,
-                    format!("Failed to switch model: {err}"),
-                );
-            }
+        if let Err(err) = daemon_res {
+            upsert_model_notice(
+                ctx.app,
+                MODEL_SWITCH_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to switch model: {err}"),
+            );
         }
         return;
     }
@@ -89,7 +77,7 @@ fn format_model_switch_notice(
     }
 }
 
-fn upsert_model_notice(
+pub(in crate::runner) fn upsert_model_notice(
     app: &mut App,
     key: &'static str,
     severity: NoticeSeverity,

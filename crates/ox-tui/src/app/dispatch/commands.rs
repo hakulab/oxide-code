@@ -84,12 +84,13 @@ impl App {
             CommandEffect::SubmitPrompt {
                 text,
                 loaded_skills,
+                display_text,
             } => self.guard_writable_idle(
                 "Cannot submit prompt while the agent is busy.",
                 AppAction::Submit {
                     content: vec![ContentBlock::Text { text }],
                     loaded_skills,
-                    display_content: None,
+                    display_content: display_text.map(|text| vec![ContentBlock::Text { text }]),
                 },
             ),
 
@@ -485,11 +486,60 @@ impl App {
         if self.guard_read_only_command() {
             return;
         }
-        let Some(resolver) = self.model_resolver() else {
-            self.queue_model_warning(MODEL_SWITCH_NOTICE_KEY, MODEL_SWITCHING_UNAVAILABLE_MESSAGE);
+        if self.is_daemon_mode() {
+            self.open_daemon_model_picker();
             return;
-        };
+        }
+        if let Some(resolver) = self.model_resolver() {
+            self.open_local_model_picker(&resolver);
+            return;
+        }
+        self.queue_model_warning(MODEL_SWITCH_NOTICE_KEY, MODEL_SWITCHING_UNAVAILABLE_MESSAGE);
+    }
 
+    fn open_daemon_model_picker(&mut self) {
+        if self.daemon_model_options().is_empty() {
+            let prefix = self.command_prefix();
+            self.queue_model_warning(
+                MODEL_SWITCH_NOTICE_KEY,
+                format!("No models advertised by daemon (use {prefix}model <name>)"),
+            );
+            return;
+        }
+
+        let meta = &self.active_session().meta;
+        let active_key = meta.active_model_key.as_deref();
+        let active_wire_model = meta.model.as_str();
+        let options = self.daemon_model_options();
+        let mut items = Vec::with_capacity(options.len());
+        let mut model_keys = Vec::with_capacity(options.len());
+        let mut selected = 0;
+
+        for (idx, option) in options.iter().enumerate() {
+            let is_active = active_key == Some(option.value.as_str())
+                || active_wire_model == option.value.as_str();
+            if is_active {
+                selected = idx;
+            }
+            let suffix = if is_active { " (active)" } else { "" };
+            let name = &option.name;
+            let label = match option.description.as_deref() {
+                Some(desc) if !desc.is_empty() && desc != name => {
+                    format!("{name} - {desc}{suffix}")
+                }
+                _ => format!("{name}{suffix}"),
+            };
+            items.push(label);
+            model_keys.push(option.value.clone());
+        }
+
+        self.open_overlay_with_kind(
+            Overlay::select_with_selected("Switch model", items, selected),
+            OverlayKind::ModelPicker { model_keys },
+        );
+    }
+
+    fn open_local_model_picker(&mut self, resolver: &ox_core::subagent::ConfigModelResolver) {
         let models = resolver.models();
         if models.is_empty() {
             let prefix = self.command_prefix();

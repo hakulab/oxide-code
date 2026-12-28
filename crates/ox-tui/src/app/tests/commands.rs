@@ -24,7 +24,9 @@ use ox_protocol::plugin::{
 };
 use tempfile::TempDir;
 
-use super::super::{App, AppAction, FullscreenMode, PluginLoadKind, TranscriptEntry};
+use super::super::{
+    App, AppAction, DaemonModelOption, FullscreenMode, PluginLoadKind, TranscriptEntry,
+};
 use super::{alt, ctrl, key, test_app, type_text};
 use crate::input::command::DaemonCommandSpec;
 use crate::input::keymap::{CommandId, KeyChord, KeySequence};
@@ -69,7 +71,9 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
                 .into(),
             }],
             loaded_skills: vec!["review".into()],
-            display_content: None,
+            display_content: Some(vec![ContentBlock::Text {
+                text: "/review crates/ox-tui".into(),
+            }]),
         })
     );
 
@@ -2152,4 +2156,112 @@ fn login_command_dispatches_respects_read_only_guard_and_cancels_on_esc() {
         .expect("read-only warning notice");
     assert_eq!(notice.severity, NoticeSeverity::Warn);
     assert!(notice.message.contains("read-only"));
+}
+
+#[test]
+fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
+    let mut app = test_app().with_daemon_mode(true);
+    app.set_daemon_model("alt".to_owned());
+    app.set_daemon_model_options(vec![
+        DaemonModelOption {
+            value: "primary".to_owned(),
+            name: "primary".to_owned(),
+            description: Some("Primary model".to_owned()),
+        },
+        DaemonModelOption {
+            value: "alt".to_owned(),
+            name: "alt".to_owned(),
+            description: Some("Alt model".to_owned()),
+        },
+    ]);
+
+    type_text(&mut app, "/model");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(Overlay::Select { title, list, .. }) = app.overlay() else {
+        panic!("expected daemon model picker overlay");
+    };
+    assert_eq!(title, "Switch model");
+    assert_eq!(list.selected, 1);
+    assert_eq!(
+        list.items,
+        vec![
+            "primary - Primary model".to_owned(),
+            "alt - Alt model (active)".to_owned(),
+        ]
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SwitchModel("primary".to_owned()))
+    );
+
+    let mut empty_app = test_app().with_daemon_mode(true);
+    type_text(&mut empty_app, "/model");
+    assert_eq!(empty_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(empty_app.overlay().is_none());
+    let warn = empty_app
+        .notices()
+        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+        .expect("empty daemon model options warning");
+    assert_eq!(warn.severity, NoticeSeverity::Warn);
+    assert!(
+        warn.message.contains("No models advertised by daemon"),
+        "unexpected warning message: {}",
+        warn.message
+    );
+}
+
+#[test]
+fn skill_command_submits_compact_display_content() {
+    let dir = TempDir::new().expect("tempdir");
+    write_test_skill(
+        dir.path(),
+        "review",
+        indoc! {"
+            ---
+            name: review
+            description: Review code changes
+            user-invocable: true
+            ---
+            Inspect all modified files carefully.
+        "},
+    );
+    let skills = Arc::new(SkillRegistry::discover(&[dir.path().to_path_buf()]));
+    let mut app = test_app().with_skills(&skills);
+
+    app.set_input("/review".into());
+    let Some(AppAction::Submit {
+        content,
+        loaded_skills,
+        display_content,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected Submit action for /review");
+    };
+    assert_eq!(loaded_skills, vec!["review"]);
+    assert_eq!(
+        display_content,
+        Some(vec![ContentBlock::Text {
+            text: "/review".to_owned(),
+        }])
+    );
+    assert!(matches!(
+        content.as_slice(),
+        [ContentBlock::Text { text }] if text.contains(r#"<skill name="review">"#)
+    ));
+
+    app.set_input("/review focus on tests".into());
+    let Some(AppAction::Submit {
+        display_content, ..
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected Submit action for /review with args");
+    };
+    assert_eq!(
+        display_content,
+        Some(vec![ContentBlock::Text {
+            text: "/review focus on tests".to_owned(),
+        }])
+    );
 }

@@ -41,6 +41,13 @@ pub const PERMISSION_TYPING_RECENCY: Duration = Duration::from_millis(1000);
 
 pub const PERMISSION_GUARD_WINDOW: Duration = Duration::from_millis(500);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DaemonModelOption {
+    pub(crate) value: String,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeBlockSurface {
     Transcript,

@@ -32,11 +32,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::handshake::{extract_modes_and_config, extract_modes_and_config_from_value};
 use super::translate::{
-    TranslatedSessionUpdate, build_permission_request_from_rpc, rpc_id_to_string,
-    translate_session_update,
+    DaemonConfigUpdate, TranslatedSessionUpdate, build_permission_request_from_rpc,
+    parse_config_options, rpc_id_to_string, translate_session_update,
 };
 use super::{
-    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonHostEvent, DaemonTuiExit, encode_content_blocks,
+    ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
+    encode_content_blocks,
 };
 
 pub(super) struct DaemonPumpStartup {
@@ -85,6 +86,11 @@ enum PendingRpcKind {
         reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
     },
     ContextMetadata,
+    SetConfigOption {
+        session_id: String,
+        config_id: String,
+        requested_value: Value,
+    },
     DetachAck {
         ack_tx: oneshot::Sender<()>,
     },
@@ -408,10 +414,15 @@ impl DaemonPump {
         config_id: String,
         value: Value,
     ) -> bool {
+        let requested_value = value.clone();
         self.send_rpc_or_disconnect(
             "session/set_config_option",
             json!({ "sessionId": session_id, "configId": config_id, "value": value }),
-            PendingRpcKind::FireAndForget,
+            PendingRpcKind::SetConfigOption {
+                session_id,
+                config_id,
+                requested_value,
+            },
         )
         .await
     }
@@ -873,18 +884,11 @@ impl DaemonPump {
                 }
             }
 
-            TranslatedSessionUpdate::ConfigOptionsUpdated {
-                session_id,
-                model,
-                effort,
-                mode,
-            } => {
+            TranslatedSessionUpdate::ConfigOptionsUpdated { session_id, update } => {
                 if self.is_primary_session(&session_id) {
-                    _ = self.daemon_tx.send(DaemonHostEvent::ConfigOptionsUpdated {
-                        model,
-                        effort,
-                        mode,
-                    });
+                    _ = self
+                        .daemon_tx
+                        .send(DaemonHostEvent::ConfigOptionsUpdated(update));
                 }
             }
 
@@ -1024,6 +1028,15 @@ impl DaemonPump {
                     _ = self.daemon_tx.send(DaemonHostEvent::ContextMetadata(meta));
                 }
             }
+            PendingRpcKind::SetConfigOption {
+                session_id,
+                config_id,
+                requested_value,
+            } => {
+                return self
+                    .resp_set_config_option(&session_id, &config_id, &requested_value, resp)
+                    .await;
+            }
             PendingRpcKind::DetachAck { ack_tx } => {
                 _ = ack_tx.send(());
                 return false;
@@ -1145,19 +1158,11 @@ impl DaemonPump {
                 for notification in &buffered {
                     self.dispatch_notification(notification);
                 }
-                let (mut mode, mut model, mut effort) = (None, None, None);
-                extract_modes_and_config(
-                    Some(&attached.modes),
-                    Some(&attached.config_options),
-                    &mut mode,
-                    &mut model,
-                    &mut effort,
-                );
-                _ = self.daemon_tx.send(DaemonHostEvent::ConfigOptionsUpdated {
-                    model,
-                    effort,
-                    mode,
-                });
+                let extracted =
+                    extract_modes_and_config(Some(&attached.modes), Some(&attached.config_options));
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::ConfigOptionsUpdated(extracted));
             } else {
                 for notification in &buffered {
                     self.dispatch_notification(notification);
@@ -1203,18 +1208,74 @@ impl DaemonPump {
             self.dispatch_notification(notification);
         }
         if let Some(res) = resp.result {
-            let (mut mode, mut model, mut effort) = (None, None, None);
-            extract_modes_and_config_from_value(&res, &mut mode, &mut model, &mut effort);
-            _ = self.daemon_tx.send(DaemonHostEvent::ConfigOptionsUpdated {
-                model,
-                effort,
-                mode,
-            });
+            let extracted = extract_modes_and_config_from_value(&res);
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ConfigOptionsUpdated(extracted));
         }
         _ = self
             .daemon_tx
             .send(DaemonHostEvent::ReplayComplete { is_busy: false });
         _ = reply_tx.send(Ok(()));
+    }
+
+    async fn resp_set_config_option(
+        &mut self,
+        session_id: &str,
+        config_id: &str,
+        requested_value: &Value,
+        resp: RpcResponse,
+    ) -> bool {
+        if !self.is_primary_session(session_id) {
+            return true;
+        }
+
+        if let Some(err) = resp.error {
+            if config_id == ACP_CONFIG_ID_MODEL {
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::ModelSwitchResult(Err(err.message)));
+            }
+            return true;
+        }
+
+        let mut resolved_model = None;
+        if let Some(opts) = resp
+            .result
+            .as_ref()
+            .and_then(|r| r.get("configOptions"))
+            .and_then(Value::as_array)
+        {
+            let parsed = parse_config_options(opts);
+            resolved_model.clone_from(&parsed.model);
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ConfigOptionsUpdated(parsed));
+        } else if config_id == ACP_CONFIG_ID_MODEL
+            && let Some(val) = requested_value.as_str().filter(|v| !v.is_empty())
+        {
+            resolved_model = Some(val.to_owned());
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ConfigOptionsUpdated(DaemonConfigUpdate {
+                    model: Some(val.to_owned()),
+                    ..DaemonConfigUpdate::default()
+                }));
+        }
+
+        if config_id == ACP_CONFIG_ID_MODEL {
+            let resolved = resolved_model
+                .or_else(|| requested_value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if !resolved.is_empty() {
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::ModelSwitchResult(Ok(resolved)));
+            }
+            return self.cmd_query_context_metadata(session_id.to_owned()).await;
+        }
+
+        true
     }
 }
 

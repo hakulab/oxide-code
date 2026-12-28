@@ -38,13 +38,13 @@ pub use self::daemon_host::{DaemonSessionStartup, DaemonTuiExit, DaemonTuiOption
 #[cfg(test)]
 use self::events::{FRAME_INTERVAL, handle_agent_event, handle_plugin_lifecycle_event};
 use self::events::{
-    apply_statusline_result, drain_btw_events, flush_pending_injected_shells,
-    flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event,
-    handle_daemon_select, handle_mailbox_notify, handle_notice_expiry, handle_optional_event,
-    handle_plugin_lifecycle_select, handle_plugin_task_select, handle_side_select,
-    handle_signal_event, handle_team_select, handle_terminal_select, handle_today_cost_rollover,
-    idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
-    notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
+    apply_daemon_config_update, apply_statusline_result, drain_btw_events,
+    flush_pending_injected_shells, flush_plugin_view_resize_debounce, handle_agent_select,
+    handle_background_event, handle_daemon_select, handle_mailbox_notify, handle_notice_expiry,
+    handle_optional_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
+    handle_side_select, handle_signal_event, handle_team_select, handle_terminal_select,
+    handle_today_cost_rollover, idle_compaction_deadline, next_agent_event, next_from_rx,
+    next_spinner_tick, notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
     reconcile_persisted_history_after_incomplete_turn, schedule_agent_redraw, sleep_until_optional,
     today_rollover_deadline, wait_for_mailbox_notify,
 };
@@ -222,9 +222,7 @@ fn apply_daemon_handshake(
         host,
         initial_session_id,
         initial_read_only,
-        initial_mode,
-        initial_model,
-        initial_effort,
+        initial_config,
         context_metadata,
     } = handshake;
     app.set_daemon_mode(true);
@@ -232,15 +230,7 @@ fn apply_daemon_handshake(
     if let Some(sid) = initial_session_id {
         app.set_session_id(sid);
     }
-    if let Some(mode) = initial_mode {
-        app.set_session_mode_silent(mode);
-    }
-    if let Some(model) = initial_model {
-        app.set_daemon_model(model);
-    }
-    if let Some(effort) = initial_effort {
-        app.set_reasoning_effort(Some(effort));
-    }
+    apply_daemon_config_update(app, initial_config);
     if let Some(meta) = context_metadata {
         app.set_context_metadata(meta);
     }

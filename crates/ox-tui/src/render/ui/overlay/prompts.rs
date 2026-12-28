@@ -290,14 +290,16 @@ pub(super) fn confirm_message_lines(
     let rendered = render_markdown(message, &md_opts);
     let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
     if let Some(arguments) = arguments {
-        let clean_args = crate::sanitize_body_line(arguments);
-        let arg_lines = wrap_lines(
-            &[Line::from(Span::styled(
-                clean_args,
-                ctx.theme.markdown.inline_code,
-            ))],
-            usize::from(content_width),
-        );
+        let raw_arg_lines: Vec<Line<'_>> = arguments
+            .lines()
+            .map(|line| {
+                Line::from(Span::styled(
+                    crate::sanitize_body_line(line),
+                    ctx.theme.markdown.inline_code,
+                ))
+            })
+            .collect();
+        let arg_lines = wrap_lines(&raw_arg_lines, usize::from(content_width));
         let needs_separator =
             !wrapped.is_empty() && !wrapped.last().is_some_and(|l| l.spans.is_empty());
         let fits_with_separator = wrapped.len() + 1 + arg_lines.len() <= max_body_rows;

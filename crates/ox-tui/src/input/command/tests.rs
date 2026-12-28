@@ -340,6 +340,7 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
             }
             .into(),
             loaded_skills: vec!["review".into()],
+            display_text: Some("/review".into()),
         })
     );
     assert_eq!(
@@ -354,6 +355,7 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
             }
             .into(),
             loaded_skills: vec!["review".into()],
+            display_text: Some("/review focus on error handling".into()),
         })
     );
 
@@ -699,7 +701,10 @@ async fn register_plugin_commands_normalizes_names_and_preserves_exact_skills() 
         Some(CommandEffect::SubmitPrompt {
             text,
             loaded_skills,
-        }) if text.contains(r#"<skill name="review">"#) && loaded_skills == vec!["review"]
+            display_text,
+        }) if text.contains(r#"<skill name="review">"#)
+            && loaded_skills == vec!["review"]
+            && display_text.as_deref() == Some("/review src")
     ));
     assert_eq!(
         registry.dispatch_stateless("/My-Plugin:review src"),
@@ -794,7 +799,10 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
         Some(CommandEffect::SubmitPrompt {
             text,
             loaded_skills,
-        }) if text.contains("Review carefully.") && loaded_skills == vec!["review"]
+            display_text,
+        }) if text.contains("Review carefully.")
+            && loaded_skills == vec!["review"]
+            && display_text.as_deref() == Some("/review")
     ));
     assert_eq!(
         registry.dispatch_stateless("/alpha:review"),
@@ -817,7 +825,10 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
         Some(CommandEffect::SubmitPrompt {
             text,
             loaded_skills,
-        }) if text.contains("Review carefully.") && loaded_skills == vec!["review"]
+            display_text,
+        }) if text.contains("Review carefully.")
+            && loaded_skills == vec!["review"]
+            && display_text.as_deref() == Some("/review")
     ));
 
     let gamma = mock_plugin("gamma", vec![plugin_cmd("stats", "Gamma stats")]).await;
