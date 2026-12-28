@@ -50,6 +50,21 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return None;
         }
+        if let Some((esc, ctrl_key)) = self.decompose_alt_ctrl_char(key, now) {
+            let first = self.handle_key_at(esc, now);
+            if self.should_quit {
+                return first;
+            }
+            let queued_before_second = self.pending_actions.len();
+            let second = self.handle_key_at(ctrl_key, now);
+            return match (first, second) {
+                (Some(first), Some(second)) => {
+                    self.pending_actions.insert(queued_before_second, second);
+                    Some(first)
+                }
+                (first, second) => first.or(second),
+            };
+        }
         self.last_click = None;
         let was_selecting = self.is_selecting_text();
         self.cancel_mouse_gesture();
@@ -65,6 +80,33 @@ impl App {
 
         let key_action = self.dispatch_key_at(key, prior_quit, now);
         self.combine_actions(expired_action, key_action)
+    }
+
+    /// Splits an unbound `Alt+Ctrl+<char>` event into `Esc` followed by `Ctrl+<char>`.
+    ///
+    /// Without Kitty keyboard enhancement, legacy VT terminals send `0x1b` followed by a control
+    /// byte for a rapid `Esc` then `Ctrl+<char>` sequence, which crossterm coalesces into a
+    /// single `Alt+Ctrl+<char>` event.
+    fn decompose_alt_ctrl_char(&self, key: KeyEvent, now: Instant) -> Option<(KeyEvent, KeyEvent)> {
+        let KeyCode::Char(ch) = key.code else {
+            return None;
+        };
+        if key.modifiers != (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return None;
+        }
+        if self.keymap.resolve_sequence(&[KeyChord::from(&key)]) != KeyMatch::None {
+            return None;
+        }
+        let continues_active_chord = self.pending_chord.as_ref().is_some_and(|pending| {
+            now.saturating_duration_since(pending.started_at) < pending.timeout
+        }) && self.continues_pending_chord(&key);
+        if continues_active_chord {
+            return None;
+        }
+        Some((
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL),
+        ))
     }
 
     fn dispatch_key_at(
