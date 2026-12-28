@@ -212,11 +212,11 @@
     "plugins": {
       "flake": false,
       "locked": {
-        "lastModified": 1798394414,
-        "narHash": "sha256-IMSTIbhf61AC3EW2rFDvUCWt+k4q/PmcaKMIeBiF9n8=",
+        "lastModified": 1798427244,
+        "narHash": "sha256-EU2drYwzxToIisonNMh5XUlLuTkU7H+LEF3M7zfbUgI=",
         "owner": "hakulab",
         "repo": "plugins",
-        "rev": "1c967770e8c8141c91b736fba53f06b5b235c24d",
+        "rev": "1f619a26267c81840c8213b6c90680d71ef8bb2d",
         "type": "github"
       },
       "original": {
