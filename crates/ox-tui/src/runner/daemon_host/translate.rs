@@ -26,16 +26,6 @@ pub(crate) enum EffortUpdate {
     Set(ReasoningEffort),
 }
 
-impl EffortUpdate {
-    pub(crate) fn apply_to(self, target: &mut Option<ReasoningEffort>) {
-        match self {
-            Self::Unchanged => {}
-            Self::Clear => *target = None,
-            Self::Set(effort) => *target = Some(effort),
-        }
-    }
-}
-
 /// Decoded session configuration update from ACP `configOptions`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DaemonConfigUpdate {
@@ -43,6 +33,23 @@ pub(crate) struct DaemonConfigUpdate {
     pub(crate) model_options: Vec<DaemonModelOption>,
     pub(crate) effort: EffortUpdate,
     pub(crate) mode: Option<SessionMode>,
+}
+
+impl DaemonConfigUpdate {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other.model.is_some() {
+            self.model = other.model;
+        }
+        if !other.model_options.is_empty() {
+            self.model_options = other.model_options;
+        }
+        if other.effort != EffortUpdate::Unchanged {
+            self.effort = other.effort;
+        }
+        if other.mode.is_some() {
+            self.mode = other.mode;
+        }
+    }
 }
 
 /// Pure translated representation of an inbound ACP `session/update` notification.

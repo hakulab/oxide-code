@@ -486,56 +486,14 @@ impl App {
         if self.guard_read_only_command() {
             return;
         }
-        if let Some(resolver) = self.model_resolver() {
-            let models = resolver.models();
-            if models.is_empty() {
-                let prefix = self.command_prefix();
-                self.queue_model_warning(
-                    MODEL_SWITCH_NOTICE_KEY,
-                    format!("No configured models in config.toml (use {prefix}model <name>)"),
-                );
-                return;
-            }
-
-            let meta = &self.active_session().meta;
-            let active_key = meta.active_model_key.as_deref();
-            let active_wire_model = meta.model.as_str();
-            let mut items = Vec::with_capacity(models.len());
-            let mut model_keys = Vec::with_capacity(models.len());
-            let mut selected = 0;
-
-            for (idx, (key, cfg)) in models.iter().enumerate() {
-                let is_active = match active_key {
-                    Some(active) => active == key,
-                    None => cfg.model == active_wire_model,
-                };
-                if is_active {
-                    selected = idx;
-                }
-                let suffix = if is_active { " (active)" } else { "" };
-                let provider = &cfg.provider;
-                let model = &cfg.model;
-                let label = if key == model {
-                    format!("{key} ({provider}){suffix}")
-                } else {
-                    format!("{key} - {model} ({provider}){suffix}")
-                };
-                items.push(label);
-                model_keys.push(key.clone());
-            }
-
-            self.open_overlay_with_kind(
-                Overlay::select_with_selected("Switch model", items, selected),
-                OverlayKind::ModelPicker { model_keys },
-            );
-            return;
-        }
-
         if self.is_daemon_mode() {
             self.open_daemon_model_picker();
             return;
         }
-
+        if let Some(resolver) = self.model_resolver() {
+            self.open_local_model_picker(&resolver);
+            return;
+        }
         self.queue_model_warning(MODEL_SWITCH_NOTICE_KEY, MODEL_SWITCHING_UNAVAILABLE_MESSAGE);
     }
 
@@ -564,14 +522,59 @@ impl App {
                 selected = idx;
             }
             let suffix = if is_active { " (active)" } else { "" };
+            let name = &option.name;
             let label = match option.description.as_deref() {
-                Some(desc) if !desc.is_empty() && desc != option.name => {
-                    format!("{} - {desc}{suffix}", option.name)
+                Some(desc) if !desc.is_empty() && desc != name => {
+                    format!("{name} - {desc}{suffix}")
                 }
-                _ => format!("{}{suffix}", option.name),
+                _ => format!("{name}{suffix}"),
             };
             items.push(label);
             model_keys.push(option.value.clone());
+        }
+
+        self.open_overlay_with_kind(
+            Overlay::select_with_selected("Switch model", items, selected),
+            OverlayKind::ModelPicker { model_keys },
+        );
+    }
+
+    fn open_local_model_picker(&mut self, resolver: &ox_core::subagent::ConfigModelResolver) {
+        let models = resolver.models();
+        if models.is_empty() {
+            let prefix = self.command_prefix();
+            self.queue_model_warning(
+                MODEL_SWITCH_NOTICE_KEY,
+                format!("No configured models in config.toml (use {prefix}model <name>)"),
+            );
+            return;
+        }
+
+        let meta = &self.active_session().meta;
+        let active_key = meta.active_model_key.as_deref();
+        let active_wire_model = meta.model.as_str();
+        let mut items = Vec::with_capacity(models.len());
+        let mut model_keys = Vec::with_capacity(models.len());
+        let mut selected = 0;
+
+        for (idx, (key, cfg)) in models.iter().enumerate() {
+            let is_active = match active_key {
+                Some(active) => active == key,
+                None => cfg.model == active_wire_model,
+            };
+            if is_active {
+                selected = idx;
+            }
+            let suffix = if is_active { " (active)" } else { "" };
+            let provider = &cfg.provider;
+            let model = &cfg.model;
+            let label = if key == model {
+                format!("{key} ({provider}){suffix}")
+            } else {
+                format!("{key} - {model} ({provider}){suffix}")
+            };
+            items.push(label);
+            model_keys.push(key.clone());
         }
 
         self.open_overlay_with_kind(

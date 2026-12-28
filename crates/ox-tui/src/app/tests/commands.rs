@@ -2160,16 +2160,6 @@ fn login_command_dispatches_respects_read_only_guard_and_cancels_on_esc() {
 
 #[test]
 fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
-    let mut empty_app = test_app().with_daemon_mode(true);
-    type_text(&mut empty_app, "/model");
-    assert_eq!(empty_app.handle_key(key(KeyCode::Enter)), None);
-    assert!(empty_app.overlay().is_none());
-    let warn = empty_app
-        .notices()
-        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
-        .expect("empty daemon model options warning");
-    assert_eq!(warn.severity, NoticeSeverity::Warn);
-
     let mut app = test_app().with_daemon_mode(true);
     app.set_daemon_model("alt".to_owned());
     app.set_daemon_model_options(vec![
@@ -2204,6 +2194,21 @@ fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::SwitchModel("primary".to_owned()))
+    );
+
+    let mut empty_app = test_app().with_daemon_mode(true);
+    type_text(&mut empty_app, "/model");
+    assert_eq!(empty_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(empty_app.overlay().is_none());
+    let warn = empty_app
+        .notices()
+        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+        .expect("empty daemon model options warning");
+    assert_eq!(warn.severity, NoticeSeverity::Warn);
+    assert!(
+        warn.message.contains("No models advertised by daemon"),
+        "unexpected warning message: {}",
+        warn.message
     );
 }
 

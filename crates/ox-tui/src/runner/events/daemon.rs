@@ -3,8 +3,9 @@
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 
-use crate::app::App;
+use crate::app::{App, MODEL_SWITCH_NOTICE_KEY};
 use crate::notices::NoticeSeverity;
+use crate::runner::actions::upsert_model_notice;
 use crate::runner::daemon_host::{DaemonConfigUpdate, DaemonHostEvent, EffortUpdate};
 use crate::runner::{LoopControl, LoopState};
 
@@ -86,6 +87,10 @@ pub(in crate::runner) fn apply_daemon_host_event(
             apply_daemon_config_update(app, update);
         }
 
+        DaemonHostEvent::ModelSwitchResult(result) => {
+            apply_daemon_model_switch_result(app, result);
+        }
+
         DaemonHostEvent::TeamEvent(team_event) => {
             app.apply_team_event(team_event);
         }
@@ -131,23 +136,6 @@ pub(in crate::runner) fn apply_daemon_host_event(
     LoopControl::Continue
 }
 
-fn apply_daemon_config_update(app: &mut App, update: DaemonConfigUpdate) {
-    if let Some(model) = update.model {
-        app.set_daemon_model(model);
-    }
-    if !update.model_options.is_empty() {
-        app.set_daemon_model_options(update.model_options);
-    }
-    match update.effort {
-        EffortUpdate::Unchanged => {}
-        EffortUpdate::Clear => app.set_reasoning_effort(None),
-        EffortUpdate::Set(effort) => app.set_reasoning_effort(Some(effort)),
-    }
-    if let Some(mode) = update.mode {
-        app.set_session_mode_silent(mode);
-    }
-}
-
 fn apply_daemon_notice(
     app: &mut App,
     key: Option<&str>,
@@ -172,5 +160,39 @@ fn apply_daemon_notice(
         app.push_notice(DAEMON_NOTICE_KEY, severity, msg.to_owned());
     } else {
         app.remove_notice(DAEMON_NOTICE_KEY);
+    }
+}
+
+pub(in crate::runner) fn apply_daemon_config_update(app: &mut App, update: DaemonConfigUpdate) {
+    if let Some(model) = update.model {
+        app.set_daemon_model(model);
+    }
+    if !update.model_options.is_empty() {
+        app.set_daemon_model_options(update.model_options);
+    }
+    match update.effort {
+        EffortUpdate::Unchanged => {}
+        EffortUpdate::Clear => app.set_reasoning_effort(None),
+        EffortUpdate::Set(effort) => app.set_reasoning_effort(Some(effort)),
+    }
+    if let Some(mode) = update.mode {
+        app.set_session_mode_silent(mode);
+    }
+}
+
+fn apply_daemon_model_switch_result(app: &mut App, result: Result<String, String>) {
+    match result {
+        Ok(model) => upsert_model_notice(
+            app,
+            MODEL_SWITCH_NOTICE_KEY,
+            NoticeSeverity::Info,
+            format!("Model: {model}"),
+        ),
+        Err(err) => upsert_model_notice(
+            app,
+            MODEL_SWITCH_NOTICE_KEY,
+            NoticeSeverity::Error,
+            format!("Failed to switch model: {err}"),
+        ),
     }
 }

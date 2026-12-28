@@ -50,7 +50,7 @@ use super::state::BackgroundEvent;
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
-use crate::app::{App, DaemonModelOption};
+use crate::app::App;
 use crate::clipboard::CopySummary;
 use crate::input::command::DaemonCommandSpec;
 use crate::notices::NoticeSeverity;
@@ -152,6 +152,8 @@ pub(super) enum DaemonHostEvent {
     ModeUpdated { mode: SessionMode },
     /// Session configuration options updated by the daemon.
     ConfigOptionsUpdated(DaemonConfigUpdate),
+    /// Confirmed or rejected model switch reply from `session/set_config_option`.
+    ModelSwitchResult(std::result::Result<String, String>),
     /// Background subagent or team event emitted by the daemon.
     TeamEvent(TeamEvent),
     /// Session was rewound on the daemon.
@@ -286,10 +288,7 @@ pub(super) struct DaemonHandshakeResult {
     pub(super) host: DaemonRunnerHost,
     pub(super) initial_session_id: Option<String>,
     pub(super) initial_read_only: bool,
-    pub(super) initial_mode: Option<SessionMode>,
-    pub(super) initial_model: Option<String>,
-    pub(super) initial_model_options: Vec<DaemonModelOption>,
-    pub(super) initial_effort: Option<ReasoningEffort>,
+    pub(super) initial_config: DaemonConfigUpdate,
     pub(super) context_metadata: Option<AgentContextMetadata>,
 }
 
@@ -393,10 +392,7 @@ impl DaemonRunnerHost {
             host,
             initial_session_id: startup.session_id,
             initial_read_only: read_only,
-            initial_mode: startup.mode,
-            initial_model: startup.model,
-            initial_model_options: startup.model_options,
-            initial_effort: startup.effort,
+            initial_config: startup.config,
             context_metadata,
         })
     }

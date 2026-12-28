@@ -920,8 +920,6 @@ fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {
 
 const PERMISSION_ARG_PRIMARY_KEYS: &[&str] =
     &["command", "path", "file_path", "pattern", "url", "query"];
-const PERMISSION_ARG_MAX_CHARS: usize = 240;
-const PERMISSION_ARG_MAX_LINES: usize = 4;
 
 fn format_permission_prompt(request: &PendingPermissionRequest) -> (String, Option<String>) {
     let mut message = format!("Allow tool `{}` to run?", request.tool_name);
@@ -945,31 +943,23 @@ pub(super) fn format_permission_arguments(args: &Value) -> Option<String> {
             if entries.is_empty() {
                 return None;
             }
-            entries.sort_by(|(a, _), (b, _)| {
-                let rank_a = PERMISSION_ARG_PRIMARY_KEYS
+            entries.sort_by_key(|(key, _)| {
+                let rank = PERMISSION_ARG_PRIMARY_KEYS
                     .iter()
-                    .position(|&key| key == *a);
-                let rank_b = PERMISSION_ARG_PRIMARY_KEYS
-                    .iter()
-                    .position(|&key| key == *b);
-                match (rank_a, rank_b) {
-                    (Some(ra), Some(rb)) => ra.cmp(&rb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => a.cmp(b),
-                }
+                    .position(|&primary| primary == *key)
+                    .unwrap_or(PERMISSION_ARG_PRIMARY_KEYS.len());
+                (rank, *key)
             });
             let lines: Vec<String> = entries
                 .into_iter()
                 .map(|(key, val)| {
-                    let raw = match val {
-                        Value::String(s) => s.clone(),
+                    let formatted = match val {
+                        Value::String(s) => Cow::Borrowed(s.as_str()),
                         Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
-                            val.to_string()
+                            Cow::Owned(val.to_string())
                         }
-                        Value::Null => String::new(),
+                        Value::Null => Cow::Borrowed(""),
                     };
-                    let formatted = truncate_permission_arg_value(&raw);
                     format!("{key}: {formatted}")
                 })
                 .collect();
@@ -986,26 +976,5 @@ fn is_empty_permission_arg(val: &Value) -> bool {
         Value::Array(arr) => arr.is_empty(),
         Value::Object(map) => map.is_empty(),
         Value::Bool(_) | Value::Number(_) => false,
-    }
-}
-
-fn truncate_permission_arg_value(raw: &str) -> String {
-    let mut lines = raw.lines();
-    let mut kept = Vec::new();
-    let mut truncated = false;
-    for line in lines.by_ref().take(PERMISSION_ARG_MAX_LINES) {
-        kept.push(line);
-    }
-    if lines.next().is_some() {
-        truncated = true;
-    }
-    let joined = kept.join("\n");
-    if joined.chars().count() > PERMISSION_ARG_MAX_CHARS {
-        let prefix: String = joined.chars().take(PERMISSION_ARG_MAX_CHARS).collect();
-        format!("{prefix}...")
-    } else if truncated {
-        format!("{joined}...")
-    } else {
-        joined
     }
 }

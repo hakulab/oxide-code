@@ -77,7 +77,7 @@ fn format_model_switch_notice(
     }
 }
 
-fn upsert_model_notice(
+pub(in crate::runner) fn upsert_model_notice(
     app: &mut App,
     key: &'static str,
     severity: NoticeSeverity,

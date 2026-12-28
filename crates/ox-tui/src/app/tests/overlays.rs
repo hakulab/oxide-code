@@ -2215,11 +2215,11 @@ fn palette_prefills_required_arg_commands_and_read_only_overlays_copy_with_y() {
 }
 
 #[test]
-fn format_permission_arguments_filters_orders_and_truncates() {
+fn format_permission_arguments_filters_orders_and_preserves_full_payload() {
     assert_eq!(format_permission_arguments(&serde_json::Value::Null), None);
-    assert_eq!(format_permission_arguments(&serde_json::json!({})), None);
+    assert_eq!(format_permission_arguments(&json!({})), None);
     assert_eq!(
-        format_permission_arguments(&serde_json::json!({
+        format_permission_arguments(&json!({
             "empty_str": "   ",
             "empty_arr": [],
             "empty_obj": {},
@@ -2228,7 +2228,7 @@ fn format_permission_arguments_filters_orders_and_truncates() {
         None
     );
 
-    let ordered = format_permission_arguments(&serde_json::json!({
+    let ordered = format_permission_arguments(&json!({
         "zeta": true,
         "alpha": 42,
         "command": "cargo test",
@@ -2244,36 +2244,33 @@ fn format_permission_arguments_filters_orders_and_truncates() {
             path: /repo/src
             alpha: 42
             nested: ["a","b"]
-            zeta: true"#}
+            zeta: true"#
+        }
     );
 
     let long_utf8 = "测".repeat(250);
-    let truncated_chars = format_permission_arguments(&serde_json::json!({
+    let full_long = format_permission_arguments(&json!({
         "command": long_utf8
     }))
-    .expect("truncated chars");
-    assert!(truncated_chars.starts_with("command: "));
-    assert!(truncated_chars.ends_with("..."));
-    assert_eq!(
-        truncated_chars
-            .strip_prefix("command: ")
-            .unwrap()
-            .strip_suffix("...")
-            .unwrap()
-            .chars()
-            .count(),
-        240
-    );
+    .expect("full long argument");
+    assert_eq!(full_long, format!("command: {long_utf8}"));
 
-    let many_lines = "l1\nl2\nl3\nl4\nl5\nl6";
-    let truncated_lines = format_permission_arguments(&serde_json::json!({
+    let many_lines = indoc! {"
+        l1
+        l2
+        l3
+        l4
+        l5
+        l6"
+    };
+    let full_lines = format_permission_arguments(&json!({
         "query": many_lines
     }))
-    .expect("truncated lines");
-    assert_eq!(truncated_lines, "query: l1\nl2\nl3\nl4...");
+    .expect("full multiline argument");
+    assert_eq!(full_lines, format!("query: {many_lines}"));
 
     assert_eq!(
-        format_permission_arguments(&serde_json::json!(["raw", 1])),
+        format_permission_arguments(&json!(["raw", 1])),
         Some(r#"["raw",1]"#.to_owned())
     );
 }

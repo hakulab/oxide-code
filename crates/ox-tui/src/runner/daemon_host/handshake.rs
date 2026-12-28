@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 
 use super::translate::{DaemonConfigUpdate, EffortUpdate, parse_config_options};
 use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL, DaemonSessionStartup};
-use crate::app::DaemonModelOption;
 
 #[derive(Default)]
 pub(super) enum StartupReplay {
@@ -26,26 +25,8 @@ pub(super) enum StartupReplay {
 pub(super) struct StartupSessionState {
     pub(super) session_id: Option<String>,
     pub(super) read_only: bool,
-    pub(super) mode: Option<SessionMode>,
-    pub(super) model: Option<String>,
-    pub(super) model_options: Vec<DaemonModelOption>,
-    pub(super) effort: Option<ReasoningEffort>,
+    pub(super) config: DaemonConfigUpdate,
     pub(super) replay: StartupReplay,
-}
-
-impl StartupSessionState {
-    fn apply_extracted(&mut self, extracted: DaemonConfigUpdate) {
-        if extracted.mode.is_some() {
-            self.mode = extracted.mode;
-        }
-        if extracted.model.is_some() {
-            self.model = extracted.model;
-        }
-        if !extracted.model_options.is_empty() {
-            self.model_options = extracted.model_options;
-        }
-        extracted.effort.apply_to(&mut self.effort);
-    }
 }
 
 pub(super) async fn perform_startup_session(
@@ -69,7 +50,7 @@ pub(super) async fn perform_startup_session(
                 replayed_from_snapshot: attached.replayed_from == "snapshot",
                 is_busy: attached.state != "idle",
             };
-            state.apply_extracted(extract_modes_and_config(
+            state.config.merge(extract_modes_and_config(
                 Some(&attached.modes),
                 Some(&attached.config_options),
             ));
@@ -102,7 +83,9 @@ pub(super) async fn perform_startup_session(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            state.apply_extracted(extract_modes_and_config_from_value(&res));
+            state
+                .config
+                .merge(extract_modes_and_config_from_value(&res));
         }
         DaemonSessionStartup::Pick => {}
     }
@@ -126,14 +109,10 @@ pub(super) async fn apply_initial_session_options(
             .await
             .with_context(|| format!("failed to select model `{model}`"))?;
         let extracted = extract_modes_and_config_from_value(&res);
-        if extracted.model.is_some()
-            || !extracted.model_options.is_empty()
-            || extracted.effort != EffortUpdate::Unchanged
-            || extracted.mode.is_some()
-        {
-            state.apply_extracted(extracted);
-        } else {
-            state.model = Some(model);
+        let has_model = extracted.model.is_some();
+        state.config.merge(extracted);
+        if !has_model {
+            state.config.model = Some(model);
         }
     }
     if let Some(effort) = initial_effort {
@@ -147,21 +126,22 @@ pub(super) async fn apply_initial_session_options(
             .await
             .with_context(|| format!("failed to set reasoning effort `{effort}`"))?;
         let extracted = extract_modes_and_config_from_value(&res);
-        if extracted.effort == EffortUpdate::Unchanged {
-            state.effort = Some(effort);
-        } else {
-            state.apply_extracted(extracted);
+        let has_effort = extracted.effort != EffortUpdate::Unchanged;
+        state.config.merge(extracted);
+        if !has_effort {
+            state.config.effort = EffortUpdate::Set(effort);
         }
     }
     if let Some(mode) = initial_mode {
+        let mode_str = mode.as_str();
         _ = client
             .call(
                 "session/set_mode",
-                json!({ "sessionId": sid, "modeId": mode.as_str() }),
+                json!({ "sessionId": sid, "modeId": mode_str }),
             )
             .await
-            .with_context(|| format!("failed to set session mode `{}`", mode.as_str()))?;
-        state.mode = Some(mode);
+            .with_context(|| format!("failed to set session mode `{mode_str}`"))?;
+        state.config.mode = Some(mode);
     }
     Ok(())
 }
@@ -206,7 +186,9 @@ async fn create_new_daemon_session(
         .get("sessionId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    state.apply_extracted(extract_modes_and_config_from_value(&res));
+    state
+        .config
+        .merge(extract_modes_and_config_from_value(&res));
     Ok(())
 }
 
@@ -222,7 +204,7 @@ async fn attach_or_load_into(
         replayed_from_snapshot: attached.replayed_from_snapshot,
         is_busy: attached.is_busy,
     };
-    state.apply_extracted(attached.config);
+    state.config.merge(attached.config);
     Ok(())
 }
 

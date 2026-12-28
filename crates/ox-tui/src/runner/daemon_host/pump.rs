@@ -1226,14 +1226,15 @@ impl DaemonPump {
         requested_value: &Value,
         resp: RpcResponse,
     ) -> bool {
+        if !self.is_primary_session(session_id) {
+            return true;
+        }
+
         if let Some(err) = resp.error {
             if config_id == ACP_CONFIG_ID_MODEL {
-                _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-                    key: Some("model.switch".to_owned()),
-                    level: "error".to_owned(),
-                    message: Some(format!("Failed to switch model: {}", err.message)),
-                    started_at_ms: None,
-                });
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::ModelSwitchResult(Err(err.message)));
             }
             return true;
         }
@@ -1267,12 +1268,9 @@ impl DaemonPump {
                 .or_else(|| requested_value.as_str().map(str::to_owned))
                 .unwrap_or_default();
             if !resolved.is_empty() {
-                _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-                    key: Some("model.switch".to_owned()),
-                    level: "info".to_owned(),
-                    message: Some(format!("Model: {resolved}")),
-                    started_at_ms: None,
-                });
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::ModelSwitchResult(Ok(resolved)));
             }
             return self.cmd_query_context_metadata(session_id.to_owned()).await;
         }

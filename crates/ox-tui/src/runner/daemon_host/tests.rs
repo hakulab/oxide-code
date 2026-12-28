@@ -376,6 +376,23 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
             },
         }
     );
+    assert_eq!(
+        translate_update(&json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                { "id": "mode", "currentValue": "plan" }
+            ]
+        })),
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                model: None,
+                model_options: Vec::new(),
+                effort: super::EffortUpdate::Unchanged,
+                mode: Some(SessionMode::Plan),
+            },
+        }
+    );
 }
 
 #[test]
@@ -911,6 +928,77 @@ fn apply_daemon_host_event_covers_all_variants() {
     let control =
         apply_daemon_host_event(DaemonHostEvent::Disconnected("eof".to_owned()), &mut app);
     assert!(matches!(control, LoopControl::Break));
+}
+
+#[test]
+fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    let advertised = vec![crate::app::DaemonModelOption {
+        value: "next-model".to_owned(),
+        name: "next-model".to_owned(),
+        description: Some("Next".to_owned()),
+    }];
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            model: Some("next-model".to_owned()),
+            model_options: advertised.clone(),
+            effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
+            mode: Some(SessionMode::Yolo),
+        }),
+        &mut app,
+    );
+    assert_eq!(app.model(), "next-model");
+    assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::Medium));
+    assert_eq!(app.daemon_model_options(), advertised.as_slice());
+    assert_eq!(app.session_mode(), SessionMode::Yolo);
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            model: None,
+            model_options: Vec::new(),
+            effort: super::EffortUpdate::Unchanged,
+            mode: Some(SessionMode::Manual),
+        }),
+        &mut app,
+    );
+    assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::Medium));
+    assert_eq!(app.daemon_model_options(), advertised.as_slice());
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            model: None,
+            model_options: Vec::new(),
+            effort: super::EffortUpdate::Clear,
+            mode: None,
+        }),
+        &mut app,
+    );
+    assert_eq!(app.reasoning_effort(), None);
+    assert_eq!(app.daemon_model_options(), advertised.as_slice());
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ModelSwitchResult(Ok("next-model".to_owned())),
+        &mut app,
+    );
+    let ok_notice = app
+        .notices()
+        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+        .expect("confirmed model switch notice");
+    assert_eq!(ok_notice.severity, crate::notices::NoticeSeverity::Info);
+    assert_eq!(ok_notice.message, "Model: next-model");
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ModelSwitchResult(Err("unknown model".to_owned())),
+        &mut app,
+    );
+    let err_notice = app
+        .notices()
+        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+        .expect("rejected model switch notice");
+    assert_eq!(err_notice.severity, crate::notices::NoticeSeverity::Error);
+    assert_eq!(err_notice.message, "Failed to switch model: unknown model");
 }
 
 #[test]

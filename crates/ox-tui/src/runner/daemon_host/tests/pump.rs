@@ -351,9 +351,12 @@ async fn handshake_startup_variants_and_initial_options() {
             .expect("connect");
         assert_eq!(res.initial_session_id.as_deref(), expected_sid);
         if expected_sid.is_some() {
-            assert_eq!(res.initial_model.as_deref(), Some("override-model"));
-            assert_eq!(res.initial_effort, Some(ReasoningEffort::Low));
-            assert_eq!(res.initial_mode, Some(SessionMode::Yolo));
+            assert_eq!(res.initial_config.model.as_deref(), Some("override-model"));
+            assert_eq!(
+                res.initial_config.effort,
+                super::super::EffortUpdate::Set(ReasoningEffort::Low)
+            );
+            assert_eq!(res.initial_config.mode, Some(SessionMode::Yolo));
         }
         let exit = res.host.finish().await;
         assert_eq!(exit.detached_session_id.as_deref(), expected_sid);
@@ -1030,6 +1033,176 @@ async fn handshake_fails_fast_when_initial_model_is_rejected() {
     );
 }
 
+#[tokio::test]
+async fn runtime_model_switch_confirms_on_ok_and_preserves_model_on_error() {
+    let daemon = spawn_model_switch_daemon();
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    assert_eq!(res.initial_config.model.as_deref(), Some("primary"));
+    assert_eq!(res.initial_config.model_options.len(), 2);
+    assert_eq!(res.initial_config.model_options[0].value, "primary");
+    assert_eq!(res.initial_config.model_options[1].value, "alt");
+
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
+
+    assert_eq!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "alt"),
+        Some(Ok(()))
+    );
+    let mut saw_config = false;
+    let mut saw_result = false;
+    let mut saw_meta = false;
+    while !(saw_config && saw_result && saw_meta) {
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("timeout waiting for model switch events")
+            .expect("daemon event");
+        match ev {
+            DaemonHostEvent::ConfigOptionsUpdated(update) => {
+                assert_eq!(update.model.as_deref(), Some("alt"));
+                assert_eq!(update.model_options.len(), 2);
+                assert_eq!(update.effort, super::super::EffortUpdate::Clear);
+                saw_config = true;
+            }
+            DaemonHostEvent::ModelSwitchResult(Ok(model)) => {
+                assert_eq!(model, "alt");
+                saw_result = true;
+            }
+            DaemonHostEvent::ContextMetadata(_) => saw_meta = true,
+            other => panic!("unexpected daemon event during confirmed model switch: {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "missing-model"),
+        Some(Ok(()))
+    );
+    let err_ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timeout waiting for model switch error result")
+        .expect("daemon event");
+    match err_ev {
+        DaemonHostEvent::ModelSwitchResult(Err(msg)) => {
+            assert!(
+                msg.contains("missing-model"),
+                "unexpected model switch error message: {msg}"
+            );
+        }
+        other => panic!("expected ModelSwitchResult(Err), got {other:?}"),
+    }
+
+    _ = res.host.finish().await;
+    while let Ok(ev) = rx.try_recv() {
+        assert!(
+            !matches!(
+                ev,
+                DaemonHostEvent::ConfigOptionsUpdated(_) | DaemonHostEvent::ContextMetadata(_)
+            ),
+            "rejected model switch must not emit config or metadata updates: {ev:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn daemon_handle_switch_model_does_not_optimistically_mutate_and_guards_unbound_session() {
+    let daemon = spawn_model_switch_daemon();
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        DaemonTuiOptions {
+            cwd: PathBuf::from("/work"),
+            startup: DaemonSessionStartup::Pick,
+            initial_model: None,
+            initial_effort: None,
+            initial_mode: None,
+        },
+        None,
+        false,
+    )
+    .await
+    .expect("connect unbound");
+    assert_eq!(
+        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "alt"),
+        Some(Err("no active daemon session".to_owned()))
+    );
+
+    let mut app = App::new("primary").with_daemon_mode(true);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut state =
+        crate::runner::state::LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+    let mut ctx = crate::runner::state::LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        host: &mut res.host,
+        state: &mut state,
+    };
+    _ = crate::runner::actions::handle_app_action(
+        &mut ctx,
+        crate::app::AppAction::SwitchModel("alt".to_owned()),
+    )
+    .await;
+    assert_eq!(app.model(), "primary");
+    let err_notice = app
+        .notices()
+        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+        .expect("unbound switch error notice");
+    assert_eq!(err_notice.severity, crate::notices::NoticeSeverity::Error);
+    assert!(err_notice.message.contains("no active daemon session"));
+    _ = res.host.finish().await;
+
+    let daemon2 = spawn_model_switch_daemon();
+    let client2 = daemon2.connect().await;
+    let mut bound = DaemonRunnerHost::connect(
+        client2,
+        DaemonTuiOptions {
+            cwd: PathBuf::from("/work"),
+            startup: DaemonSessionStartup::New,
+            initial_model: None,
+            initial_effort: None,
+            initial_mode: None,
+        },
+        None,
+        false,
+    )
+    .await
+    .expect("connect bound");
+    let mut app2 = App::new("primary").with_daemon_mode(true);
+    let mut state2 =
+        crate::runner::state::LoopState::new::<TestBackend, _>((80, 24), &mut app2, &bound.host);
+    let mut ctx2 = crate::runner::state::LoopContext {
+        terminal: &mut terminal,
+        app: &mut app2,
+        host: &mut bound.host,
+        state: &mut state2,
+    };
+    _ = crate::runner::actions::handle_app_action(
+        &mut ctx2,
+        crate::app::AppAction::SwitchModel("alt".to_owned()),
+    )
+    .await;
+    assert_eq!(
+        app2.model(),
+        "primary",
+        "daemon switch_model must not optimistically mutate app.model() before RPC confirmation"
+    );
+    assert!(
+        app2.notices()
+            .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+            .is_none(),
+        "daemon switch_model must wait for RPC confirmation before emitting a notice"
+    );
+    _ = bound.host.finish().await;
+}
+
 fn spawn_model_switch_daemon() -> MockDaemon {
     MockDaemon::spawn(|req, w| {
         Box::pin(async move {
@@ -1113,90 +1286,4 @@ fn spawn_model_switch_daemon() -> MockDaemon {
             true
         })
     })
-}
-
-#[tokio::test]
-async fn runtime_model_switch_confirms_on_ok_and_preserves_model_on_error() {
-    let daemon = spawn_model_switch_daemon();
-    let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect");
-    assert_eq!(res.initial_model.as_deref(), Some("primary"));
-    assert_eq!(res.initial_model_options.len(), 2);
-    assert_eq!(res.initial_model_options[0].value, "primary");
-    assert_eq!(res.initial_model_options[1].value, "alt");
-
-    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
-
-    assert_eq!(
-        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "alt"),
-        Some(Ok(()))
-    );
-    let mut saw_config = false;
-    let mut saw_notice = false;
-    let mut saw_meta = false;
-    while !(saw_config && saw_notice && saw_meta) {
-        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .expect("timeout waiting for model switch events")
-            .expect("daemon event");
-        match ev {
-            DaemonHostEvent::ConfigOptionsUpdated(update) => {
-                assert_eq!(update.model.as_deref(), Some("alt"));
-                assert_eq!(update.model_options.len(), 2);
-                assert_eq!(update.effort, super::super::EffortUpdate::Clear);
-                saw_config = true;
-            }
-            DaemonHostEvent::Notice {
-                key,
-                level,
-                message,
-                ..
-            } => {
-                assert_eq!(key.as_deref(), Some("model.switch"));
-                assert_eq!(level, "info");
-                assert_eq!(message.as_deref(), Some("Model: alt"));
-                saw_notice = true;
-            }
-            DaemonHostEvent::ContextMetadata(_) => saw_meta = true,
-            _ => {}
-        }
-    }
-
-    assert_eq!(
-        RunnerHost::<TestBackend>::switch_daemon_model(&mut res.host, "missing-model"),
-        Some(Ok(()))
-    );
-    let err_ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("timeout waiting for model switch error notice")
-        .expect("daemon event");
-    match err_ev {
-        DaemonHostEvent::Notice {
-            key,
-            level,
-            message,
-            ..
-        } => {
-            assert_eq!(key.as_deref(), Some("model.switch"));
-            assert_eq!(level, "error");
-            assert!(
-                message.as_deref().is_some_and(
-                    |m| m.contains("Failed to switch model:") && m.contains("missing-model")
-                ),
-                "unexpected error notice: {message:?}"
-            );
-        }
-        other => panic!("expected error Notice, got {other:?}"),
-    }
-
-    _ = res.host.finish().await;
 }
