@@ -265,11 +265,7 @@ fn load_scoped_sessions(
         SessionArchiveFilter::All
     };
     let predicate = filter.sql_predicate_for(true, has_archived_at);
-    let archived_at_expr = if has_archived_at {
-        "s.archived_at"
-    } else {
-        "NULL"
-    };
+    let archived_at_expr = schema.archived_at_expr(true);
     let effectively_archived_expr = if has_archived_at {
         "s.id IN (SELECT id FROM effective_archived)"
     } else {

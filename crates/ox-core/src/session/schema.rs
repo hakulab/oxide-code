@@ -107,8 +107,12 @@ impl SchemaCaps {
         self.session_archived_at_expr == "archived_at"
     }
 
-    pub(super) const fn archived_at_expr(&self) -> &'static str {
-        self.session_archived_at_expr
+    pub(super) fn archived_at_expr(&self, qualified: bool) -> &'static str {
+        match (self.has_archived_at(), qualified) {
+            (true, true) => "s.archived_at",
+            (true, false) => "archived_at",
+            (false, _) => "NULL",
+        }
     }
 
     pub(super) const fn cost_expr(&self) -> &'static str {
@@ -164,9 +168,6 @@ const FRESH_V2_CORE_DDL: &str = indoc! {"
     CREATE INDEX IF NOT EXISTS idx_sessions_parent_id
         ON sessions (parent_session_id, updated_at DESC, id ASC);
 
-    CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
-        ON sessions (archived_at, updated_at DESC, id ASC);
-
     CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -205,6 +206,11 @@ const FRESH_V2_CORE_DDL: &str = indoc! {"
 
     CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
         ON compactions (session_id, up_to_seq DESC, id DESC);
+"};
+
+const SESSION_ARCHIVED_INDEX_DDL: &str = indoc! {"
+    CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
+        ON sessions (archived_at, updated_at DESC, id ASC);
 "};
 
 const FILE_SNAPSHOTS_DDL: &str = indoc! {"
@@ -246,20 +252,16 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
 
     if version == 0 {
         tx.execute_batch(FRESH_V2_CORE_DDL)?;
-        tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
     } else {
         ensure_table_columns(&tx, "sessions", SESSION_V2_COLUMNS)?;
-        tx.execute_batch(indoc! {"
-            CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
-                ON sessions (archived_at, updated_at DESC, id ASC);
-        "})?;
         ensure_table_columns(&tx, "messages", MESSAGE_V2_COLUMNS)?;
         ensure_table_columns(&tx, "compactions", COMPACTION_V2_COLUMNS)?;
-        tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
         if version < 2 {
             unwrap_v1_compaction_summaries(&tx)?;
         }
     }
+    tx.execute_batch(SESSION_ARCHIVED_INDEX_DDL)?;
+    tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
 
     tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;

@@ -2067,6 +2067,19 @@ fn test_multi_model_runtime() -> ResolvedRuntime {
     runtime
 }
 
+fn test_resolved_runtime_with_worker() -> ResolvedRuntime {
+    let mut runtime = test_resolved_runtime();
+    runtime.subagent.base_profiles.insert(
+        "worker".to_owned(),
+        ox_core::config::AgentProfile::default(),
+    );
+    runtime.subagent.profiles.insert(
+        "worker".to_owned(),
+        ox_core::config::AgentProfile::default(),
+    );
+    runtime
+}
+
 fn test_resolved_runtime() -> ResolvedRuntime {
     ResolvedRuntime {
         model: ModelRuntime {
@@ -2102,19 +2115,6 @@ fn test_resolved_runtime() -> ResolvedRuntime {
         subagent: SubagentRuntimeConfig::default(),
         auth_registry: ox_core::client::AuthPluginRegistry::new(),
     }
-}
-
-fn test_resolved_runtime_with_worker() -> ResolvedRuntime {
-    let mut runtime = test_resolved_runtime();
-    runtime.subagent.base_profiles.insert(
-        "worker".to_owned(),
-        ox_core::config::AgentProfile::default(),
-    );
-    runtime.subagent.profiles.insert(
-        "worker".to_owned(),
-        ox_core::config::AgentProfile::default(),
-    );
-    runtime
 }
 
 async fn write_mock_plugin_config(prompt_marker: &Path, shutdown_marker: &Path) -> NamedTempFile {

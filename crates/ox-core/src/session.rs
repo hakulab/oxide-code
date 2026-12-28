@@ -554,7 +554,7 @@ impl SessionStore {
 
     /// Fetches a single session by identifier, returning `None` when it does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
-        let archived_at_expr = self.schema.archived_at_expr();
+        let archived_at_expr = self.schema.archived_at_expr(false);
         let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
@@ -577,7 +577,7 @@ impl SessionStore {
         let has_archived_at = self.schema.has_archived_at();
         let cte = filter.sql_cte_for(has_archived_at);
         let predicate = filter.sql_predicate_for(false, has_archived_at);
-        let archived_at_expr = self.schema.archived_at_expr();
+        let archived_at_expr = self.schema.archived_at_expr(false);
         let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
@@ -647,7 +647,7 @@ impl SessionStore {
         } else {
             ""
         };
-        let archived_at_expr = self.schema.archived_at_expr();
+        let archived_at_expr = self.schema.archived_at_expr(false);
         let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
@@ -698,11 +698,7 @@ impl SessionStore {
         let has_archived_at = self.schema.has_archived_at();
         let cte = filter.sql_cte_for(has_archived_at);
         let predicate = filter.sql_predicate_for(true, has_archived_at);
-        let archived_at_expr = if has_archived_at {
-            "s.archived_at"
-        } else {
-            "NULL"
-        };
+        let archived_at_expr = self.schema.archived_at_expr(true);
         let sql = formatdoc! {"
             {cte}SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
                    s.created_at, s.updated_at, {archived_at_expr},
@@ -725,11 +721,7 @@ impl SessionStore {
         &self,
         parent_id: &str,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let archived_at_expr = if self.schema.has_archived_at() {
-            "s.archived_at"
-        } else {
-            "NULL"
-        };
+        let archived_at_expr = self.schema.archived_at_expr(true);
         let sql = formatdoc! {"
             SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
                    s.created_at, s.updated_at, {archived_at_expr},

@@ -3706,56 +3706,6 @@ fn persist_compaction_rolls_back_tail_inserts_when_prefix_len_is_zero_or_out_of_
     }
 }
 
-fn seed_pre_archived_at_db(db_path: &Path, user_version: u32) {
-    let conn = Connection::open(db_path).expect("create pre-archived_at db");
-    conn.execute_batch(&formatdoc! {r#"
-        CREATE TABLE sessions (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            model TEXT NOT NULL,
-            working_dir TEXT NOT NULL,
-            parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-            forked_from_seq INTEGER,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-        CREATE TABLE messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-            seq INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            UNIQUE (session_id, seq)
-        );
-        CREATE TABLE blobs (
-            sha256 TEXT PRIMARY KEY,
-            media_type TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            data BLOB NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        CREATE TABLE compactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-            up_to_seq INTEGER NOT NULL,
-            summary TEXT NOT NULL,
-            trigger TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-        VALUES ('parent', 'Parent session', '{TEST_MODEL}', '/work', 1000, 2000);
-        INSERT INTO sessions (
-            id, title, model, working_dir, parent_session_id, created_at, updated_at
-        )
-        VALUES ('child', 'Child session', '{TEST_MODEL}', '/work', 'parent', 1500, 1500);
-        INSERT INTO messages (session_id, seq, role, content, created_at)
-        VALUES ('parent', 0, 'user', '[{{"type":"text","text":"initial"}}]', 1000);
-        PRAGMA user_version = {user_version};
-    "#})
-        .expect("seed pre-archived_at db");
-}
-
 #[test]
 fn migrates_pre_archived_at_databases_and_supports_writes() {
     for user_version in [1u32, 2u32] {
@@ -3888,4 +3838,54 @@ fn open_readonly_supports_pre_archived_at_database() {
         })
         .expect("dry-run prune archived_only on pre-archived_at db");
     assert_eq!(dry_archived.pruned_sessions, Vec::new());
+}
+
+fn seed_pre_archived_at_db(db_path: &Path, user_version: u32) {
+    let conn = Connection::open(db_path).expect("create pre-archived_at db");
+    conn.execute_batch(&formatdoc! {r#"
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            model TEXT NOT NULL,
+            working_dir TEXT NOT NULL,
+            parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+            forked_from_seq INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            UNIQUE (session_id, seq)
+        );
+        CREATE TABLE blobs (
+            sha256 TEXT PRIMARY KEY,
+            media_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            data BLOB NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE compactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            up_to_seq INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+        VALUES ('parent', 'Parent session', '{TEST_MODEL}', '/work', 1000, 2000);
+        INSERT INTO sessions (
+            id, title, model, working_dir, parent_session_id, created_at, updated_at
+        )
+        VALUES ('child', 'Child session', '{TEST_MODEL}', '/work', 'parent', 1500, 1500);
+        INSERT INTO messages (session_id, seq, role, content, created_at)
+        VALUES ('parent', 0, 'user', '[{{"type":"text","text":"initial"}}]', 1000);
+        PRAGMA user_version = {user_version};
+    "#})
+        .expect("seed pre-archived_at db");
 }
