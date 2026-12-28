@@ -260,7 +260,13 @@ async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
         "quit exited with {quit_status:?}\n{quit_stripped}"
     );
     assert!(!trusted_toml.exists());
-    assert!(server.received_requests().await.expect("reqs").is_empty());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
 
     // 2. Continue untrusted (Enter) enforces untrusted session even against `--trust` daemon.
     let untrusted_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
