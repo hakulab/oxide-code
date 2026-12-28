@@ -13,14 +13,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use indoc::formatdoc;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer};
 
 use crate::common::{
-    anthropic_text_sse, isolated_env_removals, isolated_ox_cmd, isolated_path, ox_bin,
-    prepare_xdg_sandbox, run_blocking_output, sse_response, write_mock_config,
+    DaemonCleanupGuard, anthropic_text_sse, isolated_env_removals, isolated_ox_cmd, isolated_path,
+    ox_bin, prepare_xdg_sandbox, run_blocking_output, sse_response, write_mock_config,
 };
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -198,83 +199,6 @@ fn chat_tui_trust_modal_real_pty() {
     );
 }
 
-struct DaemonStopGuard {
-    sandbox_root: PathBuf,
-    socket_path: PathBuf,
-}
-
-impl Drop for DaemonStopGuard {
-    fn drop(&mut self) {
-        let mut cmd = isolated_ox_cmd(&self.sandbox_root);
-        cmd.args([
-            "daemon",
-            "stop",
-            "--force",
-            "--socket",
-            &self.socket_path.display().to_string(),
-        ]);
-        _ = cmd.output();
-    }
-}
-
-fn build_daemon_chat_command(
-    sandbox_root: &Path,
-    workdir: &Path,
-    socket_path: &Path,
-    config_path: &Path,
-) -> CommandBuilder {
-    let mut cmd = CommandBuilder::new(ox_bin());
-    cmd.args([
-        "chat",
-        "--daemon",
-        "--socket",
-        &socket_path.display().to_string(),
-    ]);
-    cmd.arg("-C");
-    cmd.arg(workdir);
-    for (key, path) in prepare_xdg_sandbox(sandbox_root) {
-        cmd.env(key, path);
-    }
-    cmd.env("OX_CONFIG", config_path);
-    if let Some(path) = isolated_path() {
-        cmd.env("PATH", path);
-    }
-    for key in isolated_env_removals() {
-        cmd.env_remove(key);
-    }
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
-    cmd
-}
-
-async fn run_daemon_trust_choice_turn(
-    cmd: CommandBuilder,
-    choice_key: &'static [u8],
-    prompt: &'static [u8],
-) {
-    let (status, stripped) = tokio::task::spawn_blocking(move || {
-        let mut pty = PtySession::spawn(cmd, PTY_COLS, PTY_ROWS);
-        pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
-        pty.send(choice_key);
-        let ready = pty.wait_for("Ask anything...", WAIT_TIMEOUT);
-        let ready_frame = pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
-        pty.send(prompt);
-        let replied = pty.wait_for_since(ready_frame, "daemon-reply-ok", WAIT_TIMEOUT);
-        let replied_frame = pty.wait_for_frame_since(replied, WAIT_TIMEOUT);
-        pty.send(b"/quit");
-        pty.wait_for_since(replied_frame, "/quit", WAIT_TIMEOUT);
-        pty.send(b"\r");
-        let status = pty.wait_exit(WAIT_TIMEOUT);
-        (status, strip_ansi(&pty.raw_output()))
-    })
-    .await
-    .expect("daemon trust pty task");
-    assert!(
-        status.success(),
-        "session exited with {status:?}\n{stripped}"
-    );
-}
-
 #[tokio::test]
 async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
     const MARKER: &str = "PTY_DAEMON_TRUST_BOUNDARY_MARKER_99";
@@ -283,7 +207,10 @@ async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
     let workdir = create_dir(tmp.path(), "workdir");
     fs::write(
         workdir.join("AGENTS.md"),
-        format!("# instructions\n{MARKER}\n"),
+        formatdoc! {"
+            # instructions
+            {MARKER}
+        "},
     )
     .expect("write AGENTS.md");
 
@@ -297,8 +224,8 @@ async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
     let config_path = write_mock_config(tmp.path(), "anthropic", &server.uri(), "");
     let socket_path = tmp.path().join("pty-trust.sock");
     let trusted_toml = tmp.path().join("xdg_state").join("ox").join("trusted.toml");
-    let _guard = DaemonStopGuard {
-        sandbox_root: tmp.path().to_path_buf(),
+    let _guard = DaemonCleanupGuard {
+        workdir: tmp.path().to_path_buf(),
         socket_path: socket_path.clone(),
     };
 
@@ -359,6 +286,64 @@ fn create_dir(parent: &Path, name: &str) -> PathBuf {
     let path = parent.join(name);
     fs::create_dir_all(&path).expect("create isolated test directory");
     path
+}
+
+fn build_daemon_chat_command(
+    sandbox_root: &Path,
+    workdir: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(ox_bin());
+    cmd.args([
+        "chat",
+        "--daemon",
+        "--socket",
+        &socket_path.display().to_string(),
+    ]);
+    cmd.arg("-C");
+    cmd.arg(workdir);
+    for (key, path) in prepare_xdg_sandbox(sandbox_root) {
+        cmd.env(key, path);
+    }
+    cmd.env("OX_CONFIG", config_path);
+    if let Some(path) = isolated_path() {
+        cmd.env("PATH", path);
+    }
+    for key in isolated_env_removals() {
+        cmd.env_remove(key);
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd
+}
+
+async fn run_daemon_trust_choice_turn(
+    cmd: CommandBuilder,
+    choice_key: &'static [u8],
+    prompt: &'static [u8],
+) {
+    let (status, stripped) = tokio::task::spawn_blocking(move || {
+        let mut pty = PtySession::spawn(cmd, PTY_COLS, PTY_ROWS);
+        pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
+        pty.send(choice_key);
+        let ready = pty.wait_for("Ask anything...", WAIT_TIMEOUT);
+        let ready_frame = pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
+        pty.send(prompt);
+        let replied = pty.wait_for_since(ready_frame, "daemon-reply-ok", WAIT_TIMEOUT);
+        let replied_frame = pty.wait_for_frame_since(replied, WAIT_TIMEOUT);
+        pty.send(b"/quit");
+        pty.wait_for_since(replied_frame, "/quit", WAIT_TIMEOUT);
+        pty.send(b"\r");
+        let status = pty.wait_exit(WAIT_TIMEOUT);
+        (status, strip_ansi(&pty.raw_output()))
+    })
+    .await
+    .expect("daemon trust pty task");
+    assert!(
+        status.success(),
+        "session exited with {status:?}\n{stripped}"
+    );
 }
 
 fn build_chat_command(

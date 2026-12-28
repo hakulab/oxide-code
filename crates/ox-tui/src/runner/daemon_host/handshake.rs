@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::client::ReasoningEffort;
 use ox_core::permissions::SessionMode;
-use ox_daemon::{DaemonAttachMode, DaemonClient, SESSION_FORK_METHOD};
+use ox_daemon::{DaemonAttachMode, DaemonClient, SessionForkParams};
 use serde_json::{Value, json};
 
 use super::translate::{DaemonConfigUpdate, EffortUpdate, parse_config_options};
@@ -89,20 +89,21 @@ pub(super) async fn perform_startup_session(
                     .await?
                     .ok_or_else(|| anyhow!("no prior session found for {cwd_str} to fork"))?,
             };
-            let res = client
-                .call(
-                    SESSION_FORK_METHOD,
-                    session_load_params(&source_id, cwd_str, untrusted),
-                )
+            let forked = client
+                .session_fork(SessionForkParams {
+                    session_id: source_id,
+                    cwd: Some(PathBuf::from(cwd_str)),
+                    mcp_servers: None,
+                    read_only: false,
+                    untrusted,
+                })
                 .await
                 .context("daemon session/fork failed")?;
-            state.session_id = res
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            state
-                .config
-                .merge(extract_modes_and_config_from_value(&res));
+            state.session_id = Some(forked.session_id);
+            state.config.merge(extract_modes_and_config(
+                Some(&forked.modes),
+                Some(&forked.config_options),
+            ));
         }
         DaemonSessionStartup::Pick => {}
     }
@@ -239,9 +240,10 @@ async fn try_attach_or_load(
     cwd: &str,
     untrusted: bool,
 ) -> Result<AttachOrLoadOutcome> {
-    if let Ok(attached) = client
-        .attach(session_id, DaemonAttachMode::Interactive, None)
-        .await
+    if !untrusted
+        && let Ok(attached) = client
+            .attach(session_id, DaemonAttachMode::Interactive, None)
+            .await
     {
         let config =
             extract_modes_and_config(Some(&attached.modes), Some(&attached.config_options));

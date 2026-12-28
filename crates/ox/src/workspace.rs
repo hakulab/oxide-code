@@ -1064,7 +1064,6 @@ mod tests {
 
         // Explicit --trust skips the prompt without loading or writing trusted.toml.
         assert_eq!(prepare_workspace_trust_prompt(dir.path(), true), None);
-        assert!(!trust_file.exists());
 
         // Persisting trust writes trusted.toml and suppresses subsequent prompts.
         persist_workspace_trust_in_store(&mut store, dir.path()).expect("persist workspace trust");

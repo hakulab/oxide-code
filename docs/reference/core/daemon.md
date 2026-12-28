@@ -13,8 +13,8 @@ Automatic routing is controlled by `[daemon].enabled` in [`config.toml`][configu
 
 | `[daemon].enabled` | Default routing                                                                            | Override behavior                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `"auto"` (default) | Routes local `ox` / `ox chat` and `ox run` through `ox daemon`, auto-starting it on demand | Falls back to standalone in CI, for `ox acp`, or when incompatible CLI flags are passed |
-| `true`             | Routes `ox` / `ox chat`, `ox run`, and `ox acp` through `ox daemon`, including in CI       | Rejects incompatible CLI flags strictly unless `--no-daemon` or `OX_NO_DAEMON` is set   |
+| `"auto"` (default) | Routes local `ox` / `ox chat` and `ox run` through `ox daemon`, auto-starting it on demand | Falls back to standalone in CI, for `ox acp`, when incompatible CLI flags are passed, or when `OX_CONFIG` differs from a running daemon |
+| `true`             | Routes `ox` / `ox chat`, `ox run`, and `ox acp` through `ox daemon`, including in CI       | Rejects incompatible CLI flags and `OX_CONFIG` mismatches strictly unless `--no-daemon` or `OX_NO_DAEMON` is set                        |
 | `false`            | Runs standalone by default                                                                 | Routes through `ox daemon` only when `--daemon` or `ox run --detach` is passed          |
 
 Additional routing rules:
@@ -22,7 +22,7 @@ Additional routing rules:
 - **CI fallback**: Under `"auto"`, `ox` stays standalone whenever any environment variable in [`CI_ENV_VARS`][ci-env-vars] is enabled.
 - **Opting out**: Pass `--no-daemon` or set `OX_NO_DAEMON=1` (any non-empty value except explicit falsy values in [`env.rs`][ci-env-vars]) to run standalone under `"auto"` or `true`.
 - **Forcing daemon mode**: Passing `--daemon` overrides `[daemon].enabled = false` and `OX_NO_DAEMON`. Passing `ox run --detach` also forces daemon mode unless `OX_NO_DAEMON` is enabled without `--daemon`, in which case it returns an error.
-- **Inherited config**: `OX_CONFIG` is allowed in daemon client mode to load `[daemon]`, `[attachments]`, and TUI settings and is inherited when auto-starting the daemon.
+- **Inherited config**: `OX_CONFIG` is allowed in daemon client mode to load `[daemon]`, `[attachments]`, and TUI settings and is inherited when auto-starting the daemon. When a daemon is already running with a different effective config path, `"auto"` mode warns on stderr and falls back to standalone, while forced daemon mode (`--daemon`, `--detach`, or `[daemon].enabled = true`) returns an error directing you to `ox daemon restart --config <path>` or `--no-daemon`.
 
 ### Standalone-Only and Daemon-Startup-Only Flags
 

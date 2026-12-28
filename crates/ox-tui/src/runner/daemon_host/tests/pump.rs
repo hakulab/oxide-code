@@ -488,17 +488,14 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-        untrusted: false,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
 
     for (focus, expect_ok) in [
         (None, true),
@@ -572,20 +569,17 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
 async fn observer_guards_reject_mutations_and_preserve_observer_on_switch() {
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::Attach {
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::Attach {
             session_id: "s-live".to_owned(),
             mode: DaemonAttachMode::Observer,
-        },
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-        untrusted: false,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect observer");
+        }),
+        None,
+        false,
+    )
+    .await
+    .expect("connect observer");
     assert!(res.initial_read_only);
 
     let (_stx, srx) = steering_channel();
@@ -745,17 +739,14 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
     let daemon = MockDaemon::spawn(|req, w| Box::pin(notification_and_permission_handler(req, w)));
 
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-        untrusted: false,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
     let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
 
     let mut saw_primary_notice = false;
@@ -1239,31 +1230,78 @@ async fn untrusted_option_propagates_to_session_new_load_and_fork_and_omits_when
             }
         }
     }
+}
 
-    // Also verify runtime `fork_session` propagates `untrusted`.
+#[tokio::test]
+async fn untrusted_option_propagates_to_runtime_fork_side_switch_and_clear_turn() {
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-        untrusted: true,
-    };
+    let mut opts = default_daemon_opts(DaemonSessionStartup::New);
+    opts.untrusted = true;
     let mut res = DaemonRunnerHost::connect(client, opts, None, false)
         .await
         .expect("connect");
     _ = RunnerHost::<TestBackend>::fork_session(&mut res.host, None, ForkPoint::Head, None, false)
         .await
         .expect("fork_session");
+    let mut side = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "side q".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .expect("start_side_turn");
+    _ = side.stream.next().await;
+    _ = RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-live")
+        .await
+        .expect("switch_session");
+    RunnerHost::<TestBackend>::detach_session(&mut res.host);
+    let (_stx, srx) = steering_channel();
+    let mut turn = RunnerHost::<TestBackend>::start_turn(
+        &mut res.host,
+        vec![Message::user("fresh")],
+        srx,
+        CancellationToken::new(),
+        DetachHandle::new(),
+        SteeringOrigin::User,
+    );
+    _ = turn.next().await;
     _ = res.host.finish().await;
+
     let recorded = daemon.recorded.lock().expect("lock");
-    let (_, fork_params) = recorded
+    assert!(
+        !recorded.iter().any(|(m, _)| m == DAEMON_ATTACH_METHOD),
+        "untrusted client must skip daemon/attach and load via session/load"
+    );
+    let new_calls: Vec<&Value> = recorded
         .iter()
-        .find(|(m, _)| m == SESSION_FORK_METHOD)
-        .expect("expected session/fork");
-    assert_eq!(fork_params.get("untrusted"), Some(&json!(true)));
+        .filter(|(m, _)| m == "session/new")
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(new_calls.len(), 2);
+    assert!(
+        new_calls
+            .iter()
+            .all(|p| p.get("untrusted") == Some(&json!(true)))
+    );
+    let fork_calls: Vec<&Value> = recorded
+        .iter()
+        .filter(|(m, _)| m == SESSION_FORK_METHOD)
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(fork_calls.len(), 2);
+    assert!(
+        fork_calls
+            .iter()
+            .all(|p| p.get("untrusted") == Some(&json!(true)))
+    );
+    let load_call = recorded
+        .iter()
+        .find(|(m, _)| m == "session/load")
+        .map(|(_, p)| p)
+        .expect("expected session/load on switch_session");
+    assert_eq!(load_call.get("untrusted"), Some(&json!(true)));
 }
 
 fn spawn_model_switch_daemon() -> MockDaemon {

@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use crate::plugin::SessionContextSnapshot;
 
-/// Standard ACP JSON-RPC method forking a persisted session (extended with optional `readOnly`).
+/// Standard ACP JSON-RPC method forking a persisted session (extended with optional `readOnly`
+/// and `untrusted`).
 pub const SESSION_FORK_METHOD: &str = "session/fork";
 
 /// Standard ACP JSON-RPC method closing a live session (extended with optional `ifLastClient`).

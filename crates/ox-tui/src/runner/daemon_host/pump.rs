@@ -692,6 +692,18 @@ impl DaemonPump {
             return false;
         }
         self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
+        if self.untrusted {
+            return self
+                .send_rpc_or_disconnect(
+                    "session/load",
+                    session_load_params(&new_session_id, &cwd, true),
+                    PendingRpcKind::SwitchLoad {
+                        new_session_id,
+                        reply_tx,
+                    },
+                )
+                .await;
+        }
         let mode = if self.read_only {
             DaemonAttachMode::Observer
         } else {

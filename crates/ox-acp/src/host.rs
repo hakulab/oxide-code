@@ -240,6 +240,7 @@ struct HostedSession {
     client_router: Arc<AttachedClientRouter>,
     capability_router: Arc<CapabilityRouter>,
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
+    untrusted: bool,
 }
 
 impl HostedSession {
@@ -1231,6 +1232,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title: None,
                 session_lease,
                 initial_cost_micros: None,
+                untrusted: parsed.untrusted,
             },
             true,
         )
@@ -1440,6 +1442,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title,
                 session_lease,
                 initial_cost_micros,
+                untrusted: parsed.untrusted,
             },
             true,
         )
@@ -1956,16 +1959,24 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         } = open;
 
         // In multi-client daemon mode, if the session is already live, attach to it instead of
-        // tearing down the running worker.
-        if !self.host.config.single_connection_mode
-            && lock_unpoisoned(&self.host.state)
+        // tearing down the running worker unless an untrusted client requests a live trusted one.
+        if !self.host.config.single_connection_mode {
+            let live_untrusted = lock_unpoisoned(&self.host.state)
                 .sessions
-                .contains_key(&session_id)
-        {
-            drop(activation_guard);
-            return self
-                .attach_existing_live_session(&session_id, id, replay_history)
-                .await;
+                .get(&session_id)
+                .map(|hosted| hosted.untrusted);
+            if let Some(live_untrusted) = live_untrusted {
+                drop(activation_guard);
+                if untrusted && !live_untrusted {
+                    let err = RpcError::invalid_request(format!(
+                        "session `{session_id}` is already running as trusted and cannot be opened untrusted"
+                    ));
+                    return self.writer.send_error(id, err).await.map(|_| ());
+                }
+                return self
+                    .attach_existing_live_session(&session_id, id, replay_history)
+                    .await;
+            }
         }
 
         self.client_rpc.close_session(&session_id);
@@ -2036,6 +2047,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title,
                 session_lease,
                 initial_cost_micros,
+                untrusted,
             },
             false,
         )
@@ -2173,6 +2185,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             title,
             session_lease,
             initial_cost_micros,
+            untrusted,
         } = reg;
 
         let event_bus = Arc::new(SessionEventBus::new(
@@ -2250,6 +2263,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                     client_router,
                     capability_router,
                     runtime_meta,
+                    untrusted,
                 },
             )
         };
@@ -2474,6 +2488,7 @@ struct SessionRegistration {
     title: Option<String>,
     session_lease: Option<SessionLease>,
     initial_cost_micros: Option<i64>,
+    untrusted: bool,
 }
 
 fn check_session_mutation_access(

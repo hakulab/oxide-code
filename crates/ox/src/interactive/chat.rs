@@ -57,13 +57,15 @@ pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 pub(super) struct ChatBuildOptions {
     pub(super) bundled_package_dirs: Option<Vec<PathBuf>>,
     pub(super) register_peer_ipc: bool,
+    pub(super) force_untrusted: bool,
 }
 
 impl ChatBuildOptions {
-    pub(super) const fn interactive() -> Self {
+    pub(super) const fn interactive(force_untrusted: bool) -> Self {
         Self {
             bundled_package_dirs: None,
             register_peer_ipc: true,
+            force_untrusted,
         }
     }
 
@@ -72,6 +74,7 @@ impl ChatBuildOptions {
         Self {
             bundled_package_dirs: Some(Vec::new()),
             register_peer_ipc: false,
+            force_untrusted: false,
         }
     }
 }
@@ -115,7 +118,7 @@ pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
         chat,
         resolve_default_config_path(),
-        ChatBuildOptions::interactive(),
+        ChatBuildOptions::interactive(untrusted),
     ))
     .await?;
     let team = app.team().cloned();
@@ -501,7 +504,7 @@ async fn resolve_chat_workspace(
         ResolveWorkspaceOptions {
             clear_reasoning_effort: false,
             bundled_package_dirs: options.bundled_package_dirs.clone(),
-            force_untrusted: false,
+            force_untrusted: options.force_untrusted,
         },
     )
     .await?;
