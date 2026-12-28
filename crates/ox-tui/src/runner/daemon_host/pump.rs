@@ -10,16 +10,18 @@ use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMessage, SteeringMode}
 use ox_core::client::{StopReason, Usage};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
+use ox_core::plugin::{PluginCommandOutput, PluginError};
 use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonAttachParams, DaemonAttachResult, DaemonDetachParams, DaemonFrame,
     DaemonListSessionsParams, DaemonListSessionsResult, DaemonSessionInfo, SESSION_BTW_METHOD,
     SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
     SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
-    SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams,
-    SessionCloseResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
-    SessionContextMetadataResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
-    SessionInjectContextParams, SessionRewindResult,
+    SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD,
+    SessionBtwParams, SessionCloseParams, SessionCloseResult, SessionCompactParams,
+    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
+    SessionDetachTaskParams, SessionForkParams, SessionForkResult, SessionInjectContextParams,
+    SessionInvokePluginCommandResult, SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -39,10 +41,12 @@ use super::translate::{
     parse_config_options, rpc_id_to_string, translate_session_update,
 };
 use super::{
-    ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
-    encode_content_blocks,
+    ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent,
+    DaemonInvokePluginCommand, DaemonTuiExit, encode_content_blocks,
 };
+use crate::runner::actions::parse_plugin_view;
 use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
+use crate::runner::state::{BackgroundEvent, PluginCommandOutcome};
 
 pub(super) struct DaemonPumpStartup {
     pub(super) replayed_from_snapshot: bool,
@@ -98,6 +102,7 @@ enum PendingRpcKind {
     },
     ContextMetadata,
     InjectContext,
+    InvokePluginCommand(Box<PendingPluginCommand>),
     SetConfigOption {
         session_id: String,
         config_id: String,
@@ -115,6 +120,15 @@ enum PendingRpcKind {
         ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
     FireAndForget,
+}
+
+struct PendingPluginCommand {
+    plugin: String,
+    command: String,
+    args: String,
+    viewport: (u16, u16),
+    resize_generation: Option<u64>,
+    tx: mpsc::UnboundedSender<BackgroundEvent>,
 }
 
 pub(super) struct DaemonPump {
@@ -415,6 +429,7 @@ impl DaemonPump {
                 cwd,
                 content,
             } => self.cmd_inject_context(session_id, cwd, content).await,
+            DaemonCommand::InvokePluginCommand(cmd) => self.cmd_invoke_plugin_command(*cmd).await,
             DaemonCommand::DetachAndClose { session_id, ack_tx } => {
                 self.cmd_detach_and_close(session_id, ack_tx).await
             }
@@ -547,6 +562,31 @@ impl DaemonPump {
             self.enqueue_after_new_session(cwd, PendingAfterNewSession::InjectContext { content })
                 .await
         }
+    }
+
+    async fn cmd_invoke_plugin_command(&mut self, cmd: DaemonInvokePluginCommand) -> bool {
+        let DaemonInvokePluginCommand {
+            params,
+            viewport,
+            resize_generation,
+            tx,
+        } = cmd;
+        let plugin = params.plugin.clone();
+        let command = params.command.clone();
+        let args = params.args.clone();
+        self.send_typed_rpc(
+            SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            params,
+            PendingRpcKind::InvokePluginCommand(Box::new(PendingPluginCommand {
+                plugin,
+                command,
+                args,
+                viewport,
+                resize_generation,
+                tx,
+            })),
+        )
+        .await
     }
 
     async fn cmd_start_prompt(
@@ -1117,6 +1157,13 @@ impl DaemonPump {
             PendingRpcKind::InjectContext => {
                 self.resp_inject_context(resp);
             }
+            PendingRpcKind::InvokePluginCommand(pending) => {
+                if resp_invoke_plugin_command(*pending, resp)
+                    && let Some(sid) = self.primary_session_id.clone()
+                {
+                    return self.cmd_query_context_metadata(sid).await;
+                }
+            }
             PendingRpcKind::SetConfigOption {
                 session_id,
                 config_id,
@@ -1414,6 +1461,52 @@ impl DaemonPump {
         )
         .await
     }
+}
+
+fn resp_invoke_plugin_command(pending: PendingPluginCommand, resp: RpcResponse) -> bool {
+    let PendingPluginCommand {
+        plugin,
+        command,
+        args,
+        viewport,
+        resize_generation,
+        tx,
+    } = pending;
+    let mut manifest_refreshed = false;
+    let outcome = match decode_rpc_result::<SessionInvokePluginCommandResult>(resp) {
+        Ok(res) => {
+            manifest_refreshed = res.manifest_refreshed;
+            let parsed_view = parse_plugin_view(&plugin, &command, res.view.clone());
+            PluginCommandOutcome {
+                plugin,
+                command,
+                args,
+                viewport,
+                resize_generation,
+                parsed_view,
+                refreshed_prompt_sections: None,
+                result: Ok(PluginCommandOutput {
+                    mode: res.mode,
+                    content: res.content,
+                    description: None,
+                    view: res.view,
+                    manifest: None,
+                }),
+            }
+        }
+        Err(msg) => PluginCommandOutcome {
+            plugin,
+            command,
+            args,
+            viewport,
+            resize_generation,
+            parsed_view: None,
+            refreshed_prompt_sections: None,
+            result: Err(PluginError::Protocol(msg)),
+        },
+    };
+    _ = tx.send(BackgroundEvent::PluginCommand(Box::new(outcome)));
+    manifest_refreshed
 }
 
 fn finish_prompt_stream(tx: Option<mpsc::UnboundedSender<AgentEvent>>, resp: RpcResponse) {

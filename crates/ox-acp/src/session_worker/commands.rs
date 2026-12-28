@@ -26,7 +26,8 @@ use ox_core::skills::format_skill_prompt;
 use ox_core::subagent::{AgentSpawner, SpawnSpec};
 use ox_jsonrpc::RpcError;
 use ox_protocol::session::{
-    RestoredFileEntry, SessionBtwResult, SessionCompactResult, SessionRewindResult,
+    RestoredFileEntry, SessionBtwResult, SessionCompactResult, SessionInvokePluginCommandResult,
+    SessionRewindResult,
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Map, Value, json};
@@ -34,8 +35,8 @@ use tokio::sync::mpsc;
 
 use super::wire::{PermissionSendStatus, UpdateSink, publish_text_chunk, send_result_with_writer};
 use super::{
-    CompactReplyMode, QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl,
-    map_stop_reason, recv_team_event,
+    CompactReplyMode, InvokePluginCommandRequest, QueuedPrompt, QueuedWork, SessionCommand,
+    SessionWorker, WorkerControl, map_stop_reason, recv_team_event,
 };
 use crate::commands::{
     build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
@@ -485,7 +486,7 @@ impl SessionWorker {
         };
 
         let snapshot = self.session_context_snapshot();
-        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot);
+        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot, None);
         let trusted = self.session.agent().trusted();
         let result = match self
             .await_idle_command_future(
@@ -563,7 +564,7 @@ impl SessionWorker {
         };
 
         let snapshot = self.session_context_snapshot();
-        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot);
+        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot, None);
         let trusted = self.session.agent().trusted();
         let prompt_params = PromptSectionsParams {
             cwd: Some(self.session.agent().workdir().to_path_buf()),
@@ -999,6 +1000,101 @@ impl SessionWorker {
                 .await
             }
         }
+    }
+
+    pub(super) async fn spawn_invoke_plugin_command_rpc(
+        &mut self,
+        req: InvokePluginCommandRequest,
+    ) -> WriteStatus {
+        let InvokePluginCommandRequest {
+            client_id,
+            id,
+            reply_to,
+            plugin,
+            command,
+            args,
+            render,
+        } = req;
+        let Some(client) = self
+            .session
+            .agent()
+            .plugins()
+            .and_then(|plugins| plugins.get(&plugin))
+            .cloned()
+        else {
+            return self
+                .send_error_to(
+                    &reply_to,
+                    id,
+                    RpcError::invalid_params(format!("plugin `{plugin}` is not available")),
+                )
+                .await;
+        };
+
+        let snapshot = self.session_context_snapshot();
+        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot, render);
+        let trusted = self.session.agent().trusted();
+        let prompt_params = PromptSectionsParams {
+            cwd: Some(self.session.agent().workdir().to_path_buf()),
+            trusted,
+        };
+        let session_id = self.session_id.clone();
+        let cmd_tx = self.cmd_tx.clone();
+        let task_cancel = self.session_cancel.child_token();
+        let guard = self
+            .in_flight_commands
+            .register(client_id, id.clone(), task_cancel.clone());
+        tokio::spawn(async move {
+            let _guard = guard;
+            let result = tokio::select! {
+                biased;
+
+                () = task_cancel.cancelled() => {
+                    if let Some(id) = id {
+                        _ = reply_to
+                            .send_error(
+                                Some(id),
+                                RpcError::internal_error("plugin command cancelled"),
+                            )
+                            .await;
+                    }
+                    return;
+                }
+
+                result = client.invoke_command(&command, &args, &ctx, trusted) => result,
+            };
+            match result {
+                Ok(output) => {
+                    let manifest_refreshed = output.manifest.is_some();
+                    if manifest_refreshed {
+                        let refreshed_prompt_sections =
+                            fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await;
+                        if let Some(tx) = cmd_tx.upgrade() {
+                            _ = tx.send(SessionCommand::RefreshPluginManifest {
+                                plugin_name: plugin,
+                                refreshed_prompt_sections,
+                            });
+                        }
+                    }
+                    if let Some(id) = id {
+                        let payload = serde_json::to_value(SessionInvokePluginCommandResult {
+                            mode: output.mode,
+                            content: output.content,
+                            view: output.view,
+                            manifest_refreshed,
+                        })
+                        .expect("serialize invoke plugin command result");
+                        _ = send_result_with_writer(&reply_to, &session_id, id, payload).await;
+                    }
+                }
+
+                Err(err) => {
+                    let msg = format!("Plugin command `/{plugin}:{command}` failed: {err}");
+                    _ = reply_to.send_error(id, crate::internal_error(msg)).await;
+                }
+            }
+        });
+        self.write_status()
     }
 
     pub(super) async fn apply_plugin_manifest_refresh(

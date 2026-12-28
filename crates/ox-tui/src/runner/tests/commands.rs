@@ -42,7 +42,7 @@ use ratatui::backend::TestBackend;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::actions::{
-    apply_auth_login_outcome, handle_auth_login, handle_cancel_auth_login,
+    PluginCommandInvocation, apply_auth_login_outcome, handle_auth_login, handle_cancel_auth_login,
     spawn_plugin_view_resize_refresh,
 };
 use super::super::host::{AuthLoginExecutor, AuthLoginRequest};
@@ -499,10 +499,12 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
     };
     let client = mock_command_plugin("ox-demo", "ping", expected.clone()).await;
     let mut app = App::new("test-model").with_plugins(vec![client]);
+    let mut host = TestHost::<TestBackend>::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
     spawn_plugin_command(
         &mut app,
+        &mut host,
         &tx,
         "ox-demo".into(),
         "ping".into(),
@@ -521,9 +523,11 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
 #[test]
 fn spawn_plugin_command_reports_missing_plugin() {
     let mut app = App::new("test-model");
+    let mut host = TestHost::<TestBackend>::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     spawn_plugin_command(
         &mut app,
+        &mut host,
         &tx,
         "ox-missing".into(),
         "ping".into(),
@@ -556,16 +560,20 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
     };
     let client = mock_command_plugin("ox-stats", "stats", expected).await;
     let mut app = App::new(TEST_MODEL).with_plugins(vec![client]);
+    let mut host = TestHost::<TestBackend>::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
     spawn_plugin_view_resize_refresh(
         &mut app,
+        &mut host,
         &tx,
-        "ox-stats".into(),
-        "stats".into(),
-        "week".into(),
-        (120, 30),
-        7,
+        PluginCommandInvocation {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "week".into(),
+            viewport: (120, 30),
+            resize_generation: Some(7),
+        },
     );
 
     let BackgroundEvent::PluginCommand(outcome) = rx.recv().await.expect("resize outcome") else {
@@ -577,15 +585,86 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
 
     spawn_plugin_view_resize_refresh(
         &mut app,
+        &mut host,
         &tx,
-        "ox-missing".into(),
-        "stats".into(),
-        String::new(),
-        (120, 30),
-        8,
+        PluginCommandInvocation {
+            plugin: "ox-missing".into(),
+            command: "stats".into(),
+            args: String::new(),
+            viewport: (120, 30),
+            resize_generation: Some(8),
+        },
     );
     assert_eq!(app.entries(), []);
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn spawn_plugin_command_and_resize_refresh_route_through_daemon_host() {
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured_cb = std::rc::Rc::clone(&captured);
+    let mut host = TestHost::<TestBackend> {
+        daemon_mode: true,
+        on_invoke_daemon_plugin_command: Box::new(move |req, _| {
+            captured_cb.borrow_mut().push((
+                req.plugin,
+                req.command,
+                req.args,
+                req.viewport,
+                req.resize_generation,
+                req.render.is_some(),
+            ));
+            true
+        }),
+        ..TestHost::default()
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+    spawn_plugin_command(
+        &mut app,
+        &mut host,
+        &tx,
+        "ox-plugin-stats".into(),
+        "stats".into(),
+        "week".into(),
+        (104, 25),
+    );
+    spawn_plugin_view_resize_refresh(
+        &mut app,
+        &mut host,
+        &tx,
+        PluginCommandInvocation {
+            plugin: "ox-plugin-stats".into(),
+            command: "stats".into(),
+            args: "week".into(),
+            viewport: (120, 32),
+            resize_generation: Some(4),
+        },
+    );
+
+    assert_eq!(
+        *captured.borrow(),
+        vec![
+            (
+                "ox-plugin-stats".into(),
+                "stats".into(),
+                "week".into(),
+                (104, 25),
+                None,
+                true,
+            ),
+            (
+                "ox-plugin-stats".into(),
+                "stats".into(),
+                "week".into(),
+                (120, 32),
+                Some(4),
+                true,
+            ),
+        ]
+    );
+    assert_eq!(app.entries(), []);
 }
 
 #[test]
@@ -1036,10 +1115,12 @@ async fn spawn_plugin_command_fetches_refreshed_prompt_sections_and_degrades_gra
 
         let mut app = App::new(TEST_MODEL);
         app.replace_plugins(vec![Arc::clone(&client)]);
+        let mut host = TestHost::<TestBackend>::default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
         super::super::actions::spawn_plugin_command(
             &mut app,
+            &mut host,
             &tx,
             "mcp".into(),
             "mcp".into(),
@@ -1153,12 +1234,15 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     crate::runner::actions::spawn_plugin_view_resize_refresh(
         &mut app,
+        &mut host,
         &tx,
-        plugin,
-        command,
-        args,
-        (140, 36),
-        missing_gen,
+        PluginCommandInvocation {
+            plugin,
+            command,
+            args,
+            viewport: (140, 36),
+            resize_generation: Some(missing_gen),
+        },
     );
     assert!(matches!(
         app.fullscreen(),

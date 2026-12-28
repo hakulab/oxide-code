@@ -31,6 +31,7 @@ use ox_core::subagent::{
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
+use serde_json::Value;
 
 use super::actions::{
     copy_to_system_clipboard, ensure_agent_session, persist_agent_turn_messages,
@@ -221,6 +222,15 @@ pub(super) enum EditorOutcome {
     Failed(anyhow::Error),
 }
 
+pub(super) struct DaemonPluginCommandRequest {
+    pub(super) plugin: String,
+    pub(super) command: String,
+    pub(super) args: String,
+    pub(super) render: Option<Value>,
+    pub(super) viewport: (u16, u16),
+    pub(super) resize_generation: Option<u64>,
+}
+
 pub(super) trait RunnerHost<B: Backend> {
     fn start_turn(
         &mut self,
@@ -311,6 +321,16 @@ pub(super) trait RunnerHost<B: Backend> {
         _content: String,
     ) -> Option<std::result::Result<(), String>> {
         None
+    }
+
+    /// Invokes a plugin slash command on the daemon via `_session/invoke_plugin_command`.
+    /// Returns `true` when handled by the daemon host and `false` in standalone mode.
+    fn invoke_daemon_plugin_command(
+        &mut self,
+        _req: DaemonPluginCommandRequest,
+        _tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
+    ) -> bool {
+        false
     }
 
     fn take_daemon_event_rx(

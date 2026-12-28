@@ -13,10 +13,10 @@ use super::{drain_unbounded_events, schedule_agent_redraw};
 use crate::app::{App, format_injected_shell_body};
 use crate::notices::NoticeSeverity;
 use crate::runner::actions::{
-    apply_auth_login_outcome, apply_clipboard_paste_outcome, apply_compact_outcome,
-    apply_plugin_command_outcome, apply_plugin_load_outcome, apply_recap_outcome,
-    apply_service_restart_outcome, apply_single_plugin_task_outcome, spawn_diff_refresh,
-    spawn_plugin_view_resize_refresh,
+    PluginCommandInvocation, apply_auth_login_outcome, apply_clipboard_paste_outcome,
+    apply_compact_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
+    apply_recap_outcome, apply_service_restart_outcome, apply_single_plugin_task_outcome,
+    spawn_diff_refresh, spawn_plugin_view_resize_refresh,
 };
 use crate::runner::{BackgroundEvent, LoopState, RunnerHost, ShellCommandOutcome, TurnPersistence};
 
@@ -42,7 +42,12 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
                 host,
             );
             if applied_view && state.plugin_view_resize_deadline.is_none() {
-                flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
+                flush_plugin_view_resize_debounce(
+                    app,
+                    host,
+                    state.terminal_size,
+                    &state.background_tx,
+                );
             }
         }
         BackgroundEvent::PluginLoad(outcome) => {
@@ -195,8 +200,9 @@ const fn is_immediate_plugin_task_event(event: &PluginTaskEvent) -> bool {
     )
 }
 
-pub(in crate::runner) fn flush_plugin_view_resize_debounce(
+pub(in crate::runner) fn flush_plugin_view_resize_debounce<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
+    host: &mut H,
     terminal_size: (u16, u16),
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
@@ -204,7 +210,18 @@ pub(in crate::runner) fn flush_plugin_view_resize_debounce(
     else {
         return;
     };
-    spawn_plugin_view_resize_refresh(app, tx, plugin, command, args, terminal_size, generation);
+    spawn_plugin_view_resize_refresh(
+        app,
+        host,
+        tx,
+        PluginCommandInvocation {
+            plugin,
+            command,
+            args,
+            viewport: terminal_size,
+            resize_generation: Some(generation),
+        },
+    );
 }
 
 pub(in crate::runner) fn spawn_diff_refresh_if_open(

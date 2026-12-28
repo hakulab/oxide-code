@@ -17,7 +17,10 @@ use ox_acp::{
 use ox_core::agent::AgentConfig;
 use ox_core::config::CompactionConfig;
 use ox_core::message::ToolSpec;
-use ox_core::plugin::{PluginLifecycleEvent, PluginManager, PluginManifest};
+use ox_core::plugin::{
+    NoopHostCallback, PluginCommand, PluginCommandOutputMode, PluginLifecycleEvent, PluginManager,
+    PluginManifest,
+};
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedWire, StubTool, TEST_MODEL, text_turn, tool_call_turn,
@@ -25,7 +28,8 @@ use ox_core::test_support::{
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig,
-    SessionCloseResult, SessionForkParams, SessionInjectContextResult, SessionRewindParams,
+    SessionCloseResult, SessionForkParams, SessionInjectContextResult,
+    SessionInvokePluginCommandParams, SessionRewindParams,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1287,4 +1291,155 @@ async fn session_inject_context_roundtrip_persists_replays_and_rejects_observer(
 
     shutdown.cancel();
     server_task.await.expect("join").expect("server ok");
+}
+
+#[tokio::test]
+async fn daemon_session_invoke_plugin_command_roundtrip() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (plugin, captured_render) = spawn_stats_view_plugin().await;
+
+    let plugin_for_factory = Arc::clone(&plugin);
+    let (socket_path, shutdown, _, _, server_join) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or(workdir))
+                .wire(Arc::new(ScriptedWire::from_turns([])))
+                .build();
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&plugin_for_factory),
+            ]))));
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut client =
+        ox_daemon::wait_for_daemon_connect(&socket_path, Duration::from_secs(5)).await?;
+    _ = client.initialize(None).await?;
+    let created = client.call("session/new", json!({})).await?;
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+    wait_for_available_commands_update(&mut client, &session_id).await;
+
+    let render_ctx = json!({ "width": 110, "height": 32 });
+    let result = client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.clone(),
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: "7d".to_owned(),
+            render: Some(render_ctx.clone()),
+        })
+        .await?;
+    assert_eq!(result.mode, PluginCommandOutputMode::Markdown);
+    assert_eq!(result.content, "# Usage");
+    assert_eq!(result.view.as_ref().expect("view")["title"], "Usage Stats");
+    assert!(!result.manifest_refreshed);
+    assert_eq!(*captured_render.lock().expect("lock"), Some(render_ctx));
+
+    let missing_err = client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.clone(),
+            plugin: "missing-plugin".to_owned(),
+            command: "stats".to_owned(),
+            args: String::new(),
+            render: None,
+        })
+        .await
+        .expect_err("missing plugin should error");
+    assert!(
+        missing_err
+            .to_string()
+            .contains("plugin `missing-plugin` is not available"),
+        "unexpected error: {missing_err}"
+    );
+
+    client.close_connection().await?;
+    shutdown.cancel();
+    server_join.await??;
+    _ = plugin.shutdown().await;
+    Ok(())
+}
+
+async fn spawn_stats_view_plugin() -> (
+    Arc<ox_core::plugin::PluginClient>,
+    Arc<Mutex<Option<Value>>>,
+) {
+    let captured_render = Arc::new(Mutex::new(None::<Value>));
+    let captured_plugin = Arc::clone(&captured_render);
+
+    let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "stats".to_owned(),
+        description: "Show usage stats".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let manifest_init = manifest.clone();
+    let plugin = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            None,
+            Arc::new(NoopHostCallback),
+            move |mut peer| {
+                let manifest_init = manifest_init.clone();
+                let captured_plugin = Arc::clone(&captured_plugin);
+                async move {
+                    while let Some(msg) = peer.read_message().await {
+                        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                        match method {
+                            "initialize" => {
+                                peer.respond_ok(
+                                    &id,
+                                    serde_json::to_value(&manifest_init).expect("manifest"),
+                                )
+                                .await;
+                            }
+                            "command/invoke" => {
+                                let render = msg["params"]["context"].get("render").cloned();
+                                *captured_plugin.lock().expect("lock") = render;
+                                peer.respond_ok(
+                                    &id,
+                                    json!({
+                                        "mode": "markdown",
+                                        "content": "# Usage",
+                                        "view": {
+                                            "title": "Usage Stats",
+                                            "tabs": [{
+                                                "id": "overview",
+                                                "label": "Overview",
+                                                "lines": ["total: 42"]
+                                            }]
+                                        }
+                                    }),
+                                )
+                                .await;
+                            }
+                            "command/list" => {
+                                peer.respond_ok(
+                                    &id,
+                                    serde_json::to_value(&manifest_init.commands)
+                                        .expect("commands"),
+                                )
+                                .await;
+                            }
+                            "shutdown" => {
+                                peer.respond_ok(&id, json!({})).await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            },
+        )
+        .await
+        .expect("spawn scripted plugin"),
+    );
+    (plugin, captured_render)
 }

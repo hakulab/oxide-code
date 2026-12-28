@@ -420,10 +420,24 @@ fn translate_available_commands_update(
                 .map(str::trim)
                 .filter(|hint| !hint.is_empty())
                 .map(str::to_owned);
+            let plugin_target = entry.get("_meta").and_then(|meta| {
+                let plugin = meta
+                    .get("plugin")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let command = meta
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some((plugin.to_owned(), command.to_owned()))
+            });
             Some(DaemonCommandSpec {
                 name,
                 description,
                 usage,
+                plugin_target,
             })
         })
         .collect();

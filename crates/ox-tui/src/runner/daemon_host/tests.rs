@@ -1087,7 +1087,12 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
         "update": {
             "sessionUpdate": "available_commands_update",
             "availableCommands": [
-                { "name": "schedule:schedule", "description": "Manage scheduled jobs", "input": { "hint": "list | add <spec>" } },
+                {
+                    "name": "schedule:schedule",
+                    "description": "Manage scheduled jobs",
+                    "input": { "hint": "list | add <spec>" },
+                    "_meta": { "plugin": "schedule", "command": "schedule" }
+                },
                 { "name": "deploy", "description": "Run deploy skill" },
                 { "name": "help", "description": "Daemon help should not clobber local /help" }
             ]
@@ -1116,20 +1121,26 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
     assert!(app.overlay().is_some());
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
-    // Daemon plugin command resolves by unique suffix, and skill forwards directly.
+    let expected_schedule = Some(AppAction::InvokePluginCommand {
+        plugin: "schedule".to_owned(),
+        command: "schedule".to_owned(),
+        args: "list".to_owned(),
+    });
+
+    // Daemon plugin commands resolve by unique suffix, while skills forward as prompts.
     app.set_input("/schedule list".to_owned());
-    assert_eq!(
-        app.handle_key(enter),
-        submit_text("/schedule:schedule list")
-    );
+    assert_eq!(app.handle_key(enter), expected_schedule);
     app.set_input("/deploy prod".to_owned());
     assert_eq!(app.handle_key(enter), submit_text("/deploy prod"));
 
-    // Read-only observer mode blocks daemon commands with a notice and no unknown-command error.
+    // Read-only observer mode allows daemon plugin commands (guarded client-side if they return
+    // prompt mode) while blocking daemon skills with a notice and no unknown-command error.
     let mut ro_app = App::new("test-model")
         .with_daemon_mode(true)
         .with_read_only(true);
     _ = apply_daemon_host_event(DaemonHostEvent::AvailableCommands(commands), &mut ro_app);
+    ro_app.set_input("/schedule list".to_owned());
+    assert_eq!(ro_app.handle_key(enter), expected_schedule);
     ro_app.set_input("/deploy prod".to_owned());
     assert_eq!(ro_app.handle_key(enter), None);
     assert!(
@@ -1149,6 +1160,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
             name: "audit".to_owned(),
             description: "Run audit".to_owned(),
             usage: None,
+            plugin_target: None,
         }]),
         &mut app,
     );

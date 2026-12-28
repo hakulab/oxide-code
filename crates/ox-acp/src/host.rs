@@ -26,10 +26,10 @@ use ox_protocol::plugin::EnqueueDelivery;
 use ox_protocol::session::{
     SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
     SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD,
-    SESSION_INJECT_CONTEXT_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD,
-    SessionBtwParams, SessionCloseParams, SessionCloseResult, SessionCompactParams,
-    SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
-    SessionInjectContextParams, SessionRewindParams,
+    SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
+    SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams, SessionCloseResult,
+    SessionCompactParams, SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
+    SessionInjectContextParams, SessionInvokePluginCommandParams, SessionRewindParams,
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
@@ -55,8 +55,8 @@ use crate::server::protocol::{
 };
 use crate::server::replay::replay_session_history;
 use crate::session_worker::{
-    QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta, SessionWorkerInit,
-    spawn_session_worker,
+    InvokePluginCommandRequest, QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta,
+    SessionWorkerInit, spawn_session_worker,
 };
 use crate::writer::{
     OutboundWriter, WriteStatus, parse_optional_params, parse_required_params,
@@ -990,6 +990,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 self.handle_session_inject_context(req.id, req.params)
                     .await?;
             }
+            SESSION_INVOKE_PLUGIN_COMMAND_METHOD => {
+                self.handle_session_invoke_plugin_command(req.id, req.params)
+                    .await?;
+            }
             "session/cancel" => self.handle_session_cancel(req.id, req.params).await?,
             ACP_CANCEL_REQUEST_METHOD | CANCEL_REQUEST_METHOD => {
                 self.handle_cancel_request(&req.method, req.id, req.params)
@@ -1139,6 +1143,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                         "detachTask": true,
                         "contextMetadata": true,
                         "injectContext": true,
+                        "invokePluginCommand": true,
                     },
                 },
                 "authMethods": [],
@@ -1871,6 +1876,52 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             .await
     }
 
+    async fn handle_session_invoke_plugin_command(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionInvokePluginCommandParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let plugin = parsed.plugin.trim().to_owned();
+        if plugin.is_empty() {
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params("plugin name must not be empty"),
+                )
+                .await?;
+            return Ok(());
+        }
+        let command = parsed.command.trim().trim_start_matches('/').to_owned();
+        if command.is_empty() {
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params("command name must not be empty"),
+                )
+                .await?;
+            return Ok(());
+        }
+        let cmd = SessionCommand::InvokePluginCommand(InvokePluginCommandRequest {
+            client_id: self.client_id,
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            plugin,
+            command,
+            args: parsed.args,
+            render: parsed.render,
+        });
+        self.dispatch_session_read_command(&parsed.session_id, id, cmd)
+            .await
+    }
+
     async fn handle_session_cancel(
         &mut self,
         id: Option<Value>,
@@ -1909,10 +1960,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
         let guard = lock_unpoisoned(&self.host.state);
         if let Some(attached) = guard.client_attachments.get(&self.client_id) {
-            for (sid, &mode) in attached {
-                if mode != AttachMode::Interactive {
-                    continue;
-                }
+            for sid in attached.keys() {
                 if let Some(hosted) = guard.sessions.get(sid) {
                     _ = hosted.handle.cmd_tx.send(SessionCommand::CancelRequest {
                         client_id: self.client_id,
@@ -2708,20 +2756,21 @@ mod tests {
     use ox_core::mailbox::AgentMailbox;
     use ox_core::permissions::SessionMode;
     use ox_core::plugin::{
-        NoopHostCallback, PluginClient, PluginConfig, PluginLifecycleEvent, PluginManager,
-        PluginManifest, PluginNoticeEvent,
+        NoopHostCallback, PluginClient, PluginCommand, PluginConfig, PluginLifecycleEvent,
+        PluginManager, PluginManifest, PluginNoticeEvent,
     };
     use ox_core::session::{SessionLeaseDir, SessionStore};
     use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
     use ox_core::test_support::{
-        AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
+        AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, events_turn, text_turn,
     };
     use ox_core::tools::ToolRegistry;
-    use ox_jsonrpc::{INVALID_PARAMS, INVALID_REQUEST};
-    use ox_protocol::plugin::EnqueueDelivery;
+    use ox_jsonrpc::{INVALID_PARAMS, INVALID_REQUEST, RpcError};
+    use ox_protocol::plugin::{EnqueueDelivery, PluginCommandOutputMode};
     use ox_protocol::session::{
-        SESSION_CLOSE_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_STEERING_METHOD,
-        SessionCloseResult, SessionInjectContextResult,
+        SESSION_CLOSE_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+        SESSION_STEERING_METHOD, SessionCloseResult, SessionInjectContextResult,
+        SessionInvokePluginCommandResult,
     };
     use ox_sys::sync::lock_unpoisoned;
     use serde_json::{Value, json};
@@ -4391,6 +4440,480 @@ mod tests {
         drop(c1_w);
         c1_task.await.expect("c1 join").expect("c1 ok");
         host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn invoke_plugin_command_forwards_render_context_privately_for_interactive_and_observer()
+    {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().to_path_buf();
+        let (plugin, captured) = spawn_stats_view_plugin().await;
+
+        let plugin_for_factory = Arc::clone(&plugin);
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+                let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| workdir.clone()))
+                    .wire(Arc::new(ScriptedWire::from_turns([])))
+                    .build();
+                agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                    Arc::clone(&plugin_for_factory),
+                ]))));
+                Ok(AcpSession::new(agent))
+            })),
+        );
+
+        let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+        let (mut obs_w, mut obs_r, obs_task) =
+            spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+        let created = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": { "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+        // Drain initial `available_commands_update` on c1.
+        _ = read_test_frame(&mut c1_r).await;
+
+        let attached = send_test_rpc(
+            &mut obs_w,
+            &mut obs_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "test/attach_observer",
+                "params": { "sessionId": session_id }
+            }),
+        )
+        .await;
+        assert!(attached.get("result").is_some());
+
+        let render_c1 = json!({ "width": 100, "height": 28 });
+        let result1 = invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "week", &render_c1).await;
+        assert_eq!(result1.mode, PluginCommandOutputMode::Markdown);
+        assert_eq!(result1.content, "# Stats");
+        assert_eq!(result1.view.as_ref().expect("view")["title"], "Stats");
+        assert!(!result1.manifest_refreshed);
+
+        // Observer can invoke `_session/invoke_plugin_command` privately, and the very next frame
+        // on `obs_r` must be its own response (proving c1's call emitted zero broadcasts).
+        let render_obs = json!({ "width": 80, "height": 20 });
+        write_test_rpc(
+            &mut obs_w,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                "params": {
+                    "sessionId": session_id,
+                    "plugin": "ox-plugin-stats",
+                    "command": "/stats",
+                    "args": "day",
+                    "render": render_obs,
+                }
+            }),
+        )
+        .await;
+        let first_obs_frame = read_test_frame(&mut obs_r).await;
+        assert_eq!(
+            first_obs_frame["id"], 2,
+            "expected direct observer response with no prior broadcast, got {first_obs_frame}"
+        );
+        let result_obs: SessionInvokePluginCommandResult =
+            serde_json::from_value(first_obs_frame["result"].clone())
+                .expect("decode observer result");
+        assert_eq!(result_obs.view.as_ref().expect("view")["title"], "Stats");
+
+        let calls = lock_unpoisoned(&captured).clone();
+        assert_eq!(
+            calls,
+            vec![
+                ("week".to_owned(), Some(render_c1)),
+                ("day".to_owned(), Some(render_obs)),
+            ]
+        );
+
+        drop(c1_w);
+        drop(obs_w);
+        c1_task.await.expect("c1 join").expect("c1 ok");
+        obs_task.await.expect("obs join").expect("obs ok");
+        host.shutdown_all().await;
+        _ = plugin.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn invoke_plugin_command_handles_validation_errors_manifest_refresh_and_observer_cancel()
+    {
+        let dir = TempDir::new().expect("tempdir");
+        let started_slow = Arc::new(Notify::new());
+        let release_slow = Arc::new(Notify::new());
+        let (plugin, _) = spawn_stats_view_plugin_with_hooks(
+            Some(Arc::clone(&started_slow)),
+            Some(Arc::clone(&release_slow)),
+        )
+        .await;
+        let refreshed_count = Arc::new(AtomicUsize::new(0));
+        let host = build_stats_plugin_host(
+            dir.path().to_path_buf(),
+            Arc::clone(&plugin),
+            Some(Arc::clone(&refreshed_count)),
+        );
+        let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+        let (mut obs_w, mut obs_r, obs_task) =
+            spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+        let session_id =
+            open_session_with_observer(dir.path(), &mut c1_w, &mut c1_r, &mut obs_w, &mut obs_r)
+                .await;
+
+        assert_invoke_plugin_validation_and_error(&mut c1_w, &mut c1_r, &session_id).await;
+
+        // Manifest refresh triggers RefreshPluginManifest and broadcasts available_commands_update.
+        let refresh =
+            invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "refresh", &Value::Null).await;
+        assert!(refresh.manifest_refreshed);
+        let update = read_test_frame(&mut c1_r).await;
+        assert_eq!(
+            update["params"]["update"]["sessionUpdate"],
+            "available_commands_update"
+        );
+        assert_eq!(refreshed_count.load(Ordering::Acquire), 1);
+
+        // Observer `$/cancel_request` cancels its own in-flight plugin command.
+        write_test_rpc(
+            &mut obs_w,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 42,
+                "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                "params": {
+                    "sessionId": session_id,
+                    "plugin": "ox-plugin-stats",
+                    "command": "stats",
+                    "args": "slow"
+                }
+            }),
+        )
+        .await;
+        started_slow.notified().await;
+        write_test_rpc(
+            &mut obs_w,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "$/cancel_request",
+                "params": { "requestId": 42 }
+            }),
+        )
+        .await;
+        let cancel_resp = loop {
+            let frame = read_test_frame(&mut obs_r).await;
+            if frame.get("id") == Some(&json!(42)) {
+                break frame;
+            }
+        };
+        assert!(
+            cancel_resp["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cancelled")),
+            "expected cancellation error, got {cancel_resp}"
+        );
+        release_slow.notify_one();
+
+        drop(c1_w);
+        drop(obs_w);
+        c1_task.await.expect("c1 join").expect("c1 ok");
+        obs_task.await.expect("obs join").expect("obs ok");
+        host.shutdown_all().await;
+        _ = plugin.shutdown().await;
+    }
+
+    fn build_stats_plugin_host(
+        workdir: PathBuf,
+        plugin: Arc<PluginClient>,
+        refreshed_count: Option<Arc<AtomicUsize>>,
+    ) -> Arc<SessionHost> {
+        SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+                let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| workdir.clone()))
+                    .wire(Arc::new(ScriptedWire::from_turns([])))
+                    .build();
+                agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                    Arc::clone(&plugin),
+                ]))));
+                let mut session = AcpSession::new(agent);
+                if let Some(ref counter) = refreshed_count {
+                    let refreshed = Arc::clone(counter);
+                    session = session.with_on_plugin_manifest_refresh(move |_, name, _| {
+                        if name == "ox-plugin-stats" {
+                            refreshed.fetch_add(1, Ordering::AcqRel);
+                        }
+                    });
+                }
+                Ok(session)
+            })),
+        )
+    }
+
+    async fn open_session_with_observer(
+        cwd: &Path,
+        c1_w: &mut tokio::io::DuplexStream,
+        c1_r: &mut BufReader<tokio::io::DuplexStream>,
+        obs_w: &mut tokio::io::DuplexStream,
+        obs_r: &mut BufReader<tokio::io::DuplexStream>,
+    ) -> String {
+        let created = send_test_rpc(
+            c1_w,
+            c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": { "cwd": cwd.display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+        _ = read_test_frame(c1_r).await;
+        _ = send_test_rpc(
+            obs_w,
+            obs_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "test/attach_observer",
+                "params": { "sessionId": session_id }
+            }),
+        )
+        .await;
+        session_id
+    }
+
+    async fn assert_invoke_plugin_validation_and_error(
+        writer: &mut tokio::io::DuplexStream,
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        session_id: &str,
+    ) {
+        for (bad_plugin, bad_cmd, expected_substr) in [
+            ("   ", "stats", "plugin name must not be empty"),
+            ("ox-plugin-stats", " / ", "command name must not be empty"),
+        ] {
+            let err_resp = send_test_rpc(
+                writer,
+                reader,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                    "params": { "sessionId": session_id, "plugin": bad_plugin, "command": bad_cmd }
+                }),
+            )
+            .await;
+            let msg = err_resp["error"]["message"].as_str().unwrap_or("");
+            assert!(msg.contains(expected_substr), "got {err_resp}");
+        }
+        let fail_resp = send_test_rpc(
+            writer,
+            reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                "params": {
+                    "sessionId": session_id,
+                    "plugin": "ox-plugin-stats",
+                    "command": "stats",
+                    "args": "fail"
+                }
+            }),
+        )
+        .await;
+        assert!(
+            fail_resp["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("plugin boom")),
+            "got {fail_resp}"
+        );
+    }
+
+    async fn invoke_stats_rpc(
+        writer: &mut tokio::io::DuplexStream,
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        session_id: &str,
+        args: &str,
+        render_ctx: &Value,
+    ) -> SessionInvokePluginCommandResult {
+        let resp = send_test_rpc(
+            writer,
+            reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                "params": {
+                    "sessionId": session_id,
+                    "plugin": "ox-plugin-stats",
+                    "command": "stats",
+                    "args": args,
+                    "render": render_ctx,
+                }
+            }),
+        )
+        .await;
+        serde_json::from_value(resp["result"].clone()).expect("decode invoke result")
+    }
+
+    async fn spawn_stats_view_plugin()
+    -> (Arc<PluginClient>, Arc<Mutex<Vec<(String, Option<Value>)>>>) {
+        spawn_stats_view_plugin_with_hooks(None, None).await
+    }
+
+    async fn spawn_stats_view_plugin_with_hooks(
+        started_slow: Option<Arc<Notify>>,
+        release_slow: Option<Arc<Notify>>,
+    ) -> (Arc<PluginClient>, Arc<Mutex<Vec<(String, Option<Value>)>>>) {
+        let captured = Arc::new(Mutex::new(Vec::<(String, Option<Value>)>::new()));
+        let captured_plugin = Arc::clone(&captured);
+
+        let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
+        manifest.commands.push(PluginCommand {
+            name: "stats".to_owned(),
+            description: "Show usage stats".to_owned(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let manifest_init = manifest.clone();
+        let plugin = Arc::new(
+            ScriptedPlugin::from_peer(
+                Value::Null,
+                None,
+                Arc::new(NoopHostCallback),
+                move |mut peer| {
+                    let manifest_init = manifest_init.clone();
+                    let captured_plugin = Arc::clone(&captured_plugin);
+                    let started_slow = started_slow.clone();
+                    let release_slow = release_slow.clone();
+                    async move {
+                        while let Some(msg) = peer.read_message().await {
+                            let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                            match method {
+                                "initialize" => {
+                                    peer.respond_ok(
+                                        &id,
+                                        serde_json::to_value(&manifest_init)
+                                            .expect("serialize manifest"),
+                                    )
+                                    .await;
+                                }
+                                "command/invoke" => {
+                                    handle_stats_view_invoke(
+                                        &mut peer,
+                                        &id,
+                                        &msg,
+                                        &manifest_init,
+                                        &captured_plugin,
+                                        started_slow.as_ref(),
+                                        release_slow.as_ref(),
+                                    )
+                                    .await;
+                                }
+                                "command/list" => {
+                                    peer.respond_ok(
+                                        &id,
+                                        serde_json::to_value(&manifest_init.commands)
+                                            .expect("commands"),
+                                    )
+                                    .await;
+                                }
+                                "shutdown" => {
+                                    peer.respond_ok(&id, json!({})).await;
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                },
+            )
+            .await
+            .expect("spawn scripted plugin"),
+        );
+        (plugin, captured)
+    }
+
+    async fn handle_stats_view_invoke(
+        peer: &mut ox_core::test_support::PluginPeer,
+        id: &Value,
+        msg: &Value,
+        manifest: &PluginManifest,
+        captured: &Mutex<Vec<(String, Option<Value>)>>,
+        started_slow: Option<&Arc<Notify>>,
+        release_slow: Option<&Arc<Notify>>,
+    ) {
+        let args = msg["params"]["args"].as_str().unwrap_or("").to_owned();
+        let render = msg["params"]["context"].get("render").cloned();
+        lock_unpoisoned(captured).push((args.clone(), render.clone()));
+        match args.as_str() {
+            "fail" => {
+                peer.respond_err(id, &RpcError::new(-32000, "plugin boom"))
+                    .await;
+            }
+            "refresh" => {
+                peer.respond_ok(
+                    id,
+                    json!({
+                        "mode": "system",
+                        "content": "Refreshed",
+                        "manifest": manifest,
+                    }),
+                )
+                .await;
+            }
+            "slow" => {
+                if let Some(notify) = started_slow {
+                    notify.notify_one();
+                }
+                if let Some(gate) = release_slow {
+                    gate.notified().await;
+                }
+                peer.respond_ok(id, json!({ "mode": "system", "content": "late" }))
+                    .await;
+            }
+            _ => {
+                peer.respond_ok(
+                    id,
+                    json!({
+                        "mode": "markdown",
+                        "content": "# Stats",
+                        "view": {
+                            "title": "Stats",
+                            "tabs": [{
+                                "id": "overview",
+                                "label": "Overview",
+                                "lines": [format!("render={render:?}")]
+                            }]
+                        }
+                    }),
+                )
+                .await;
+            }
+        }
     }
 
     struct ClosureSessionFactory<F>(F);

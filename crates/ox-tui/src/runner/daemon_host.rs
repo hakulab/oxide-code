@@ -24,12 +24,13 @@ use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::HookInput;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
+use ox_core::plugin::PluginError;
 use ox_core::session::{ForkPoint, SessionRecord};
 use ox_core::subagent::{ForkedSession, ModelResolution, SpawnRun, TeamEvent};
 use ox_daemon::{
     AcpPromptBlock, DaemonAttachMode, DaemonClient, DaemonSessionInfo, SessionCompactResult,
-    SessionForkParams, SessionForkResult, SessionRewindParams, SessionRewindResult,
-    encode_prompt_blocks,
+    SessionForkParams, SessionForkResult, SessionInvokePluginCommandParams, SessionRewindParams,
+    SessionRewindResult, encode_prompt_blocks,
 };
 use ox_sys::sync::lock_unpoisoned;
 use ratatui::Terminal;
@@ -43,10 +44,10 @@ use self::pump::{DaemonPump, DaemonPumpInit, DaemonPumpStartup};
 pub(crate) use self::translate::{DaemonConfigUpdate, EffortUpdate};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
-    CompactPrepared, DetachedCompactFuture, EditorOutcome, ForkSessionFuture, RewindFuture,
-    RunnerHost, SwitchSessionFuture,
+    CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture, EditorOutcome,
+    ForkSessionFuture, RewindFuture, RunnerHost, SwitchSessionFuture,
 };
-use super::state::BackgroundEvent;
+use super::state::{BackgroundEvent, PluginCommandOutcome};
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
@@ -258,6 +259,7 @@ pub(super) enum DaemonCommand {
         cwd: String,
         content: String,
     },
+    InvokePluginCommand(Box<DaemonInvokePluginCommand>),
     DetachAndClose {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<()>,
@@ -266,6 +268,13 @@ pub(super) enum DaemonCommand {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
+}
+
+pub(super) struct DaemonInvokePluginCommand {
+    pub(super) params: SessionInvokePluginCommandParams,
+    pub(super) viewport: (u16, u16),
+    pub(super) resize_generation: Option<u64>,
+    pub(super) tx: mpsc::UnboundedSender<BackgroundEvent>,
 }
 
 enum PendingExitAck {
@@ -589,6 +598,66 @@ where
             return Some(Err("daemon connection closed".to_owned()));
         }
         Some(Ok(()))
+    }
+
+    fn invoke_daemon_plugin_command(
+        &mut self,
+        req: DaemonPluginCommandRequest,
+        tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    ) -> bool {
+        let send_err = |plugin, command, args, viewport, resize_generation, msg: &str| {
+            _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
+                PluginCommandOutcome {
+                    plugin,
+                    command,
+                    args,
+                    viewport,
+                    resize_generation,
+                    parsed_view: None,
+                    refreshed_prompt_sections: None,
+                    result: Err(PluginError::Protocol(msg.to_owned())),
+                },
+            )));
+        };
+        let Some(session_id) = self.current_session_id() else {
+            send_err(
+                req.plugin,
+                req.command,
+                req.args,
+                req.viewport,
+                req.resize_generation,
+                "no active daemon session",
+            );
+            return true;
+        };
+        let params = SessionInvokePluginCommandParams {
+            session_id,
+            plugin: req.plugin,
+            command: req.command,
+            args: req.args,
+            render: req.render,
+        };
+        if let Err(mpsc::error::SendError(DaemonCommand::InvokePluginCommand(cmd))) = self
+            .cmd_tx
+            .send(DaemonCommand::InvokePluginCommand(Box::new(
+                DaemonInvokePluginCommand {
+                    params,
+                    viewport: req.viewport,
+                    resize_generation: req.resize_generation,
+                    tx: tx.clone(),
+                },
+            )))
+        {
+            send_err(
+                cmd.params.plugin,
+                cmd.params.command,
+                cmd.params.args,
+                cmd.viewport,
+                cmd.resize_generation,
+                "daemon connection closed",
+            );
+        }
+        true
     }
 
     fn take_daemon_event_rx(&mut self) -> Option<mpsc::UnboundedReceiver<DaemonHostEvent>> {

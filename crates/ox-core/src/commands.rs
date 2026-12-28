@@ -409,6 +409,25 @@ impl HeadlessCommandCatalog {
         self.entries.values().map(|entry| &entry.spec).collect()
     }
 
+    /// Returns `(spec, plugin_target)` pairs in deterministic alphabetical order, where
+    /// `plugin_target` is `Some((plugin_name, command_name))` for plugin-backed commands.
+    #[must_use]
+    pub fn entries_with_plugin_targets(&self) -> Vec<(&CommandSpec, Option<(&str, &str)>)> {
+        self.entries
+            .values()
+            .map(|entry| {
+                let target = match &entry.kind {
+                    CatalogEntryKind::Plugin {
+                        plugin_name,
+                        command_name,
+                    } => Some((plugin_name.as_str(), command_name.as_str())),
+                    CatalogEntryKind::BuiltIn(_) | CatalogEntryKind::Skill { .. } => None,
+                };
+                (&entry.spec, target)
+            })
+            .collect()
+    }
+
     fn resolve(&self, name: &str) -> Result<Option<&CatalogEntry>, String> {
         if let Some(entry) = self.entries.get(name) {
             return Ok(Some(entry));

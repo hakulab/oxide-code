@@ -8,6 +8,7 @@ use ox_core::plugin::{
 };
 use ox_core::prompt::PromptSection;
 use ratatui::backend::Backend;
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::turns::start_agent_turn;
@@ -15,7 +16,7 @@ use crate::app::{AUTH_LOGIN_NOTICE_KEY, App, BUSY_COMMAND_NOTICE_KEY, PluginLoad
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::runner::host::AuthLoginRequest;
+use crate::runner::host::{AuthLoginRequest, DaemonPluginCommandRequest};
 use crate::runner::state::AuthLoginOutcome;
 use crate::runner::{
     ActiveBackgroundOp, ActivePluginLoad, ActiveTurn, BackgroundEvent, LoopContext,
@@ -23,6 +24,14 @@ use crate::runner::{
     RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome, SinglePluginPayload,
     SinglePluginReloadOutcome, SinglePluginTaskOutcome, reload_plugins_in_place,
 };
+
+pub(in crate::runner) struct PluginCommandInvocation {
+    pub(in crate::runner) plugin: String,
+    pub(in crate::runner) command: String,
+    pub(in crate::runner) args: String,
+    pub(in crate::runner) viewport: (u16, u16),
+    pub(in crate::runner) resize_generation: Option<u64>,
+}
 
 pub(super) fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
@@ -32,6 +41,7 @@ pub(super) fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
 ) {
     spawn_plugin_command(
         ctx.app,
+        ctx.host,
         &ctx.state.background_tx,
         plugin,
         command,
@@ -40,46 +50,67 @@ pub(super) fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
     );
 }
 
-pub(in crate::runner) fn spawn_plugin_command(
+pub(in crate::runner) fn spawn_plugin_command<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
+    host: &mut H,
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
     plugin: String,
     command: String,
     args: String,
     viewport: (u16, u16),
-) {
-    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, None);
-}
-
-pub(in crate::runner) fn spawn_plugin_view_resize_refresh(
-    app: &mut App,
-    tx: &mpsc::UnboundedSender<BackgroundEvent>,
-    plugin: String,
-    command: String,
-    args: String,
-    viewport: (u16, u16),
-    resize_generation: u64,
 ) {
     spawn_plugin_command_inner(
         app,
+        host,
         tx,
+        PluginCommandInvocation {
+            plugin,
+            command,
+            args,
+            viewport,
+            resize_generation: None,
+        },
+    );
+}
+
+pub(in crate::runner) fn spawn_plugin_view_resize_refresh<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    invocation: PluginCommandInvocation,
+) {
+    spawn_plugin_command_inner(app, host, tx, invocation);
+}
+
+fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    host: &mut H,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
+    invocation: PluginCommandInvocation,
+) {
+    let PluginCommandInvocation {
         plugin,
         command,
         args,
         viewport,
-        Some(resize_generation),
-    );
-}
+        resize_generation,
+    } = invocation;
+    if host.is_daemon_mode() {
+        let render = app.plugin_render_context(viewport);
+        _ = host.invoke_daemon_plugin_command(
+            DaemonPluginCommandRequest {
+                plugin,
+                command,
+                args,
+                render,
+                viewport,
+                resize_generation,
+            },
+            tx,
+        );
+        return;
+    }
 
-fn spawn_plugin_command_inner(
-    app: &mut App,
-    tx: &mpsc::UnboundedSender<BackgroundEvent>,
-    plugin: String,
-    command: String,
-    args: String,
-    viewport: (u16, u16),
-    resize_generation: Option<u64>,
-) {
     let Some(client) = app.plugin_by_name(&plugin) else {
         if let Some(expected_generation) = resize_generation {
             app.clear_plugin_view_resize_request(&plugin, &command, expected_generation);
@@ -106,23 +137,7 @@ fn spawn_plugin_command_inner(
             _ => None,
         };
         let parsed_view = match &result {
-            Ok(output) => {
-                output
-                    .view
-                    .clone()
-                    .and_then(|raw| match CachedPluginView::from_value(raw) {
-                        Ok(view) => Some(view),
-                        Err(err) => {
-                            tracing::warn!(
-                                plugin = %plugin,
-                                command = %command,
-                                error = %format_args!("{err:#}"),
-                                "ignoring malformed plugin view payload"
-                            );
-                            None
-                        }
-                    })
-            }
+            Ok(output) => parse_plugin_view(&plugin, &command, output.view.clone()),
             Err(_) => None,
         };
         _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
@@ -138,6 +153,25 @@ fn spawn_plugin_command_inner(
             },
         )));
     });
+}
+
+pub(in crate::runner) fn parse_plugin_view(
+    plugin: &str,
+    command: &str,
+    raw: Option<Value>,
+) -> Option<CachedPluginView> {
+    raw.and_then(|value| match CachedPluginView::from_value(value) {
+        Ok(view) => Some(view),
+        Err(err) => {
+            tracing::warn!(
+                plugin = %plugin,
+                command = %command,
+                error = %format_args!("{err:#}"),
+                "ignoring malformed plugin view payload"
+            );
+            None
+        }
+    })
 }
 
 pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
