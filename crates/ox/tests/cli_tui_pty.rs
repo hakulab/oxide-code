@@ -20,8 +20,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer};
 
 use crate::common::{
-    DaemonCleanupGuard, anthropic_text_sse, isolated_env_removals, isolated_ox_cmd, isolated_path,
-    ox_bin, prepare_xdg_sandbox, run_blocking_output, sse_response, write_mock_config,
+    DaemonCleanupGuard, TEST_SHUTDOWN_GRACE, anthropic_text_sse, graceful_terminate_blocking,
+    isolated_env_removals, isolated_ox_cmd, isolated_path, ox_bin, prepare_xdg_sandbox,
+    run_blocking_output, sse_response, write_mock_config,
 };
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -574,8 +575,18 @@ impl Drop for PtySession {
         self.writer.take();
         self.master.take();
         if !self.exited {
-            _ = self.child.kill();
-            _ = self.child.wait();
+            let pid = self.child.process_id();
+            graceful_terminate_blocking(
+                &mut *self.child,
+                pid,
+                true,
+                TEST_SHUTDOWN_GRACE,
+                |c| matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
+                |c| {
+                    _ = c.kill();
+                    _ = c.wait();
+                },
+            );
             self.exited = true;
         }
         if let Some(handle) = self.reader.take() {

@@ -140,7 +140,5 @@ pub(crate) async fn spawn_single_plugin(
 }
 
 pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
-    for client in clients {
-        _ = client.shutdown().await;
-    }
+    _ = join_all(clients.iter().map(|client| client.shutdown())).await;
 }

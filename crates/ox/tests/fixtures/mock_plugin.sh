@@ -120,6 +120,27 @@ run_dynamic_prompt() {
   done
 }
 
+run_slow_shutdown() {
+  shutdown_path="$1"
+  while IFS= read -r line; do
+    id="$(extract_id "$line")"
+    case "$line" in
+      *'"method":"initialize"'*)
+        reply "$id" '{"name":"slow-stop","version":"0.1.0","protocol_version":1}'
+        ;;
+      *'"method":"prompt/sections"'*)
+        reply_error "$id" -32601 "method not found"
+        ;;
+      *'"method":"shutdown"'*)
+        sleep 0.25
+        touch "$shutdown_path"
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
 mode="${1-}"
 case "$mode:$#" in
   echo_shutdown:2) run_echo_shutdown "$2" ;;
@@ -130,6 +151,7 @@ case "$mode:$#" in
     run_chat_prompt_shutdown "$2" "$3" "$5"
     ;;
   dynamic_prompt:1) run_dynamic_prompt ;;
+  slow_shutdown:2) run_slow_shutdown "$2" ;;
   *)
     printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
     exit 2

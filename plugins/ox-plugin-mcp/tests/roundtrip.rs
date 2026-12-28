@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use indoc::{formatdoc, indoc};
+use ox_sys::process::GracefulStdioChild;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -32,15 +33,13 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     )
     .expect("write config");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ox-plugin-mcp"))
-        .arg("--config")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ox-plugin-mcp"));
+    cmd.arg("--config")
         .arg(config_file.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn ox-plugin-mcp");
+        .stderr(Stdio::inherit());
+    let mut child = GracefulStdioChild::spawn(&mut cmd).expect("spawn ox-plugin-mcp");
 
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();

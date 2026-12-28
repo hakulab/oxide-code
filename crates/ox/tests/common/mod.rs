@@ -9,6 +9,8 @@ use std::sync::Once;
 
 use indoc::formatdoc;
 use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
+#[expect(unused_imports, reason = "re-exported for sibling integration tests")]
+pub use ox_sys::process::{GracefulStdioChild, TEST_SHUTDOWN_GRACE, graceful_terminate_blocking};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -317,16 +319,39 @@ pub struct DaemonCleanupGuard {
     pub socket_path: PathBuf,
 }
 
+impl DaemonCleanupGuard {
+    fn run_stop(&self, force: bool) -> std::io::Result<Output> {
+        let mut stop_cmd = isolated_ox_cmd(&self.workdir);
+        stop_cmd.args(["daemon", "stop"]);
+        if force {
+            stop_cmd.arg("--force");
+        }
+        stop_cmd.args(["--socket", &self.socket_path.display().to_string()]);
+        stop_cmd.output()
+    }
+}
+
 impl Drop for DaemonCleanupGuard {
     fn drop(&mut self) {
-        let mut stop_cmd = isolated_ox_cmd(&self.workdir);
-        stop_cmd.args([
-            "daemon",
-            "stop",
-            "--force",
-            "--socket",
-            &self.socket_path.display().to_string(),
-        ]);
-        _ = stop_cmd.output();
+        if matches!(self.run_stop(false), Ok(out) if out.status.success()) {
+            return;
+        }
+        match self.run_stop(true) {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                eprintln!(
+                    "DaemonCleanupGuard: `ox daemon stop --force` failed for {} (status={}): {}",
+                    self.socket_path.display(),
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "DaemonCleanupGuard: failed to spawn `ox daemon stop --force` for {}: {err}",
+                    self.socket_path.display()
+                );
+            }
+        }
     }
 }

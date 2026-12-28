@@ -93,6 +93,16 @@ impl DaemonServer {
     /// Binds the private Unix domain socket and serves connections until `daemon/shutdown`,
     /// external shutdown signal, or auto-start idle timeout.
     pub async fn run(self) -> Result<()> {
+        self.run_with_cleanup(|| async {}).await
+    }
+
+    /// Binds the private Unix domain socket, serves connections until shutdown, then drops the
+    /// listener and runs `on_shutdown` before unlinking the socket path.
+    pub async fn run_with_cleanup<F, Fut>(self, on_shutdown: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let (listener, _socket_guard) = bind_private_unix_listener(&self.config.socket_path)
             .with_context(|| {
                 format!(
@@ -174,10 +184,9 @@ impl DaemonServer {
         let force = shutdown_force.load(Ordering::Acquire);
         self.host.shutdown_all_with_force(force).await;
         client_tasks.shutdown().await;
-        if let Some(err) = accept_err {
-            return Err(err);
-        }
-        Ok(())
+        drop(listener);
+        on_shutdown().await;
+        accept_err.map_or(Ok(()), Err)
     }
 
     fn build_extra_handler(

@@ -40,6 +40,7 @@ webbrowser.workspace = true
 
 [dev-dependencies]
 ox-core.workspace = true
+ox-sys = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "test-util"] }
 wiremock.workspace = true

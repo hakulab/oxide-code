@@ -19,7 +19,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    anthropic_text_sse, anthropic_tool_call_sse, isolated_ox_cmd, sse_response, write_mock_config,
+    TEST_SHUTDOWN_GRACE, anthropic_text_sse, anthropic_tool_call_sse, graceful_terminate_blocking,
+    isolated_ox_cmd, sse_response, write_mock_config,
 };
 
 const PEER_TEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,8 +43,18 @@ impl ChildGuard {
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
-            _ = child.kill();
-            _ = child.wait();
+            let pid = child.id();
+            graceful_terminate_blocking(
+                &mut child,
+                Some(pid),
+                true,
+                TEST_SHUTDOWN_GRACE,
+                |c| matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
+                |c| {
+                    _ = c.kill();
+                    _ = c.wait();
+                },
+            );
         }
     }
 }

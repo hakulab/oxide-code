@@ -23,9 +23,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    anthropic_text_sse, anthropic_tool_call_sse_with_tokens as anthropic_tool_call_sse,
-    build_sibling_plugin, ensure_tools_plugin_built, isolate_xdg_env, ox_bin, sse_response,
-    write_mock_config,
+    GracefulStdioChild, anthropic_text_sse,
+    anthropic_tool_call_sse_with_tokens as anthropic_tool_call_sse, build_sibling_plugin,
+    ensure_tools_plugin_built, isolate_xdg_env, ox_bin, sse_response, write_mock_config,
 };
 
 #[tokio::test]
@@ -798,7 +798,7 @@ fn spawn_acp_child(
     cwd: &Path,
     sandbox_root: &Path,
     trust: bool,
-) -> tokio::process::Child {
+) -> GracefulStdioChild {
     spawn_acp_child_with_args(config, cwd, sandbox_root, trust, &[])
 }
 
@@ -808,7 +808,7 @@ fn spawn_acp_child_with_args(
     sandbox_root: &Path,
     trust: bool,
     extra_args: &[OsString],
-) -> tokio::process::Child {
+) -> GracefulStdioChild {
     let mut cmd = Command::new(ox_bin());
     isolate_xdg_env(cmd.as_std_mut(), sandbox_root);
     cmd.arg("acp")
@@ -819,12 +819,11 @@ fn spawn_acp_child_with_args(
         .args(extra_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     if trust {
         cmd.arg("--trust");
     }
-    cmd.spawn().expect("spawn ox acp")
+    GracefulStdioChild::spawn(&mut cmd).expect("spawn ox acp")
 }
 
 async fn init_acp_session(
@@ -876,7 +875,7 @@ async fn init_acp_session(
 }
 
 async fn shutdown_acp_session(
-    mut child: tokio::process::Child,
+    mut child: GracefulStdioChild,
     stdin: &mut tokio::process::ChildStdin,
     lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
 ) {
