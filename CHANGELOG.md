@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0-alpha.2] - 2026-12-28
+
+### Highlights
+
+- Daemon-backed TUI sessions close key interactive gaps with standalone mode, adding interactive `PluginView` overlays via `_session/invoke_plugin_command`, `!cmd` shell context injection via `_session/inject_context`, a daemon-backed `/model` picker, a welcome-banner daemon badge, and `/doctor` diagnostics across both `ox` and `ox attach`.
+- Daemon session lifecycle and security boundaries tighten: `/quit` now closes a session when you are the sole attached client and detaches when other clients remain, `OX_CONFIG` mismatches fall back to standalone in `auto` mode or error with restart guidance, and choosing `Continue untrusted` enforces an untrusted boundary even against a `--trust` daemon.
+- CLI, auth, session, and terminal ergonomics improve with global `--config` across subcommands, single-session auto-attach in `ox attach`, live cross-process OpenAI OAuth credential updates without daemon restarts, `archived_at` SQLite schema migration, and `Esc` + `Ctrl+<char>` key recovery on legacy VT terminals.
+
+### Added
+
+- _(daemon,tui,acp)_ Support interactive `PluginView` overlays in daemon mode via the additive `_session/invoke_plugin_command` RPC for both interactive and read-only observer clients, with plugin metadata on `available_commands_update`, debounced resize refreshes, manifest reloads, and private responses that leave shared history untouched ([#2084](https://github.com/hakulab/oxide-code/pull/2084))
+- _(session,tui,daemon)_ Forward `!cmd` shell output into daemon sessions via the private `_session/inject_context` RPC with SQLite persistence, event replay, and observer / active-turn guards, while keeping `!!cmd` local-only ([#2083](https://github.com/hakulab/oxide-code/pull/2083))
+
+### Changed
+
+- _(session,tui,daemon)_ Differentiate `/quit` from `/detach` in daemon mode via `session/close` with `ifLastClient: true`, closing the session when you are the sole attached client and detaching with a remaining-client notice when other clients remain attached, while `/detach`, observers, and `SIGTERM` detach without closing ([#2078](https://github.com/hakulab/oxide-code/pull/2078))
+- _(cli)_ Accept `--config` (`OX_CONFIG`) as a global CLI flag across subcommands ([#2082](https://github.com/hakulab/oxide-code/pull/2082))
+- _(cli,daemon)_ Make `ox attach [session-id]` optional so it auto-attaches when one live daemon session exists or lists candidates when multiple are running, and format `ox daemon status` with human-readable uptime and `~`-abbreviated `cwd` ([#2082](https://github.com/hakulab/oxide-code/pull/2082))
+- _(tui)_ Show a `● daemon` (`daemon` in ASCII mode) badge in the welcome banner when connected to a daemon, format permission modal arguments concisely, and display compact `/<skill>` prompts in user bubbles ([#2080](https://github.com/hakulab/oxide-code/pull/2080))
+- _(tools)_ Omit `invoke_subagent` from the tool registry when no `subagent.profiles` are configured ([#2079](https://github.com/hakulab/oxide-code/pull/2079))
+
+### Fixed
+
+- _(daemon)_ Detect `OX_CONFIG` mismatches against a running daemon via `configPath` in `daemon/status`, warning and falling back to standalone in `auto` mode or failing with restart guidance when daemon mode is forced ([#2081](https://github.com/hakulab/oxide-code/pull/2081))
+- _(daemon)_ Enforce an untrusted workspace boundary when selecting `Continue untrusted` via a deny-only `untrusted` session parameter, even against a daemon started with `--trust` ([#2081](https://github.com/hakulab/oxide-code/pull/2081))
+- _(tui,daemon)_ Populate `/model` in daemon mode from daemon-advertised model options with confirmed runtime switches, and fail fast on daemon handshake option errors ([#2080](https://github.com/hakulab/oxide-code/pull/2080))
+- _(tui,daemon)_ Enable `/doctor` diagnostics in daemon-backed chat and `ox attach` ([#2082](https://github.com/hakulab/oxide-code/pull/2082))
+- _(packages)_ Deduplicate bundled packages by name across discovery layers so higher-precedence layers override lower ones ([#2082](https://github.com/hakulab/oxide-code/pull/2082))
+- _(cli)_ Include provider aliases in auth-required errors and list available model keys on unknown `-m` / `--model` errors ([#2082](https://github.com/hakulab/oxide-code/pull/2082))
+- _(auth)_ Read the disk token store directly in `ox-plugin-auth-openai` so client-side `/login` and `ox auth logout` take effect on the next provider request across daemon-hosted sessions without restarting the daemon ([#2077](https://github.com/hakulab/oxide-code/pull/2077))
+- _(session)_ Migrate the `archived_at` column and index on existing `sessions.db` databases with read-only compatibility for pre-`archived_at` schemas ([#2079](https://github.com/hakulab/oxide-code/pull/2079))
+- _(tui)_ Decompose unbound `Alt+Ctrl+<char>` events into `Esc` followed by `Ctrl+<char>` so rapid `Esc` then `Ctrl+U` works on legacy terminals without Kitty keyboard enhancement while preserving explicit `Ctrl+Alt` bindings ([#2085](https://github.com/hakulab/oxide-code/pull/2085))
+
+[0.4.0-alpha.2]: https://github.com/hakulab/oxide-code/compare/v0.4.0-alpha.1...v0.4.0-alpha.2
+
 ## [0.4.0-alpha.1] - 2026-12-27
 
 ### Highlights
