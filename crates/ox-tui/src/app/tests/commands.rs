@@ -106,6 +106,7 @@ fn with_skills_in_daemon_mode_preserves_skill_count_without_shadowing_daemon_com
         name: "review".to_owned(),
         description: "Daemon review".to_owned(),
         usage: None,
+        plugin_target: None,
     }]);
 
     type_text(&mut app, "/review crates/ox-tui");

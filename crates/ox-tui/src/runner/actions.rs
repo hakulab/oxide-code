@@ -23,9 +23,9 @@ use self::compact::{handle_compact_action, handle_recap_action};
 use self::model::{handle_set_reasoning_effort, handle_switch_model};
 pub(super) use self::model::{set_agent_reasoning_effort, switch_agent_model, upsert_model_notice};
 pub(super) use self::plugins::{
-    apply_auth_login_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
-    apply_service_restart_outcome, apply_single_plugin_task_outcome, handle_auth_login,
-    handle_cancel_auth_login, parse_plugin_view, spawn_plugin_load,
+    PluginCommandInvocation, apply_auth_login_outcome, apply_plugin_command_outcome,
+    apply_plugin_load_outcome, apply_service_restart_outcome, apply_single_plugin_task_outcome,
+    handle_auth_login, handle_cancel_auth_login, parse_plugin_view, spawn_plugin_load,
     spawn_plugin_view_resize_refresh,
 };
 #[cfg(test)]

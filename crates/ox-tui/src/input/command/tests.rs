@@ -956,14 +956,22 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
             name: "ox-plugin-stats:stats".to_owned(),
             description: "Show usage stats".to_owned(),
             usage: Some("[range]".to_owned()),
+            plugin_target: Some(("ox-plugin-stats".to_owned(), "stats".to_owned())),
         },
         DaemonCommandSpec {
             name: "review".to_owned(),
             description: "Review changes".to_owned(),
             usage: None,
+            plugin_target: None,
+        },
+        DaemonCommandSpec {
+            name: "ns:skill".to_owned(),
+            description: "Colon-named skill without plugin metadata".to_owned(),
+            usage: None,
+            plugin_target: None,
         },
     ]);
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
 
     let stats_spec = registry
         .specs()
@@ -991,6 +999,14 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
         registry.dispatch_stateless("/review diff"),
         Some(CommandEffect::SubmitPrompt {
             text: "/review diff".to_owned(),
+            loaded_skills: Vec::new(),
+            display_text: None,
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/ns:skill check"),
+        Some(CommandEffect::SubmitPrompt {
+            text: "/ns:skill check".to_owned(),
             loaded_skills: Vec::new(),
             display_text: None,
         })

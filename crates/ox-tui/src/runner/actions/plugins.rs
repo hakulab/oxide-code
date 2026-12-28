@@ -25,6 +25,14 @@ use crate::runner::{
     SinglePluginReloadOutcome, SinglePluginTaskOutcome, reload_plugins_in_place,
 };
 
+pub(in crate::runner) struct PluginCommandInvocation {
+    pub(in crate::runner) plugin: String,
+    pub(in crate::runner) command: String,
+    pub(in crate::runner) args: String,
+    pub(in crate::runner) viewport: (u16, u16),
+    pub(in crate::runner) resize_generation: Option<u64>,
+}
+
 pub(super) fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     plugin: String,
@@ -69,51 +77,9 @@ pub(in crate::runner) fn spawn_plugin_view_resize_refresh<B: Backend, H: RunnerH
     app: &mut App,
     host: &mut H,
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
-    plugin: String,
-    command: String,
-    args: String,
-    viewport_and_generation: ((u16, u16), u64),
+    invocation: PluginCommandInvocation,
 ) {
-    let (viewport, resize_generation) = viewport_and_generation;
-    spawn_plugin_command_inner(
-        app,
-        host,
-        tx,
-        PluginCommandInvocation {
-            plugin,
-            command,
-            args,
-            viewport,
-            resize_generation: Some(resize_generation),
-        },
-    );
-}
-
-struct PluginCommandInvocation {
-    plugin: String,
-    command: String,
-    args: String,
-    viewport: (u16, u16),
-    resize_generation: Option<u64>,
-}
-
-pub(in crate::runner) fn parse_plugin_view(
-    plugin: &str,
-    command: &str,
-    raw: Option<Value>,
-) -> Option<CachedPluginView> {
-    raw.and_then(|value| match CachedPluginView::from_value(value) {
-        Ok(view) => Some(view),
-        Err(err) => {
-            tracing::warn!(
-                plugin = %plugin,
-                command = %command,
-                error = %format_args!("{err:#}"),
-                "ignoring malformed plugin view payload"
-            );
-            None
-        }
-    })
+    spawn_plugin_command_inner(app, host, tx, invocation);
 }
 
 fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
@@ -129,18 +95,19 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
         viewport,
         resize_generation,
     } = invocation;
-    let cmd_ctx = app.plugin_command_context(Some(viewport));
-    if host.invoke_daemon_plugin_command(
-        DaemonPluginCommandRequest {
-            plugin: plugin.clone(),
-            command: command.clone(),
-            args: args.clone(),
-            render: cmd_ctx.render.clone(),
-            viewport,
-            resize_generation,
-        },
-        tx,
-    ) {
+    if host.is_daemon_mode() {
+        let render = app.plugin_render_context(viewport);
+        _ = host.invoke_daemon_plugin_command(
+            DaemonPluginCommandRequest {
+                plugin,
+                command,
+                args,
+                render,
+                viewport,
+                resize_generation,
+            },
+            tx,
+        );
         return;
     }
 
@@ -152,6 +119,7 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
         }
         return;
     };
+    let cmd_ctx = app.plugin_command_context(Some(viewport));
     let trusted = app.workspace_trusted();
     let prompt_params = PromptSectionsParams {
         cwd: app.cwd().map(PathBuf::from),
@@ -185,6 +153,25 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
             },
         )));
     });
+}
+
+pub(in crate::runner) fn parse_plugin_view(
+    plugin: &str,
+    command: &str,
+    raw: Option<Value>,
+) -> Option<CachedPluginView> {
+    raw.and_then(|value| match CachedPluginView::from_value(value) {
+        Ok(view) => Some(view),
+        Err(err) => {
+            tracing::warn!(
+                plugin = %plugin,
+                command = %command,
+                error = %format_args!("{err:#}"),
+                "ignoring malformed plugin view payload"
+            );
+            None
+        }
+    })
 }
 
 pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(

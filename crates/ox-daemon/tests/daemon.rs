@@ -1339,17 +1339,21 @@ async fn daemon_session_invoke_plugin_command_roundtrip() -> Result<()> {
     assert!(!result.manifest_refreshed);
     assert_eq!(*captured_render.lock().expect("lock"), Some(render_ctx));
 
+    let missing_err = client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.clone(),
+            plugin: "missing-plugin".to_owned(),
+            command: "stats".to_owned(),
+            args: String::new(),
+            render: None,
+        })
+        .await
+        .expect_err("missing plugin should error");
     assert!(
-        client
-            .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-                session_id: session_id.clone(),
-                plugin: "missing-plugin".to_owned(),
-                command: "stats".to_owned(),
-                args: String::new(),
-                render: None,
-            })
-            .await
-            .is_err()
+        missing_err
+            .to_string()
+            .contains("plugin `missing-plugin` is not available"),
+        "unexpected error: {missing_err}"
     );
 
     client.close_connection().await?;

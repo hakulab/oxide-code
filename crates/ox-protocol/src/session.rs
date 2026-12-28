@@ -364,7 +364,7 @@ pub struct SessionInvokePluginCommandParams {
     /// Raw argument string passed to the command.
     #[serde(default)]
     pub args: String,
-    /// Optional serialized TUI render context (body dimensions, glyphs, and theme palette).
+    /// Optional frontend render context matching [`crate::tui::RenderContextInput`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<Value>,
 }

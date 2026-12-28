@@ -259,12 +259,7 @@ pub(super) enum DaemonCommand {
         cwd: String,
         content: String,
     },
-    InvokePluginCommand {
-        params: SessionInvokePluginCommandParams,
-        viewport: (u16, u16),
-        resize_generation: Option<u64>,
-        tx: mpsc::UnboundedSender<BackgroundEvent>,
-    },
+    InvokePluginCommand(Box<DaemonInvokePluginCommand>),
     DetachAndClose {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<()>,
@@ -273,6 +268,13 @@ pub(super) enum DaemonCommand {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
+}
+
+pub(super) struct DaemonInvokePluginCommand {
+    pub(super) params: SessionInvokePluginCommandParams,
+    pub(super) viewport: (u16, u16),
+    pub(super) resize_generation: Option<u64>,
+    pub(super) tx: mpsc::UnboundedSender<BackgroundEvent>,
 }
 
 enum PendingExitAck {
@@ -603,50 +605,57 @@ where
         req: DaemonPluginCommandRequest,
         tx: &mpsc::UnboundedSender<BackgroundEvent>,
     ) -> bool {
-        let Some(session_id) = self.current_session_id() else {
+        let send_err = |plugin, command, args, viewport, resize_generation, msg: &str| {
             _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
                 PluginCommandOutcome {
-                    plugin: req.plugin,
-                    command: req.command,
-                    args: req.args,
-                    viewport: req.viewport,
-                    resize_generation: req.resize_generation,
+                    plugin,
+                    command,
+                    args,
+                    viewport,
+                    resize_generation,
                     parsed_view: None,
                     refreshed_prompt_sections: None,
-                    result: Err(PluginError::Protocol("no active daemon session".to_owned())),
+                    result: Err(PluginError::Protocol(msg.to_owned())),
                 },
             )));
+        };
+        let Some(session_id) = self.current_session_id() else {
+            send_err(
+                req.plugin,
+                req.command,
+                req.args,
+                req.viewport,
+                req.resize_generation,
+                "no active daemon session",
+            );
             return true;
         };
         let params = SessionInvokePluginCommandParams {
             session_id,
-            plugin: req.plugin.clone(),
-            command: req.command.clone(),
-            args: req.args.clone(),
+            plugin: req.plugin,
+            command: req.command,
+            args: req.args,
             render: req.render,
         };
-        if self
+        if let Err(mpsc::error::SendError(DaemonCommand::InvokePluginCommand(cmd))) = self
             .cmd_tx
-            .send(DaemonCommand::InvokePluginCommand {
-                params,
-                viewport: req.viewport,
-                resize_generation: req.resize_generation,
-                tx: tx.clone(),
-            })
-            .is_err()
-        {
-            _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
-                PluginCommandOutcome {
-                    plugin: req.plugin,
-                    command: req.command,
-                    args: req.args,
+            .send(DaemonCommand::InvokePluginCommand(Box::new(
+                DaemonInvokePluginCommand {
+                    params,
                     viewport: req.viewport,
                     resize_generation: req.resize_generation,
-                    parsed_view: None,
-                    refreshed_prompt_sections: None,
-                    result: Err(PluginError::Protocol("daemon connection closed".to_owned())),
+                    tx: tx.clone(),
                 },
-            )));
+            )))
+        {
+            send_err(
+                cmd.params.plugin,
+                cmd.params.command,
+                cmd.params.args,
+                cmd.viewport,
+                cmd.resize_generation,
+                "daemon connection closed",
+            );
         }
         true
     }

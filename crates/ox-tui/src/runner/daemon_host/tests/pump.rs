@@ -1731,6 +1731,105 @@ async fn runner_host_invoke_daemon_plugin_command_forwards_render_and_parses_vie
     assert_eq!(invoke.1["render"], render);
 }
 
+#[tokio::test]
+async fn runner_host_invoke_daemon_plugin_command_handles_resize_refresh_error_and_malformed_view()
+{
+    let daemon = spawn_plugin_command_daemon();
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+        untrusted: false,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    let mut daemon_rx =
+        RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("daemon_rx");
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
+
+    // 1. Resize generation + manifest_refreshed triggers a follow-up context_metadata query.
+    assert!(RunnerHost::<TestBackend>::invoke_daemon_plugin_command(
+        &mut res.host,
+        DaemonPluginCommandRequest {
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: "refresh".to_owned(),
+            render: None,
+            viewport: (120, 32),
+            resize_generation: Some(9),
+        },
+        &bg_tx,
+    ));
+    let BackgroundEvent::PluginCommand(outcome) =
+        tokio::time::timeout(Duration::from_secs(2), bg_rx.recv())
+            .await
+            .expect("refresh outcome")
+            .expect("channel open")
+    else {
+        panic!("expected PluginCommand");
+    };
+    assert_eq!(outcome.resize_generation, Some(9));
+    assert!(outcome.result.is_ok());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv()).await,
+        Ok(Some(DaemonHostEvent::ContextMetadata(_)))
+    ));
+
+    // 2. Malformed view falls back to parsed_view = None while keeping result Ok.
+    assert!(RunnerHost::<TestBackend>::invoke_daemon_plugin_command(
+        &mut res.host,
+        DaemonPluginCommandRequest {
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: "bad-view".to_owned(),
+            render: None,
+            viewport: (104, 30),
+            resize_generation: None,
+        },
+        &bg_tx,
+    ));
+    let BackgroundEvent::PluginCommand(bad_view) =
+        tokio::time::timeout(Duration::from_secs(2), bg_rx.recv())
+            .await
+            .expect("bad view outcome")
+            .expect("channel open")
+    else {
+        panic!("expected PluginCommand");
+    };
+    assert!(bad_view.result.is_ok());
+    assert!(bad_view.parsed_view.is_none());
+
+    // 3. RPC error propagates as Err(PluginError::Protocol(..)).
+    assert!(RunnerHost::<TestBackend>::invoke_daemon_plugin_command(
+        &mut res.host,
+        DaemonPluginCommandRequest {
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: "fail".to_owned(),
+            render: None,
+            viewport: (104, 30),
+            resize_generation: None,
+        },
+        &bg_tx,
+    ));
+    let BackgroundEvent::PluginCommand(err_outcome) =
+        tokio::time::timeout(Duration::from_secs(2), bg_rx.recv())
+            .await
+            .expect("error outcome")
+            .expect("channel open")
+    else {
+        panic!("expected PluginCommand");
+    };
+    let err = err_outcome.result.expect_err("expected RPC error");
+    assert!(err.to_string().contains("boom"), "got: {err}");
+
+    _ = res.host.finish().await;
+}
+
 fn spawn_plugin_command_daemon() -> MockDaemon {
     MockDaemon::spawn(|req, w| {
         Box::pin(async move {
@@ -1758,25 +1857,68 @@ fn spawn_plugin_command_daemon() -> MockDaemon {
                     .await;
                 }
                 SESSION_INVOKE_PLUGIN_COMMAND_METHOD => {
-                    send_ok(
-                        w,
-                        &req,
-                        json!({
-                            "mode": "markdown",
-                            "content": "# Stats",
-                            "view": {
-                                "title": "Stats",
-                                "active_filter": "week",
-                                "tabs": [{
-                                    "id": "overview",
-                                    "label": "Overview",
-                                    "filterable": true,
-                                    "lines": ["tokens: 100"]
-                                }]
+                    let args = req
+                        .params
+                        .as_ref()
+                        .and_then(|p| p.get("args"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    match args {
+                        "fail" => {
+                            if let Some(id) = req.id.clone() {
+                                _ = write_message(
+                                    w,
+                                    &RpcResponse::err(id, RpcError::internal_error("boom")),
+                                )
+                                .await;
                             }
-                        }),
-                    )
-                    .await;
+                        }
+                        "bad-view" => {
+                            send_ok(
+                                w,
+                                &req,
+                                json!({
+                                    "mode": "markdown",
+                                    "content": "# Fallback",
+                                    "view": { "notAValidView": 123 }
+                                }),
+                            )
+                            .await;
+                        }
+                        "refresh" => {
+                            send_ok(
+                                w,
+                                &req,
+                                json!({
+                                    "mode": "system",
+                                    "content": "Refreshed",
+                                    "manifestRefreshed": true
+                                }),
+                            )
+                            .await;
+                        }
+                        _ => {
+                            send_ok(
+                                w,
+                                &req,
+                                json!({
+                                    "mode": "markdown",
+                                    "content": "# Stats",
+                                    "view": {
+                                        "title": "Stats",
+                                        "active_filter": "week",
+                                        "tabs": [{
+                                            "id": "overview",
+                                            "label": "Overview",
+                                            "filterable": true,
+                                            "lines": ["tokens: 100"]
+                                        }]
+                                    }
+                                }),
+                            )
+                            .await;
+                        }
+                    }
                 }
                 "shutdown" => {
                     send_ok(w, &req, json!({ "ok": true })).await;

@@ -167,6 +167,8 @@ pub struct DaemonCommandSpec {
     pub name: String,
     pub description: String,
     pub usage: Option<String>,
+    /// Authoritative `(plugin, command)` target from `_meta` when backed by a daemon plugin.
+    pub plugin_target: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -274,12 +276,10 @@ impl CommandRegistry {
             {
                 continue;
             }
-            if let Some((plugin, command)) = name.split_once(':')
+            if let Some((plugin, command)) = spec.plugin_target
                 && !plugin.is_empty()
                 && !command.is_empty()
             {
-                let plugin = plugin.to_owned();
-                let command = command.to_owned();
                 self.register_with_context(
                     CommandSpec {
                         name: name.clone(),

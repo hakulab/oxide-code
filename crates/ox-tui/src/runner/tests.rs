@@ -151,6 +151,13 @@ type BoxedSetMouseCapture<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, bool) -> anyhow::Result<()> + 'a>;
 type BoxedCopyToClipboard<'a> = Box<dyn FnMut(&str) -> io::Result<CopySummary> + 'a>;
 type BoxedInjectDaemonContext<'a> = Box<dyn FnMut(String) -> Option<Result<(), String>> + 'a>;
+type BoxedInvokeDaemonPluginCommand<'a> = Box<
+    dyn FnMut(
+            super::host::DaemonPluginCommandRequest,
+            &tokio::sync::mpsc::UnboundedSender<super::BackgroundEvent>,
+        ) -> bool
+        + 'a,
+>;
 
 pub(super) struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
@@ -184,6 +191,7 @@ pub(super) struct TestHost<'a, B: Backend> {
     on_set_session_mode: BoxedSetSessionMode<'a>,
     on_set_mouse_capture: BoxedSetMouseCapture<'a, B>,
     on_copy_to_clipboard: BoxedCopyToClipboard<'a>,
+    on_invoke_daemon_plugin_command: BoxedInvokeDaemonPluginCommand<'a>,
 }
 
 impl<B: Backend> Default for TestHost<'_, B> {
@@ -229,6 +237,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_set_session_mode: Box::new(|_| {}),
             on_set_mouse_capture: Box::new(|_, _| Ok(())),
             on_copy_to_clipboard: Box::new(|text| copy_to_clipboard(&mut io::sink(), text)),
+            on_invoke_daemon_plugin_command: Box::new(|_, _| false),
         }
     }
 }
@@ -294,6 +303,14 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn inject_daemon_context(&mut self, content: String) -> Option<Result<(), String>> {
         (self.on_inject_daemon_context)(content)
+    }
+
+    fn invoke_daemon_plugin_command(
+        &mut self,
+        req: super::host::DaemonPluginCommandRequest,
+        tx: &tokio::sync::mpsc::UnboundedSender<super::BackgroundEvent>,
+    ) -> bool {
+        (self.on_invoke_daemon_plugin_command)(req, tx)
     }
 
     fn sync_context_metadata(&self, app: &mut App) {

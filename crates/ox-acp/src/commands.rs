@@ -23,6 +23,8 @@ pub(crate) struct AvailableCommand {
     pub(crate) description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) input: Option<AvailableCommandInput>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub(crate) meta: Option<AvailableCommandMeta>,
 }
 
 /// Optional argument hint advertised on an [`AvailableCommand`].
@@ -32,21 +34,33 @@ pub(crate) struct AvailableCommandInput {
     pub(crate) hint: String,
 }
 
+/// Authoritative plugin invocation target advertised under `_meta` for plugin-backed commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AvailableCommandMeta {
+    pub(crate) plugin: String,
+    pub(crate) command: String,
+}
+
 /// Converts a deterministic [`HeadlessCommandCatalog`] into ACP `availableCommands` wire entries.
 #[must_use]
 pub(crate) fn available_commands_from_catalog(
     catalog: &HeadlessCommandCatalog,
 ) -> Vec<AvailableCommand> {
     catalog
-        .specs()
+        .entries_with_plugin_targets()
         .into_iter()
-        .map(|spec| AvailableCommand {
+        .map(|(spec, plugin_target)| AvailableCommand {
             name: spec.name.clone(),
             description: spec.description.clone(),
             input: spec
                 .usage
                 .as_ref()
                 .map(|hint| AvailableCommandInput { hint: hint.clone() }),
+            meta: plugin_target.map(|(plugin, command)| AvailableCommandMeta {
+                plugin: plugin.to_owned(),
+                command: command.to_owned(),
+            }),
         })
         .collect()
 }
@@ -257,7 +271,8 @@ mod tests {
             json!({
                 "name": "stats:summary",
                 "description": "Show usage summary",
-                "input": { "hint": "[range]" }
+                "input": { "hint": "[range]" },
+                "_meta": { "plugin": "stats", "command": "summary" }
             })
         );
         assert!(commands.iter().all(|cmd| !cmd.name.starts_with('/')));

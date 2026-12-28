@@ -13,10 +13,10 @@ use super::{drain_unbounded_events, schedule_agent_redraw};
 use crate::app::{App, format_injected_shell_body};
 use crate::notices::NoticeSeverity;
 use crate::runner::actions::{
-    apply_auth_login_outcome, apply_clipboard_paste_outcome, apply_compact_outcome,
-    apply_plugin_command_outcome, apply_plugin_load_outcome, apply_recap_outcome,
-    apply_service_restart_outcome, apply_single_plugin_task_outcome, spawn_diff_refresh,
-    spawn_plugin_view_resize_refresh,
+    PluginCommandInvocation, apply_auth_login_outcome, apply_clipboard_paste_outcome,
+    apply_compact_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
+    apply_recap_outcome, apply_service_restart_outcome, apply_single_plugin_task_outcome,
+    spawn_diff_refresh, spawn_plugin_view_resize_refresh,
 };
 use crate::runner::{BackgroundEvent, LoopState, RunnerHost, ShellCommandOutcome, TurnPersistence};
 
@@ -214,10 +214,13 @@ pub(in crate::runner) fn flush_plugin_view_resize_debounce<B: Backend, H: Runner
         app,
         host,
         tx,
-        plugin,
-        command,
-        args,
-        (terminal_size, generation),
+        PluginCommandInvocation {
+            plugin,
+            command,
+            args,
+            viewport: terminal_size,
+            resize_generation: Some(generation),
+        },
     );
 }
 

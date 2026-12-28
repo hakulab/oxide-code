@@ -652,17 +652,21 @@ impl App {
         snapshot
     }
 
+    /// Builds the serialized frontend render context for `viewport`.
+    #[must_use]
+    pub fn plugin_render_context(&self, viewport: (u16, u16)) -> Option<serde_json::Value> {
+        let (body_w, body_h) = crate::render::plugin_render::plugin_view_body_size(viewport);
+        serde_json::to_value(crate::render::plugin_render::render_context_from_app(
+            self, body_w, body_h,
+        ))
+        .ok()
+    }
+
     /// Populates `render` with body dimensions, glyphs, and theme palette when `viewport` is
     /// `Some((width, height))`.
     #[must_use]
     pub fn plugin_command_context(&self, viewport: Option<(u16, u16)>) -> PluginCommandContext {
-        let render = viewport.and_then(|size| {
-            let (body_w, body_h) = crate::render::plugin_render::plugin_view_body_size(size);
-            serde_json::to_value(crate::render::plugin_render::render_context_from_app(
-                self, body_w, body_h,
-            ))
-            .ok()
-        });
+        let render = viewport.and_then(|size| self.plugin_render_context(size));
         let session = self.active_session();
         PluginCommandContext {
             session_id: session.meta.session_id.clone(),
