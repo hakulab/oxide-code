@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ox_sys::process::{GracefulStdioChild, TEST_SHUTDOWN_GRACE};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
@@ -111,7 +112,8 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     let sandbox = tempfile::tempdir().expect("sandbox tempdir");
     let sock = dir.path().join("mcp.sock");
 
-    let mut plugin = tokio::process::Command::new(&plugin_bin)
+    let mut plugin_cmd = tokio::process::Command::new(&plugin_bin);
+    plugin_cmd
         .args([
             "--http",
             &format!("demo={}/rpc", server.uri()),
@@ -120,10 +122,8 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn ox-plugin-mcp");
+        .stderr(Stdio::piped());
+    let mut plugin = GracefulStdioChild::spawn(&mut plugin_cmd).expect("spawn ox-plugin-mcp");
 
     wait_for_socket(&mut plugin, &sock).await;
 
@@ -190,7 +190,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     assert!(!sock.exists(), "socket file should be removed on shutdown");
 }
 
-async fn wait_for_socket(plugin: &mut tokio::process::Child, sock: &Path) {
+async fn wait_for_socket(plugin: &mut GracefulStdioChild, sock: &Path) {
     let start = Instant::now();
     let deadline = start + SOCKET_WAIT_TIMEOUT;
     loop {
@@ -202,8 +202,14 @@ async fn wait_for_socket(plugin: &mut tokio::process::Child, sock: &Path) {
             panic!("ox-plugin-mcp exited before creating socket ({status}): {stderr}");
         }
         if Instant::now() >= deadline {
-            _ = plugin.start_kill();
-            _ = plugin.wait().await;
+            drop(plugin.stdin.take());
+            if tokio::time::timeout(TEST_SHUTDOWN_GRACE, plugin.wait())
+                .await
+                .is_err()
+            {
+                _ = plugin.start_kill();
+                _ = plugin.wait().await;
+            }
             let stderr = drain_stderr(plugin).await;
             let elapsed = start.elapsed();
             let sock_path = sock.display();

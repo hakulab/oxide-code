@@ -848,6 +848,86 @@ async fn list_sessions_filters_by_cwd_and_force_shutdown_aborts_blocked_turn() {
 }
 
 #[tokio::test]
+async fn run_with_cleanup_rejects_connects_during_cleanup_and_unlinks_socket_after() {
+    let dir = TempDir::new().expect("tempdir");
+    let socket_path = dir.path().join("cleanup-order.sock");
+    let workdir = dir.path().to_path_buf();
+    let shutdown = CancellationToken::new();
+
+    let factory = Arc::new(TestSessionFactory {
+        workdir,
+        builder: Arc::new(|req, default_dir| {
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+            let agent = AgentTestBuilder::new(req.cwd.unwrap_or(default_dir))
+                .wire(wire)
+                .build();
+            Ok(AcpSession::new(agent))
+        }),
+    });
+    let host = SessionHost::new(SessionHostConfig::daemon(1024 * 1024), factory);
+    let server = DaemonServer::new(
+        DaemonServerConfig {
+            socket_path: socket_path.clone(),
+            config_path: None,
+            auto_started: false,
+            idle_timeout: None,
+            shutdown,
+        },
+        host,
+    );
+
+    let cleanup_entered = Arc::new(Notify::new());
+    let release_cleanup = Arc::new(Notify::new());
+    let cleanup_entered_clone = Arc::clone(&cleanup_entered);
+    let release_cleanup_clone = Arc::clone(&release_cleanup);
+    let cleanup_sock = socket_path.clone();
+
+    let server_task = tokio::spawn(async move {
+        server
+            .run_with_cleanup(move || async move {
+                assert!(
+                    cleanup_sock.exists(),
+                    "socket path should remain reserved while on_shutdown runs"
+                );
+                assert!(
+                    DaemonClient::connect(&cleanup_sock).await.is_err(),
+                    "new client connects must fail once listener drops before on_shutdown"
+                );
+                cleanup_entered_clone.notify_one();
+                release_cleanup_clone.notified().await;
+            })
+            .await
+    });
+
+    let mut client = connect_ready(&socket_path).await;
+    client.shutdown(false).await.expect("daemon shutdown");
+    drop(client);
+
+    tokio::time::timeout(Duration::from_secs(2), cleanup_entered.notified())
+        .await
+        .expect("on_shutdown should start after daemon/shutdown");
+    assert!(
+        socket_path.exists(),
+        "socket path should still exist while on_shutdown is blocked"
+    );
+    assert!(
+        DaemonClient::connect(&socket_path).await.is_err(),
+        "connect must fail while on_shutdown is running"
+    );
+
+    release_cleanup.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("server should finish after on_shutdown")
+        .expect("join server")
+        .expect("server ok");
+    assert!(
+        !socket_path.exists(),
+        "socket path must be unlinked after run_with_cleanup returns"
+    );
+}
+
+#[tokio::test]
 async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
     let dir = TempDir::new()?;
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));

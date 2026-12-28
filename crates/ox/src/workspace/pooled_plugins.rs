@@ -198,15 +198,18 @@ impl PooledWorkspacePlugins {
 
     /// Drains all pooled workspace plugins and shuts down every pooled and global plugin client.
     pub(crate) async fn shutdown(&self) {
-        for pooled in self.workspace_pool.drain_all() {
-            shutdown_plugins(&pooled.workspace_clients).await;
-        }
-        let globals: Vec<_> = self
-            .base_global_plugins
-            .iter()
-            .map(|(_, client)| Arc::clone(client))
+        let mut all_clients: Vec<Arc<PluginClient>> = self
+            .workspace_pool
+            .drain_all()
+            .into_iter()
+            .flat_map(|pooled| pooled.workspace_clients.clone())
             .collect();
-        shutdown_plugins(&globals).await;
+        all_clients.extend(
+            self.base_global_plugins
+                .iter()
+                .map(|(_, client)| Arc::clone(client)),
+        );
+        shutdown_plugins(&all_clients).await;
     }
 
     async fn acquire_workspace_lease(

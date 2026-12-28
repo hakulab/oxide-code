@@ -147,7 +147,7 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         "ox acp --daemon shutdown must not terminate the daemon"
     );
 
-    exercise_daemon_restart(
+    let restarted_pid = exercise_daemon_restart(
         dir.path(),
         &socket_path,
         &config_path,
@@ -169,9 +169,87 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         "stop failed: stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert!(
+        !ox_sys::process::is_pid_alive(restarted_pid),
+        "restarted daemon PID {restarted_pid} must be dead immediately after `ox daemon stop`"
+    );
 
     let after_json = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(after_json["running"], json!(false));
+}
+
+#[tokio::test]
+async fn daemon_stop_waits_until_daemon_and_slow_plugin_exit() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let shutdown_marker = dir.path().join("slow-plugin-shutdown.marker");
+    let plugin_script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join("mock_plugin.sh");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("plugin loaded")))
+        .mount(&server)
+        .await;
+
+    let plugin = plugin_script.display();
+    let marker = shutdown_marker.display();
+    let extra_toml = formatdoc! {r#"
+        [[plugins]]
+        name = "slow-stop"
+        command = ["sh", "{plugin}", "slow_shutdown", "{marker}"]
+    "#};
+    let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), &extra_toml);
+    let socket_path = dir.path().join("slow-plugin.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    start_isolated_daemon(
+        dir.path(),
+        &socket_path,
+        &config_path,
+        &["--no-session", "--trust"],
+    )
+    .await;
+
+    // Trigger a session so the workspace plugin pool spawns `slow-stop`.
+    _ = send_daemon_prompt(&socket_path, &workdir, false).await;
+
+    let status = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(status["running"], json!(true));
+    let daemon_pid = u32::try_from(status["status"]["pid"].as_u64().expect("daemon pid"))
+        .expect("daemon pid fits in u32");
+    assert!(
+        !shutdown_marker.exists(),
+        "slow plugin must not have shut down before `ox daemon stop`"
+    );
+
+    let mut stop_cmd = isolated_ox_cmd(dir.path());
+    stop_cmd.args([
+        "daemon",
+        "stop",
+        "--socket",
+        &socket_path.display().to_string(),
+    ]);
+    let out = run_blocking_output(stop_cmd, "ox daemon stop").await;
+    assert!(
+        out.status.success(),
+        "stop failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !ox_sys::process::is_pid_alive(daemon_pid),
+        "daemon PID {daemon_pid} must be dead immediately after `ox daemon stop`"
+    );
+    assert!(
+        shutdown_marker.exists(),
+        "slow plugin shutdown must complete before `ox daemon stop` returns"
+    );
 }
 
 #[tokio::test]
@@ -725,7 +803,7 @@ async fn exercise_daemon_restart(
     config_path: &Path,
     session_db: &Path,
     previous_pid: u64,
-) {
+) -> u32 {
     let mut restart_cmd = isolated_ox_cmd(workdir);
     restart_cmd.args([
         "daemon",
@@ -745,12 +823,15 @@ async fn exercise_daemon_restart(
     );
     let after_restart = fetch_daemon_status(workdir, socket_path).await;
     assert_eq!(after_restart["running"], json!(true));
+    let restarted_pid = after_restart["status"]["pid"]
+        .as_u64()
+        .expect("restarted daemon pid");
     assert_ne!(
-        after_restart["status"]["pid"].as_u64(),
-        Some(previous_pid),
+        restarted_pid, previous_pid,
         "ox daemon restart must spawn a fresh daemon PID"
     );
     assert_eq!(after_restart["status"]["liveSessions"], json!(0));
+    u32::try_from(restarted_pid).expect("restarted daemon pid fits in u32")
 }
 
 async fn exercise_run_and_attach(workdir: &Path, socket_path: &Path) {

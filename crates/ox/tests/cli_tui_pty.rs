@@ -14,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use indoc::formatdoc;
+use ox_sys::process::{TEST_SHUTDOWN_GRACE, graceful_terminate_blocking};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -574,8 +575,17 @@ impl Drop for PtySession {
         self.writer.take();
         self.master.take();
         if !self.exited {
-            _ = self.child.kill();
-            _ = self.child.wait();
+            let pid = self.child.process_id();
+            graceful_terminate_blocking(
+                &mut *self.child,
+                pid,
+                TEST_SHUTDOWN_GRACE,
+                |c| matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
+                |c| {
+                    _ = c.kill();
+                    _ = c.wait();
+                },
+            );
             self.exited = true;
         }
         if let Some(handle) = self.reader.take() {

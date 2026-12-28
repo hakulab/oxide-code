@@ -40,6 +40,7 @@ ox-plugin-compaction.workspace = true
 ox-plugin-guard.workspace = true
 ox-plugin-stats.workspace = true
 ox-protocol.workspace = true
+ox-sys = { workspace = true, features = ["test-support"] }
 portable-pty.workspace = true
 ratatui.workspace = true
 tempfile.workspace = true

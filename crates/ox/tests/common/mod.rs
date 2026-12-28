@@ -319,14 +319,30 @@ pub struct DaemonCleanupGuard {
 
 impl Drop for DaemonCleanupGuard {
     fn drop(&mut self) {
+        let socket_path = self.socket_path.display();
         let mut stop_cmd = isolated_ox_cmd(&self.workdir);
         stop_cmd.args([
             "daemon",
             "stop",
             "--force",
             "--socket",
-            &self.socket_path.display().to_string(),
+            &socket_path.to_string(),
         ]);
-        _ = stop_cmd.output();
+        match stop_cmd.output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                let status = out.status;
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stderr = stderr.trim();
+                eprintln!(
+                    "DaemonCleanupGuard: `ox daemon stop --force` failed for {socket_path} (status={status}): {stderr}"
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "DaemonCleanupGuard: failed to spawn `ox daemon stop --force` for {socket_path}: {err}"
+                );
+            }
+        }
     }
 }

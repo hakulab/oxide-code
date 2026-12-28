@@ -7,6 +7,7 @@ use ox_protocol::plugin::{
     CommandListResult, HOST_METHOD_STANDING_STATE, HostStandingStateParams, PluginCommandOutput,
     PluginManifest, ToolCallResult,
 };
+use ox_sys::process::GracefulStdioChild;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -16,13 +17,12 @@ async fn stdio_binary_handles_lifecycle_commands_tools_and_eof_shutdown() {
     let dir = TempDir::new().expect("tempdir");
     let store_path = dir.path().join("schedules.json");
 
-    let mut child = Command::new(schedule_bin())
-        .env("OX_SCHEDULE_STORE", &store_path)
+    let mut cmd = Command::new(schedule_bin());
+    cmd.env("OX_SCHEDULE_STORE", &store_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn ox-plugin-schedule");
+        .stderr(Stdio::null());
+    let mut child = GracefulStdioChild::spawn(&mut cmd).expect("spawn ox-plugin-schedule");
 
     let mut stdin = child.stdin.take().expect("stdin");
     let stdout = child.stdout.take().expect("stdout");

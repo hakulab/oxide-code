@@ -14,6 +14,7 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
+use ox_sys::process::GracefulStdioChild;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -67,7 +68,7 @@ async fn acp_initialize_new_prompt_shutdown() {
     );
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 }
 
 #[tokio::test]
@@ -111,7 +112,7 @@ async fn acp_persists_session_across_reconnect_and_supports_session_load() {
             break;
         }
     }
-    shutdown_acp_session(child1, &mut stdin1, &mut lines1).await;
+    shutdown_acp_session(child1, stdin1, &mut lines1).await;
     assert!(db_path.exists(), "custom --session-db file should exist");
 
     // Process 2: reconnect to the same database and call session/load.
@@ -166,7 +167,7 @@ async fn acp_persists_session_across_reconnect_and_supports_session_load() {
             break;
         }
     }
-    shutdown_acp_session(child2, &mut stdin2, &mut lines2).await;
+    shutdown_acp_session(child2, stdin2, &mut lines2).await;
 }
 
 #[tokio::test]
@@ -207,7 +208,7 @@ async fn acp_no_session_disables_load_session() {
     assert_eq!(err["id"], 2);
     assert_eq!(err["error"]["code"], -32601);
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 }
 
 #[tokio::test]
@@ -271,7 +272,7 @@ async fn acp_cancel_in_flight_prompt_via_session_cancel_and_lsp_cancel_request()
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
     }
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 }
 
 #[tokio::test]
@@ -352,7 +353,7 @@ async fn acp_tools_plugin_end_to_end_and_clean_background_shutdown() {
         "alpha\ngamma\n"
     );
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 }
 
 #[tokio::test]
@@ -422,7 +423,7 @@ async fn acp_permission_rejection_blocks_tool_execution() {
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
     assert!(!workdir.join("forbidden.txt").exists());
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 }
 
 #[tokio::test]
@@ -504,7 +505,7 @@ async fn acp_compaction_streams_structured_updates() {
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
     assert_eq!(compaction_statuses, vec!["in_progress", "completed"]);
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 }
 
 fn write_compaction_model_catalog(sandbox_root: &Path) {
@@ -585,7 +586,7 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
     };
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 
     let system = captured_system
         .lock()
@@ -690,7 +691,7 @@ async fn acp_standalone_computes_per_cwd_sandbox_for_session_new() {
     };
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
 
-    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+    shutdown_acp_session(child, stdin, &mut lines).await;
 
     assert_eq!(
         std::fs::read_to_string(&target_file).expect("session cwd write must succeed"),
@@ -798,7 +799,7 @@ fn spawn_acp_child(
     cwd: &Path,
     sandbox_root: &Path,
     trust: bool,
-) -> tokio::process::Child {
+) -> GracefulStdioChild {
     spawn_acp_child_with_args(config, cwd, sandbox_root, trust, &[])
 }
 
@@ -808,7 +809,7 @@ fn spawn_acp_child_with_args(
     sandbox_root: &Path,
     trust: bool,
     extra_args: &[OsString],
-) -> tokio::process::Child {
+) -> GracefulStdioChild {
     let mut cmd = Command::new(ox_bin());
     isolate_xdg_env(cmd.as_std_mut(), sandbox_root);
     cmd.arg("acp")
@@ -819,12 +820,11 @@ fn spawn_acp_child_with_args(
         .args(extra_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     if trust {
         cmd.arg("--trust");
     }
-    cmd.spawn().expect("spawn ox acp")
+    GracefulStdioChild::spawn(&mut cmd).expect("spawn ox acp")
 }
 
 async fn init_acp_session(
@@ -876,12 +876,12 @@ async fn init_acp_session(
 }
 
 async fn shutdown_acp_session(
-    mut child: tokio::process::Child,
-    stdin: &mut tokio::process::ChildStdin,
+    mut child: GracefulStdioChild,
+    mut stdin: tokio::process::ChildStdin,
     lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
 ) {
     send_json(
-        stdin,
+        &mut stdin,
         &json!({
             "jsonrpc": "2.0",
             "id": 99,
@@ -892,6 +892,7 @@ async fn shutdown_acp_session(
     .await;
     let shutdown_resp = read_json(lines).await;
     assert_eq!(shutdown_resp["id"], 99);
+    drop(stdin);
 
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
         .await

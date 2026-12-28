@@ -10,7 +10,7 @@ use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +28,110 @@ pub fn is_pid_alive(pid: u32) -> bool {
         return false;
     };
     matches!(test_kill_process(pid), Ok(()) | Err(Errno::PERM))
+}
+
+/// Sends `SIGTERM` to process `pid`, returning `true` when the signal was delivered.
+///
+/// Returns `false` for invalid PIDs (`0` or `> i32::MAX`) or when `kill(pid, SIGTERM)` fails.
+#[must_use]
+pub fn send_sigterm(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+    kill_process(pid, Signal::TERM).is_ok()
+}
+
+/// Default grace period test teardown helpers wait for a subprocess to exit cleanly before
+/// escalating to a forced kill.
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// Waits for a subprocess to exit gracefully before invoking `force_kill`.
+///
+/// When `try_wait(target)` already reports exit, returns immediately without signaling or sleeping.
+/// Otherwise sends `SIGTERM` when `sigterm_pid` is `Some(pid)`, polls `try_wait(target)` until
+/// `grace` elapses, and calls `force_kill(target)` only if the process is still running.
+#[cfg(any(test, feature = "test-support"))]
+pub fn graceful_terminate_blocking<T: ?Sized>(
+    target: &mut T,
+    sigterm_pid: Option<u32>,
+    grace: Duration,
+    mut try_wait: impl FnMut(&mut T) -> bool,
+    mut force_kill: impl FnMut(&mut T),
+) {
+    if try_wait(target) {
+        return;
+    }
+    if let Some(pid) = sigterm_pid {
+        _ = send_sigterm(pid);
+    }
+    let deadline = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < deadline {
+        if try_wait(target) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if try_wait(target) {
+        return;
+    }
+    force_kill(target);
+}
+
+/// A [`tokio::process::Child`] wrapper for stdio subprocesses in tests that shuts down gracefully
+/// on drop by closing stdin (EOF) and waiting up to [`TEST_SHUTDOWN_GRACE`] before `SIGKILL`.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub struct GracefulStdioChild(Child);
+
+#[cfg(any(test, feature = "test-support"))]
+impl GracefulStdioChild {
+    /// Forces `cmd.kill_on_drop(false)` and spawns `cmd`.
+    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+        cmd.kill_on_drop(false);
+        cmd.spawn().map(Self)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::ops::Deref for GracefulStdioChild {
+    type Target = Child;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::ops::DerefMut for GracefulStdioChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for GracefulStdioChild {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        // Omit `SIGTERM` because stdio subprocesses flush coverage data and exit cleanly on stdin
+        // EOF, whereas an unhandled `SIGTERM` terminates immediately without flushing `.profraw`.
+        graceful_terminate_blocking(
+            &mut self.0,
+            None,
+            TEST_SHUTDOWN_GRACE,
+            |child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+            |child| {
+                _ = child.start_kill();
+                let reap_deadline = std::time::Instant::now() + Duration::from_millis(200);
+                while std::time::Instant::now() < reap_deadline {
+                    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            },
+        );
+    }
 }
 
 /// Returns the shell fixture that records normal or SIGTERM-ignoring child PIDs.
@@ -407,9 +511,10 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        DEFAULT_LAUNCHER_WAIT_TIMEOUT, ProcessGroupChild, ProcessGroupGuard, ProcessOutput,
-        TERM_GRACE_PERIOD, assert_process_exits, fixture_script, grandchild_script, is_pid_alive,
-        open_with_program, wait_for_pid_file,
+        DEFAULT_LAUNCHER_WAIT_TIMEOUT, GracefulStdioChild, ProcessGroupChild, ProcessGroupGuard,
+        ProcessOutput, TERM_GRACE_PERIOD, assert_process_exits, fixture_script,
+        graceful_terminate_blocking, grandchild_script, is_pid_alive, open_with_program,
+        send_sigterm, wait_for_pid_file,
     };
 
     #[tokio::test]
@@ -427,6 +532,138 @@ mod tests {
         let status = child.wait().await.expect("wait child");
         assert!(status.success());
         assert!(!is_pid_alive(child_pid));
+    }
+
+    #[tokio::test]
+    async fn send_sigterm_handles_invalid_running_and_exited_processes() {
+        assert!(!send_sigterm(0));
+        assert!(!send_sigterm(u32::MAX));
+
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn sleep");
+        let pid = child.id().expect("sleep pid");
+
+        assert!(send_sigterm(pid));
+        let status = tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .expect("sleep should exit on SIGTERM")
+            .expect("wait sleep");
+        assert!(!status.success());
+        assert!(!send_sigterm(pid));
+    }
+
+    #[test]
+    fn graceful_terminate_blocking_handles_already_exited_sigterm_and_escalation() {
+        // 1. Already exited is a fast no-op that never calls `force_kill`.
+        let mut force_called = false;
+        let started = Instant::now();
+        graceful_terminate_blocking(
+            &mut (),
+            None,
+            Duration::from_secs(5),
+            |()| true,
+            |()| force_called = true,
+        );
+        assert!(!force_called);
+        assert!(started.elapsed() < Duration::from_millis(200));
+
+        // 2. Normal child exits on `SIGTERM` without escalating to `force_kill`.
+        let mut normal = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn normal sleep");
+        let normal_pid = normal.id();
+        let mut normal_forced = false;
+        graceful_terminate_blocking(
+            &mut normal,
+            Some(normal_pid),
+            Duration::from_secs(2),
+            |child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+            |child| {
+                normal_forced = true;
+                _ = child.kill();
+                _ = child.wait();
+            },
+        );
+        assert!(
+            !normal_forced,
+            "normal sleep should exit on SIGTERM without force_kill"
+        );
+
+        // 3. Process trapping `SIGTERM` escalates to `force_kill` after the grace window.
+        let mut trapped = std::process::Command::new("sh")
+            .args(["-c", r"trap '' TERM; printf 'ready\n'; exec sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn trapped sh");
+        let mut ready = [0_u8; 6];
+        std::io::Read::read_exact(
+            &mut trapped.stdout.take().expect("trapped stdout"),
+            &mut ready,
+        )
+        .expect("wait for trap setup");
+        let trapped_pid = trapped.id();
+        let mut trapped_forced = false;
+        graceful_terminate_blocking(
+            &mut trapped,
+            Some(trapped_pid),
+            Duration::from_millis(60),
+            |child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+            |child| {
+                trapped_forced = true;
+                _ = child.kill();
+                _ = child.wait();
+            },
+        );
+        assert!(
+            trapped_forced,
+            "SIGTERM-trapping process must escalate to force_kill"
+        );
+    }
+
+    #[tokio::test]
+    async fn graceful_stdio_child_closes_stdin_and_waits_for_clean_exit_on_drop() {
+        let dir = tempdir().expect("tempdir");
+        let marker = dir.path().join("clean-eof.marker");
+
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"printf 'ready\n'; cat >/dev/null; sleep 0.05; touch "$1""#,
+            "sh",
+        ])
+        .arg(&marker)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        let mut child = GracefulStdioChild::spawn(&mut cmd).expect("spawn stdio child");
+        let child_pid = child.id().expect("child pid");
+
+        let mut stdout = child.stdout.take().expect("stdout");
+        let mut ready = [0_u8; 6];
+        tokio::io::AsyncReadExt::read_exact(&mut stdout, &mut ready)
+            .await
+            .expect("wait for child ready");
+
+        drop(child);
+
+        assert!(
+            marker.exists(),
+            "dropping GracefulStdioChild should close stdin and let child finish cleanly"
+        );
+        assert!(
+            !is_pid_alive(child_pid),
+            "child PID {child_pid} should be reaped after GracefulStdioChild drop"
+        );
     }
 
     #[tokio::test]

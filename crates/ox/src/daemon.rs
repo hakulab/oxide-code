@@ -995,11 +995,13 @@ async fn run_daemon_foreground(
         server.activity_notify(),
     );
 
-    let run_res = server.run().await;
-    shutdown.cancel();
-    _ = drain_task.await;
-    pooled_plugins.shutdown().await;
-    run_res
+    server
+        .run_with_cleanup(|| async {
+            shutdown.cancel();
+            _ = drain_task.await;
+            pooled_plugins.shutdown().await;
+        })
+        .await
 }
 
 struct DaemonSessionFactory {
@@ -1137,13 +1139,28 @@ async fn stop_daemon_with_timeout(
         return Ok(());
     };
 
-    client.shutdown(force).await?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let daemon_pid = tokio::time::timeout_at(deadline, client.status())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|status| status.pid)
+        .filter(|&pid| pid != std::process::id());
+
+    let Ok(shutdown_res) = tokio::time::timeout_at(deadline, client.shutdown(force)).await else {
+        bail!(
+            "timed out waiting for ox daemon at {} to stop (retry with --force)",
+            socket_path.display()
+        );
+    };
+    shutdown_res?;
     drop(client);
 
-    let deadline = tokio::time::Instant::now() + timeout;
     let mut stopped = false;
     while tokio::time::Instant::now() < deadline {
-        if DaemonClient::connect(socket_path).await.is_err() {
+        if DaemonClient::connect(socket_path).await.is_err()
+            && daemon_pid.is_none_or(|pid| !ox_sys::process::is_pid_alive(pid))
+        {
             stopped = true;
             break;
         }
@@ -1799,24 +1816,7 @@ mod tests {
     async fn stop_daemon_with_timeout_errors_when_socket_remains_live() {
         let dir = TempDir::new().expect("tempdir");
         let sock_path = dir.path().join("stuck.sock");
-        let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
-
-        let server = tokio::spawn(async move {
-            // Accept the shutdown RPC, reply ok, then keep accepting connections so the socket
-            // stays live past the timeout.
-            if let Ok((stream, _)) = listener.accept().await {
-                let (read_half, mut write_half) = stream.into_split();
-                let mut reader = LineReader::new(read_half);
-                if let Ok(Some(line)) = reader.read_line().await
-                    && let Ok(req) = ox_jsonrpc::parse_request(&line)
-                    && let Some(id) = req.id
-                {
-                    _ = write_message(&mut write_half, &Response::ok(id, json!({ "ok": true })))
-                        .await;
-                }
-            }
-            while listener.accept().await.is_ok() {}
-        });
+        let server = spawn_mock_stop_daemon(sock_path.clone(), std::process::id(), true, None);
 
         let mut out = Vec::new();
         let err = stop_daemon_with_timeout(&sock_path, false, Duration::from_millis(80), &mut out)
@@ -1824,6 +1824,115 @@ mod tests {
             .expect_err("stuck daemon must time out");
         assert!(err.to_string().contains("timed out waiting for ox daemon"));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_daemon_with_timeout_waits_for_pid_exit_after_socket_disconnect() {
+        // 1. Passing case: socket closes immediately, then the stdin-gated child exits after the
+        // disconnect signal.
+        let dir = TempDir::new().expect("tempdir");
+        let sock_pass = dir.path().join("pass.sock");
+        let mut short_child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn short child");
+        let short_stdin = short_child.stdin.take().expect("short child stdin");
+        let short_pid = short_child.id().expect("short child pid");
+        let (disconnect_tx, disconnect_rx) = tokio::sync::oneshot::channel();
+        let reaper = tokio::spawn(async move {
+            _ = disconnect_rx.await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(short_stdin);
+            _ = short_child.wait().await;
+        });
+
+        let server =
+            spawn_mock_stop_daemon(sock_pass.clone(), short_pid, false, Some(disconnect_tx));
+        let mut out = Vec::new();
+        stop_daemon_with_timeout(&sock_pass, false, Duration::from_secs(2), &mut out)
+            .await
+            .expect("stop should succeed once PID exits");
+        assert!(
+            !ox_sys::process::is_pid_alive(short_pid),
+            "reported PID {short_pid} must be dead when stop_daemon_with_timeout returns"
+        );
+        _ = server.await;
+        _ = reaper.await;
+
+        // 2. Timeout case: socket closes immediately, but the reported PID outlives the timeout.
+        let sock_timeout = dir.path().join("timeout.sock");
+        let mut long_child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn long child");
+        let long_pid = long_child.id().expect("long child pid");
+
+        let server = spawn_mock_stop_daemon(sock_timeout.clone(), long_pid, false, None);
+        let mut out = Vec::new();
+        let err =
+            stop_daemon_with_timeout(&sock_timeout, false, Duration::from_millis(100), &mut out)
+                .await
+                .expect_err("stop must time out while PID remains alive");
+        assert!(err.to_string().contains("timed out waiting for ox daemon"));
+        _ = server.await;
+        _ = long_child.start_kill();
+        _ = long_child.wait().await;
+    }
+
+    fn spawn_mock_stop_daemon(
+        sock_path: PathBuf,
+        reported_pid: u32,
+        keep_alive: bool,
+        on_disconnect: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
+        tokio::spawn(async move {
+            let _socket_guard = guard;
+            if let Ok((stream, _)) = listener.accept().await {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = LineReader::new(read_half);
+                while let Ok(Some(line)) = reader.read_line().await {
+                    if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                        && let Some(id) = req.id
+                    {
+                        let result = if req.method == "daemon/status" {
+                            json!({
+                                "pid": reported_pid,
+                                "version": "0.0.0",
+                                "socketPath": sock_path.display().to_string(),
+                                "startedAt": "2026-01-01T00:00:00Z",
+                                "uptimeSecs": 0,
+                                "autoStarted": false,
+                                "attachedClients": 1,
+                                "liveSessions": 0,
+                                "activeStandingHooks": 0,
+                            })
+                        } else {
+                            json!({ "ok": true })
+                        };
+                        _ = write_message(&mut write_half, &Response::ok(id, result)).await;
+                        if req.method == "daemon/shutdown" {
+                            break;
+                        }
+                    }
+                }
+            }
+            if keep_alive {
+                while listener.accept().await.is_ok() {}
+            } else {
+                drop(listener);
+                if let Some(tx) = on_disconnect {
+                    _ = tx.send(());
+                }
+            }
+        })
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use indoc::indoc;
+use ox_sys::process::{TEST_SHUTDOWN_GRACE, graceful_terminate_blocking};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -42,8 +43,17 @@ impl ChildGuard {
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
-            _ = child.kill();
-            _ = child.wait();
+            let pid = child.id();
+            graceful_terminate_blocking(
+                &mut child,
+                Some(pid),
+                TEST_SHUTDOWN_GRACE,
+                |c| matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
+                |c| {
+                    _ = c.kill();
+                    _ = c.wait();
+                },
+            );
         }
     }
 }
