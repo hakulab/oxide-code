@@ -46,7 +46,8 @@ impl AnthropicWire {
         config: ProviderConfig,
         auth_registry: Option<AuthPluginRegistry>,
     ) -> Result<Self, ClientError> {
-        let http = build_http_client(&config)?;
+        let http = build_http_client(&config)
+            .map_err(|err| err.with_provider(provider_name.as_deref()))?;
         Ok(Self {
             http,
             config,

@@ -1208,6 +1208,32 @@ fn discover_bundled_package_dirs_orders_filters_and_deduplicates() {
 }
 
 #[test]
+fn discover_bundled_package_dirs_deduplicates_same_name_across_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("install");
+    let exe_dir = prefix.join("bin");
+    let xdg_data_home = dir.path().join("xdg-data-home");
+
+    let write_pkg = |path: &Path, name: &str| {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("package.toml"), format!(r#"name = "{name}""#)).unwrap();
+    };
+
+    let share_default = prefix.join("share/ox/packages/default");
+    let share_essentials = prefix.join("share/ox/packages/essentials");
+    let home_default = xdg_data_home.join("ox/packages/default");
+    let home_essentials = xdg_data_home.join("ox/packages/essentials");
+
+    write_pkg(&share_default, "default");
+    write_pkg(&share_essentials, "essentials");
+    write_pkg(&home_default, "default");
+    write_pkg(&home_essentials, "essentials");
+
+    let discovered = discover_bundled_package_dirs(Some(&exe_dir), &[], Some(&xdg_data_home));
+    assert_eq!(discovered, vec![home_default, home_essentials]);
+}
+
+#[test]
 fn bundled_packages_load_at_lowest_precedence_and_support_bundled_only_mode() {
     let dir = tempfile::tempdir().unwrap();
     let bundled_pkg = dir.path().join("bundled-default");

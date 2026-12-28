@@ -39,8 +39,8 @@ pub(crate) struct AuthArgs {
     /// Provider authentication action.
     #[command(subcommand)]
     pub(crate) action: AuthCommand,
-    /// Path to an `ox` TOML configuration file.
-    #[arg(long, env = "OX_CONFIG", global = true)]
+    /// Path to an `ox` TOML configuration file (populated from the top-level `--config` flag).
+    #[arg(skip)]
     pub(crate) config: Option<PathBuf>,
     /// Working directory used to resolve configuration and plugin discovery.
     #[arg(short = 'C', long, global = true)]

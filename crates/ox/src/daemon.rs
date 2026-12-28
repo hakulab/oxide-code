@@ -118,11 +118,11 @@ pub(crate) enum DaemonCommand {
     },
 }
 
-/// Flags for `ox attach <session-id>`.
+/// Flags for `ox attach [session-id]`.
 #[derive(Debug, Args)]
 pub(crate) struct AttachArgs {
-    /// Identifier of a live daemon session to attach to.
-    pub(crate) session_id: String,
+    /// Identifier of a live daemon session to attach to (auto-selects when exactly one is live).
+    pub(crate) session_id: Option<String>,
     /// Attach as a read-only observer (do not receive permission or elicitation prompts).
     #[arg(long)]
     pub(crate) observer: bool,
@@ -132,8 +132,8 @@ pub(crate) struct AttachArgs {
     /// Path to the daemon Unix domain socket.
     #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
     pub(crate) socket: Option<PathBuf>,
-    /// Path to an `ox` TOML configuration file.
-    #[arg(long, env = "OX_CONFIG")]
+    /// Path to an `ox` TOML configuration file (populated from the top-level `--config` flag).
+    #[arg(skip)]
     pub(crate) config: Option<PathBuf>,
 }
 
@@ -215,6 +215,8 @@ pub(crate) async fn run_attach(
         )
     })?;
 
+    let session_id = resolve_attach_session_id(&mut client, args.session_id).await?;
+
     let mode = if args.observer {
         DaemonAttachMode::Observer
     } else {
@@ -233,7 +235,7 @@ pub(crate) async fn run_attach(
         let options = ox_tui::DaemonTuiOptions {
             cwd: workdir,
             startup: ox_tui::DaemonSessionStartup::Attach {
-                session_id: args.session_id.clone(),
+                session_id: session_id.clone(),
                 mode,
             },
             initial_model: None,
@@ -252,7 +254,7 @@ pub(crate) async fn run_attach(
 
     _ = client.initialize(None).await?;
 
-    let attached = client.attach(&args.session_id, mode, None).await?;
+    let attached = client.attach(&session_id, mode, None).await?;
     writeln!(
         stderr,
         "[daemon] attached to {} (mode={}, state={}, seq={}, replay={})",
@@ -279,9 +281,9 @@ pub(crate) async fn run_attach(
                 if wrote_text && !ends_with_newline {
                     writeln!(stdout)?;
                 }
-                _ = client.detach(&args.session_id).await;
+                _ = client.detach(&session_id).await;
                 _ = client.close_connection().await;
-                writeln!(stderr, "[daemon] detached from {}", args.session_id)?;
+                writeln!(stderr, "[daemon] detached from {session_id}")?;
                 break;
             }
             frame = client.next_frame() => {
@@ -305,6 +307,38 @@ pub(crate) async fn run_attach(
         }
     }
     Ok(())
+}
+
+async fn resolve_attach_session_id(
+    client: &mut DaemonClient,
+    session_id: Option<String>,
+) -> Result<String> {
+    if let Some(id) = session_id {
+        return Ok(id);
+    }
+    let listed = client.list_sessions(None).await?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match listed.sessions.as_slice() {
+        [] => {
+            bail!("no live daemon sessions to attach to (start one with `ox` or `ox run --detach`)")
+        }
+        [only] => Ok(only.session_id.clone()),
+        many => {
+            let mut lines = vec![
+                "multiple live daemon sessions found; specify one with `ox attach <session-id>`:"
+                    .to_owned(),
+            ];
+            for s in many {
+                let cwd = abbreviate_cwd(&s.cwd, home.as_deref());
+                let title = s.title.as_deref().unwrap_or("(untitled)");
+                lines.push(format!(
+                    "  - {} [{}] {} ({title})",
+                    s.session_id, s.state, cwd
+                ));
+            }
+            bail!("{}", lines.join("\n"));
+        }
+    }
 }
 
 /// Runs `ox run` through the local session host daemon (supporting `--detach`).
@@ -1082,21 +1116,68 @@ async fn print_daemon_status(
         return Ok(());
     }
 
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     writeln!(stdout, "ox daemon: running (pid {})", status.pid)?;
     writeln!(stdout, "  socket:    {}", status.socket_path)?;
     writeln!(stdout, "  version:   {}", status.version)?;
-    writeln!(stdout, "  uptime:    {}s", status.uptime_secs)?;
+    writeln!(stdout, "  uptime:    {}", format_uptime(status.uptime_secs))?;
     writeln!(stdout, "  clients:   {}", status.attached_clients)?;
     writeln!(stdout, "  sessions:  {}", status.live_sessions)?;
     for s in &sessions.sessions {
+        let cwd = abbreviate_cwd(&s.cwd, home.as_deref());
         let title = s.title.as_deref().unwrap_or("(untitled)");
         writeln!(
             stdout,
-            "    - {} [{}] ({}, {} client(s)) {}",
-            s.session_id, s.state, s.model, s.attached_clients, title
+            "    - {} [{}] {} ({}, {} client(s)) {}",
+            s.session_id, s.state, cwd, s.model, s.attached_clients, title
         )?;
     }
     Ok(())
+}
+
+fn format_uptime(secs: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+
+    if secs < MINUTE {
+        format!("{secs}s")
+    } else if secs < HOUR {
+        let mins = secs / MINUTE;
+        let rem = secs % MINUTE;
+        if rem == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {rem}s")
+        }
+    } else if secs < DAY {
+        let hours = secs / HOUR;
+        let mins = (secs % HOUR) / MINUTE;
+        if mins == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {mins}m")
+        }
+    } else {
+        let days = secs / DAY;
+        let hours = (secs % DAY) / HOUR;
+        if hours == 0 {
+            format!("{days}d")
+        } else {
+            format!("{days}d {hours}h")
+        }
+    }
+}
+
+fn abbreviate_cwd(cwd: &str, home: Option<&Path>) -> String {
+    let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
+        return cwd.to_owned();
+    };
+    match Path::new(cwd).strip_prefix(home) {
+        Ok(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rel) => format!("~/{}", rel.display()),
+        Err(_) => cwd.to_owned(),
+    }
 }
 
 async fn handle_daemon_stream_frame(
@@ -1210,7 +1291,7 @@ fn build_daemon_start_args(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use indoc::indoc;
@@ -1224,8 +1305,8 @@ mod tests {
     use tokio::net::UnixStream;
 
     use super::{
-        DaemonClientTargetRequest, DaemonOverrideMode, bridge_stdio_to_unix,
-        load_daemon_and_attachment_config_from, resolve_daemon_client_target_with,
+        DaemonClientTargetRequest, DaemonOverrideMode, abbreviate_cwd, bridge_stdio_to_unix,
+        format_uptime, load_daemon_and_attachment_config_from, resolve_daemon_client_target_with,
         stop_daemon_with_timeout, validate_daemon_client_overrides,
     };
     use crate::{DaemonFlags, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
@@ -1661,5 +1742,36 @@ mod tests {
             .expect_err("stuck daemon must time out");
         assert!(err.to_string().contains("timed out waiting for ox daemon"));
         server.abort();
+    }
+
+    #[test]
+    fn format_uptime_renders_human_readable_units() {
+        assert_eq!(format_uptime(0), "0s");
+        assert_eq!(format_uptime(45), "45s");
+        assert_eq!(format_uptime(60), "1m");
+        assert_eq!(format_uptime(192), "3m 12s");
+        assert_eq!(format_uptime(3_600), "1h");
+        assert_eq!(format_uptime(8_100), "2h 15m");
+        assert_eq!(format_uptime(86_400), "1d");
+        assert_eq!(format_uptime(187_200), "2d 4h");
+    }
+
+    #[test]
+    fn abbreviate_cwd_replaces_leading_home_only_on_path_boundary() {
+        let home = Path::new("/Users/alice");
+        assert_eq!(abbreviate_cwd("/Users/alice", Some(home)), "~");
+        assert_eq!(
+            abbreviate_cwd("/Users/alice/projects/ox", Some(home)),
+            "~/projects/ox"
+        );
+        assert_eq!(
+            abbreviate_cwd("/Users/alice2/projects/ox", Some(home)),
+            "/Users/alice2/projects/ox"
+        );
+        assert_eq!(abbreviate_cwd("/tmp/work", Some(home)), "/tmp/work");
+        assert_eq!(
+            abbreviate_cwd("/Users/alice/projects/ox", None),
+            "/Users/alice/projects/ox"
+        );
     }
 }

@@ -466,10 +466,20 @@ fn resolve_runtime_from_config(
             .as_ref()
             .and_then(|active| active.profile.model.as_deref()),
     )?;
-    let model_cfg = cfg
-        .models
-        .get(model_key)
-        .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
+    let Some(model_cfg) = cfg.models.get(model_key) else {
+        if cfg.models.is_empty() {
+            bail!(
+                "model `{model_key}` not found in {} (no models configured)",
+                path.display()
+            );
+        }
+        let available: Vec<&str> = cfg.models.keys().map(String::as_str).collect();
+        bail!(
+            "model `{model_key}` not found in {} (available models: {})",
+            path.display(),
+            available.join(", ")
+        );
+    };
     let active_provider = model_cfg.provider.clone();
     let mut provider_cfg = cfg
         .providers
@@ -1985,6 +1995,68 @@ mod tests {
                 "{model_arg:?} / {effort_arg:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_unknown_model_lists_available_models() {
+        let dir = TempDir::new().expect("tempdir");
+        let with_models = dir.path().join("with-models.toml");
+        std::fs::write(
+            &with_models,
+            formatdoc! {r#"
+                [providers.demo]
+                wire = "openai"
+                api_key = "test-key"
+
+                [models.alpha]
+                provider = "demo"
+                model = "{TEST_MODEL}"
+
+                [models.beta]
+                provider = "demo"
+                model = "{TEST_MODEL_ALT}"
+            "#},
+        )
+        .expect("write config with models");
+
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(with_models),
+            model_arg: Some("missing-model"),
+            ..isolated_lookup()
+        })
+        .await
+        .expect_err("unknown model must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("model `missing-model` not found")
+                && msg.contains("(available models: alpha, beta)"),
+            "unexpected error: {msg}"
+        );
+
+        let empty_models = dir.path().join("empty-models.toml");
+        std::fs::write(
+            &empty_models,
+            indoc! {r#"
+                [providers.demo]
+                wire = "openai"
+                api_key = "test-key"
+            "#},
+        )
+        .expect("write config without models");
+
+        let empty_err = resolve_provider(ProviderLookup {
+            config_path: Some(empty_models),
+            model_arg: Some("missing-model"),
+            ..isolated_lookup()
+        })
+        .await
+        .expect_err("unknown model with empty models must fail");
+        let empty_msg = empty_err.to_string();
+        assert!(
+            empty_msg.contains("model `missing-model` not found")
+                && empty_msg.contains("(no models configured)"),
+            "unexpected error: {empty_msg}"
+        );
     }
 
     fn isolated_lookup<'a>() -> ProviderLookup<'a> {

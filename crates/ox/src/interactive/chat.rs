@@ -163,22 +163,13 @@ async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: Path
     };
 
     let client = ox_daemon::DaemonClient::connect_or_autostart(&socket_path, None, &[]).await?;
-    let mut app = build_daemon_tui_app(
+    let app = build_daemon_tui_app(
         chat.workspace.provider.config.as_deref(),
         &workdir,
         chat.session.storage.session_db.clone(),
         session_mode.is_some(),
         false,
     )?;
-    let doctor_args = DoctorArgs {
-        config: chat.workspace.provider.config.clone(),
-        cwd: Some(workdir.clone()),
-        trust: false,
-        session_db: chat.session.storage.session_db.clone(),
-        stats_db: None,
-        json: false,
-    };
-    app = app.with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)));
 
     let options = DaemonTuiOptions {
         cwd: workdir,
@@ -297,6 +288,15 @@ fn build_daemon_tui_app_with(
     if let Some(history_store) = HistoryStore::open_default() {
         app = app.with_history_store(history_store);
     }
+    let doctor_args = DoctorArgs {
+        config: explicit_config.map(Path::to_path_buf),
+        cwd: Some(workdir.to_path_buf()),
+        trust: false,
+        session_db: session_db.clone(),
+        stats_db: None,
+        json: false,
+    };
+    app = app.with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)));
     if load_session_store
         && let Ok(Some(store)) = open_optional_session_store(Some(&SessionMode::New), session_db)
     {

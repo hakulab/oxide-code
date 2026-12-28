@@ -39,8 +39,9 @@ pub(crate) struct PluginTestArgs {
     /// Optional arguments passed directly to the plugin executable (after `--`).
     #[arg(last = true)]
     pub(crate) args: Vec<String>,
-    /// Path to a TOML configuration file used to resolve named `[[plugins]]` entries.
-    #[arg(long, env = "OX_CONFIG")]
+    /// Path to a TOML configuration file used to resolve named `[[plugins]]` entries (populated
+    /// from the top-level `--config` flag).
+    #[arg(skip)]
     pub(crate) config: Option<PathBuf>,
     /// Per-request RPC timeout in milliseconds.
     #[arg(
