@@ -31,6 +31,8 @@ use crate::protocol::{
 pub struct DaemonServerConfig {
     /// Path to the Unix domain socket to bind.
     pub socket_path: PathBuf,
+    /// Effective configuration file path loaded by the daemon, if any.
+    pub config_path: Option<PathBuf>,
     /// Whether this daemon was transparently auto-started.
     pub auto_started: bool,
     /// Optional idle-shutdown timeout (used for auto-started daemons). When `Some`, the daemon
@@ -185,6 +187,11 @@ impl DaemonServer {
     ) -> Arc<dyn ExtraMethodHandler> {
         Arc::new(DaemonExtraMethodHandler {
             socket_path: self.config.socket_path.display().to_string(),
+            config_path: self
+                .config
+                .config_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
             auto_started: self.config.auto_started,
             started_instant: self.started_instant,
             started_at: self.started_at,
@@ -241,6 +248,7 @@ impl Drop for ConnectedClientGuard {
 
 struct DaemonExtraMethodHandler {
     socket_path: String,
+    config_path: Option<String>,
     auto_started: bool,
     started_instant: Instant,
     started_at: Timestamp,
@@ -287,6 +295,7 @@ impl DaemonExtraMethodHandler {
                 attached_clients: self.attached_clients.load(Ordering::Acquire),
                 live_sessions: ctx.host.live_session_count(),
                 active_standing_hooks: self.active_standing_hooks.load(Ordering::Acquire),
+                config_path: self.config_path.clone(),
             };
             _ = ctx
                 .writer

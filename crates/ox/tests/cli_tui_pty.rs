@@ -13,11 +13,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use indoc::formatdoc;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer};
 
 use crate::common::{
-    isolated_env_removals, isolated_path, ox_bin, prepare_xdg_sandbox, write_mock_config,
+    DaemonCleanupGuard, anthropic_text_sse, isolated_env_removals, isolated_ox_cmd, isolated_path,
+    ox_bin, prepare_xdg_sandbox, run_blocking_output, sse_response, write_mock_config,
 };
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -195,10 +199,157 @@ fn chat_tui_trust_modal_real_pty() {
     );
 }
 
+#[tokio::test]
+async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
+    const MARKER: &str = "PTY_DAEMON_TRUST_BOUNDARY_MARKER_99";
+
+    let tmp = TempDir::new().expect("create temp dir");
+    let workdir = create_dir(tmp.path(), "workdir");
+    fs::write(
+        workdir.join("AGENTS.md"),
+        formatdoc! {"
+            # instructions
+            {MARKER}
+        "},
+    )
+    .expect("write AGENTS.md");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("daemon-reply-ok")))
+        .mount(&server)
+        .await;
+
+    let config_path = write_mock_config(tmp.path(), "anthropic", &server.uri(), "");
+    let socket_path = tmp.path().join("pty-trust.sock");
+    let trusted_toml = tmp.path().join("xdg_state").join("ox").join("trusted.toml");
+    let _guard = DaemonCleanupGuard {
+        workdir: tmp.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    let mut start_cmd = isolated_ox_cmd(tmp.path());
+    start_cmd.args([
+        "daemon",
+        "start",
+        "--trust",
+        "--no-session",
+        "--socket",
+        &socket_path.display().to_string(),
+        "--config",
+        &config_path.display().to_string(),
+    ]);
+    let start_out = run_blocking_output(start_cmd, "ox daemon start --trust").await;
+    assert!(start_out.status.success());
+
+    // 1. Quit exits cleanly without persisting trust or creating a daemon session.
+    let quit_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
+    let (quit_status, quit_stripped) = tokio::task::spawn_blocking(move || {
+        let mut pty = PtySession::spawn(quit_cmd, PTY_COLS, PTY_ROWS);
+        pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
+        pty.wait_for("AGENTS.md", WAIT_TIMEOUT);
+        pty.send(b"q");
+        let status = pty.wait_exit(WAIT_TIMEOUT);
+        (status, strip_ansi(&pty.raw_output()))
+    })
+    .await
+    .expect("quit pty task");
+    assert!(
+        quit_status.success(),
+        "quit exited with {quit_status:?}\n{quit_stripped}"
+    );
+    assert!(!trusted_toml.exists());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
+
+    // 2. Continue untrusted (Enter) enforces untrusted session even against `--trust` daemon.
+    let untrusted_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
+    run_daemon_trust_choice_turn(untrusted_cmd, b"\r", b"check untrusted\r").await;
+    assert!(!trusted_toml.exists());
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 1);
+    assert!(!String::from_utf8_lossy(&requests[0].body).contains(MARKER));
+
+    // 3. Trust ('y') persists trusted.toml and loads AGENTS.md marker on the daemon session.
+    let trust_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
+    run_daemon_trust_choice_turn(trust_cmd, b"y", b"check trusted\r").await;
+    assert!(trusted_toml.is_file());
+    let persisted = fs::read_to_string(&trusted_toml).expect("read trusted.toml");
+    let canonical_workdir = fs::canonicalize(&workdir).expect("canonicalize workdir");
+    assert!(persisted.contains(&canonical_workdir.display().to_string()));
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 2);
+    assert!(String::from_utf8_lossy(&requests[1].body).contains(MARKER));
+}
+
 fn create_dir(parent: &Path, name: &str) -> PathBuf {
     let path = parent.join(name);
     fs::create_dir_all(&path).expect("create isolated test directory");
     path
+}
+
+fn build_daemon_chat_command(
+    sandbox_root: &Path,
+    workdir: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(ox_bin());
+    cmd.args([
+        "chat",
+        "--daemon",
+        "--socket",
+        &socket_path.display().to_string(),
+    ]);
+    cmd.arg("-C");
+    cmd.arg(workdir);
+    for (key, path) in prepare_xdg_sandbox(sandbox_root) {
+        cmd.env(key, path);
+    }
+    cmd.env("OX_CONFIG", config_path);
+    if let Some(path) = isolated_path() {
+        cmd.env("PATH", path);
+    }
+    for key in isolated_env_removals() {
+        cmd.env_remove(key);
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd
+}
+
+async fn run_daemon_trust_choice_turn(
+    cmd: CommandBuilder,
+    choice_key: &'static [u8],
+    prompt: &'static [u8],
+) {
+    let (status, stripped) = tokio::task::spawn_blocking(move || {
+        let mut pty = PtySession::spawn(cmd, PTY_COLS, PTY_ROWS);
+        pty.wait_for("Workspace Trust", WAIT_TIMEOUT);
+        pty.send(choice_key);
+        let ready = pty.wait_for("Ask anything...", WAIT_TIMEOUT);
+        let ready_frame = pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
+        pty.send(prompt);
+        let replied = pty.wait_for_since(ready_frame, "daemon-reply-ok", WAIT_TIMEOUT);
+        let replied_frame = pty.wait_for_frame_since(replied, WAIT_TIMEOUT);
+        pty.send(b"/quit");
+        pty.wait_for_since(replied_frame, "/quit", WAIT_TIMEOUT);
+        pty.send(b"\r");
+        let status = pty.wait_exit(WAIT_TIMEOUT);
+        (status, strip_ansi(&pty.raw_output()))
+    })
+    .await
+    .expect("daemon trust pty task");
+    assert!(
+        status.success(),
+        "session exited with {status:?}\n{stripped}"
+    );
 }
 
 fn build_chat_command(

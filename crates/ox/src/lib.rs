@@ -156,7 +156,7 @@ fn reject_root_chat_args_with_subcommand(matches: &ArgMatches) -> Result<(), cla
 }
 
 /// Shared provider and model selection flags.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default, Clone, Args)]
 pub(crate) struct ProviderArgs {
     /// Path to a TOML configuration file (populated from the top-level `--config` flag).
     #[arg(skip)]
@@ -340,7 +340,7 @@ fn resolve_session_mode(
 }
 
 /// Shared workspace flags for chat TUI, ACP server, and headless runs.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default, Clone, Args)]
 pub(crate) struct WorkspaceArgs {
     /// Provider and model flags.
     #[command(flatten)]

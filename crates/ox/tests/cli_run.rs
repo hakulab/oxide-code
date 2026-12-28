@@ -1,5 +1,9 @@
 //! Offline end-to-end integration tests for `ox run` and `ox sessions`.
 
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
 mod common;
 
 use std::path::{Path, PathBuf};

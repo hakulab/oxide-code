@@ -310,3 +310,23 @@ pub fn ensure_tools_plugin_built() {
     static BUILD: Once = Once::new();
     BUILD.call_once(|| build_sibling_plugin("ox-plugin-tools"));
 }
+
+/// Drop guard stopping an isolated test daemon on its socket path.
+pub struct DaemonCleanupGuard {
+    pub workdir: PathBuf,
+    pub socket_path: PathBuf,
+}
+
+impl Drop for DaemonCleanupGuard {
+    fn drop(&mut self) {
+        let mut stop_cmd = isolated_ox_cmd(&self.workdir);
+        stop_cmd.args([
+            "daemon",
+            "stop",
+            "--force",
+            "--socket",
+            &self.socket_path.display().to_string(),
+        ]);
+        _ = stop_cmd.output();
+    }
+}

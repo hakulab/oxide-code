@@ -66,6 +66,9 @@ pub struct DaemonStatusResult {
     pub live_sessions: usize,
     /// Number of active standing hooks keeping the daemon alive.
     pub active_standing_hooks: usize,
+    /// Effective configuration file path loaded by the daemon, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
 }
 
 /// Request parameters for `daemon/list_sessions`.

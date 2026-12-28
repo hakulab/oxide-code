@@ -232,6 +232,7 @@ pub(crate) async fn run_attach(
             None,
             true,
             args.observer,
+            false,
         )?;
         let options = ox_tui::DaemonTuiOptions {
             cwd: workdir,
@@ -242,6 +243,7 @@ pub(crate) async fn run_attach(
             initial_model: None,
             initial_effort: None,
             initial_mode: None,
+            untrusted: false,
         };
         let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
         if let Some(notice) = exit.detach_notice() {
@@ -450,6 +452,7 @@ pub(crate) enum DaemonOverrideMode {
 pub(crate) struct DaemonClientTarget {
     pub(crate) socket_path: PathBuf,
     pub(crate) attachment_max_bytes: usize,
+    strict: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -462,12 +465,31 @@ pub(crate) struct DaemonClientTargetRequest<'a> {
     pub(crate) mode: DaemonOverrideMode,
 }
 
-pub(crate) fn resolve_daemon_client_target(
+pub(crate) async fn resolve_daemon_client_target(
     req: DaemonClientTargetRequest<'_>,
 ) -> Result<Option<DaemonClientTarget>> {
-    resolve_daemon_client_target_with(req, resolve_default_config_path(), |var| {
-        std::env::var(var).ok()
-    })
+    let Some(target) =
+        resolve_daemon_client_target_with(req, resolve_default_config_path(), |var| {
+            std::env::var(var).ok()
+        })?
+    else {
+        return Ok(None);
+    };
+
+    if !req.config_from_cli
+        && let Some(requested_config) = req.workspace.provider.config.as_deref()
+        && !resolve_daemon_config_mismatch(
+            &target.socket_path,
+            requested_config,
+            target.strict,
+            &mut std::io::stderr(),
+        )
+        .await?
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(target))
 }
 
 fn resolve_daemon_client_target_with(
@@ -515,13 +537,13 @@ fn resolve_daemon_client_target_with(
             DaemonMode::Auto => {
                 if is_ci_from(&env_lookup)
                     || req.mode == DaemonOverrideMode::AcpBridge
-                    || validate_daemon_client_overrides(
+                    || find_daemon_client_override_conflict(
                         req.workspace,
                         req.storage,
                         req.config_from_cli,
                         req.mode,
                     )
-                    .is_err()
+                    .is_some()
                 {
                     return Ok(None);
                 }
@@ -533,10 +555,82 @@ fn resolve_daemon_client_target_with(
         req.flags.socket.as_deref(),
         daemon_cfg.socket_path.as_deref(),
     )?;
+    let strict = force_daemon || daemon_cfg.enabled == DaemonMode::Enabled;
     Ok(Some(DaemonClientTarget {
         socket_path,
         attachment_max_bytes,
+        strict,
     }))
+}
+
+async fn resolve_daemon_config_mismatch(
+    socket_path: &Path,
+    requested_config: &Path,
+    strict: bool,
+    stderr: &mut impl Write,
+) -> Result<bool> {
+    let Some(mut client) = try_connect_daemon(socket_path).await? else {
+        return Ok(true);
+    };
+
+    let status = client.status().await?;
+    _ = client.close_connection().await;
+
+    let requested = canonicalize_or_keep(requested_config);
+    let daemon_config = status
+        .config_path
+        .as_deref()
+        .map(|path| canonicalize_or_keep(Path::new(path)));
+    if daemon_config.as_deref() == Some(requested.as_path()) {
+        return Ok(true);
+    }
+
+    let requested_display = requested.display();
+    let daemon_desc = daemon_config
+        .as_ref()
+        .map_or_else(|| "no config file".to_owned(), |p| p.display().to_string());
+    if strict {
+        bail!(
+            "running ox daemon uses {daemon_desc}, which differs from OX_CONFIG ({requested_display}) \
+             (restart with `ox daemon restart --config {requested_display}` or pass --no-daemon to run standalone)"
+        );
+    }
+
+    _ = writeln!(
+        stderr,
+        "warning: running ox daemon uses {daemon_desc}, which differs from OX_CONFIG ({requested_display}). Running standalone."
+    );
+    Ok(false)
+}
+
+async fn try_connect_daemon(socket_path: &Path) -> Result<Option<DaemonClient>> {
+    match DaemonClient::connect(socket_path).await {
+        Ok(client) => Ok(Some(client)),
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "failed to connect to ox daemon at {}",
+                socket_path.display()
+            )
+        }),
+    }
+}
+
+fn canonicalize_or_keep(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+enum DaemonOverrideConflict {
+    Trust,
+    StartupOnly(Vec<&'static str>),
+    Unsupported(Vec<&'static str>),
 }
 
 pub(crate) fn validate_daemon_client_overrides(
@@ -545,18 +639,45 @@ pub(crate) fn validate_daemon_client_overrides(
     config_from_cli: bool,
     mode: DaemonOverrideMode,
 ) -> Result<()> {
+    let Some(conflict) =
+        find_daemon_client_override_conflict(workspace, storage, config_from_cli, mode)
+    else {
+        return Ok(());
+    };
     let context = match mode {
         DaemonOverrideMode::Chat => "in interactive daemon mode",
         DaemonOverrideMode::Run => "per run in daemon mode",
         DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
     };
 
-    if workspace.trust {
-        bail!(
+    match conflict {
+        DaemonOverrideConflict::Trust => bail!(
             "--trust cannot be passed {context} because it would widen trust across the shared daemon \
              (add the directory to $XDG_STATE_HOME/ox/trusted.toml, start the daemon explicitly with \
              `ox daemon start --trust`, or pass --no-daemon to run standalone)"
-        );
+        ),
+        DaemonOverrideConflict::StartupOnly(flags) => {
+            let flags = flags.join(", ");
+            bail!(
+                "{flags} cannot be overridden {context} \
+                 (configure them on `ox daemon start` / `ox daemon restart`, or pass --no-daemon to run standalone)"
+            );
+        }
+        DaemonOverrideConflict::Unsupported(flags) => {
+            let flags = flags.join(", ");
+            bail!("{flags} cannot be overridden {context} (pass --no-daemon to run standalone)");
+        }
+    }
+}
+
+fn find_daemon_client_override_conflict(
+    workspace: &WorkspaceArgs,
+    storage: &SessionStorageArgs,
+    config_from_cli: bool,
+    mode: DaemonOverrideMode,
+) -> Option<DaemonOverrideConflict> {
+    if workspace.trust {
+        return Some(DaemonOverrideConflict::Trust);
     }
 
     let mut daemon_startup_only = Vec::new();
@@ -570,11 +691,7 @@ pub(crate) fn validate_daemon_client_overrides(
         daemon_startup_only.push("--no-session");
     }
     if !daemon_startup_only.is_empty() {
-        let flags = daemon_startup_only.join(", ");
-        bail!(
-            "{flags} cannot be overridden {context} \
-             (configure them on `ox daemon start` / `ox daemon restart`, or pass --no-daemon to run standalone)"
-        );
+        return Some(DaemonOverrideConflict::StartupOnly(daemon_startup_only));
     }
 
     let mut unsupported = Vec::new();
@@ -608,10 +725,9 @@ pub(crate) fn validate_daemon_client_overrides(
         unsupported.push("--max-turns");
     }
     if !unsupported.is_empty() {
-        let flags = unsupported.join(", ");
-        bail!("{flags} cannot be overridden {context} (pass --no-daemon to run standalone)");
+        return Some(DaemonOverrideConflict::Unsupported(unsupported));
     }
-    Ok(())
+    None
 }
 
 async fn open_or_create_daemon_session(
@@ -813,12 +929,16 @@ async fn run_daemon_foreground(
         trust: trust_flag,
         mode: None,
     };
+    let default_config_path = resolve_default_config_path();
+    let effective_config_path =
+        resolve_config_source(config_path.clone(), default_config_path.clone())
+            .map(|src| canonicalize_or_keep(src.path()));
     let base_ws = WorkspaceRuntime::resolve(
         &base_workspace_args,
-        resolve_default_config_path(),
+        default_config_path,
         ResolveWorkspaceOptions {
             clear_reasoning_effort: true,
-            bundled_package_dirs: None,
+            ..ResolveWorkspaceOptions::default()
         },
     )
     .await?;
@@ -863,6 +983,7 @@ async fn run_daemon_foreground(
     let server = DaemonServer::new(
         DaemonServerConfig {
             socket_path,
+            config_path: effective_config_path,
             auto_started,
             idle_timeout,
             shutdown: shutdown.clone(),
@@ -908,11 +1029,11 @@ impl SessionFactory for DaemonSessionFactory {
             ResolveWorkspaceOptions {
                 clear_reasoning_effort: true,
                 bundled_package_dirs: None,
+                force_untrusted: req.untrusted,
             },
         )
         .await?;
-        let canonical_workdir =
-            std::fs::canonicalize(&ws.workdir).unwrap_or_else(|_| ws.workdir.clone());
+        let canonical_workdir = canonicalize_or_keep(&ws.workdir);
 
         let SessionPluginLease {
             plugins,
@@ -1007,29 +1128,13 @@ async fn stop_daemon_with_timeout(
     timeout: Duration,
     stdout: &mut impl Write,
 ) -> Result<()> {
-    let mut client = match DaemonClient::connect(socket_path).await {
-        Ok(client) => client,
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            ) =>
-        {
-            writeln!(
-                stdout,
-                "ox daemon is not running ({})",
-                socket_path.display()
-            )?;
-            return Ok(());
-        }
-        Err(err) => {
-            return Err(err).with_context(|| {
-                format!(
-                    "failed to connect to ox daemon at {}",
-                    socket_path.display()
-                )
-            });
-        }
+    let Some(mut client) = try_connect_daemon(socket_path).await? else {
+        writeln!(
+            stdout,
+            "ox daemon is not running ({})",
+            socket_path.display()
+        )?;
+        return Ok(());
     };
 
     client.shutdown(force).await?;
@@ -1061,40 +1166,24 @@ async fn print_daemon_status(
     as_json: bool,
     stdout: &mut impl Write,
 ) -> Result<()> {
-    let mut client = match DaemonClient::connect(socket_path).await {
-        Ok(client) => client,
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            ) =>
-        {
-            if as_json {
-                writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "running": false,
-                        "socketPath": socket_path.display().to_string(),
-                    }))?
-                )?;
-            } else {
-                writeln!(
-                    stdout,
-                    "ox daemon: stopped (socket: {})",
-                    socket_path.display()
-                )?;
-            }
-            return Ok(());
+    let Some(mut client) = try_connect_daemon(socket_path).await? else {
+        if as_json {
+            writeln!(
+                stdout,
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "running": false,
+                    "socketPath": socket_path.display().to_string(),
+                }))?
+            )?;
+        } else {
+            writeln!(
+                stdout,
+                "ox daemon: stopped (socket: {})",
+                socket_path.display()
+            )?;
         }
-        Err(err) => {
-            return Err(err).with_context(|| {
-                format!(
-                    "failed to connect to ox daemon at {}",
-                    socket_path.display()
-                )
-            });
-        }
+        return Ok(());
     };
 
     let status = client.status().await?;

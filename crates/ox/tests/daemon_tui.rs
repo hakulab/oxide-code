@@ -149,6 +149,7 @@ fn spawn_test_daemon(
     let server = DaemonServer::new(
         DaemonServerConfig {
             socket_path: socket_path.clone(),
+            config_path: None,
             auto_started: false,
             idle_timeout: None,
             shutdown: shutdown.clone(),
@@ -258,6 +259,7 @@ async fn daemon_tui_submit_detach_completes_in_daemon_and_reattach_replays_inner
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
 
     let tui_task = tokio::task::spawn_local(async move {
@@ -346,6 +348,7 @@ async fn attach_and_wait_for_replay(
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
 
     let replay_done = Gate::new();
@@ -418,6 +421,7 @@ fn spawn_observed_tui(
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let handle = tokio::task::spawn_local(async move {
         let exit = run_tui_daemon_with_test_backend(
@@ -739,6 +743,7 @@ async fn daemon_tui_resume_loads_offline_persisted_session_history_inner() {
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
 
     let replayed = Gate::new();

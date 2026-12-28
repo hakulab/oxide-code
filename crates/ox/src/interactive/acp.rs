@@ -29,7 +29,6 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
-use crate::AcpArgs;
 use crate::doctor::DoctorArgs;
 use crate::runtime::{
     load_session_model_catalog, resolve_default_config_path, resolve_reasoning_effort,
@@ -42,9 +41,10 @@ use crate::workspace::{
     SessionPluginLease, SessionToolOverlay, SubagentWiring, WorkspacePlugins, WorkspaceRuntime,
     build_attachment_resolver, build_tool_registry_with_overlay,
     collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
-    resolve_initial_session_mode, resolve_official_plugin_binary, resolve_workspace_trust,
+    resolve_initial_session_mode, resolve_official_plugin_binary, resolve_session_trust,
     spawn_single_plugin,
 };
+use crate::{AcpArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: AcpArgs, config_from_cli: bool) -> Result<()> {
     if let Some(target) =
@@ -55,7 +55,8 @@ pub(crate) async fn run_acp(acp: AcpArgs, config_from_cli: bool) -> Result<()> {
             storage: &acp.session,
             config_from_cli,
             mode: crate::daemon::DaemonOverrideMode::AcpBridge,
-        })?
+        })
+        .await?
     {
         return crate::daemon::run_acp_daemon_bridge(&target.socket_path).await;
     }
@@ -69,7 +70,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         resolve_default_config_path(),
         ResolveWorkspaceOptions {
             clear_reasoning_effort: true,
-            bundled_package_dirs: None,
+            ..ResolveWorkspaceOptions::default()
         },
     )
     .await?;
@@ -90,6 +91,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let startup_session_mode = ws.runtime.extensions.session_mode;
     let factory = Arc::new(StandaloneAcpSessionFactory {
         base_ws: ws,
+        workspace_args: acp.workspace.clone(),
         pooled_plugins: Arc::clone(&pooled_plugins),
         session_store: session_store.clone(),
         session_db,
@@ -111,7 +113,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.
     let startup_lease = match factory
-        .acquire_session_plugins(&startup_workdir, startup_trust)
+        .acquire_session_plugins(&factory.base_ws, &startup_workdir, startup_trust)
         .await
     {
         Ok(lease) => lease,
@@ -159,6 +161,7 @@ async fn shutdown_standalone_acp(
 
 struct StandaloneAcpSessionFactory {
     base_ws: WorkspaceRuntime,
+    workspace_args: WorkspaceArgs,
     pooled_plugins: Arc<PooledWorkspacePlugins>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_db: Option<PathBuf>,
@@ -183,8 +186,29 @@ impl StandaloneAcpSessionFactory {
             Some(dir) => resolve_workdir(Some(dir.clone()))?,
             None => self.base_ws.workdir.clone(),
         };
-        let trust = resolve_workspace_trust(&workdir, self.trust_flag);
-        let leased = self.acquire_session_plugins(&workdir, trust).await?;
+        let untrusted_ws = if req.untrusted {
+            let mut ws_args = self.workspace_args.clone();
+            ws_args.cwd = Some(workdir.clone());
+            Some(
+                WorkspaceRuntime::resolve(
+                    &ws_args,
+                    resolve_default_config_path(),
+                    ResolveWorkspaceOptions {
+                        clear_reasoning_effort: true,
+                        bundled_package_dirs: None,
+                        force_untrusted: true,
+                    },
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let session_ws = untrusted_ws.as_ref().unwrap_or(&self.base_ws);
+        let trust = resolve_session_trust(&workdir, self.trust_flag, req.untrusted);
+        let leased = self
+            .acquire_session_plugins(session_ws, &workdir, trust)
+            .await?;
         let SessionPluginLease {
             plugins,
             host_callbacks,
@@ -202,7 +226,7 @@ impl StandaloneAcpSessionFactory {
             trust_flag: self.trust_flag,
         };
         let session =
-            create_session_for_workspace(&self.base_ws, &plugins, options, req, host_callbacks)
+            create_session_for_workspace(session_ws, &plugins, options, req, host_callbacks)
                 .await?;
         Ok(session.with_on_shutdown(move || async move {
             drop(lease);
@@ -211,18 +235,18 @@ impl StandaloneAcpSessionFactory {
 
     async fn acquire_session_plugins(
         &self,
+        ws: &WorkspaceRuntime,
         workdir: &Path,
         trust: TrustDecision,
     ) -> Result<SessionPluginLease> {
         let canonical_workdir =
             std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-        let effective_plugins = self
-            .base_ws
+        let effective_plugins = ws
             .runtime
             .extensions
             .resolve_plugins_for_workdir(&canonical_workdir, trust)?;
         self.pooled_plugins
-            .acquire_session_plugins(&self.base_ws, &canonical_workdir, trust, &effective_plugins)
+            .acquire_session_plugins(ws, &canonical_workdir, trust, &effective_plugins)
             .await
     }
 }
@@ -350,11 +374,10 @@ impl AcpSessionBuilder<'_> {
         req: AcpSessionRequest,
         host_callbacks: SessionCallbackSet,
     ) -> Result<AcpSession> {
-        let workdir = match req.cwd {
-            Some(dir) => resolve_workdir(Some(dir))?,
-            None => self.ws.workdir.clone(),
-        };
-        let trust = resolve_workspace_trust(&workdir, self.options.trust_flag);
+        let workdir = req
+            .cwd
+            .map_or_else(|| Ok(self.ws.workdir.clone()), |d| resolve_workdir(Some(d)))?;
+        let trust = resolve_session_trust(&workdir, self.options.trust_flag, req.untrusted);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
 
         let skills = discover_skills(

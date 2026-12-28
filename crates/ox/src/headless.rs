@@ -36,7 +36,8 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
             storage: &args.session.storage,
             config_from_cli,
             mode: crate::daemon::DaemonOverrideMode::Run,
-        })?
+        })
+        .await?
     {
         return crate::daemon::run_headless_via_daemon(
             args,

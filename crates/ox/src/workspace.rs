@@ -355,6 +355,7 @@ pub(crate) struct PluginApplyInputs<'a> {
 pub(crate) struct ResolveWorkspaceOptions {
     pub(crate) clear_reasoning_effort: bool,
     pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
+    pub(crate) force_untrusted: bool,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -394,7 +395,7 @@ impl WorkspaceRuntime {
         options: ResolveWorkspaceOptions,
     ) -> Result<Self> {
         let workdir = resolve_workdir(workspace.cwd.clone())?;
-        let trust = resolve_workspace_trust(&workdir, workspace.trust);
+        let trust = resolve_session_trust(&workdir, workspace.trust, options.force_untrusted);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
         let mut lookup = workspace.provider.to_lookup(project_root);
         if options.clear_reasoning_effort {
@@ -879,6 +880,17 @@ pub(crate) fn start_peer_session_handle(
     }
 }
 
+pub(crate) fn resolve_session_trust(
+    workdir: &Path,
+    trust_flag: bool,
+    force_untrusted: bool,
+) -> TrustDecision {
+    if force_untrusted {
+        return TrustDecision::Untrusted;
+    }
+    resolve_workspace_trust(workdir, trust_flag)
+}
+
 pub(crate) fn resolve_workspace_trust(workdir: &Path, trust_flag: bool) -> TrustDecision {
     if trust_flag {
         return TrustDecision::Allowed;
@@ -907,7 +919,7 @@ pub(crate) fn prepare_workspace_trust_prompt(
         return None;
     };
 
-    prepare_workspace_trust_prompt_in_store(&store, workdir, trust_flag)
+    prepare_workspace_trust_prompt_in_store(&store, workdir)
 }
 
 pub(crate) fn persist_workspace_trust(workdir: &Path) -> Result<()> {
@@ -918,9 +930,8 @@ pub(crate) fn persist_workspace_trust(workdir: &Path) -> Result<()> {
 fn prepare_workspace_trust_prompt_in_store(
     store: &TrustStore,
     workdir: &Path,
-    trust_flag: bool,
 ) -> Option<Vec<String>> {
-    if trust_flag || matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
+    if matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
         return None;
     }
 
@@ -991,7 +1002,8 @@ mod tests {
 
     use super::{
         AcpSessionPluginRefresher, SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback,
-        persist_workspace_trust_in_store, prepare_workspace_trust_prompt_in_store,
+        persist_workspace_trust_in_store, prepare_workspace_trust_prompt,
+        prepare_workspace_trust_prompt_in_store,
     };
 
     struct AllowAllPermissions;
@@ -1037,7 +1049,7 @@ mod tests {
 
         // Empty workspace has no project-local surfaces to gate.
         assert_eq!(
-            prepare_workspace_trust_prompt_in_store(&store, dir.path(), false),
+            prepare_workspace_trust_prompt_in_store(&store, dir.path()),
             None
         );
 
@@ -1046,22 +1058,18 @@ mod tests {
         std::fs::write(dir.path().join(".ox").join("mcp.toml"), "[servers]\n")
             .expect("write mcp.toml");
 
-        let detected = prepare_workspace_trust_prompt_in_store(&store, dir.path(), false)
+        let detected = prepare_workspace_trust_prompt_in_store(&store, dir.path())
             .expect("untrusted workspace with project-local surfaces should prompt");
         assert_eq!(detected, vec!["AGENTS.md", ".ox/skills/", ".ox/mcp.toml"]);
 
-        // Explicit --trust skips the prompt.
-        assert_eq!(
-            prepare_workspace_trust_prompt_in_store(&store, dir.path(), true),
-            None
-        );
-        assert!(!trust_file.exists());
+        // Explicit --trust skips the prompt without loading or writing trusted.toml.
+        assert_eq!(prepare_workspace_trust_prompt(dir.path(), true), None);
 
         // Persisting trust writes trusted.toml and suppresses subsequent prompts.
         persist_workspace_trust_in_store(&mut store, dir.path()).expect("persist workspace trust");
         assert!(store.is_trusted(dir.path()).expect("check trusted"));
         assert_eq!(
-            prepare_workspace_trust_prompt_in_store(&store, dir.path(), false),
+            prepare_workspace_trust_prompt_in_store(&store, dir.path()),
             None
         );
 

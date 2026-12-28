@@ -30,7 +30,10 @@ use serde_json::{Value, json};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
-use super::handshake::{extract_modes_and_config, extract_modes_and_config_from_value};
+use super::handshake::{
+    extract_modes_and_config, extract_modes_and_config_from_value, session_load_params,
+    session_new_params,
+};
 use super::translate::{
     DaemonConfigUpdate, TranslatedSessionUpdate, build_permission_request_from_rpc,
     parse_config_options, rpc_id_to_string, translate_session_update,
@@ -116,6 +119,7 @@ pub(super) struct DaemonPump {
     pub(super) disconnected: Arc<AtomicBool>,
     pub(super) primary_session_id: Option<String>,
     pub(super) read_only: bool,
+    pub(super) untrusted: bool,
     pub(super) startup: DaemonPumpStartup,
     active_turn_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
@@ -137,6 +141,7 @@ pub(super) struct DaemonPumpInit {
     pub(super) disconnected: Arc<AtomicBool>,
     pub(super) primary_session_id: Option<String>,
     pub(super) read_only: bool,
+    pub(super) untrusted: bool,
     pub(super) startup: DaemonPumpStartup,
 }
 
@@ -153,6 +158,7 @@ impl DaemonPump {
             disconnected: init.disconnected,
             primary_session_id: init.primary_session_id,
             read_only: init.read_only,
+            untrusted: init.untrusted,
             startup: init.startup,
             active_turn_streams: HashMap::new(),
             active_btw_streams: HashMap::new(),
@@ -527,7 +533,7 @@ impl DaemonPump {
         } else {
             self.send_rpc_or_disconnect(
                 "session/new",
-                json!({ "cwd": cwd }),
+                session_new_params(&cwd, self.untrusted),
                 PendingRpcKind::NewSessionForPrompt { prompt, event_tx },
             )
             .await
@@ -642,6 +648,7 @@ impl DaemonPump {
                 cwd: Some(PathBuf::from(cwd)),
                 mcp_servers: None,
                 read_only: true,
+                untrusted: self.untrusted,
             };
             self.send_typed_rpc(
                 SESSION_FORK_METHOD,
@@ -685,6 +692,18 @@ impl DaemonPump {
             return false;
         }
         self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
+        if self.untrusted {
+            return self
+                .send_rpc_or_disconnect(
+                    "session/load",
+                    session_load_params(&new_session_id, &cwd, true),
+                    PendingRpcKind::SwitchLoad {
+                        new_session_id,
+                        reply_tx,
+                    },
+                )
+                .await;
+        }
         let mode = if self.read_only {
             DaemonAttachMode::Observer
         } else {
@@ -1177,7 +1196,7 @@ impl DaemonPump {
             self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
             self.send_rpc_or_disconnect(
                 "session/load",
-                json!({ "sessionId": new_session_id, "cwd": cwd }),
+                session_load_params(&new_session_id, &cwd, self.untrusted),
                 PendingRpcKind::SwitchLoad {
                     new_session_id,
                     reply_tx,

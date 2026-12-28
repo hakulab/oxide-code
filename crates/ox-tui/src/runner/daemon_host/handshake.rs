@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::client::ReasoningEffort;
 use ox_core::permissions::SessionMode;
-use ox_daemon::{DaemonAttachMode, DaemonClient, SESSION_FORK_METHOD};
+use ox_daemon::{DaemonAttachMode, DaemonClient, SessionForkParams};
 use serde_json::{Value, json};
 
 use super::translate::{DaemonConfigUpdate, EffortUpdate, parse_config_options};
@@ -29,15 +29,32 @@ pub(super) struct StartupSessionState {
     pub(super) replay: StartupReplay,
 }
 
+pub(super) fn session_new_params(cwd: &str, untrusted: bool) -> Value {
+    let mut params = json!({ "cwd": cwd });
+    if untrusted {
+        params["untrusted"] = Value::Bool(true);
+    }
+    params
+}
+
+pub(super) fn session_load_params(session_id: &str, cwd: &str, untrusted: bool) -> Value {
+    let mut params = json!({ "sessionId": session_id, "cwd": cwd });
+    if untrusted {
+        params["untrusted"] = Value::Bool(true);
+    }
+    params
+}
+
 pub(super) async fn perform_startup_session(
     client: &mut DaemonClient,
     startup: DaemonSessionStartup,
     cwd_str: &str,
+    untrusted: bool,
 ) -> Result<StartupSessionState> {
     let mut state = StartupSessionState::default();
     match startup {
         DaemonSessionStartup::New => {
-            create_new_daemon_session(client, cwd_str, &mut state).await?;
+            create_new_daemon_session(client, cwd_str, untrusted, &mut state).await?;
         }
         DaemonSessionStartup::Attach { session_id, mode } => {
             state.read_only = mode == DaemonAttachMode::Observer;
@@ -56,13 +73,13 @@ pub(super) async fn perform_startup_session(
             ));
         }
         DaemonSessionStartup::Resume(session_id) => {
-            attach_or_load_into(client, &session_id, cwd_str, &mut state).await?;
+            attach_or_load_into(client, &session_id, cwd_str, untrusted, &mut state).await?;
         }
         DaemonSessionStartup::Continue => {
             if let Some(latest_id) = latest_session_id(client, cwd_str).await? {
-                attach_or_load_into(client, &latest_id, cwd_str, &mut state).await?;
+                attach_or_load_into(client, &latest_id, cwd_str, untrusted, &mut state).await?;
             } else {
-                create_new_daemon_session(client, cwd_str, &mut state).await?;
+                create_new_daemon_session(client, cwd_str, untrusted, &mut state).await?;
             }
         }
         DaemonSessionStartup::Fork(target_id) => {
@@ -72,20 +89,21 @@ pub(super) async fn perform_startup_session(
                     .await?
                     .ok_or_else(|| anyhow!("no prior session found for {cwd_str} to fork"))?,
             };
-            let res = client
-                .call(
-                    SESSION_FORK_METHOD,
-                    json!({ "sessionId": source_id, "cwd": cwd_str }),
-                )
+            let forked = client
+                .session_fork(SessionForkParams {
+                    session_id: source_id,
+                    cwd: Some(PathBuf::from(cwd_str)),
+                    mcp_servers: None,
+                    read_only: false,
+                    untrusted,
+                })
                 .await
                 .context("daemon session/fork failed")?;
-            state.session_id = res
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            state
-                .config
-                .merge(extract_modes_and_config_from_value(&res));
+            state.session_id = Some(forked.session_id);
+            state.config.merge(extract_modes_and_config(
+                Some(&forked.modes),
+                Some(&forked.config_options),
+            ));
         }
         DaemonSessionStartup::Pick => {}
     }
@@ -176,10 +194,11 @@ pub(super) fn extract_modes_and_config(
 async fn create_new_daemon_session(
     client: &mut DaemonClient,
     cwd_str: &str,
+    untrusted: bool,
     state: &mut StartupSessionState,
 ) -> Result<()> {
     let res = client
-        .call("session/new", json!({ "cwd": cwd_str }))
+        .call("session/new", session_new_params(cwd_str, untrusted))
         .await
         .context("daemon session/new failed")?;
     state.session_id = res
@@ -196,9 +215,10 @@ async fn attach_or_load_into(
     client: &mut DaemonClient,
     session_id: &str,
     cwd_str: &str,
+    untrusted: bool,
     state: &mut StartupSessionState,
 ) -> Result<()> {
-    let attached = try_attach_or_load(client, session_id, cwd_str).await?;
+    let attached = try_attach_or_load(client, session_id, cwd_str, untrusted).await?;
     state.session_id = Some(session_id.to_owned());
     state.replay = StartupReplay::Expected {
         replayed_from_snapshot: attached.replayed_from_snapshot,
@@ -218,10 +238,12 @@ async fn try_attach_or_load(
     client: &mut DaemonClient,
     session_id: &str,
     cwd: &str,
+    untrusted: bool,
 ) -> Result<AttachOrLoadOutcome> {
-    if let Ok(attached) = client
-        .attach(session_id, DaemonAttachMode::Interactive, None)
-        .await
+    if !untrusted
+        && let Ok(attached) = client
+            .attach(session_id, DaemonAttachMode::Interactive, None)
+            .await
     {
         let config =
             extract_modes_and_config(Some(&attached.modes), Some(&attached.config_options));
@@ -235,7 +257,7 @@ async fn try_attach_or_load(
     let res = client
         .call(
             "session/load",
-            json!({ "sessionId": session_id, "cwd": cwd }),
+            session_load_params(session_id, cwd, untrusted),
         )
         .await
         .with_context(|| format!("failed to load daemon session {session_id}"))?;

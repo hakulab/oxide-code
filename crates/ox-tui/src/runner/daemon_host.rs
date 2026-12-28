@@ -90,6 +90,7 @@ pub struct DaemonTuiOptions {
     pub initial_model: Option<String>,
     pub initial_effort: Option<ReasoningEffort>,
     pub initial_mode: Option<SessionMode>,
+    pub untrusted: bool,
 }
 
 /// Outcome returned when [`run_tui_daemon`](super::run_tui_daemon) exits.
@@ -274,6 +275,7 @@ pub(super) struct DaemonRunnerHost {
     session_id: Arc<Mutex<Option<String>>>,
     cwd: PathBuf,
     read_only: bool,
+    untrusted: bool,
     detached: Arc<AtomicBool>,
     disconnected: Arc<AtomicBool>,
     detached_session_id: Option<String>,
@@ -314,7 +316,9 @@ impl DaemonRunnerHost {
             .context("daemon initialize handshake failed")?;
 
         let cwd_str = options.cwd.display().to_string();
-        let mut startup = perform_startup_session(&mut client, options.startup, &cwd_str).await?;
+        let mut startup =
+            perform_startup_session(&mut client, options.startup, &cwd_str, options.untrusted)
+                .await?;
         if !startup.read_only
             && let Some(sid) = startup.session_id.clone()
         {
@@ -366,6 +370,7 @@ impl DaemonRunnerHost {
             disconnected: Arc::clone(&disconnected),
             primary_session_id: startup.session_id.clone(),
             read_only,
+            untrusted: options.untrusted,
             startup: pump_startup,
         });
         let pump_task = tokio::spawn(async move {
@@ -378,6 +383,7 @@ impl DaemonRunnerHost {
             session_id: shared_session_id,
             cwd: options.cwd,
             read_only,
+            untrusted: options.untrusted,
             detached: Arc::new(AtomicBool::new(false)),
             disconnected,
             detached_session_id: None,
@@ -774,6 +780,7 @@ where
                 cwd: Some(self.cwd.clone()),
                 mcp_servers: None,
                 read_only,
+                untrusted: self.untrusted,
             };
             let (reply_tx, reply_rx) = oneshot::channel();
             self.cmd_tx
