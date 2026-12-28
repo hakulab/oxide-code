@@ -337,9 +337,13 @@ async fn run_daemon_trust_choice_turn(
         let ready_frame = pty.wait_for_frame_since(ready, WAIT_TIMEOUT);
         pty.send(prompt);
         let replied = pty.wait_for_since(ready_frame, "daemon-reply-ok", WAIT_TIMEOUT);
-        let replied_frame = pty.wait_for_frame_since(replied, WAIT_TIMEOUT);
+        // Wait for the idle placeholder suffix after `TurnEnd`. Matching
+        // `"Ask anything..."` fails because cell diffing skips the shared `'n'`
+        // at column 5 of `"Working..."` when redrawing the composer.
+        let idle = pty.wait_for_since(replied, "(/help)", WAIT_TIMEOUT);
+        let idle_frame = pty.wait_for_frame_since(idle, WAIT_TIMEOUT);
         pty.send(b"/quit");
-        pty.wait_for_since(replied_frame, "/quit", WAIT_TIMEOUT);
+        pty.wait_for_since(idle_frame, "/quit", WAIT_TIMEOUT);
         pty.send(b"\r");
         let status = pty.wait_exit(WAIT_TIMEOUT);
         (status, strip_ansi(&pty.raw_output()))
