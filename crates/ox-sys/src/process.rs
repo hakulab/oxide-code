@@ -49,14 +49,12 @@ pub const TEST_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// Waits for a subprocess to exit gracefully before invoking `force_kill`.
 ///
 /// When `try_wait(target)` already reports exit, returns immediately without signaling or sleeping.
-/// Otherwise optionally sends `SIGTERM` to `pid` when `send_term` is `true`, polls
-/// `try_wait(target)` until `grace` elapses, and calls `force_kill(target)` only if the process is
-/// still running.
+/// Otherwise sends `SIGTERM` when `sigterm_pid` is `Some(pid)`, polls `try_wait(target)` until
+/// `grace` elapses, and calls `force_kill(target)` only if the process is still running.
 #[cfg(any(test, feature = "test-support"))]
 pub fn graceful_terminate_blocking<T: ?Sized>(
     target: &mut T,
-    pid: Option<u32>,
-    send_term: bool,
+    sigterm_pid: Option<u32>,
     grace: Duration,
     mut try_wait: impl FnMut(&mut T) -> bool,
     mut force_kill: impl FnMut(&mut T),
@@ -64,7 +62,7 @@ pub fn graceful_terminate_blocking<T: ?Sized>(
     if try_wait(target) {
         return;
     }
-    if send_term && let Some(pid) = pid {
+    if let Some(pid) = sigterm_pid {
         _ = send_sigterm(pid);
     }
     let deadline = std::time::Instant::now() + grace;
@@ -115,13 +113,11 @@ impl std::ops::DerefMut for GracefulStdioChild {
 impl Drop for GracefulStdioChild {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
-        let pid = self.0.id();
         // Omit `SIGTERM` because stdio subprocesses flush coverage data and exit cleanly on stdin
         // EOF, whereas an unhandled `SIGTERM` terminates immediately without flushing `.profraw`.
         graceful_terminate_blocking(
             &mut self.0,
-            pid,
-            false,
+            None,
             TEST_SHUTDOWN_GRACE,
             |child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
             |child| {
@@ -567,8 +563,7 @@ mod tests {
         let started = Instant::now();
         graceful_terminate_blocking(
             &mut (),
-            Some(999_999),
-            false,
+            None,
             Duration::from_secs(5),
             |()| true,
             |()| force_called = true,
@@ -589,7 +584,6 @@ mod tests {
         graceful_terminate_blocking(
             &mut normal,
             Some(normal_pid),
-            true,
             Duration::from_secs(2),
             |child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
             |child| {
@@ -605,7 +599,7 @@ mod tests {
 
         // 3. Process trapping `SIGTERM` escalates to `force_kill` after the grace window.
         let mut trapped = std::process::Command::new("sh")
-            .args(["-c", "trap '' TERM; printf 'ready\\n'; sleep 30"])
+            .args(["-c", r"trap '' TERM; printf 'ready\n'; exec sleep 30"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -622,7 +616,6 @@ mod tests {
         graceful_terminate_blocking(
             &mut trapped,
             Some(trapped_pid),
-            true,
             Duration::from_millis(60),
             |child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
             |child| {
@@ -645,7 +638,7 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args([
             "-c",
-            "printf 'ready\\n'; cat >/dev/null; sleep 0.05; touch \"$1\"",
+            r#"printf 'ready\n'; cat >/dev/null; sleep 0.05; touch "$1""#,
             "sh",
         ])
         .arg(&marker)

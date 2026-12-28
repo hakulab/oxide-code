@@ -195,14 +195,13 @@ async fn daemon_stop_waits_until_daemon_and_slow_plugin_exit() {
         .mount(&server)
         .await;
 
+    let plugin = plugin_script.display();
+    let marker = shutdown_marker.display();
     let extra_toml = formatdoc! {r#"
         [[plugins]]
         name = "slow-stop"
         command = ["sh", "{plugin}", "slow_shutdown", "{marker}"]
-    "#,
-        plugin = plugin_script.display(),
-        marker = shutdown_marker.display(),
-    };
+    "#};
     let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), &extra_toml);
     let socket_path = dir.path().join("slow-plugin.sock");
     let _cleanup = DaemonCleanupGuard {
@@ -225,6 +224,10 @@ async fn daemon_stop_waits_until_daemon_and_slow_plugin_exit() {
     assert_eq!(status["running"], json!(true));
     let daemon_pid = u32::try_from(status["status"]["pid"].as_u64().expect("daemon pid"))
         .expect("daemon pid fits in u32");
+    assert!(
+        !shutdown_marker.exists(),
+        "slow plugin must not have shut down before `ox daemon stop`"
+    );
 
     let mut stop_cmd = isolated_ox_cmd(dir.path());
     stop_cmd.args([

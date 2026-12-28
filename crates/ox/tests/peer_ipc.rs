@@ -13,14 +13,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use indoc::indoc;
+use ox_sys::process::{TEST_SHUTDOWN_GRACE, graceful_terminate_blocking};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    TEST_SHUTDOWN_GRACE, anthropic_text_sse, anthropic_tool_call_sse, graceful_terminate_blocking,
-    isolated_ox_cmd, sse_response, write_mock_config,
+    anthropic_text_sse, anthropic_tool_call_sse, isolated_ox_cmd, sse_response, write_mock_config,
 };
 
 const PEER_TEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -47,7 +47,6 @@ impl Drop for ChildGuard {
             graceful_terminate_blocking(
                 &mut child,
                 Some(pid),
-                true,
                 TEST_SHUTDOWN_GRACE,
                 |c| matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
                 |c| {

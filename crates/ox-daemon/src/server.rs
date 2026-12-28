@@ -98,18 +98,27 @@ impl DaemonServer {
 
     /// Binds the private Unix domain socket, serves connections until shutdown, then drops the
     /// listener and runs `on_shutdown` before unlinking the socket path.
+    ///
+    /// Also awaits `on_shutdown` if binding the Unix socket fails so caller-owned resources shut
+    /// down cleanly.
     pub async fn run_with_cleanup<F, Fut>(self, on_shutdown: F) -> Result<()>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let (listener, _socket_guard) = bind_private_unix_listener(&self.config.socket_path)
+        let (listener, _socket_guard) = match bind_private_unix_listener(&self.config.socket_path)
             .with_context(|| {
                 format!(
                     "failed to bind daemon Unix socket at {}",
                     self.config.socket_path.display()
                 )
-            })?;
+            }) {
+            Ok(bound) => bound,
+            Err(err) => {
+                on_shutdown().await;
+                return Err(err);
+            }
+        };
 
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let shutdown_force = Arc::new(AtomicBool::new(false));

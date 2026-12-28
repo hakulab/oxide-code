@@ -14,15 +14,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use indoc::formatdoc;
+use ox_sys::process::{TEST_SHUTDOWN_GRACE, graceful_terminate_blocking};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer};
 
 use crate::common::{
-    DaemonCleanupGuard, TEST_SHUTDOWN_GRACE, anthropic_text_sse, graceful_terminate_blocking,
-    isolated_env_removals, isolated_ox_cmd, isolated_path, ox_bin, prepare_xdg_sandbox,
-    run_blocking_output, sse_response, write_mock_config,
+    DaemonCleanupGuard, anthropic_text_sse, isolated_env_removals, isolated_ox_cmd, isolated_path,
+    ox_bin, prepare_xdg_sandbox, run_blocking_output, sse_response, write_mock_config,
 };
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -579,7 +579,6 @@ impl Drop for PtySession {
             graceful_terminate_blocking(
                 &mut *self.child,
                 pid,
-                true,
                 TEST_SHUTDOWN_GRACE,
                 |c| matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
                 |c| {

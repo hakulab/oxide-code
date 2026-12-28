@@ -11,16 +11,14 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ox_sys::process::{GracefulStdioChild, TEST_SHUTDOWN_GRACE};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-use crate::common::{
-    GracefulStdioChild, TEST_SHUTDOWN_GRACE, build_sibling_plugin, isolated_ox_cmd, ox_bin,
-    run_blocking_output,
-};
+use crate::common::{build_sibling_plugin, isolated_ox_cmd, ox_bin, run_blocking_output};
 
 const SOCKET_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(25);

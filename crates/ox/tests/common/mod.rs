@@ -9,8 +9,6 @@ use std::sync::Once;
 
 use indoc::formatdoc;
 use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
-#[expect(unused_imports, reason = "re-exported for sibling integration tests")]
-pub use ox_sys::process::{GracefulStdioChild, TEST_SHUTDOWN_GRACE, graceful_terminate_blocking};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -319,37 +317,30 @@ pub struct DaemonCleanupGuard {
     pub socket_path: PathBuf,
 }
 
-impl DaemonCleanupGuard {
-    fn run_stop(&self, force: bool) -> std::io::Result<Output> {
-        let mut stop_cmd = isolated_ox_cmd(&self.workdir);
-        stop_cmd.args(["daemon", "stop"]);
-        if force {
-            stop_cmd.arg("--force");
-        }
-        stop_cmd.args(["--socket", &self.socket_path.display().to_string()]);
-        stop_cmd.output()
-    }
-}
-
 impl Drop for DaemonCleanupGuard {
     fn drop(&mut self) {
-        if matches!(self.run_stop(false), Ok(out) if out.status.success()) {
-            return;
-        }
-        match self.run_stop(true) {
+        let socket_path = self.socket_path.display();
+        let mut stop_cmd = isolated_ox_cmd(&self.workdir);
+        stop_cmd.args([
+            "daemon",
+            "stop",
+            "--force",
+            "--socket",
+            &socket_path.to_string(),
+        ]);
+        match stop_cmd.output() {
             Ok(out) if out.status.success() => {}
             Ok(out) => {
+                let status = out.status;
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stderr = stderr.trim();
                 eprintln!(
-                    "DaemonCleanupGuard: `ox daemon stop --force` failed for {} (status={}): {}",
-                    self.socket_path.display(),
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    "DaemonCleanupGuard: `ox daemon stop --force` failed for {socket_path} (status={status}): {stderr}"
                 );
             }
             Err(err) => {
                 eprintln!(
-                    "DaemonCleanupGuard: failed to spawn `ox daemon stop --force` for {}: {err}",
-                    self.socket_path.display()
+                    "DaemonCleanupGuard: failed to spawn `ox daemon stop --force` for {socket_path}: {err}"
                 );
             }
         }
