@@ -55,8 +55,15 @@ impl App {
             if self.should_quit {
                 return first;
             }
+            let queued_before_second = self.pending_actions.len();
             let second = self.handle_key_at(ctrl_key, now);
-            return self.combine_actions(first, second);
+            return match (first, second) {
+                (Some(first), Some(second)) => {
+                    self.pending_actions.insert(queued_before_second, second);
+                    Some(first)
+                }
+                (first, second) => first.or(second),
+            };
         }
         self.last_click = None;
         let was_selecting = self.is_selecting_text();

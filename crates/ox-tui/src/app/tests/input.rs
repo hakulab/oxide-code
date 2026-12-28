@@ -3323,6 +3323,36 @@ fn explicit_ctrl_alt_keybinding_is_not_decomposed() {
     assert!(multi_app.pending_chord.is_none());
     assert!(multi_app.expanded());
     assert_eq!(multi_app.input(), "keep");
+
+    let mut continuation_app = test_app();
+    let timeout = Duration::from_millis(continuation_app.tui_config.input.chord_timeout_ms);
+    continuation_app.keymap_mut().bind(
+        KeySequence::from_chords(vec![KeyChord::ctrl('k'), KeyChord::ctrl('u').with_alt()]),
+        CommandId::ToggleExpand,
+    );
+    type_text(&mut continuation_app, "keep");
+    assert!(!continuation_app.expanded());
+
+    assert_eq!(continuation_app.handle_key_at(ctrl('k'), t0), None);
+    assert!(continuation_app.pending_chord.is_some());
+    assert_eq!(
+        continuation_app.handle_key_at(alt(ctrl('u')), t0 + Duration::from_millis(20)),
+        None
+    );
+    assert!(continuation_app.pending_chord.is_none());
+    assert!(continuation_app.expanded());
+    assert_eq!(continuation_app.input(), "keep");
+
+    let t1 = t0 + Duration::from_millis(100);
+    assert_eq!(continuation_app.handle_key_at(ctrl('k'), t1), None);
+    assert!(continuation_app.pending_chord.is_some());
+    assert_eq!(
+        continuation_app.handle_key_at(alt(ctrl('u')), t1 + timeout + Duration::from_millis(1)),
+        None
+    );
+    assert!(continuation_app.pending_chord.is_none());
+    assert!(continuation_app.expanded());
+    assert_eq!(continuation_app.input(), "");
 }
 
 fn test_app_no_hint_cooldown() -> App {
