@@ -26,7 +26,7 @@ use crate::hints::{
     HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX,
     HINT_ID_TOOL_ERROR,
 };
-use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
+use crate::input::keymap::{CommandId, KeyChord, KeyMatch, KeySequence};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{TuiConfig, resolve_tui_config};
@@ -3233,6 +3233,96 @@ fn ctrl_u_clears_slash_command_after_esc_dismisses_popup_and_after_armed_esc_cho
         None
     );
     assert_eq!(app.input(), "");
+}
+
+#[test]
+fn alt_ctrl_u_decomposes_into_esc_then_ctrl_u_for_slash_popup_and_armed_esc_chord() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+    app.commands_mut()
+        .register("plan", "Switch to plan mode", |_| {
+            crate::input::command::CommandEffect::system_message("plan")
+        });
+
+    for (idx, ch) in "/plan".chars().enumerate() {
+        let now = t0 + Duration::from_millis(u64::try_from(idx).expect("small idx") * 10);
+        assert_eq!(app.handle_key_at(key(ch), now), None);
+    }
+    assert!(
+        app.active_trigger().is_some(),
+        "typing /plan should activate the slash completion popup"
+    );
+
+    let t1 = t0 + Duration::from_millis(100);
+    assert_eq!(app.handle_key_at(alt(ctrl('u')), t1), None);
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.input(), "");
+
+    for (idx, ch) in "/plan".chars().enumerate() {
+        let now = t1 + Duration::from_millis(100 + u64::try_from(idx).expect("small idx") * 10);
+        assert_eq!(app.handle_key_at(key(ch), now), None);
+    }
+    assert!(app.active_trigger().is_some());
+
+    let t2 = t1 + Duration::from_millis(200);
+    assert_eq!(app.handle_key_at(key(KeyCode::Esc), t2), None);
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.input(), "/plan");
+
+    assert_eq!(
+        app.handle_key_at(alt(ctrl('u')), t2 + Duration::from_millis(20)),
+        None
+    );
+    assert_eq!(app.input(), "");
+
+    type_text(&mut app, "keep");
+    let repeat = KeyEvent {
+        code: KeyCode::Char('u'),
+        modifiers: KeyModifiers::CONTROL | KeyModifiers::ALT,
+        kind: KeyEventKind::Repeat,
+        state: KeyEventState::NONE,
+    };
+    assert_eq!(
+        app.handle_key_at(repeat, t2 + Duration::from_millis(100)),
+        None
+    );
+    assert_eq!(app.input(), "keep");
+}
+
+#[test]
+fn explicit_ctrl_alt_keybinding_is_not_decomposed() {
+    let t0 = Instant::now();
+    let mut single_app = test_app();
+    single_app
+        .keymap_mut()
+        .bind(KeyChord::ctrl('u').with_alt(), CommandId::ToggleExpand);
+    type_text(&mut single_app, "keep");
+    assert!(!single_app.expanded());
+
+    assert_eq!(single_app.handle_key_at(alt(ctrl('u')), t0), None);
+    assert!(single_app.expanded());
+    assert_eq!(single_app.input(), "keep");
+
+    let mut multi_app = test_app();
+    multi_app.keymap_mut().bind(
+        KeySequence::from_chords(vec![KeyChord::ctrl('u').with_alt(), KeyChord::ctrl('k')]),
+        CommandId::ToggleExpand,
+    );
+    type_text(&mut multi_app, "keep");
+    assert!(!multi_app.expanded());
+
+    assert_eq!(multi_app.handle_key_at(alt(ctrl('u')), t0), None);
+    assert!(multi_app.pending_chord.is_some());
+    assert!(!multi_app.expanded());
+    assert_eq!(multi_app.input(), "keep");
+
+    assert_eq!(
+        multi_app.handle_key_at(ctrl('k'), t0 + Duration::from_millis(20)),
+        None
+    );
+    assert!(multi_app.pending_chord.is_none());
+    assert!(multi_app.expanded());
+    assert_eq!(multi_app.input(), "keep");
 }
 
 fn test_app_no_hint_cooldown() -> App {
