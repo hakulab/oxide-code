@@ -499,10 +499,12 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
     };
     let client = mock_command_plugin("ox-demo", "ping", expected.clone()).await;
     let mut app = App::new("test-model").with_plugins(vec![client]);
+    let mut host = TestHost::<TestBackend>::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
     spawn_plugin_command(
         &mut app,
+        &mut host,
         &tx,
         "ox-demo".into(),
         "ping".into(),
@@ -521,9 +523,11 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
 #[test]
 fn spawn_plugin_command_reports_missing_plugin() {
     let mut app = App::new("test-model");
+    let mut host = TestHost::<TestBackend>::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     spawn_plugin_command(
         &mut app,
+        &mut host,
         &tx,
         "ox-missing".into(),
         "ping".into(),
@@ -556,16 +560,17 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
     };
     let client = mock_command_plugin("ox-stats", "stats", expected).await;
     let mut app = App::new(TEST_MODEL).with_plugins(vec![client]);
+    let mut host = TestHost::<TestBackend>::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
     spawn_plugin_view_resize_refresh(
         &mut app,
+        &mut host,
         &tx,
         "ox-stats".into(),
         "stats".into(),
         "week".into(),
-        (120, 30),
-        7,
+        ((120, 30), 7),
     );
 
     let BackgroundEvent::PluginCommand(outcome) = rx.recv().await.expect("resize outcome") else {
@@ -577,12 +582,12 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
 
     spawn_plugin_view_resize_refresh(
         &mut app,
+        &mut host,
         &tx,
         "ox-missing".into(),
         "stats".into(),
         String::new(),
-        (120, 30),
-        8,
+        ((120, 30), 8),
     );
     assert_eq!(app.entries(), []);
     assert!(rx.try_recv().is_err());
@@ -1036,10 +1041,12 @@ async fn spawn_plugin_command_fetches_refreshed_prompt_sections_and_degrades_gra
 
         let mut app = App::new(TEST_MODEL);
         app.replace_plugins(vec![Arc::clone(&client)]);
+        let mut host = TestHost::<TestBackend>::default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
         super::super::actions::spawn_plugin_command(
             &mut app,
+            &mut host,
             &tx,
             "mcp".into(),
             "mcp".into(),
@@ -1153,12 +1160,12 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     crate::runner::actions::spawn_plugin_view_resize_refresh(
         &mut app,
+        &mut host,
         &tx,
         plugin,
         command,
         args,
-        (140, 36),
-        missing_gen,
+        ((140, 36), missing_gen),
     );
     assert!(matches!(
         app.fullscreen(),

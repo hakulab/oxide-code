@@ -18,7 +18,7 @@ use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonClient, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
     SESSION_CONTEXT_METADATA_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
-    SESSION_REWIND_METHOD,
+    SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 
 use super::super::{DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions};
 use crate::app::App;
-use crate::runner::host::RunnerHost;
+use crate::runner::host::{DaemonPluginCommandRequest, RunnerHost};
 use crate::runner::state::BackgroundEvent;
 
 struct MockDaemon {
@@ -1657,6 +1657,126 @@ fn spawn_inject_context_daemon(seen: Arc<Mutex<Vec<(String, String)>>>) -> MockD
                         )
                         .await;
                     }
+                }
+                "shutdown" => {
+                    send_ok(w, &req, json!({ "ok": true })).await;
+                    return false;
+                }
+                _ => send_ok(w, &req, json!({ "ok": true })).await,
+            }
+            true
+        })
+    })
+}
+
+#[tokio::test]
+async fn runner_host_invoke_daemon_plugin_command_forwards_render_and_parses_view() {
+    let daemon = spawn_plugin_command_daemon();
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+        untrusted: false,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
+    let render = json!({ "width": 100, "height": 28 });
+    assert!(RunnerHost::<TestBackend>::invoke_daemon_plugin_command(
+        &mut res.host,
+        DaemonPluginCommandRequest {
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: "week".to_owned(),
+            render: Some(render.clone()),
+            viewport: (104, 30),
+            resize_generation: None,
+        },
+        &bg_tx,
+    ));
+
+    let event = tokio::time::timeout(Duration::from_secs(2), bg_rx.recv())
+        .await
+        .expect("plugin command outcome before timeout")
+        .expect("bg channel open");
+    let BackgroundEvent::PluginCommand(outcome) = event else {
+        panic!("expected BackgroundEvent::PluginCommand");
+    };
+    assert_eq!(outcome.plugin, "ox-plugin-stats");
+    assert_eq!(outcome.command, "stats");
+    assert_eq!(outcome.args, "week");
+    assert_eq!(outcome.viewport, (104, 30));
+    let view = outcome.parsed_view.expect("parsed CachedPluginView");
+    assert_eq!(view.title, "Stats");
+    assert_eq!(view.active_filter.as_deref(), Some("week"));
+    assert_eq!(view.tabs.len(), 1);
+    assert!(outcome.result.is_ok());
+
+    _ = res.host.finish().await;
+
+    let recorded = daemon.recorded.lock().expect("recorded").clone();
+    let invoke = recorded
+        .iter()
+        .find(|(method, _)| method == SESSION_INVOKE_PLUGIN_COMMAND_METHOD)
+        .expect("recorded _session/invoke_plugin_command");
+    assert_eq!(invoke.1["sessionId"], "s-plugin");
+    assert_eq!(invoke.1["plugin"], "ox-plugin-stats");
+    assert_eq!(invoke.1["command"], "stats");
+    assert_eq!(invoke.1["args"], "week");
+    assert_eq!(invoke.1["render"], render);
+}
+
+fn spawn_plugin_command_daemon() -> MockDaemon {
+    MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            match req.method.as_str() {
+                "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+                "session/new" => {
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "sessionId": "s-plugin",
+                            "modes": { "currentModeId": "manual", "availableModes": [] },
+                            "configOptions": []
+                        }),
+                    )
+                    .await;
+                }
+                SESSION_CONTEXT_METADATA_METHOD => {
+                    send_ok(
+                        w,
+                        &req,
+                        serde_json::to_value(ox_core::context::AgentContextMetadata::default())
+                            .expect("meta"),
+                    )
+                    .await;
+                }
+                SESSION_INVOKE_PLUGIN_COMMAND_METHOD => {
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "mode": "markdown",
+                            "content": "# Stats",
+                            "view": {
+                                "title": "Stats",
+                                "active_filter": "week",
+                                "tabs": [{
+                                    "id": "overview",
+                                    "label": "Overview",
+                                    "filterable": true,
+                                    "lines": ["tokens: 100"]
+                                }]
+                            }
+                        }),
+                    )
+                    .await;
                 }
                 "shutdown" => {
                     send_ok(w, &req, json!({ "ok": true })).await;

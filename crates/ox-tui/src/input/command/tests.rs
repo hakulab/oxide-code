@@ -7,8 +7,8 @@ use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 
 use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, LocalEffect, MouseCaptureCmd,
-    PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, CommandExecution, CommandRegistry, CommandSource,
+    DaemonCommandSpec, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::input::overlay::Overlay;
@@ -945,5 +945,54 @@ fn login_builtin_parses_provider_device_and_no_browser_flags() {
         Some(CommandEffect::system_message(
             "Usage: /login [provider] [--device] [--no-browser]"
         ))
+    );
+}
+
+#[test]
+fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_suffix() {
+    let mut registry = CommandRegistry::with_builtins();
+    let count = registry.replace_daemon_commands(vec![
+        DaemonCommandSpec {
+            name: "ox-plugin-stats:stats".to_owned(),
+            description: "Show usage stats".to_owned(),
+            usage: Some("[range]".to_owned()),
+        },
+        DaemonCommandSpec {
+            name: "review".to_owned(),
+            description: "Review changes".to_owned(),
+            usage: None,
+        },
+    ]);
+    assert_eq!(count, 2);
+
+    let stats_spec = registry
+        .specs()
+        .into_iter()
+        .find(|spec| spec.name == "ox-plugin-stats:stats")
+        .expect("stats spec");
+    assert_eq!(
+        stats_spec.source,
+        CommandSource::Plugin("ox-plugin-stats".to_owned())
+    );
+    assert_eq!(stats_spec.execution, CommandExecution::Immediate);
+
+    let expected_stats = Some(CommandEffect::InvokePluginCommand {
+        plugin: "ox-plugin-stats".to_owned(),
+        command: "stats".to_owned(),
+        args: "week".to_owned(),
+    });
+    assert_eq!(
+        registry.dispatch_stateless("/ox-plugin-stats:stats week"),
+        expected_stats
+    );
+    assert_eq!(registry.dispatch_stateless("/stats week"), expected_stats);
+
+    assert_eq!(
+        registry.dispatch_stateless("/review diff"),
+        Some(CommandEffect::SubmitPrompt {
+            text: "/review diff".to_owned(),
+            loaded_skills: Vec::new(),
+            display_text: None,
+        })
     );
 }

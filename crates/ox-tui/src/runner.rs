@@ -428,7 +428,7 @@ where
 
             () = sleep_until_optional(state.plugin_view_resize_deadline), if state.plugin_view_resize_deadline.is_some() => {
                 state.plugin_view_resize_deadline = None;
-                flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
+                flush_plugin_view_resize_debounce(app, host, state.terminal_size, &state.background_tx);
             }
 
             () = sleep_until_optional(deadlines.notice.map(|(at, _)| at)), if deadlines.notice.is_some() => {

@@ -10,6 +10,7 @@ use ox_core::message::{ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginCommandContext;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::AcpSession;
 use crate::config::build_thought_level_config_option;
@@ -190,12 +191,13 @@ pub(crate) fn resolve_session_model_display_name(session: &AcpSession) -> Option
     }
 }
 
-/// Builds a headless [`PluginCommandContext`] for plugin slash-command execution over ACP.
+/// Builds a [`PluginCommandContext`] for plugin slash-command execution over ACP.
 #[must_use]
 pub(crate) fn build_plugin_command_context(
     session: &AcpSession,
     session_id: &str,
     snapshot: SessionContextSnapshot,
+    render: Option<Value>,
 ) -> PluginCommandContext {
     PluginCommandContext {
         session_id: Some(session_id.to_owned()),
@@ -203,7 +205,7 @@ pub(crate) fn build_plugin_command_context(
         model: Some(session.agent().config().model.clone()),
         provider: resolve_session_provider(session),
         session_context: Some(snapshot),
-        render: None,
+        render,
     }
 }
 

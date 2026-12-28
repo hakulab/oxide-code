@@ -25,11 +25,12 @@ use crate::protocol::{
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
     DaemonShutdownParams, DaemonStatusResult, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD,
     SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD,
-    SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
-    SessionBtwResult, SessionCloseParams, SessionCloseResult, SessionCompactParams,
-    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
-    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
-    SessionInjectContextParams, SessionInjectContextResult, SessionRewindParams,
+    SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+    SESSION_REWIND_METHOD, SessionBtwParams, SessionBtwResult, SessionCloseParams,
+    SessionCloseResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SessionContextMetadataResult, SessionDetachTaskParams, SessionDetachTaskResult,
+    SessionForkParams, SessionForkResult, SessionInjectContextParams, SessionInjectContextResult,
+    SessionInvokePluginCommandParams, SessionInvokePluginCommandResult, SessionRewindParams,
     SessionRewindResult,
 };
 use crate::socket::default_log_path;
@@ -377,6 +378,16 @@ impl DaemonClient {
             content: content.into(),
         })?;
         self.call_typed(SESSION_INJECT_CONTEXT_METHOD, params).await
+    }
+
+    /// Invokes a plugin slash command on `params.session_id` via `_session/invoke_plugin_command`.
+    pub async fn session_invoke_plugin_command(
+        &mut self,
+        params: SessionInvokePluginCommandParams,
+    ) -> Result<SessionInvokePluginCommandResult> {
+        let value = serde_json::to_value(params)?;
+        self.call_typed(SESSION_INVOKE_PLUGIN_COMMAND_METHOD, value)
+            .await
     }
 
     /// Forks a persisted session via `session/fork` (with optional `readOnly` enforcement).

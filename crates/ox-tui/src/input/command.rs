@@ -274,33 +274,50 @@ impl CommandRegistry {
             {
                 continue;
             }
-            let source = name
-                .split_once(':')
-                .map_or(CommandSource::Skill, |(plugin, _)| {
-                    CommandSource::Plugin(plugin.to_owned())
-                });
-            let cmd_name = name.clone();
-            self.register_with_context(
-                CommandSpec {
-                    name: name.clone(),
-                    description: spec.description,
-                    usage: spec.usage,
-                    source,
-                    execution: CommandExecution::Queued,
-                },
-                move |args, _| {
-                    let text = if args.is_empty() {
-                        format!("/{cmd_name}")
-                    } else {
-                        format!("/{cmd_name} {args}")
-                    };
-                    CommandEffect::SubmitPrompt {
-                        text,
-                        loaded_skills: Vec::new(),
-                        display_text: None,
-                    }
-                },
-            );
+            if let Some((plugin, command)) = name.split_once(':')
+                && !plugin.is_empty()
+                && !command.is_empty()
+            {
+                let plugin = plugin.to_owned();
+                let command = command.to_owned();
+                self.register_with_context(
+                    CommandSpec {
+                        name: name.clone(),
+                        description: spec.description,
+                        usage: spec.usage,
+                        source: CommandSource::Plugin(plugin.clone()),
+                        execution: CommandExecution::Immediate,
+                    },
+                    move |args, _| CommandEffect::InvokePluginCommand {
+                        plugin: plugin.clone(),
+                        command: command.clone(),
+                        args: args.to_owned(),
+                    },
+                );
+            } else {
+                let cmd_name = name.clone();
+                self.register_with_context(
+                    CommandSpec {
+                        name: name.clone(),
+                        description: spec.description,
+                        usage: spec.usage,
+                        source: CommandSource::Skill,
+                        execution: CommandExecution::Queued,
+                    },
+                    move |args, _| {
+                        let text = if args.is_empty() {
+                            format!("/{cmd_name}")
+                        } else {
+                            format!("/{cmd_name} {args}")
+                        };
+                        CommandEffect::SubmitPrompt {
+                            text,
+                            loaded_skills: Vec::new(),
+                            display_text: None,
+                        }
+                    },
+                );
+            }
             self.daemon_commands.insert(name);
             registered += 1;
         }

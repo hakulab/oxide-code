@@ -42,7 +42,12 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
                 host,
             );
             if applied_view && state.plugin_view_resize_deadline.is_none() {
-                flush_plugin_view_resize_debounce(app, state.terminal_size, &state.background_tx);
+                flush_plugin_view_resize_debounce(
+                    app,
+                    host,
+                    state.terminal_size,
+                    &state.background_tx,
+                );
             }
         }
         BackgroundEvent::PluginLoad(outcome) => {
@@ -195,8 +200,9 @@ const fn is_immediate_plugin_task_event(event: &PluginTaskEvent) -> bool {
     )
 }
 
-pub(in crate::runner) fn flush_plugin_view_resize_debounce(
+pub(in crate::runner) fn flush_plugin_view_resize_debounce<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
+    host: &mut H,
     terminal_size: (u16, u16),
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
@@ -204,7 +210,15 @@ pub(in crate::runner) fn flush_plugin_view_resize_debounce(
     else {
         return;
     };
-    spawn_plugin_view_resize_refresh(app, tx, plugin, command, args, terminal_size, generation);
+    spawn_plugin_view_resize_refresh(
+        app,
+        host,
+        tx,
+        plugin,
+        command,
+        args,
+        (terminal_size, generation),
+    );
 }
 
 pub(in crate::runner) fn spawn_diff_refresh_if_open(

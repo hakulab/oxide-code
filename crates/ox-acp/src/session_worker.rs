@@ -151,6 +151,17 @@ impl QueuedWork {
     }
 }
 
+/// A decoded `_session/invoke_plugin_command` request dispatched to a [`SessionWorker`].
+pub(crate) struct InvokePluginCommandRequest {
+    pub(crate) client_id: ClientId,
+    pub(crate) id: Option<Value>,
+    pub(crate) reply_to: OutboundWriter,
+    pub(crate) plugin: String,
+    pub(crate) command: String,
+    pub(crate) args: String,
+    pub(crate) render: Option<Value>,
+}
+
 /// Control and request messages sent from a client loop to a [`SessionWorker`].
 pub(crate) enum SessionCommand {
     Prompt(QueuedPrompt),
@@ -201,6 +212,7 @@ pub(crate) enum SessionCommand {
         reply_to: OutboundWriter,
         content: String,
     },
+    InvokePluginCommand(InvokePluginCommandRequest),
     SetMode {
         id: Option<Value>,
         reply_to: OutboundWriter,
@@ -589,6 +601,10 @@ impl SessionWorker {
 
             SessionCommand::ContextMetadata { id, reply_to } => {
                 self.handle_context_metadata(&reply_to, id).await
+            }
+
+            SessionCommand::InvokePluginCommand(req) => {
+                self.spawn_invoke_plugin_command_rpc(req).await
             }
 
             SessionCommand::SetMode {

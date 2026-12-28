@@ -1116,11 +1116,15 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
     assert!(app.overlay().is_some());
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
-    // Daemon plugin command resolves by unique suffix, and skill forwards directly.
+    // Daemon plugin command resolves by unique suffix to InvokePluginCommand, and skill forwards directly.
     app.set_input("/schedule list".to_owned());
     assert_eq!(
         app.handle_key(enter),
-        submit_text("/schedule:schedule list")
+        Some(AppAction::InvokePluginCommand {
+            plugin: "schedule".to_owned(),
+            command: "schedule".to_owned(),
+            args: "list".to_owned(),
+        })
     );
     app.set_input("/deploy prod".to_owned());
     assert_eq!(app.handle_key(enter), submit_text("/deploy prod"));

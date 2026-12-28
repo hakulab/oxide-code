@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::plugin::SessionContextSnapshot;
+use crate::plugin::{PluginCommandOutputMode, SessionContextSnapshot};
 
 /// Standard ACP JSON-RPC method forking a persisted session (extended with optional `readOnly`
 /// and `untrusted`).
@@ -41,6 +41,9 @@ pub const SESSION_CONTEXT_METADATA_METHOD: &str = "_session/context_metadata";
 /// Private ACP JSON-RPC method appending a user context message (such as `!cmd` shell output) to
 /// an idle live session without starting a turn.
 pub const SESSION_INJECT_CONTEXT_METHOD: &str = "_session/inject_context";
+
+/// Private ACP JSON-RPC method invoking a plugin slash command with optional TUI render context.
+pub const SESSION_INVOKE_PLUGIN_COMMAND_METHOD: &str = "_session/invoke_plugin_command";
 
 /// Per-source estimated token breakdown of a rendered system prompt.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +349,40 @@ pub struct SessionInjectContextParams {
 pub struct SessionInjectContextResult {
     /// Number of active messages in the session after appending the injected message.
     pub message_count: usize,
+}
+
+/// Request parameters for `_session/invoke_plugin_command`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInvokePluginCommandParams {
+    /// Live session identifier hosting the plugin.
+    pub session_id: String,
+    /// Target plugin name.
+    pub plugin: String,
+    /// Command name without the leading `/`.
+    pub command: String,
+    /// Raw argument string passed to the command.
+    #[serde(default)]
+    pub args: String,
+    /// Optional serialized TUI render context (body dimensions, glyphs, and theme palette).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<Value>,
+}
+
+/// Response payload for `_session/invoke_plugin_command`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInvokePluginCommandResult {
+    /// How the caller should handle `content`.
+    pub mode: PluginCommandOutputMode,
+    /// Rendered Markdown, system message, or prompt text returned by the plugin.
+    pub content: String,
+    /// Optional structured interactive view payload (`PluginView`) rendered by the TUI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<Value>,
+    /// Whether the plugin refreshed its manifest during command execution.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manifest_refreshed: bool,
 }
 
 /// Pure ACP `session/prompt` content block input for encoding without `ox-acp` or `ox-core`.
