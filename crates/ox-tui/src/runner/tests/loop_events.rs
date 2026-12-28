@@ -3832,7 +3832,7 @@ async fn daemon_mode_injected_shell_sync_error_surfaces_notice_without_pushing_u
     )));
     assert!(app.notices().iter().any(|notice| {
         notice.key == "shell.inject"
-            && notice.severity == crate::notices::NoticeSeverity::Error
+            && notice.severity == NoticeSeverity::Error
             && notice.message.contains("read-only observer mode")
     }));
 }

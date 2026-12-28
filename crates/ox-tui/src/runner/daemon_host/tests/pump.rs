@@ -1403,6 +1403,7 @@ async fn pump_inject_context_sends_rpc_and_surfaces_error_notice() {
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let mut res = DaemonRunnerHost::connect(client, opts, None, false)
         .await
@@ -1500,6 +1501,7 @@ async fn pump_inject_context_rejects_observer_and_lazy_creates_session_when_unbo
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let mut obs = DaemonRunnerHost::connect(obs_client, obs_opts, None, false)
         .await
@@ -1514,7 +1516,7 @@ async fn pump_inject_context_rejects_observer_and_lazy_creates_session_when_unbo
         "observer rejection must not send _session/inject_context"
     );
 
-    // Unbound startup (`Pick` / after `/new`) lazily creates a session before injecting.
+    // Unbound startup (`Pick` / after `/new`) coalesces concurrent injects onto one `session/new`.
     let pick_daemon = spawn_inject_context_daemon(Arc::clone(&seen));
     let pick_client = pick_daemon.connect().await;
     let pick_opts = DaemonTuiOptions {
@@ -1523,41 +1525,64 @@ async fn pump_inject_context_rejects_observer_and_lazy_creates_session_when_unbo
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let mut pick = DaemonRunnerHost::connect(pick_client, pick_opts, None, false)
         .await
         .expect("pick connect");
     let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut pick.host).expect("rx");
-    let body = indoc! {"
+    let body_first = indoc! {"
         $ pwd
         (exit 0)
         /work"
     };
+    let body_second = indoc! {"
+        $ ls
+        (exit 0)
+        README.md"
+    };
     assert_eq!(
-        RunnerHost::<TestBackend>::inject_daemon_context(&mut pick.host, body.to_owned()),
+        RunnerHost::<TestBackend>::inject_daemon_context(&mut pick.host, body_first.to_owned()),
+        Some(Ok(()))
+    );
+    assert_eq!(
+        RunnerHost::<TestBackend>::inject_daemon_context(&mut pick.host, body_second.to_owned()),
         Some(Ok(()))
     );
 
     let mut bound_sid = None;
-    let mut saw_marker = false;
+    let mut saw_error_after_second = false;
     while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
         match ev {
             DaemonHostEvent::SessionBound { session_id } => bound_sid = Some(session_id),
             DaemonHostEvent::Notice {
-                message: Some(ref msg),
+                key: Some(ref key),
+                level,
                 ..
-            } if msg == "inject-ok-marker" => {
-                saw_marker = true;
+            } if key == "shell.inject" && level == "error" => {
+                saw_error_after_second = true;
                 break;
             }
             _ => {}
         }
     }
     assert_eq!(bound_sid.as_deref(), Some("s-inject"));
-    assert!(saw_marker);
+    assert!(saw_error_after_second);
     assert_eq!(
         *seen.lock().expect("lock"),
-        vec![("s-inject".to_owned(), body.to_owned())]
+        vec![
+            ("s-inject".to_owned(), body_first.to_owned()),
+            ("s-inject".to_owned(), body_second.to_owned()),
+        ]
+    );
+    assert_eq!(
+        pick_daemon
+            .methods()
+            .iter()
+            .filter(|method| method.as_str() == "session/new")
+            .count(),
+        1,
+        "concurrent unbound injects must coalesce onto one session/new RPC"
     );
 
     _ = pick.host.finish().await;

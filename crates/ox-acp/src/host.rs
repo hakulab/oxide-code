@@ -4113,7 +4113,7 @@ mod tests {
         let init = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } }),
+            rpc_req(1, "initialize", &json!({ "protocolVersion": 1 })),
         )
         .await;
         assert_eq!(
@@ -4121,10 +4121,11 @@ mod tests {
             json!(true)
         );
 
+        let cwd = dir.path().display().to_string();
         let created = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": dir.path().display().to_string() } }),
+            rpc_req(2, "session/new", &json!({ "cwd": cwd })),
         )
         .await;
         let session_id = created["result"]["sessionId"]
@@ -4135,7 +4136,11 @@ mod tests {
         let empty_err = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({ "jsonrpc": "2.0", "id": 3, "method": SESSION_INJECT_CONTEXT_METHOD, "params": { "sessionId": session_id, "content": "  \n\t " } }),
+            rpc_req(
+                3,
+                SESSION_INJECT_CONTEXT_METHOD,
+                &json!({ "sessionId": session_id, "content": "  \n\t " }),
+            ),
         )
         .await;
         assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
@@ -4148,7 +4153,11 @@ mod tests {
         let resp = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({ "jsonrpc": "2.0", "id": 4, "method": SESSION_INJECT_CONTEXT_METHOD, "params": { "sessionId": session_id, "content": injected_text } }),
+            rpc_req(
+                4,
+                SESSION_INJECT_CONTEXT_METHOD,
+                &json!({ "sessionId": session_id, "content": injected_text }),
+            ),
         )
         .await;
         let result: SessionInjectContextResult =
@@ -4162,12 +4171,14 @@ mod tests {
         let prompt_resp = send_test_rpc(
             &mut c1_w,
             &mut c1_r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "session/prompt",
-                "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": "explain this" }] }
-            }),
+            rpc_req(
+                5,
+                "session/prompt",
+                &json!({
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": "explain this" }]
+                }),
+            ),
         )
         .await;
         assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
@@ -4195,15 +4206,6 @@ mod tests {
         drop(c1_w);
         c1_task.await.expect("c1 join").expect("c1 ok");
         host.shutdown_all().await;
-    }
-
-    fn assert_session_title(store: &Mutex<SessionStore>, session_id: &str, expected: &str) {
-        let title = lock_unpoisoned(store)
-            .get_session(session_id)
-            .expect("get session")
-            .expect("session record")
-            .title;
-        assert_eq!(title, expected);
     }
 
     fn spawn_capturing_inject_host(
@@ -4241,6 +4243,19 @@ mod tests {
                 Ok(AcpSession::new(agent))
             })),
         )
+    }
+
+    fn rpc_req(id: u64, method: &str, params: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    fn assert_session_title(store: &Mutex<SessionStore>, session_id: &str, expected: &str) {
+        let title = lock_unpoisoned(store)
+            .get_session(session_id)
+            .expect("get session")
+            .expect("session record")
+            .title;
+        assert_eq!(title, expected);
     }
 
     async fn assert_snapshot_replays_user_message(
