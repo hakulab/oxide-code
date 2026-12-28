@@ -26,9 +26,10 @@ use ox_protocol::plugin::EnqueueDelivery;
 use ox_protocol::session::{
     SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
     SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD,
-    SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams,
-    SessionCloseResult, SessionCompactParams, SessionContextMetadataParams,
-    SessionDetachTaskParams, SessionForkParams, SessionRewindParams,
+    SESSION_INJECT_CONTEXT_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD,
+    SessionBtwParams, SessionCloseParams, SessionCloseResult, SessionCompactParams,
+    SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
+    SessionInjectContextParams, SessionRewindParams,
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
@@ -985,6 +986,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 self.handle_session_context_metadata(req.id, req.params)
                     .await?;
             }
+            SESSION_INJECT_CONTEXT_METHOD => {
+                self.handle_session_inject_context(req.id, req.params)
+                    .await?;
+            }
             "session/cancel" => self.handle_session_cancel(req.id, req.params).await?,
             ACP_CANCEL_REQUEST_METHOD | CANCEL_REQUEST_METHOD => {
                 self.handle_cancel_request(&req.method, req.id, req.params)
@@ -1133,6 +1138,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                         "btw": true,
                         "detachTask": true,
                         "contextMetadata": true,
+                        "injectContext": true,
                     },
                 },
                 "authMethods": [],
@@ -1835,6 +1841,33 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             reply_to: self.writer.clone(),
         };
         self.dispatch_session_read_command(&parsed.session_id, id, cmd)
+            .await
+    }
+
+    async fn handle_session_inject_context(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionInjectContextParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        if parsed.content.trim().is_empty() {
+            _ = self
+                .writer
+                .send_error(id, RpcError::invalid_params("content must not be empty"))
+                .await?;
+            return Ok(());
+        }
+        let cmd = SessionCommand::InjectContext {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            content: parsed.content,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
             .await
     }
 
@@ -2665,6 +2698,7 @@ mod tests {
     use anyhow::Result;
     use async_trait::async_trait;
     use futures_util::StreamExt as _;
+    use indoc::indoc;
     use ox_core::agent::AgentConfig;
     use ox_core::catalog::ModelPricing;
     use ox_core::client::{
@@ -2683,9 +2717,12 @@ mod tests {
         AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
     };
     use ox_core::tools::ToolRegistry;
-    use ox_jsonrpc::INVALID_REQUEST;
+    use ox_jsonrpc::{INVALID_PARAMS, INVALID_REQUEST};
     use ox_protocol::plugin::EnqueueDelivery;
-    use ox_protocol::session::{SESSION_CLOSE_METHOD, SESSION_STEERING_METHOD, SessionCloseResult};
+    use ox_protocol::session::{
+        SESSION_CLOSE_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_STEERING_METHOD,
+        SessionCloseResult, SessionInjectContextResult,
+    };
     use ox_sys::sync::lock_unpoisoned;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -2901,6 +2938,11 @@ mod tests {
                 8,
                 SESSION_CLOSE_METHOD,
                 json!({ "sessionId": session_id, "ifLastClient": true }),
+            ),
+            (
+                9,
+                SESSION_INJECT_CONTEXT_METHOD,
+                json!({ "sessionId": session_id, "content": "blocked" }),
             ),
         ];
 
@@ -4055,6 +4097,299 @@ mod tests {
         drop(c2_w);
         c1_task.await.expect("c1 join").expect("c1 ok");
         c2_task.await.expect("c2 join").expect("c2 ok");
+        host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+        ));
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let host = spawn_capturing_inject_host(&dir, &store, &captured);
+        let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+
+        let init = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            rpc_req(1, "initialize", &json!({ "protocolVersion": 1 })),
+        )
+        .await;
+        assert_eq!(
+            init["result"]["agentCapabilities"]["_meta"]["injectContext"],
+            json!(true)
+        );
+
+        let cwd = dir.path().display().to_string();
+        let created = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            rpc_req(2, "session/new", &json!({ "cwd": cwd })),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        let empty_err = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            rpc_req(
+                3,
+                SESSION_INJECT_CONTEXT_METHOD,
+                &json!({ "sessionId": session_id, "content": "  \n\t " }),
+            ),
+        )
+        .await;
+        assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
+
+        let injected_text = indoc! {"
+            $ echo hi
+            (exit 0)
+            hi"
+        };
+        let resp = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            rpc_req(
+                4,
+                SESSION_INJECT_CONTEXT_METHOD,
+                &json!({ "sessionId": session_id, "content": injected_text }),
+            ),
+        )
+        .await;
+        let result: SessionInjectContextResult =
+            serde_json::from_value(resp["result"].clone()).expect("decode inject result");
+        assert_eq!(result, SessionInjectContextResult { message_count: 1 });
+        assert_session_title(&store, &session_id, super::DEFAULT_ACP_SESSION_TITLE);
+        assert_eq!(host.list_live_sessions(None)[0].title, None);
+
+        assert_snapshot_replays_user_message(&host, &session_id, injected_text).await;
+
+        let prompt_resp = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            rpc_req(
+                5,
+                "session/prompt",
+                &json!({
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": "explain this" }]
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+
+        assert_eq!(
+            *lock_unpoisoned(&captured),
+            vec![vec![
+                ox_core::message::Message::user(injected_text),
+                ox_core::message::Message::user("explain this"),
+            ]]
+        );
+        let persisted = lock_unpoisoned(&store)
+            .load_hydrated_active_messages(&session_id)
+            .expect("load persisted");
+        assert_eq!(
+            persisted,
+            vec![
+                ox_core::message::Message::user(injected_text),
+                ox_core::message::Message::user("explain this"),
+                ox_core::message::Message::assistant("explained"),
+            ]
+        );
+        assert_session_title(&store, &session_id, "explain this");
+
+        drop(c1_w);
+        c1_task.await.expect("c1 join").expect("c1 ok");
+        host.shutdown_all().await;
+    }
+
+    fn spawn_capturing_inject_host(
+        dir: &TempDir,
+        store: &Arc<Mutex<SessionStore>>,
+        captured: &Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+    ) -> Arc<SessionHost> {
+        struct CapturingWire {
+            captured: Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+        }
+
+        #[async_trait]
+        impl Wire for CapturingWire {
+            async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
+                lock_unpoisoned(&self.captured).push(req.messages);
+                let events = vec![
+                    Ok(ResponseEvent::TextDelta("explained".to_owned())),
+                    Ok(ResponseEvent::Done(StopReason::EndTurn)),
+                ];
+                Ok(Box::pin(futures_util::stream::iter(events)))
+            }
+        }
+
+        let wire_captured = Arc::clone(captured);
+        let workdir = dir.path().to_path_buf();
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(store));
+        SessionHost::new(
+            cfg,
+            Arc::new(ClosureSessionFactory(move |_req| {
+                let wire = Arc::new(CapturingWire {
+                    captured: Arc::clone(&wire_captured),
+                });
+                let agent = AgentTestBuilder::new(workdir.clone()).wire(wire).build();
+                Ok(AcpSession::new(agent))
+            })),
+        )
+    }
+
+    fn rpc_req(id: u64, method: &str, params: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    fn assert_session_title(store: &Mutex<SessionStore>, session_id: &str, expected: &str) {
+        let title = lock_unpoisoned(store)
+            .get_session(session_id)
+            .expect("get session")
+            .expect("session record")
+            .title;
+        assert_eq!(title, expected);
+    }
+
+    async fn assert_snapshot_replays_user_message(
+        host: &SessionHost,
+        session_id: &str,
+        expected_text: &str,
+    ) {
+        let (writer, mut rx, _closed) = super::OutboundWriter::channel();
+        let rpc = Arc::new(PendingClientRpcRegistry::new());
+        let outcome = host
+            .attach_client(AttachClientArgs {
+                client_id: 99,
+                session_id,
+                mode: AttachMode::Observer,
+                replay: ReplayMode::Snapshot,
+                writer: &writer,
+                caps: AcpClientCapabilities::default(),
+                client_rpc: &rpc,
+            })
+            .await
+            .expect("snapshot attach");
+        assert_eq!(outcome.replayed_from, "snapshot");
+        let raw = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("replay frame timeout")
+            .expect("replay frame");
+        let frame: Value = serde_json::from_str(&raw).expect("parse replay frame");
+        assert_eq!(
+            frame["params"]["update"]["sessionUpdate"],
+            "user_message_chunk"
+        );
+        assert_eq!(frame["params"]["update"]["content"]["text"], expected_text);
+    }
+
+    #[tokio::test]
+    async fn session_inject_context_rejects_while_turn_is_running() {
+        struct BlockingWire {
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl Wire for BlockingWire {
+            async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+                let started = Arc::clone(&self.started);
+                let release = Arc::clone(&self.release);
+                let stream = futures_util::stream::once(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(ResponseEvent::Done(StopReason::EndTurn))
+                });
+                Ok(Box::pin(stream))
+            }
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let wire_started = Arc::clone(&started);
+        let wire_release = Arc::clone(&release);
+        let workdir = dir.path().to_path_buf();
+
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(ClosureSessionFactory(move |_req| {
+                let wire = Arc::new(BlockingWire {
+                    started: Arc::clone(&wire_started),
+                    release: Arc::clone(&wire_release),
+                });
+                let agent = AgentTestBuilder::new(workdir.clone()).wire(wire).build();
+                Ok(AcpSession::new(agent))
+            })),
+        );
+
+        let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+        let created = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": { "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        write_test_rpc(
+            &mut c1_w,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": "hold turn" }]
+                }
+            }),
+        )
+        .await;
+        started.notified().await;
+
+        let busy_err = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": SESSION_INJECT_CONTEXT_METHOD,
+                "params": { "sessionId": session_id, "content": "while busy" }
+            }),
+        )
+        .await;
+        assert_eq!(busy_err["error"]["code"], INVALID_REQUEST);
+        assert_eq!(
+            busy_err["error"]["message"],
+            "cannot inject context while a turn is running"
+        );
+
+        release.notify_one();
+        loop {
+            let frame = read_test_frame(&mut c1_r).await;
+            if frame.get("id") == Some(&json!(2)) {
+                assert_eq!(frame["result"]["stopReason"], "end_turn");
+                break;
+            }
+        }
+
+        drop(c1_w);
+        c1_task.await.expect("c1 join").expect("c1 ok");
         host.shutdown_all().await;
     }
 

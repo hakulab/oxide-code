@@ -15,11 +15,11 @@ use ox_daemon::{
     DaemonAttachParams, DaemonAttachResult, DaemonDetachParams, DaemonFrame,
     DaemonListSessionsParams, DaemonListSessionsResult, DaemonSessionInfo, SESSION_BTW_METHOD,
     SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
-    SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams, SessionCloseResult,
-    SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
+    SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams,
+    SessionCloseResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
     SessionContextMetadataResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
-    SessionRewindResult,
+    SessionInjectContextParams, SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -42,6 +42,7 @@ use super::{
     ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
     encode_content_blocks,
 };
+use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
 
 pub(super) struct DaemonPumpStartup {
     pub(super) replayed_from_snapshot: bool,
@@ -49,14 +50,21 @@ pub(super) struct DaemonPumpStartup {
     pub(super) is_busy: bool,
 }
 
+enum PendingAfterNewSession {
+    Prompt {
+        prompt: Vec<Value>,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    },
+    InjectContext {
+        content: String,
+    },
+}
+
 enum PendingRpcKind {
     Prompt {
         session_id: String,
     },
-    NewSessionForPrompt {
-        prompt: Vec<Value>,
-        event_tx: mpsc::UnboundedSender<AgentEvent>,
-    },
+    NewSession,
     Btw {
         btw_id: String,
     },
@@ -89,6 +97,7 @@ enum PendingRpcKind {
         reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
     },
     ContextMetadata,
+    InjectContext,
     SetConfigOption {
         session_id: String,
         config_id: String,
@@ -126,6 +135,7 @@ pub(super) struct DaemonPump {
     active_btw_rpc_ids: HashMap<String, u64>,
     active_side_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_side_session_id: Option<String>,
+    pending_new_session: Option<Vec<PendingAfterNewSession>>,
     pending_switch_session: Option<(String, Vec<RpcNotification>)>,
     pending_rpcs: HashMap<u64, PendingRpcKind>,
 }
@@ -165,6 +175,7 @@ impl DaemonPump {
             active_btw_rpc_ids: HashMap::new(),
             active_side_streams: HashMap::new(),
             active_side_session_id: None,
+            pending_new_session: None,
             pending_switch_session: None,
             pending_rpcs: HashMap::new(),
         }
@@ -230,6 +241,13 @@ impl DaemonPump {
     fn notify_disconnect(&mut self, reason: &str) {
         self.disconnected.store(true, Ordering::Release);
         self.pending_rpcs.clear();
+        if let Some(queued) = self.pending_new_session.take() {
+            for item in queued {
+                if let PendingAfterNewSession::Prompt { event_tx, .. } = item {
+                    _ = event_tx.send(AgentEvent::Error(reason.to_owned()));
+                }
+            }
+        }
         for (_, tx) in self.active_turn_streams.drain() {
             _ = tx.send(AgentEvent::Error(reason.to_owned()));
         }
@@ -392,6 +410,11 @@ impl DaemonPump {
             DaemonCommand::QueryContextMetadata { session_id } => {
                 self.cmd_query_context_metadata(session_id).await
             }
+            DaemonCommand::InjectContext {
+                session_id,
+                cwd,
+                content,
+            } => self.cmd_inject_context(session_id, cwd, content).await,
             DaemonCommand::DetachAndClose { session_id, ack_tx } => {
                 self.cmd_detach_and_close(session_id, ack_tx).await
             }
@@ -503,6 +526,29 @@ impl DaemonPump {
         .await
     }
 
+    async fn cmd_inject_context(
+        &mut self,
+        session_id: Option<String>,
+        cwd: String,
+        content: String,
+    ) -> bool {
+        let target_sid = session_id.or_else(|| self.primary_session_id.clone());
+        if let Some(sid) = target_sid {
+            self.send_typed_rpc(
+                SESSION_INJECT_CONTEXT_METHOD,
+                SessionInjectContextParams {
+                    session_id: sid,
+                    content,
+                },
+                PendingRpcKind::InjectContext,
+            )
+            .await
+        } else {
+            self.enqueue_after_new_session(cwd, PendingAfterNewSession::InjectContext { content })
+                .await
+        }
+    }
+
     async fn cmd_start_prompt(
         &mut self,
         session_id: Option<String>,
@@ -512,32 +558,55 @@ impl DaemonPump {
     ) -> bool {
         let target_sid = session_id.or_else(|| self.primary_session_id.clone());
         if let Some(sid) = target_sid {
-            self.active_turn_streams.insert(sid.clone(), event_tx);
-            if let Err(err) = self
-                .send_rpc(
-                    "session/prompt",
-                    json!({ "sessionId": sid, "prompt": prompt }),
-                    PendingRpcKind::Prompt {
-                        session_id: sid.clone(),
-                    },
-                )
-                .await
-            {
-                if let Some(tx) = self.active_turn_streams.remove(&sid) {
-                    _ = tx.send(AgentEvent::Error(err.to_string()));
-                }
-                self.notify_disconnect(&err.to_string());
-                return false;
-            }
-            true
+            self.send_prompt_on_session(sid, prompt, event_tx).await
         } else {
-            self.send_rpc_or_disconnect(
-                "session/new",
-                session_new_params(&cwd, self.untrusted),
-                PendingRpcKind::NewSessionForPrompt { prompt, event_tx },
+            self.enqueue_after_new_session(cwd, PendingAfterNewSession::Prompt { prompt, event_tx })
+                .await
+        }
+    }
+
+    async fn enqueue_after_new_session(
+        &mut self,
+        cwd: String,
+        item: PendingAfterNewSession,
+    ) -> bool {
+        if let Some(queue) = self.pending_new_session.as_mut() {
+            queue.push(item);
+            return true;
+        }
+        self.pending_new_session = Some(vec![item]);
+        self.send_rpc_or_disconnect(
+            "session/new",
+            session_new_params(&cwd, self.untrusted),
+            PendingRpcKind::NewSession,
+        )
+        .await
+    }
+
+    async fn send_prompt_on_session(
+        &mut self,
+        sid: String,
+        prompt: Vec<Value>,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    ) -> bool {
+        self.active_turn_streams.insert(sid.clone(), event_tx);
+        if let Err(err) = self
+            .send_rpc(
+                "session/prompt",
+                json!({ "sessionId": sid, "prompt": prompt }),
+                PendingRpcKind::Prompt {
+                    session_id: sid.clone(),
+                },
             )
             .await
+        {
+            if let Some(tx) = self.active_turn_streams.remove(&sid) {
+                _ = tx.send(AgentEvent::Error(err.to_string()));
+            }
+            self.notify_disconnect(&err.to_string());
+            return false;
         }
+        true
     }
 
     async fn cmd_send_steering(
@@ -998,10 +1067,8 @@ impl DaemonPump {
             PendingRpcKind::Prompt { session_id } => {
                 finish_prompt_stream(self.active_turn_streams.remove(&session_id), resp);
             }
-            PendingRpcKind::NewSessionForPrompt { prompt, event_tx } => {
-                return self
-                    .resp_new_session_for_prompt(prompt, event_tx, resp)
-                    .await;
+            PendingRpcKind::NewSession => {
+                return self.resp_new_session(resp).await;
             }
             PendingRpcKind::Btw { btw_id } => {
                 _ = self.active_btw_rpc_ids.remove(&btw_id);
@@ -1047,6 +1114,9 @@ impl DaemonPump {
                     _ = self.daemon_tx.send(DaemonHostEvent::ContextMetadata(meta));
                 }
             }
+            PendingRpcKind::InjectContext => {
+                self.resp_inject_context(resp);
+            }
             PendingRpcKind::SetConfigOption {
                 session_id,
                 config_id,
@@ -1061,19 +1131,8 @@ impl DaemonPump {
                 return false;
             }
             PendingRpcKind::CloseBeforeShutdown { session_id, ack_tx } => {
-                let exit = match decode_rpc_result::<SessionCloseResult>(resp) {
-                    Ok(res) if res.detached => DaemonTuiExit {
-                        detached_session_id: Some(session_id),
-                        detached_other_clients: res.remaining_clients,
-                    },
-                    _ => DaemonTuiExit::default(),
-                };
                 return self
-                    .send_rpc_or_disconnect(
-                        "shutdown",
-                        json!({}),
-                        PendingRpcKind::QuitAck { exit, ack_tx },
-                    )
+                    .resp_close_before_shutdown(session_id, ack_tx, resp)
                     .await;
             }
             PendingRpcKind::QuitAck { exit, ack_tx } => {
@@ -1086,14 +1145,10 @@ impl DaemonPump {
         true
     }
 
-    async fn resp_new_session_for_prompt(
-        &mut self,
-        prompt: Vec<Value>,
-        event_tx: mpsc::UnboundedSender<AgentEvent>,
-        resp: RpcResponse,
-    ) -> bool {
+    async fn resp_new_session(&mut self, resp: RpcResponse) -> bool {
+        let queued = self.pending_new_session.take().unwrap_or_default();
         if let Some(err) = resp.error {
-            _ = event_tx.send(AgentEvent::Error(err.message));
+            self.fail_pending_new_session(queued, &err.message);
             return true;
         }
         let Some(sid) = resp
@@ -1103,22 +1158,49 @@ impl DaemonPump {
             .and_then(Value::as_str)
             .map(str::to_owned)
         else {
-            _ = event_tx.send(AgentEvent::Error(
-                "session/new response missing sessionId".to_owned(),
-            ));
+            self.fail_pending_new_session(queued, "session/new response missing sessionId");
             return true;
         };
         self.set_primary_session_id(Some(sid.clone()));
         _ = self.daemon_tx.send(DaemonHostEvent::SessionBound {
             session_id: sid.clone(),
         });
-        self.active_turn_streams.insert(sid.clone(), event_tx);
-        self.send_rpc_or_disconnect(
-            "session/prompt",
-            json!({ "sessionId": sid, "prompt": prompt }),
-            PendingRpcKind::Prompt { session_id: sid },
-        )
-        .await
+        for item in queued {
+            let ok = match item {
+                PendingAfterNewSession::Prompt { prompt, event_tx } => {
+                    self.send_prompt_on_session(sid.clone(), prompt, event_tx)
+                        .await
+                }
+                PendingAfterNewSession::InjectContext { content } => {
+                    self.send_typed_rpc(
+                        SESSION_INJECT_CONTEXT_METHOD,
+                        SessionInjectContextParams {
+                            session_id: sid.clone(),
+                            content,
+                        },
+                        PendingRpcKind::InjectContext,
+                    )
+                    .await
+                }
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn fail_pending_new_session(&self, queued: Vec<PendingAfterNewSession>, message: &str) {
+        for item in queued {
+            match item {
+                PendingAfterNewSession::Prompt { event_tx, .. } => {
+                    _ = event_tx.send(AgentEvent::Error(message.to_owned()));
+                }
+                PendingAfterNewSession::InjectContext { .. } => {
+                    self.emit_shell_inject_error(message);
+                }
+            }
+        }
     }
 
     async fn resp_side_fork_and_prompt(
@@ -1238,6 +1320,21 @@ impl DaemonPump {
         _ = reply_tx.send(Ok(()));
     }
 
+    fn resp_inject_context(&self, resp: RpcResponse) {
+        if let Some(err) = resp.error {
+            self.emit_shell_inject_error(&err.message);
+        }
+    }
+
+    fn emit_shell_inject_error(&self, err: &str) {
+        _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+            key: Some(SHELL_INJECT_NOTICE_KEY.to_owned()),
+            level: "error".to_owned(),
+            message: Some(format_shell_inject_error(err)),
+            started_at_ms: None,
+        });
+    }
+
     async fn resp_set_config_option(
         &mut self,
         session_id: &str,
@@ -1295,6 +1392,27 @@ impl DaemonPump {
         }
 
         true
+    }
+
+    async fn resp_close_before_shutdown(
+        &mut self,
+        session_id: String,
+        ack_tx: oneshot::Sender<DaemonTuiExit>,
+        resp: RpcResponse,
+    ) -> bool {
+        let exit = match decode_rpc_result::<SessionCloseResult>(resp) {
+            Ok(res) if res.detached => DaemonTuiExit {
+                detached_session_id: Some(session_id),
+                detached_other_clients: res.remaining_clients,
+            },
+            _ => DaemonTuiExit::default(),
+        };
+        self.send_rpc_or_disconnect(
+            "shutdown",
+            json!({}),
+            PendingRpcKind::QuitAck { exit, ack_tx },
+        )
+        .await
     }
 }
 

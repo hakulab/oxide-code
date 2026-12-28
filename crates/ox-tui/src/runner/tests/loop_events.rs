@@ -3738,6 +3738,106 @@ async fn shell_completions_from_previous_session_or_rewind_are_cancelled_and_dro
 }
 
 #[tokio::test]
+async fn daemon_mode_injected_shell_forwards_via_inject_context_and_keeps_local_shell_local() {
+    let mut app = test_app();
+    app.set_session_id("daemon-s1");
+    let injected = Arc::new(Mutex::new(Vec::<String>::new()));
+    let persisted = Arc::new(AtomicUsize::new(0));
+    let injected_hook = Arc::clone(&injected);
+    let persisted_hook = Arc::clone(&persisted);
+
+    let mut host = TestHost::<TestBackend> {
+        daemon_mode: true,
+        on_inject_daemon_context: Box::new(move |body| {
+            injected_hook.lock().expect("lock").push(body);
+            Some(Ok(()))
+        }),
+        persist_turn_messages: Box::new(move |_, _, _| {
+            persisted_hook.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+        ..Default::default()
+    };
+
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    handle_background_event(
+        shell_outcome("echo hi", "hi", true, state.session_generation),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    let expected = indoc! {"
+        $ echo hi
+        (exit 0)
+        hi"
+    };
+    assert_eq!(*injected.lock().expect("lock"), vec![expected.to_owned()]);
+    assert_eq!(persisted.load(Ordering::SeqCst), 0);
+    assert_eq!(app.messages(), &[Message::user(expected)]);
+
+    // `!!cmd` (`inject == false`) stays local-only and must not call `_session/inject_context`.
+    handle_background_event(
+        shell_outcome("pwd", "/work", false, state.session_generation),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert_eq!(injected.lock().expect("lock").len(), 1);
+    assert_eq!(persisted.load(Ordering::SeqCst), 0);
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::Shell {
+            command,
+            injected: false,
+            ..
+        } if command == "pwd"
+    )));
+}
+
+#[tokio::test]
+async fn daemon_mode_injected_shell_sync_error_surfaces_notice_without_pushing_user_message() {
+    let mut app = test_app();
+    app.set_session_id("daemon-s1");
+    let mut host = TestHost::<TestBackend> {
+        daemon_mode: true,
+        on_inject_daemon_context: Box::new(|_| {
+            Some(Err(
+                "Session is attached in read-only observer mode.".to_owned()
+            ))
+        }),
+        ..Default::default()
+    };
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    handle_background_event(
+        shell_outcome("echo hi", "hi", true, state.session_generation),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+
+    assert!(
+        app.messages().is_empty(),
+        "failed daemon injection must not push an unpersisted user message"
+    );
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::Shell {
+            command,
+            output,
+            injected: false,
+            ..
+        } if command == "echo hi" && output == "hi"
+    )));
+    assert!(app.notices().iter().any(|notice| {
+        notice.key == "shell.inject"
+            && notice.severity == NoticeSeverity::Error
+            && notice.message.contains("read-only observer mode")
+    }));
+}
+
+#[tokio::test]
 async fn idle_injected_shell_persists_before_fork_and_clear() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Arc::new(Mutex::new(

@@ -575,14 +575,26 @@ impl App {
         exit_code: Option<i32>,
         injected: bool,
     ) {
-        let session = if injected {
+        let injected_body = injected
+            .then(|| super::state::format_injected_shell_body(&command, &output, exit_code));
+        self.record_shell_result_with_body(command, output, exit_code, injected_body);
+    }
+
+    pub(crate) fn record_shell_result_with_body(
+        &mut self,
+        command: String,
+        output: String,
+        exit_code: Option<i32>,
+        injected_body: Option<String>,
+    ) {
+        let session = if injected_body.is_some() {
             self.sessions.root_mut()
         } else {
             self.active_session_mut()
         };
         session
             .transcript
-            .record_shell_result(command, output, exit_code, injected);
+            .record_shell_result_with_body(command, output, exit_code, injected_body);
     }
 
     /// Hides earlier turns above a visual divider without mutating session history.

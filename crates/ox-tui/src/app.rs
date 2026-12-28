@@ -58,6 +58,7 @@ pub(crate) use self::resume::with_session_store;
 use self::session_view::SessionViews;
 pub use self::session_view::{SessionTarget, SessionViewState};
 pub use self::side_chat::SideChatState;
+pub(crate) use self::state::format_injected_shell_body;
 use self::state::{
     AppEnvironment, DebugOpaque, ModeSelection, PermissionQueue, PluginRuntimeState,
     StatuslineState, ThemeState,

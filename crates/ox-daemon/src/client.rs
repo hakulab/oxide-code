@@ -25,10 +25,11 @@ use crate::protocol::{
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
     DaemonShutdownParams, DaemonStatusResult, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD,
     SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD,
-    SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams, SessionBtwResult,
-    SessionCloseParams, SessionCloseResult, SessionCompactParams, SessionCompactResult,
-    SessionContextMetadataParams, SessionContextMetadataResult, SessionDetachTaskParams,
-    SessionDetachTaskResult, SessionForkParams, SessionForkResult, SessionRewindParams,
+    SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
+    SessionBtwResult, SessionCloseParams, SessionCloseResult, SessionCompactParams,
+    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
+    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
+    SessionInjectContextParams, SessionInjectContextResult, SessionRewindParams,
     SessionRewindResult,
 };
 use crate::socket::default_log_path;
@@ -363,6 +364,19 @@ impl DaemonClient {
         })?;
         self.call_typed(SESSION_CONTEXT_METADATA_METHOD, params)
             .await
+    }
+
+    /// Appends a user context message to an idle live session via `_session/inject_context`.
+    pub async fn session_inject_context(
+        &mut self,
+        session_id: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Result<SessionInjectContextResult> {
+        let params = serde_json::to_value(SessionInjectContextParams {
+            session_id: session_id.into(),
+            content: content.into(),
+        })?;
+        self.call_typed(SESSION_INJECT_CONTEXT_METHOD, params).await
     }
 
     /// Forks a persisted session via `session/fork` (with optional `readOnly` enforcement).

@@ -10,7 +10,8 @@ use super::today_cost::{
     apply_today_cost_outcome, handle_plugin_lifecycle_today_cost, request_today_cost_refresh,
 };
 use super::{drain_unbounded_events, schedule_agent_redraw};
-use crate::app::App;
+use crate::app::{App, format_injected_shell_body};
+use crate::notices::NoticeSeverity;
 use crate::runner::actions::{
     apply_auth_login_outcome, apply_clipboard_paste_outcome, apply_compact_outcome,
     apply_plugin_command_outcome, apply_plugin_load_outcome, apply_recap_outcome,
@@ -18,6 +19,12 @@ use crate::runner::actions::{
     spawn_plugin_view_resize_refresh,
 };
 use crate::runner::{BackgroundEvent, LoopState, RunnerHost, ShellCommandOutcome, TurnPersistence};
+
+pub(in crate::runner) const SHELL_INJECT_NOTICE_KEY: &str = "shell.inject";
+
+pub(in crate::runner) fn format_shell_inject_error(err: &str) -> String {
+    format!("Failed to inject shell output into daemon session: {err}")
+}
 
 pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
     event: BackgroundEvent,
@@ -126,11 +133,42 @@ fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
     host: &mut H,
     outcome: ShellCommandOutcome,
 ) {
-    app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, true);
-    if app.root_session_id().is_some() {
-        persist_completed_turn(app, turn_persistence, host, false);
-    } else if app.session_store().is_some() {
-        turn_persistence.mark_unsaved(false);
+    let body = format_injected_shell_body(&outcome.command, &outcome.output, outcome.exit_code);
+    match host.inject_daemon_context(body.clone()) {
+        Some(Ok(())) => {
+            app.record_shell_result_with_body(
+                outcome.command,
+                outcome.output,
+                outcome.exit_code,
+                Some(body),
+            );
+        }
+        Some(Err(err)) => {
+            app.push_notice(
+                SHELL_INJECT_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format_shell_inject_error(&err),
+            );
+            app.record_shell_result_with_body(
+                outcome.command,
+                outcome.output,
+                outcome.exit_code,
+                None,
+            );
+        }
+        None => {
+            app.record_shell_result_with_body(
+                outcome.command,
+                outcome.output,
+                outcome.exit_code,
+                Some(body),
+            );
+            if app.root_session_id().is_some() {
+                persist_completed_turn(app, turn_persistence, host, false);
+            } else if app.session_store().is_some() {
+                turn_persistence.mark_unsaved(false);
+            }
+        }
     }
 }
 

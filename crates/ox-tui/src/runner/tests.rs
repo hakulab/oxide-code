@@ -150,6 +150,7 @@ type BoxedSetSessionMode<'a> = Box<dyn FnMut(ox_core::permissions::SessionMode) 
 type BoxedSetMouseCapture<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, bool) -> anyhow::Result<()> + 'a>;
 type BoxedCopyToClipboard<'a> = Box<dyn FnMut(&str) -> io::Result<CopySummary> + 'a>;
+type BoxedInjectDaemonContext<'a> = Box<dyn FnMut(String) -> Option<Result<(), String>> + 'a>;
 
 pub(super) struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
@@ -158,6 +159,8 @@ pub(super) struct TestHost<'a, B: Backend> {
     persist_turn_messages: BoxedPersistTurn<'a>,
     persist_side_messages: BoxedPersistSide<'a>,
     on_rewind: BoxedRewind<'a>,
+    daemon_mode: bool,
+    on_inject_daemon_context: BoxedInjectDaemonContext<'a>,
     on_reset_context_fill: BoxedResetContextFill<'a>,
     on_reset_session_state: BoxedResetSessionState<'a>,
     on_sync_context_metadata: Box<dyn Fn(&mut App) + 'a>,
@@ -201,6 +204,8 @@ impl<B: Backend> Default for TestHost<'_, B> {
             persist_turn_messages: Box::new(|_, _, _| Ok(())),
             persist_side_messages: Box::new(|_, _, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
+            daemon_mode: false,
+            on_inject_daemon_context: Box::new(|_| None),
             on_reset_context_fill: Box::new(|| {}),
             on_reset_session_state: Box::new(|| {}),
             on_sync_context_metadata: Box::new(|_| {}),
@@ -281,6 +286,14 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
     fn on_rewind(&mut self, turn_index: usize) -> super::host::RewindFuture<'_> {
         let result = (self.on_rewind)(turn_index);
         Box::pin(std::future::ready(result))
+    }
+
+    fn is_daemon_mode(&self) -> bool {
+        self.daemon_mode
+    }
+
+    fn inject_daemon_context(&mut self, content: String) -> Option<Result<(), String>> {
+        (self.on_inject_daemon_context)(content)
     }
 
     fn sync_context_metadata(&self, app: &mut App) {

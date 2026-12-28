@@ -1004,20 +1004,15 @@ impl TranscriptState {
         self.scroll.reset();
     }
 
-    pub(super) fn record_shell_result(
+    pub(super) fn record_shell_result_with_body(
         &mut self,
         command: String,
         output: String,
         exit_code: Option<i32>,
-        injected: bool,
+        injected_body: Option<String>,
     ) {
-        if injected {
-            let status = exit_code.map_or_else(|| "error".to_owned(), |code| code.to_string());
-            let body = if output.is_empty() {
-                format!("$ {command}\n(exit {status})")
-            } else {
-                format!("$ {command}\n(exit {status})\n{output}")
-            };
+        let injected = injected_body.is_some();
+        if let Some(body) = injected_body {
             self.messages.push(Message::user(body));
         }
         self.entries.push(TranscriptEntry::Shell {
@@ -1106,6 +1101,19 @@ impl TranscriptState {
         }
 
         Some(removed)
+    }
+}
+
+pub(crate) fn format_injected_shell_body(
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+) -> String {
+    let status = exit_code.map_or_else(|| "error".to_owned(), |code| code.to_string());
+    if output.is_empty() {
+        format!("$ {command}\n(exit {status})")
+    } else {
+        format!("$ {command}\n(exit {status})\n{output}")
     }
 }
 
