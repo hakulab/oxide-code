@@ -1812,55 +1812,6 @@ mod tests {
         assert_eq!(line, PAYLOAD);
     }
 
-    fn spawn_mock_stop_daemon(
-        sock_path: PathBuf,
-        reported_pid: u32,
-        keep_alive: bool,
-        on_disconnect: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> tokio::task::JoinHandle<()> {
-        let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
-        tokio::spawn(async move {
-            let _socket_guard = guard;
-            if let Ok((stream, _)) = listener.accept().await {
-                let (read_half, mut write_half) = stream.into_split();
-                let mut reader = LineReader::new(read_half);
-                while let Ok(Some(line)) = reader.read_line().await {
-                    if let Ok(req) = ox_jsonrpc::parse_request(&line)
-                        && let Some(id) = req.id
-                    {
-                        let result = if req.method == "daemon/status" {
-                            json!({
-                                "pid": reported_pid,
-                                "version": "0.0.0",
-                                "socketPath": sock_path.display().to_string(),
-                                "startedAt": "2026-01-01T00:00:00Z",
-                                "uptimeSecs": 0,
-                                "autoStarted": false,
-                                "attachedClients": 1,
-                                "liveSessions": 0,
-                                "activeStandingHooks": 0,
-                            })
-                        } else {
-                            json!({ "ok": true })
-                        };
-                        _ = write_message(&mut write_half, &Response::ok(id, result)).await;
-                        if req.method == "daemon/shutdown" {
-                            break;
-                        }
-                    }
-                }
-            }
-            if keep_alive {
-                while listener.accept().await.is_ok() {}
-            } else {
-                drop(listener);
-                if let Some(tx) = on_disconnect {
-                    _ = tx.send(());
-                }
-            }
-        })
-    }
-
     #[tokio::test]
     async fn stop_daemon_with_timeout_errors_when_socket_remains_live() {
         let dir = TempDir::new().expect("tempdir");
@@ -1933,6 +1884,55 @@ mod tests {
         _ = server.await;
         _ = long_child.start_kill();
         _ = long_child.wait().await;
+    }
+
+    fn spawn_mock_stop_daemon(
+        sock_path: PathBuf,
+        reported_pid: u32,
+        keep_alive: bool,
+        on_disconnect: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
+        tokio::spawn(async move {
+            let _socket_guard = guard;
+            if let Ok((stream, _)) = listener.accept().await {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = LineReader::new(read_half);
+                while let Ok(Some(line)) = reader.read_line().await {
+                    if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                        && let Some(id) = req.id
+                    {
+                        let result = if req.method == "daemon/status" {
+                            json!({
+                                "pid": reported_pid,
+                                "version": "0.0.0",
+                                "socketPath": sock_path.display().to_string(),
+                                "startedAt": "2026-01-01T00:00:00Z",
+                                "uptimeSecs": 0,
+                                "autoStarted": false,
+                                "attachedClients": 1,
+                                "liveSessions": 0,
+                                "activeStandingHooks": 0,
+                            })
+                        } else {
+                            json!({ "ok": true })
+                        };
+                        _ = write_message(&mut write_half, &Response::ok(id, result)).await;
+                        if req.method == "daemon/shutdown" {
+                            break;
+                        }
+                    }
+                }
+            }
+            if keep_alive {
+                while listener.accept().await.is_ok() {}
+            } else {
+                drop(listener);
+                if let Some(tx) = on_disconnect {
+                    _ = tx.send(());
+                }
+            }
+        })
     }
 
     #[test]
