@@ -422,6 +422,211 @@ async fn auto_mode_routes_local_run_through_daemon_and_stays_standalone_in_ci_en
     assert_eq!(status_after_auto["status"]["autoStarted"], json!(true));
 }
 
+async fn run_ox_with_env_config(
+    workdir: &Path,
+    socket_path: &Path,
+    env_config: &Path,
+    extra_args: &[&str],
+    prompt: &str,
+) -> std::process::Output {
+    let mut cmd = isolated_ox_cmd(workdir);
+    cmd.env("OX_CONFIG", env_config)
+        .args(["run", "--socket", &socket_path.display().to_string()])
+        .args(extra_args)
+        .args(["-p", prompt]);
+    run_blocking_output(cmd, "ox run with OX_CONFIG").await
+}
+
+async fn start_isolated_daemon(
+    workdir: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+    extra_args: &[&str],
+) {
+    let mut cmd = isolated_ox_cmd(workdir);
+    cmd.args([
+        "daemon",
+        "start",
+        "--no-session",
+        "--socket",
+        &socket_path.display().to_string(),
+        "--config",
+        &config_path.display().to_string(),
+    ])
+    .args(extra_args);
+    let out = run_blocking_output(cmd, "ox daemon start").await;
+    assert!(
+        out.status.success(),
+        "start failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn ox_config_mismatch_falls_back_in_auto_mode_and_errors_when_forced() {
+    let dir = TempDir::new().expect("tempdir");
+    let server_a = MockServer::start().await;
+    let server_b = MockServer::start().await;
+    for (server, reply) in [
+        (&server_a, "reply from server A"),
+        (&server_b, "reply from server B"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(sse_response(anthropic_text_sse(reply)))
+            .mount(server)
+            .await;
+    }
+
+    let (dir_a, dir_b, dir_c) = (
+        dir.path().join("cfg_a"),
+        dir.path().join("cfg_b"),
+        dir.path().join("cfg_c"),
+    );
+    for d in [&dir_a, &dir_b, &dir_c] {
+        std::fs::create_dir_all(d).expect("create cfg dir");
+    }
+    let config_a = write_mock_config(&dir_a, "anthropic", &server_a.uri(), "");
+    let config_b = write_mock_config(&dir_b, "anthropic", &server_b.uri(), "");
+    let config_c = write_mock_config(
+        &dir_c,
+        "anthropic",
+        &server_b.uri(),
+        "[daemon]\nenabled = true\n",
+    );
+    let socket_path = dir.path().join("mismatch.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    start_isolated_daemon(dir.path(), &socket_path, &config_a, &[]).await;
+
+    let canonical_a = std::fs::canonicalize(&config_a).expect("canonicalize config_a");
+    let canonical_b = std::fs::canonicalize(&config_b).expect("canonicalize config_b");
+    let status = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(
+        status["status"]["configPath"],
+        json!(canonical_a.display().to_string()),
+        "daemon status must report canonical effective configPath: {status}"
+    );
+
+    // Matching `OX_CONFIG` routes through the running daemon.
+    let matching = run_ox_with_env_config(
+        dir.path(),
+        &socket_path,
+        &config_a,
+        &["--daemon"],
+        "matching",
+    )
+    .await;
+    assert!(matching.status.success());
+    assert!(String::from_utf8_lossy(&matching.stdout).contains("reply from server A"));
+
+    // Differing `OX_CONFIG` in `Auto` mode warns on stderr and falls back to standalone.
+    let auto_out =
+        run_ox_with_env_config(dir.path(), &socket_path, &config_b, &[], "auto mismatch").await;
+    assert!(auto_out.status.success());
+    assert!(String::from_utf8_lossy(&auto_out.stdout).contains("reply from server B"));
+    let auto_stderr = String::from_utf8_lossy(&auto_out.stderr);
+    assert!(
+        auto_stderr.contains(&canonical_a.display().to_string())
+            && auto_stderr.contains(&canonical_b.display().to_string()),
+        "auto mismatch warning should name both config paths, stderr={auto_stderr}"
+    );
+
+    // Differing `OX_CONFIG` under forced `--daemon` or `[daemon].enabled = true` errors strictly.
+    for (cfg, extra) in [(&config_b, &["--daemon"][..]), (&config_c, &[][..])] {
+        let out = run_ox_with_env_config(dir.path(), &socket_path, cfg, extra, "mismatch").await;
+        assert!(!out.status.success(), "strict mismatch must fail");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&canonical_a.display().to_string())
+                && stderr.contains("ox daemon restart")
+                && stderr.contains("--no-daemon"),
+            "strict mismatch stderr={stderr}"
+        );
+    }
+}
+
+async fn send_daemon_prompt(socket_path: &Path, workdir: &Path, untrusted: bool) {
+    let mut client = ox_daemon::DaemonClient::connect(socket_path)
+        .await
+        .expect("connect daemon");
+    _ = client.initialize(None).await.expect("init");
+    let params = if untrusted {
+        json!({ "cwd": workdir.display().to_string(), "untrusted": true })
+    } else {
+        json!({ "cwd": workdir.display().to_string() })
+    };
+    let created = client
+        .call("session/new", params)
+        .await
+        .expect("session/new");
+    let sid = created["sessionId"].as_str().expect("sessionId");
+    _ = client
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": "hello" }],
+            }),
+        )
+        .await
+        .expect("session/prompt");
+    _ = client.close_connection().await;
+}
+
+#[tokio::test]
+async fn untrusted_session_restricts_trust_flag_daemon() {
+    const MARKER: &str = "DAEMON_TRUST_BOUNDARY_MARKER_42";
+
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    std::fs::write(
+        workdir.join("AGENTS.md"),
+        format!("# instructions\n{MARKER}\n"),
+    )
+    .expect("write AGENTS.md");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("ok")))
+        .mount(&server)
+        .await;
+
+    let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), "");
+    let socket_path = dir.path().join("trust-boundary.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    start_isolated_daemon(dir.path(), &socket_path, &config_path, &["--trust"]).await;
+
+    // 1. Session with `untrusted: true` must NOT load AGENTS.md or persist trusted.toml.
+    send_daemon_prompt(&socket_path, &workdir, true).await;
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !String::from_utf8_lossy(&requests[0].body).contains(MARKER),
+        "untrusted session must not include AGENTS.md marker in system prompt"
+    );
+    let trusted_toml = dir.path().join("xdg_state").join("ox").join("trusted.toml");
+    assert!(!trusted_toml.exists());
+
+    // 2. Session without `untrusted: true` against the `--trust` daemon DOES load AGENTS.md.
+    send_daemon_prompt(&socket_path, &workdir, false).await;
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 2);
+    assert!(
+        String::from_utf8_lossy(&requests[1].body).contains(MARKER),
+        "trusted session against --trust daemon must include AGENTS.md marker in system prompt"
+    );
+}
+
 fn write_xdg_mock_config(root: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
     let ox_config_dir = root.join("xdg_config").join("ox");
     std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");

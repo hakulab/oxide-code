@@ -89,7 +89,7 @@ impl From<AgentContextMetadata> for SessionContextSnapshot {
     }
 }
 
-/// Request parameters for `session/fork` including the additive `readOnly` option.
+/// Request parameters for `session/fork` including additive `readOnly` and `untrusted` options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionForkParams {
@@ -104,6 +104,9 @@ pub struct SessionForkParams {
     /// When `true`, restrict the forked session's tool registry to read-only tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// When `true`, force the forked session to treat its workspace as untrusted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 impl SessionForkParams {
@@ -115,6 +118,7 @@ impl SessionForkParams {
             cwd: None,
             mcp_servers: None,
             read_only: false,
+            untrusted: false,
         }
     }
 
@@ -122,6 +126,13 @@ impl SessionForkParams {
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// Forces the forked session to treat its workspace as untrusted.
+    #[must_use]
+    pub const fn with_untrusted(mut self, untrusted: bool) -> Self {
+        self.untrusted = untrusted;
         self
     }
 }

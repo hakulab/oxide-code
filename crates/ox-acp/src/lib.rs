@@ -210,6 +210,9 @@ pub struct AcpSessionRequest {
     pub capability_router: Arc<CapabilityRouter>,
     /// When `true`, restrict the session's tool registry and subagent spawner to read-only tools.
     pub read_only: bool,
+    /// When `true`, force the session to treat its workspace as untrusted even if the host was
+    /// started with `--trust` or the workspace is listed in `trusted.toml`.
+    pub untrusted: bool,
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;

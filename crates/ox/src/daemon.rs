@@ -232,6 +232,7 @@ pub(crate) async fn run_attach(
             None,
             true,
             args.observer,
+            false,
         )?;
         let options = ox_tui::DaemonTuiOptions {
             cwd: workdir,
@@ -242,6 +243,7 @@ pub(crate) async fn run_attach(
             initial_model: None,
             initial_effort: None,
             initial_mode: None,
+            untrusted: false,
         };
         let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
         if let Some(notice) = exit.detach_notice() {
@@ -450,6 +452,7 @@ pub(crate) enum DaemonOverrideMode {
 pub(crate) struct DaemonClientTarget {
     pub(crate) socket_path: PathBuf,
     pub(crate) attachment_max_bytes: usize,
+    strict: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -462,12 +465,91 @@ pub(crate) struct DaemonClientTargetRequest<'a> {
     pub(crate) mode: DaemonOverrideMode,
 }
 
-pub(crate) fn resolve_daemon_client_target(
+pub(crate) async fn resolve_daemon_client_target(
     req: DaemonClientTargetRequest<'_>,
 ) -> Result<Option<DaemonClientTarget>> {
-    resolve_daemon_client_target_with(req, resolve_default_config_path(), |var| {
-        std::env::var(var).ok()
-    })
+    let Some(target) =
+        resolve_daemon_client_target_with(req, resolve_default_config_path(), |var| {
+            std::env::var(var).ok()
+        })?
+    else {
+        return Ok(None);
+    };
+
+    if !req.config_from_cli
+        && let Some(requested_config) = req.workspace.provider.config.as_deref()
+        && !resolve_daemon_config_mismatch(
+            &target.socket_path,
+            requested_config,
+            target.strict,
+            &mut std::io::stderr(),
+        )
+        .await?
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(target))
+}
+
+async fn resolve_daemon_config_mismatch(
+    socket_path: &Path,
+    requested_config: &Path,
+    strict: bool,
+    stderr: &mut impl Write,
+) -> Result<bool> {
+    let mut client = match DaemonClient::connect(socket_path).await {
+        Ok(client) => client,
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(true);
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to connect to ox daemon at {}",
+                    socket_path.display()
+                )
+            });
+        }
+    };
+
+    let status = client.status().await?;
+    _ = client.close_connection().await;
+
+    let requested = canonicalize_or_keep(requested_config);
+    let daemon_config = status
+        .config_path
+        .as_deref()
+        .map(|path| canonicalize_or_keep(Path::new(path)));
+    if daemon_config.as_deref() == Some(requested.as_path()) {
+        return Ok(true);
+    }
+
+    let requested_display = requested.display();
+    let daemon_desc = daemon_config
+        .as_ref()
+        .map_or_else(|| "no config file".to_owned(), |p| p.display().to_string());
+    if strict {
+        bail!(
+            "running ox daemon uses {daemon_desc}, which differs from OX_CONFIG ({requested_display}) \
+             (restart with `ox daemon restart --config {requested_display}` or pass --no-daemon to run standalone)"
+        );
+    }
+
+    _ = writeln!(
+        stderr,
+        "warning: running ox daemon uses {daemon_desc}, which differs from OX_CONFIG ({requested_display}). Running standalone."
+    );
+    Ok(false)
+}
+
+fn canonicalize_or_keep(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn resolve_daemon_client_target_with(
@@ -515,13 +597,13 @@ fn resolve_daemon_client_target_with(
             DaemonMode::Auto => {
                 if is_ci_from(&env_lookup)
                     || req.mode == DaemonOverrideMode::AcpBridge
-                    || validate_daemon_client_overrides(
+                    || find_daemon_client_override_conflict(
                         req.workspace,
                         req.storage,
                         req.config_from_cli,
                         req.mode,
                     )
-                    .is_err()
+                    .is_some()
                 {
                     return Ok(None);
                 }
@@ -533,30 +615,28 @@ fn resolve_daemon_client_target_with(
         req.flags.socket.as_deref(),
         daemon_cfg.socket_path.as_deref(),
     )?;
+    let strict = force_daemon || daemon_cfg.enabled == DaemonMode::Enabled;
     Ok(Some(DaemonClientTarget {
         socket_path,
         attachment_max_bytes,
+        strict,
     }))
 }
 
-pub(crate) fn validate_daemon_client_overrides(
+enum DaemonOverrideConflict {
+    Trust,
+    StartupOnly(Vec<&'static str>),
+    Unsupported(Vec<&'static str>),
+}
+
+fn find_daemon_client_override_conflict(
     workspace: &WorkspaceArgs,
     storage: &SessionStorageArgs,
     config_from_cli: bool,
     mode: DaemonOverrideMode,
-) -> Result<()> {
-    let context = match mode {
-        DaemonOverrideMode::Chat => "in interactive daemon mode",
-        DaemonOverrideMode::Run => "per run in daemon mode",
-        DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
-    };
-
+) -> Option<DaemonOverrideConflict> {
     if workspace.trust {
-        bail!(
-            "--trust cannot be passed {context} because it would widen trust across the shared daemon \
-             (add the directory to $XDG_STATE_HOME/ox/trusted.toml, start the daemon explicitly with \
-             `ox daemon start --trust`, or pass --no-daemon to run standalone)"
-        );
+        return Some(DaemonOverrideConflict::Trust);
     }
 
     let mut daemon_startup_only = Vec::new();
@@ -570,11 +650,7 @@ pub(crate) fn validate_daemon_client_overrides(
         daemon_startup_only.push("--no-session");
     }
     if !daemon_startup_only.is_empty() {
-        let flags = daemon_startup_only.join(", ");
-        bail!(
-            "{flags} cannot be overridden {context} \
-             (configure them on `ox daemon start` / `ox daemon restart`, or pass --no-daemon to run standalone)"
-        );
+        return Some(DaemonOverrideConflict::StartupOnly(daemon_startup_only));
     }
 
     let mut unsupported = Vec::new();
@@ -608,10 +684,46 @@ pub(crate) fn validate_daemon_client_overrides(
         unsupported.push("--max-turns");
     }
     if !unsupported.is_empty() {
-        let flags = unsupported.join(", ");
-        bail!("{flags} cannot be overridden {context} (pass --no-daemon to run standalone)");
+        return Some(DaemonOverrideConflict::Unsupported(unsupported));
     }
-    Ok(())
+    None
+}
+
+pub(crate) fn validate_daemon_client_overrides(
+    workspace: &WorkspaceArgs,
+    storage: &SessionStorageArgs,
+    config_from_cli: bool,
+    mode: DaemonOverrideMode,
+) -> Result<()> {
+    let Some(conflict) =
+        find_daemon_client_override_conflict(workspace, storage, config_from_cli, mode)
+    else {
+        return Ok(());
+    };
+    let context = match mode {
+        DaemonOverrideMode::Chat => "in interactive daemon mode",
+        DaemonOverrideMode::Run => "per run in daemon mode",
+        DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
+    };
+
+    match conflict {
+        DaemonOverrideConflict::Trust => bail!(
+            "--trust cannot be passed {context} because it would widen trust across the shared daemon \
+             (add the directory to $XDG_STATE_HOME/ox/trusted.toml, start the daemon explicitly with \
+             `ox daemon start --trust`, or pass --no-daemon to run standalone)"
+        ),
+        DaemonOverrideConflict::StartupOnly(flags) => {
+            let flags = flags.join(", ");
+            bail!(
+                "{flags} cannot be overridden {context} \
+                 (configure them on `ox daemon start` / `ox daemon restart`, or pass --no-daemon to run standalone)"
+            );
+        }
+        DaemonOverrideConflict::Unsupported(flags) => {
+            let flags = flags.join(", ");
+            bail!("{flags} cannot be overridden {context} (pass --no-daemon to run standalone)");
+        }
+    }
 }
 
 async fn open_or_create_daemon_session(
@@ -813,12 +925,16 @@ async fn run_daemon_foreground(
         trust: trust_flag,
         mode: None,
     };
+    let default_config_path = resolve_default_config_path();
+    let effective_config_path =
+        resolve_config_source(config_path.clone(), default_config_path.clone())
+            .map(|src| canonicalize_or_keep(src.path()));
     let base_ws = WorkspaceRuntime::resolve(
         &base_workspace_args,
-        resolve_default_config_path(),
+        default_config_path,
         ResolveWorkspaceOptions {
             clear_reasoning_effort: true,
-            bundled_package_dirs: None,
+            ..ResolveWorkspaceOptions::default()
         },
     )
     .await?;
@@ -863,6 +979,7 @@ async fn run_daemon_foreground(
     let server = DaemonServer::new(
         DaemonServerConfig {
             socket_path,
+            config_path: effective_config_path,
             auto_started,
             idle_timeout,
             shutdown: shutdown.clone(),
@@ -908,6 +1025,7 @@ impl SessionFactory for DaemonSessionFactory {
             ResolveWorkspaceOptions {
                 clear_reasoning_effort: true,
                 bundled_package_dirs: None,
+                force_untrusted: req.untrusted,
             },
         )
         .await?;
@@ -936,6 +1054,7 @@ impl SessionFactory for DaemonSessionFactory {
             cli_mode: None,
             max_turns: None,
             trust_flag: self.trust_flag,
+            force_untrusted: req.untrusted,
         };
 
         let peer_session_id = req.session_id.clone();

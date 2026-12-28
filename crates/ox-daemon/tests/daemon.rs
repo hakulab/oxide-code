@@ -151,6 +151,7 @@ fn spawn_test_daemon(
     let server = DaemonServer::new(
         DaemonServerConfig {
             socket_path: socket_path.clone(),
+            config_path: None,
             auto_started,
             idle_timeout,
             shutdown: shutdown.clone(),
@@ -706,6 +707,7 @@ async fn plugin_lifecycle_restart_refreshes_session_commands() {
     let server = DaemonServer::new(
         DaemonServerConfig {
             socket_path: socket_path.clone(),
+            config_path: None,
             auto_started: false,
             idle_timeout: None,
             shutdown: shutdown.clone(),

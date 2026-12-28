@@ -34,7 +34,7 @@ When `ox chat` opens an untrusted workspace on an interactive terminal and detec
 | `Continue untrusted` (default) | Opens the session with project-local resources disabled and prompts again on the next launch |
 | `Quit`                         | Exits without starting a session                                                             |
 
-A daemon started explicitly with `ox daemon start --trust` trusts all sessions globally regardless of `trusted.toml` (see [Daemon]).
+A daemon started explicitly with `ox daemon start --trust` trusts sessions globally regardless of `trusted.toml` (see [Daemon]), except when an interactive client chooses `Continue untrusted`, which enforces an untrusted session for that client.
 
 ### Non-Interactive Default and Revocation
 

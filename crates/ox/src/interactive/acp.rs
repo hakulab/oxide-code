@@ -42,7 +42,7 @@ use crate::workspace::{
     SessionPluginLease, SessionToolOverlay, SubagentWiring, WorkspacePlugins, WorkspaceRuntime,
     build_attachment_resolver, build_tool_registry_with_overlay,
     collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
-    resolve_initial_session_mode, resolve_official_plugin_binary, resolve_workspace_trust,
+    resolve_initial_session_mode, resolve_official_plugin_binary, resolve_session_trust,
     spawn_single_plugin,
 };
 
@@ -55,7 +55,8 @@ pub(crate) async fn run_acp(acp: AcpArgs, config_from_cli: bool) -> Result<()> {
             storage: &acp.session,
             config_from_cli,
             mode: crate::daemon::DaemonOverrideMode::AcpBridge,
-        })?
+        })
+        .await?
     {
         return crate::daemon::run_acp_daemon_bridge(&target.socket_path).await;
     }
@@ -69,7 +70,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         resolve_default_config_path(),
         ResolveWorkspaceOptions {
             clear_reasoning_effort: true,
-            bundled_package_dirs: None,
+            ..ResolveWorkspaceOptions::default()
         },
     )
     .await?;
@@ -183,7 +184,7 @@ impl StandaloneAcpSessionFactory {
             Some(dir) => resolve_workdir(Some(dir.clone()))?,
             None => self.base_ws.workdir.clone(),
         };
-        let trust = resolve_workspace_trust(&workdir, self.trust_flag);
+        let trust = resolve_session_trust(&workdir, self.trust_flag, req.untrusted);
         let leased = self.acquire_session_plugins(&workdir, trust).await?;
         let SessionPluginLease {
             plugins,
@@ -200,6 +201,7 @@ impl StandaloneAcpSessionFactory {
             cli_mode: self.cli_mode,
             max_turns: self.max_turns,
             trust_flag: self.trust_flag,
+            force_untrusted: req.untrusted,
         };
         let session =
             create_session_for_workspace(&self.base_ws, &plugins, options, req, host_callbacks)
@@ -237,6 +239,7 @@ pub(crate) struct AcpSessionOptions<'a> {
     pub(crate) cli_mode: Option<SessionMode>,
     pub(crate) max_turns: Option<usize>,
     pub(crate) trust_flag: bool,
+    pub(crate) force_untrusted: bool,
 }
 
 #[cfg(test)]
@@ -313,6 +316,7 @@ impl AcpSessionFactory {
                 cli_mode: self.cli_mode,
                 max_turns: self.max_turns,
                 trust_flag: self.trust_flag,
+                force_untrusted: req.untrusted,
             },
             req,
             host_callbacks,
@@ -350,11 +354,11 @@ impl AcpSessionBuilder<'_> {
         req: AcpSessionRequest,
         host_callbacks: SessionCallbackSet,
     ) -> Result<AcpSession> {
-        let workdir = match req.cwd {
-            Some(dir) => resolve_workdir(Some(dir))?,
-            None => self.ws.workdir.clone(),
-        };
-        let trust = resolve_workspace_trust(&workdir, self.options.trust_flag);
+        let workdir = req
+            .cwd
+            .map_or_else(|| Ok(self.ws.workdir.clone()), |d| resolve_workdir(Some(d)))?;
+        let untrusted = self.options.force_untrusted || req.untrusted;
+        let trust = resolve_session_trust(&workdir, self.options.trust_flag, untrusted);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
 
         let skills = discover_skills(

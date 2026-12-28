@@ -134,6 +134,8 @@ pub(crate) struct RawClientSessionCapabilities {
 pub(crate) struct SessionNewParams {
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) mcp_servers: Option<Value>,
+    #[serde(default)]
+    pub(crate) untrusted: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -168,6 +170,8 @@ pub(crate) struct SessionLoadParams {
     pub(crate) session_id: String,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) mcp_servers: Option<Value>,
+    #[serde(default)]
+    pub(crate) untrusted: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -1153,21 +1153,22 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Ok(());
         };
 
-        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
-            _ = self.writer.send_error(id, err).await?;
-            return Ok(());
-        }
-        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+        let mcp_servers = match validate_cwd_param(parsed.cwd.as_deref())
+            .and_then(|()| parse_mcp_servers(parsed.mcp_servers))
+        {
             Ok(servers) => servers,
-            Err(err) => {
-                _ = self.writer.send_error(id, err).await?;
-                return Ok(());
-            }
+            Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
         };
 
         let session_id = generate_session_id();
         let built = self
-            .build_session_request(session_id.clone(), parsed.cwd, mcp_servers, false)
+            .build_session_request(
+                session_id.clone(),
+                parsed.cwd,
+                mcp_servers,
+                false,
+                parsed.untrusted,
+            )
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1354,16 +1355,11 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Ok(());
         };
 
-        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
-            _ = self.writer.send_error(id, err).await?;
-            return Ok(());
-        }
-        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+        let mcp_servers = match validate_cwd_param(parsed.cwd.as_deref())
+            .and_then(|()| parse_mcp_servers(parsed.mcp_servers))
+        {
             Ok(servers) => servers,
-            Err(err) => {
-                _ = self.writer.send_error(id, err).await?;
-                return Ok(());
-            }
+            Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
         };
 
         self.host.await_closing_session(&parsed.session_id).await;
@@ -1382,7 +1378,13 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(forked.id.clone(), cwd, mcp_servers, parsed.read_only)
+            .build_session_request(
+                forked.id.clone(),
+                cwd,
+                mcp_servers,
+                parsed.read_only,
+                parsed.untrusted,
+            )
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1928,6 +1930,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             mcp_servers,
             id,
             replay_history,
+            untrusted: parsed.untrusted,
         };
         let result = self
             .open_persisted_session_locked(&store, open, activation_guard)
@@ -1949,6 +1952,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             mcp_servers,
             id,
             replay_history,
+            untrusted,
         } = open;
 
         // In multi-client daemon mode, if the session is already live, attach to it instead of
@@ -1977,7 +1981,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(session_id.clone(), cwd, mcp_servers, false)
+            .build_session_request(session_id.clone(), cwd, mcp_servers, false, untrusted)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -2263,6 +2267,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         cwd: Option<PathBuf>,
         mcp_servers: Vec<AcpMcpServer>,
         read_only: bool,
+        untrusted: bool,
     ) -> BuiltSessionRequest {
         self.client_rpc.reopen_session(&session_id);
 
@@ -2335,6 +2340,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             mcp_servers,
             capability_router: Arc::clone(&capability_router),
             read_only,
+            untrusted,
         };
         BuiltSessionRequest {
             req,
@@ -2447,6 +2453,7 @@ struct PersistedSessionOpen {
     mcp_servers: Vec<AcpMcpServer>,
     id: Option<Value>,
     replay_history: bool,
+    untrusted: bool,
 }
 
 struct BuiltSessionRequest {

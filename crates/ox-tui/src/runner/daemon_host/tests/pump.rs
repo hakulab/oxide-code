@@ -345,6 +345,7 @@ async fn handshake_startup_variants_and_initial_options() {
             initial_model: Some("override-model".to_owned()),
             initial_effort: Some(ReasoningEffort::Low),
             initial_mode: Some(SessionMode::Yolo),
+            untrusted: false,
         };
         let res = DaemonRunnerHost::connect(client, opts, None, false)
             .await
@@ -363,20 +364,29 @@ async fn handshake_startup_variants_and_initial_options() {
     }
 }
 
+fn default_daemon_opts(startup: DaemonSessionStartup) -> DaemonTuiOptions {
+    DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+        untrusted: false,
+    }
+}
+
 #[tokio::test]
 async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::Pick,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::Pick),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
     let mut daemon_rx =
         RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("daemon_rx");
     let mut app = App::new("mock-model").with_daemon_mode(true);
@@ -484,6 +494,7 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let mut res = DaemonRunnerHost::connect(client, opts, None, false)
         .await
@@ -570,6 +581,7 @@ async fn observer_guards_reject_mutations_and_preserve_observer_on_switch() {
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let mut res = DaemonRunnerHost::connect(client, opts, None, false)
         .await
@@ -739,6 +751,7 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
         initial_model: None,
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let mut res = DaemonRunnerHost::connect(client, opts, None, false)
         .await
@@ -851,16 +864,14 @@ async fn quit_closes_when_last_client_and_detaches_when_other_clients_remain() {
         })
     });
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect sole");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect sole");
     assert!(RunnerHost::<TestBackend>::quit_daemon_session(
         &mut res.host
     ));
@@ -898,16 +909,14 @@ async fn quit_closes_when_last_client_and_detaches_when_other_clients_remain() {
         })
     });
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect shared");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect shared");
     assert!(RunnerHost::<TestBackend>::quit_daemon_session(
         &mut res.host
     ));
@@ -938,19 +947,17 @@ async fn observer_quit_and_interactive_detach_never_send_session_close() {
     // Observer `/quit` detaches without sending `session/close`.
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::Attach {
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::Attach {
             session_id: "s-live".to_owned(),
             mode: DaemonAttachMode::Observer,
-        },
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect observer");
+        }),
+        None,
+        false,
+    )
+    .await
+    .expect("connect observer");
     assert!(RunnerHost::<TestBackend>::quit_daemon_session(
         &mut res.host
     ));
@@ -964,16 +971,14 @@ async fn observer_quit_and_interactive_detach_never_send_session_close() {
     // Interactive `/detach` detaches without sending `session/close`.
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect detach");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect detach");
     assert!(RunnerHost::<TestBackend>::detach_from_daemon(&mut res.host));
     let exit = res.host.finish().await;
     assert_eq!(exit.detached_session_id.as_deref(), Some("s-new"));
@@ -1021,6 +1026,7 @@ async fn handshake_fails_fast_when_initial_model_is_rejected() {
         initial_model: Some("missing-model".to_owned()),
         initial_effort: None,
         initial_mode: None,
+        untrusted: false,
     };
     let err = DaemonRunnerHost::connect(client, opts, None, false)
         .await
@@ -1037,16 +1043,14 @@ async fn handshake_fails_fast_when_initial_model_is_rejected() {
 async fn runtime_model_switch_confirms_on_ok_and_preserves_model_on_error() {
     let daemon = spawn_model_switch_daemon();
     let client = daemon.connect().await;
-    let opts = DaemonTuiOptions {
-        cwd: PathBuf::from("/work"),
-        startup: DaemonSessionStartup::New,
-        initial_model: None,
-        initial_effort: None,
-        initial_mode: None,
-    };
-    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
-        .await
-        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
     assert_eq!(res.initial_config.model.as_deref(), Some("primary"));
     assert_eq!(res.initial_config.model_options.len(), 2);
     assert_eq!(res.initial_config.model_options[0].value, "primary");
@@ -1118,13 +1122,7 @@ async fn daemon_handle_switch_model_does_not_optimistically_mutate_and_guards_un
     let client = daemon.connect().await;
     let mut res = DaemonRunnerHost::connect(
         client,
-        DaemonTuiOptions {
-            cwd: PathBuf::from("/work"),
-            startup: DaemonSessionStartup::Pick,
-            initial_model: None,
-            initial_effort: None,
-            initial_mode: None,
-        },
+        default_daemon_opts(DaemonSessionStartup::Pick),
         None,
         false,
     )
@@ -1163,13 +1161,7 @@ async fn daemon_handle_switch_model_does_not_optimistically_mutate_and_guards_un
     let client2 = daemon2.connect().await;
     let mut bound = DaemonRunnerHost::connect(
         client2,
-        DaemonTuiOptions {
-            cwd: PathBuf::from("/work"),
-            startup: DaemonSessionStartup::New,
-            initial_model: None,
-            initial_effort: None,
-            initial_mode: None,
-        },
+        default_daemon_opts(DaemonSessionStartup::New),
         None,
         false,
     )
@@ -1201,6 +1193,77 @@ async fn daemon_handle_switch_model_does_not_optimistically_mutate_and_guards_un
         "daemon switch_model must wait for RPC confirmation before emitting a notice"
     );
     _ = bound.host.finish().await;
+}
+
+#[tokio::test]
+async fn untrusted_option_propagates_to_session_new_load_and_fork_and_omits_when_false() {
+    for untrusted in [false, true] {
+        for (startup, method) in [
+            (DaemonSessionStartup::New, "session/new"),
+            (
+                DaemonSessionStartup::Resume("s-offline".to_owned()),
+                "session/load",
+            ),
+            (
+                DaemonSessionStartup::Fork(Some("s-1".to_owned())),
+                SESSION_FORK_METHOD,
+            ),
+        ] {
+            let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+            let client = daemon.connect().await;
+            let opts = DaemonTuiOptions {
+                cwd: PathBuf::from("/work"),
+                startup,
+                initial_model: None,
+                initial_effort: None,
+                initial_mode: None,
+                untrusted,
+            };
+            let res = DaemonRunnerHost::connect(client, opts, None, false)
+                .await
+                .expect("connect");
+            _ = res.host.finish().await;
+
+            let recorded = daemon.recorded.lock().expect("lock");
+            let (_, params) = recorded
+                .iter()
+                .find(|(m, _)| m == method)
+                .unwrap_or_else(|| panic!("expected {method} RPC"));
+            if untrusted {
+                assert_eq!(params.get("untrusted"), Some(&json!(true)), "{method}");
+            } else {
+                assert!(
+                    params.get("untrusted").is_none(),
+                    "{method} must omit untrusted when false: {params}"
+                );
+            }
+        }
+    }
+
+    // Also verify runtime `fork_session` propagates `untrusted`.
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+        untrusted: true,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect");
+    _ = RunnerHost::<TestBackend>::fork_session(&mut res.host, None, ForkPoint::Head, None, false)
+        .await
+        .expect("fork_session");
+    _ = res.host.finish().await;
+    let recorded = daemon.recorded.lock().expect("lock");
+    let (_, fork_params) = recorded
+        .iter()
+        .find(|(m, _)| m == SESSION_FORK_METHOD)
+        .expect("expected session/fork");
+    assert_eq!(fork_params.get("untrusted"), Some(&json!(true)));
 }
 
 fn spawn_model_switch_daemon() -> MockDaemon {

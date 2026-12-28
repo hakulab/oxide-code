@@ -47,7 +47,7 @@ use crate::workspace::{
     ProcessPluginDiscoveryEnv, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
     collect_skill_roots, discover_skills, flatten_plugin_prompt_sections, persist_workspace_trust,
     prepare_workspace_trust_prompt, resolve_effective_plugins_with_ctx,
-    resolve_initial_session_mode, resolve_workspace_trust, shutdown_plugins,
+    resolve_initial_session_mode, resolve_session_trust, shutdown_plugins,
     start_peer_session_handle, update_plugin_prompt_section_cache,
 };
 
@@ -76,6 +76,12 @@ impl ChatBuildOptions {
     }
 }
 
+enum TrustPromptOutcome {
+    Proceed,
+    Untrusted,
+    Quit,
+}
+
 pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()> {
     let daemon_target = resolve_daemon_client_target(DaemonClientTargetRequest {
         flags: &chat.daemon,
@@ -84,17 +90,26 @@ pub(crate) async fn run_chat(chat: ChatArgs, config_from_cli: bool) -> Result<()
         storage: &chat.session.storage,
         config_from_cli,
         mode: DaemonOverrideMode::Chat,
-    })?;
+    })
+    .await?;
     let workdir = resolve_workdir(chat.workspace.cwd.clone())?;
-    if !confirm_interactive_workspace_trust(
+    let untrusted = match confirm_interactive_workspace_trust(
         &workdir,
         chat.workspace.trust,
         chat.workspace.provider.config.as_deref(),
     )? {
-        return Ok(());
-    }
+        TrustPromptOutcome::Proceed => false,
+        TrustPromptOutcome::Untrusted => true,
+        TrustPromptOutcome::Quit => return Ok(()),
+    };
     if let Some(target) = daemon_target {
-        return Box::pin(run_chat_via_daemon(chat, workdir, target.socket_path)).await;
+        return Box::pin(run_chat_via_daemon(
+            chat,
+            workdir,
+            target.socket_path,
+            untrusted,
+        ))
+        .await;
     }
 
     let (agent, app, active_plugins) = Box::pin(build_chat_agent(
@@ -114,13 +129,13 @@ fn confirm_interactive_workspace_trust(
     workdir: &Path,
     trust_flag: bool,
     explicit_config: Option<&Path>,
-) -> Result<bool> {
+) -> Result<TrustPromptOutcome> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Ok(true);
+        return Ok(TrustPromptOutcome::Proceed);
     }
 
     let Some(detected_items) = prepare_workspace_trust_prompt(workdir, trust_flag) else {
-        return Ok(true);
+        return Ok(TrustPromptOutcome::Proceed);
     };
     let prompt = WorkspaceTrustPrompt {
         workdir: workdir.to_path_buf(),
@@ -130,11 +145,11 @@ fn confirm_interactive_workspace_trust(
     match prompt_workspace_trust_tui(&prompt, &theme)? {
         TrustPromptChoice::Trust => {
             persist_workspace_trust(workdir)?;
-            Ok(true)
+            Ok(TrustPromptOutcome::Proceed)
         }
 
-        TrustPromptChoice::Untrusted => Ok(true),
-        TrustPromptChoice::Quit => Ok(false),
+        TrustPromptChoice::Untrusted => Ok(TrustPromptOutcome::Untrusted),
+        TrustPromptChoice::Quit => Ok(TrustPromptOutcome::Quit),
     }
 }
 
@@ -151,7 +166,12 @@ fn resolve_trust_prompt_theme(explicit_config: Option<&Path>) -> Theme {
     resolve_theme(raw_tui.theme.as_deref()).unwrap_or_default()
 }
 
-async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: PathBuf) -> Result<()> {
+async fn run_chat_via_daemon(
+    chat: ChatArgs,
+    workdir: PathBuf,
+    socket_path: PathBuf,
+    untrusted: bool,
+) -> Result<()> {
     let session_mode = chat.session.to_mode()?;
     let startup = match session_mode.as_ref() {
         Some(SessionMode::Resume(id)) => DaemonSessionStartup::Resume(id.clone()),
@@ -169,6 +189,7 @@ async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: Path
         chat.session.storage.session_db.clone(),
         session_mode.is_some(),
         false,
+        untrusted,
     )?;
 
     let options = DaemonTuiOptions {
@@ -177,6 +198,7 @@ async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: Path
         initial_model: chat.workspace.provider.model,
         initial_effort: chat.workspace.provider.reasoning_effort,
         initial_mode: chat.workspace.mode,
+        untrusted,
     };
     let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
     if let Some(notice) = exit.detach_notice() {
@@ -201,8 +223,9 @@ pub(crate) fn build_daemon_tui_app(
     session_db: Option<PathBuf>,
     load_session_store: bool,
     read_only: bool,
+    untrusted: bool,
 ) -> Result<App> {
-    let trust = resolve_workspace_trust(workdir, false);
+    let trust = resolve_session_trust(workdir, false, untrusted);
     let plugin_env = ProcessPluginDiscoveryEnv::from_process();
     build_daemon_tui_app_with(
         explicit_config,
@@ -478,6 +501,7 @@ async fn resolve_chat_workspace(
         ResolveWorkspaceOptions {
             clear_reasoning_effort: false,
             bundled_package_dirs: options.bundled_package_dirs.clone(),
+            force_untrusted: false,
         },
     )
     .await?;
@@ -1078,7 +1102,7 @@ mod tests {
         )
         .expect("write config");
 
-        let mut app = build_daemon_tui_app(Some(&cfg_path), dir.path(), None, false, true)
+        let mut app = build_daemon_tui_app(Some(&cfg_path), dir.path(), None, false, true, false)
             .expect("build_daemon_tui_app");
         assert!(app.is_daemon_mode());
         assert!(app.active_session().is_read_only());
