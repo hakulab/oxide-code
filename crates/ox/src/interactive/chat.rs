@@ -188,8 +188,8 @@ async fn run_chat_via_daemon(chat: ChatArgs, workdir: PathBuf, socket_path: Path
         initial_mode: chat.workspace.mode,
     };
     let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
-    if let Some(session_id) = exit.detached_session_id {
-        eprintln!("[daemon] detached from {session_id} (re-attach with: ox attach {session_id})");
+    if let Some(notice) = exit.detach_notice() {
+        eprintln!("{notice}");
     }
     Ok(())
 }

@@ -380,7 +380,10 @@ async fn session_close_tears_down_background_subagent_blocked_on_permission() {
         loop {
             let frame = harness.read().await.expect("read close frame");
             if frame.get("id") == Some(&json!(10)) {
-                assert_eq!(frame["result"], json!({}));
+                assert_eq!(
+                    frame["result"],
+                    json!({ "closed": true, "detached": false, "remainingClients": 0 })
+                );
                 break;
             }
         }

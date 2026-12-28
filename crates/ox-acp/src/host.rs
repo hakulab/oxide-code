@@ -24,9 +24,10 @@ use ox_jsonrpc::{
 };
 use ox_protocol::plugin::EnqueueDelivery;
 use ox_protocol::session::{
-    SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
-    SESSION_STEERING_METHOD, SessionBtwParams, SessionCompactParams, SessionContextMetadataParams,
+    SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
+    SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD,
+    SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams,
+    SessionCloseResult, SessionCompactParams, SessionContextMetadataParams,
     SessionDetachTaskParams, SessionForkParams, SessionRewindParams,
 };
 use ox_sys::sync::lock_unpoisoned;
@@ -239,6 +240,17 @@ struct HostedSession {
     client_router: Arc<AttachedClientRouter>,
     capability_router: Arc<CapabilityRouter>,
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
+}
+
+enum SessionCloseAction {
+    Detach {
+        event_bus: Arc<SessionEventBus>,
+        client_router: Arc<AttachedClientRouter>,
+        capability_router: Arc<CapabilityRouter>,
+        remaining_clients: usize,
+    },
+    Close(HostedSession),
+    NotFound,
 }
 
 struct HostState {
@@ -952,7 +964,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             "session/load" => self.handle_session_load(req.id, req.params).await?,
             "session/resume" => self.handle_session_resume(req.id, req.params).await?,
             SESSION_FORK_METHOD => self.handle_session_fork(req.id, req.params).await?,
-            "session/close" => self.handle_session_close(req.id, req.params).await?,
+            SESSION_CLOSE_METHOD => self.handle_session_close(req.id, req.params).await?,
             "session/set_mode" => self.handle_session_set_mode(req.id, req.params).await?,
             "session/set_config_option" => {
                 self.handle_session_set_config_option(req.id, req.params)
@@ -1436,34 +1448,35 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         params: Option<Value>,
     ) -> Result<()> {
         let Some(parsed) = self
-            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .parse_params::<SessionCloseParams>(id.as_ref(), params)
             .await?
         else {
             return Ok(());
         };
 
-        let hosted = {
-            let mut guard = lock_unpoisoned(&self.host.state);
-            match check_session_mutation_access(
-                &guard,
-                self.client_id,
-                &parsed.session_id,
-                RpcError::invalid_params,
-            ) {
-                Ok(()) => {
-                    let hosted = guard.sessions.remove(&parsed.session_id);
-                    for attached in guard.client_attachments.values_mut() {
-                        attached.remove(&parsed.session_id);
-                    }
-                    Ok(hosted)
+        let hosted = match self.take_session_close_action(&parsed.session_id, parsed.if_last_client)
+        {
+            Ok(SessionCloseAction::Detach {
+                event_bus,
+                client_router,
+                capability_router,
+                remaining_clients,
+            }) => {
+                event_bus.unsubscribe(self.client_id);
+                capability_router.detach_client(self.client_id);
+                client_router.detach(self.client_id);
+                if let Some(id) = id {
+                    let result = serde_json::to_value(SessionCloseResult {
+                        closed: false,
+                        detached: true,
+                        remaining_clients,
+                    })?;
+                    _ = self.writer.send_result(id, result).await?;
                 }
-                Err(err) => Err(err),
+                return Ok(());
             }
-        };
-
-        let hosted = match hosted {
-            Ok(Some(hosted)) => hosted,
-            Ok(None) => {
+            Ok(SessionCloseAction::Close(hosted)) => hosted,
+            Ok(SessionCloseAction::NotFound) => {
                 let session_id = &parsed.session_id;
                 _ = self
                     .writer
@@ -1501,6 +1514,44 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         }
         self.host.retire_task(parsed.session_id, hosted.handle.join);
         Ok(())
+    }
+
+    fn take_session_close_action(
+        &self,
+        session_id: &str,
+        if_last_client: bool,
+    ) -> std::result::Result<SessionCloseAction, RpcError> {
+        let mut guard = lock_unpoisoned(&self.host.state);
+        check_session_mutation_access(
+            &guard,
+            self.client_id,
+            session_id,
+            RpcError::invalid_params,
+        )?;
+        let other_clients = guard
+            .client_attachments
+            .iter()
+            .filter(|(cid, attached)| **cid != self.client_id && attached.contains_key(session_id))
+            .count();
+        if if_last_client && other_clients > 0 {
+            if let Some(attached) = guard.client_attachments.get_mut(&self.client_id) {
+                attached.remove(session_id);
+            }
+            return Ok(guard.sessions.get(session_id).map_or(
+                SessionCloseAction::NotFound,
+                |hosted| SessionCloseAction::Detach {
+                    event_bus: Arc::clone(&hosted.event_bus),
+                    client_router: Arc::clone(&hosted.client_router),
+                    capability_router: Arc::clone(&hosted.capability_router),
+                    remaining_clients: other_clients,
+                },
+            ));
+        }
+        let hosted = guard.sessions.remove(session_id);
+        for attached in guard.client_attachments.values_mut() {
+            attached.remove(session_id);
+        }
+        Ok(hosted.map_or(SessionCloseAction::NotFound, SessionCloseAction::Close))
     }
 
     async fn handle_session_set_mode(
@@ -2616,7 +2667,7 @@ mod tests {
     use ox_core::tools::ToolRegistry;
     use ox_jsonrpc::INVALID_REQUEST;
     use ox_protocol::plugin::EnqueueDelivery;
-    use ox_protocol::session::SESSION_STEERING_METHOD;
+    use ox_protocol::session::{SESSION_CLOSE_METHOD, SESSION_STEERING_METHOD, SessionCloseResult};
     use ox_sys::sync::lock_unpoisoned;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -3430,16 +3481,21 @@ mod tests {
             id: Option<Value>,
             params: Option<Value>,
         ) -> Result<ExtraMethodOutcome> {
-            if method == "test/attach_observer" {
+            if method == "test/attach_observer" || method == "test/attach_interactive" {
                 let sid = params
                     .as_ref()
                     .and_then(|p| p.get("sessionId"))
                     .and_then(Value::as_str)
                     .expect("sessionId");
+                let mode = if method == "test/attach_observer" {
+                    AttachMode::Observer
+                } else {
+                    AttachMode::Interactive
+                };
                 _ = ctx
-                    .attach_session(sid, AttachMode::Observer, ReplayMode::None)
+                    .attach_session(sid, mode, ReplayMode::None)
                     .await
-                    .expect("attach observer");
+                    .expect("attach client");
                 if let Some(id) = id {
                     _ = ctx.writer.send_result(id, json!({ "ok": true })).await?;
                 }
@@ -3802,6 +3858,180 @@ mod tests {
 
         drop(w1);
         conn1.await.expect("join").expect("ok");
+        host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn session_close_if_last_client_detaches_multi_client_and_closes_when_last() {
+        let dir = TempDir::new().expect("tempdir");
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(SimpleFactory {
+                workdir: dir.path().to_path_buf(),
+            }),
+        );
+
+        let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+        let (mut c2_w, mut c2_r, c2_task) =
+            spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+        let created = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": { "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        let attached = send_test_rpc(
+            &mut c2_w,
+            &mut c2_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "test/attach_interactive",
+                "params": { "sessionId": session_id }
+            }),
+        )
+        .await;
+        assert!(attached.get("result").is_some());
+        assert_eq!(host.live_session_count(), 1);
+        assert_eq!(host.list_live_sessions(None)[0].attached_clients, 2);
+
+        // Client 1 closes with `ifLastClient: true`: detaches only, leaving session live for c2.
+        let close1 = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": SESSION_CLOSE_METHOD,
+                "params": { "sessionId": session_id, "ifLastClient": true }
+            }),
+        )
+        .await;
+        let res1: SessionCloseResult =
+            serde_json::from_value(close1["result"].clone()).expect("decode close1");
+        assert_eq!(
+            res1,
+            SessionCloseResult {
+                closed: false,
+                detached: true,
+                remaining_clients: 1,
+            }
+        );
+        assert_eq!(host.live_session_count(), 1);
+        assert_eq!(host.list_live_sessions(None)[0].attached_clients, 1);
+
+        // Client 2 is now the last attached client: `ifLastClient: true` closes the session.
+        let close2 = send_test_rpc(
+            &mut c2_w,
+            &mut c2_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": SESSION_CLOSE_METHOD,
+                "params": { "sessionId": session_id, "ifLastClient": true }
+            }),
+        )
+        .await;
+        let res2: SessionCloseResult =
+            serde_json::from_value(close2["result"].clone()).expect("decode close2");
+        assert_eq!(
+            res2,
+            SessionCloseResult {
+                closed: true,
+                detached: false,
+                remaining_clients: 0,
+            }
+        );
+        assert_eq!(host.live_session_count(), 0);
+
+        drop(c1_w);
+        drop(c2_w);
+        c1_task.await.expect("c1 join").expect("c1 ok");
+        c2_task.await.expect("c2 join").expect("c2 ok");
+        host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn session_close_without_if_last_client_closes_unconditionally() {
+        let dir = TempDir::new().expect("tempdir");
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(SimpleFactory {
+                workdir: dir.path().to_path_buf(),
+            }),
+        );
+
+        let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+        let (mut c2_w, mut c2_r, c2_task) =
+            spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+        let created = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": { "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        let attached = send_test_rpc(
+            &mut c2_w,
+            &mut c2_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "test/attach_interactive",
+                "params": { "sessionId": session_id }
+            }),
+        )
+        .await;
+        assert!(attached.get("result").is_some());
+
+        let close = send_test_rpc(
+            &mut c1_w,
+            &mut c1_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": SESSION_CLOSE_METHOD,
+                "params": { "sessionId": session_id, "ifLastClient": false }
+            }),
+        )
+        .await;
+        let res: SessionCloseResult =
+            serde_json::from_value(close["result"].clone()).expect("decode close");
+        assert_eq!(
+            res,
+            SessionCloseResult {
+                closed: true,
+                detached: false,
+                remaining_clients: 0,
+            }
+        );
+        assert_eq!(host.live_session_count(), 0);
+
+        drop(c1_w);
+        drop(c2_w);
+        c1_task.await.expect("c1 join").expect("c1 ok");
+        c2_task.await.expect("c2 join").expect("c2 ok");
         host.shutdown_all().await;
     }
 

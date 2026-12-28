@@ -14,8 +14,9 @@ use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonAttachParams, DaemonAttachResult, DaemonDetachParams, DaemonFrame,
     DaemonListSessionsParams, DaemonListSessionsResult, DaemonSessionInfo, SESSION_BTW_METHOD,
-    SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD,
-    SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD, SessionBtwParams,
+    SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
+    SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams, SessionCloseResult,
     SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
     SessionContextMetadataResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
     SessionRewindResult,
@@ -34,7 +35,10 @@ use super::translate::{
     TranslatedSessionUpdate, build_permission_request_from_rpc, rpc_id_to_string,
     translate_session_update,
 };
-use super::{ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonHostEvent, encode_content_blocks};
+use super::{
+    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonHostEvent, DaemonQuitOutcome,
+    encode_content_blocks,
+};
 
 pub(super) struct DaemonPumpStartup {
     pub(super) replayed_from_snapshot: bool,
@@ -84,6 +88,14 @@ enum PendingRpcKind {
     ContextMetadata,
     DetachAck {
         ack_tx: oneshot::Sender<()>,
+    },
+    CloseBeforeShutdown {
+        session_id: String,
+        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+    },
+    QuitAck {
+        outcome: DaemonQuitOutcome,
+        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
     },
     FireAndForget,
 }
@@ -371,6 +383,9 @@ impl DaemonPump {
             }
             DaemonCommand::DetachAndClose { session_id, ack_tx } => {
                 self.cmd_detach_and_close(session_id, ack_tx).await
+            }
+            DaemonCommand::CloseAndShutdown { session_id, ack_tx } => {
+                self.cmd_close_and_shutdown(session_id, ack_tx).await
             }
         }
     }
@@ -717,6 +732,22 @@ impl DaemonPump {
             .await
     }
 
+    async fn cmd_close_and_shutdown(
+        &mut self,
+        session_id: String,
+        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+    ) -> bool {
+        self.send_typed_rpc(
+            SESSION_CLOSE_METHOD,
+            SessionCloseParams {
+                session_id: session_id.clone(),
+                if_last_client: true,
+            },
+            PendingRpcKind::CloseBeforeShutdown { session_id, ack_tx },
+        )
+        .await
+    }
+
     async fn handle_frame(&mut self, frame: DaemonFrame) -> bool {
         match frame {
             DaemonFrame::Notification(notification) => self.handle_notification(&notification),
@@ -981,6 +1012,32 @@ impl DaemonPump {
             }
             PendingRpcKind::DetachAck { ack_tx } => {
                 _ = ack_tx.send(());
+                return false;
+            }
+            PendingRpcKind::CloseBeforeShutdown { session_id, ack_tx } => {
+                let outcome = match decode_rpc_result::<SessionCloseResult>(resp) {
+                    Ok(res) if res.detached => DaemonQuitOutcome {
+                        closed: false,
+                        detached_session_id: Some(session_id),
+                        detached_other_clients: res.remaining_clients,
+                    },
+                    Ok(res) => DaemonQuitOutcome {
+                        closed: res.closed,
+                        detached_session_id: None,
+                        detached_other_clients: 0,
+                    },
+                    Err(_) => DaemonQuitOutcome::default(),
+                };
+                return self
+                    .send_rpc_or_disconnect(
+                        "shutdown",
+                        json!({}),
+                        PendingRpcKind::QuitAck { outcome, ack_tx },
+                    )
+                    .await;
+            }
+            PendingRpcKind::QuitAck { outcome, ack_tx } => {
+                _ = ack_tx.send(outcome);
                 return false;
             }
             PendingRpcKind::FireAndForget => {}

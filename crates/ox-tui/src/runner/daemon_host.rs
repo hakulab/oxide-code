@@ -96,6 +96,38 @@ pub struct DaemonTuiOptions {
 pub struct DaemonTuiExit {
     /// Session ID detached cleanly without stopping the daemon session.
     pub detached_session_id: Option<String>,
+    /// Number of other clients still attached when `/quit` detached while keeping the session live.
+    pub detached_other_clients: usize,
+}
+
+impl DaemonTuiExit {
+    /// Formats the terminal status line to print on stderr when the session was detached.
+    #[must_use]
+    pub fn detach_notice(&self) -> Option<String> {
+        let session_id = self.detached_session_id.as_deref()?;
+        if self.detached_other_clients > 0 {
+            let noun = if self.detached_other_clients == 1 {
+                "client"
+            } else {
+                "clients"
+            };
+            Some(format!(
+                "[daemon] detached from {session_id} ({} other {noun} still attached, re-attach with: ox attach {session_id})",
+                self.detached_other_clients
+            ))
+        } else {
+            Some(format!(
+                "[daemon] detached from {session_id} (re-attach with: ox attach {session_id})"
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct DaemonQuitOutcome {
+    pub(super) closed: bool,
+    pub(super) detached_session_id: Option<String>,
+    pub(super) detached_other_clients: usize,
 }
 
 /// Out-of-band events delivered from the daemon socket-pump task to the TUI event loop.
@@ -232,6 +264,15 @@ pub(super) enum DaemonCommand {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<()>,
     },
+    CloseAndShutdown {
+        session_id: String,
+        ack_tx: oneshot::Sender<DaemonQuitOutcome>,
+    },
+}
+
+enum PendingExitAck {
+    Detach(oneshot::Receiver<()>),
+    Quit(oneshot::Receiver<DaemonQuitOutcome>),
 }
 
 /// [`RunnerHost`] implementation backed by an `ox daemon` Unix-socket connection.
@@ -244,7 +285,7 @@ pub(super) struct DaemonRunnerHost {
     detached: Arc<AtomicBool>,
     disconnected: Arc<AtomicBool>,
     detached_session_id: Option<String>,
-    detach_ack_rx: Option<oneshot::Receiver<()>>,
+    exit_ack_rx: Option<PendingExitAck>,
     pump_task: Option<JoinHandle<()>>,
     btw_counter: AtomicU64,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
@@ -350,7 +391,7 @@ impl DaemonRunnerHost {
             detached: Arc::new(AtomicBool::new(false)),
             disconnected,
             detached_session_id: None,
-            detach_ack_rx: None,
+            exit_ack_rx: None,
             pump_task: Some(pump_task),
             btw_counter: AtomicU64::new(1),
             doctor_runner,
@@ -390,31 +431,83 @@ impl DaemonRunnerHost {
             .is_ok()
         {
             self.detached_session_id = sid;
-            self.detach_ack_rx = Some(ack_rx);
+            self.exit_ack_rx = Some(PendingExitAck::Detach(ack_rx));
         }
         true
     }
 
-    /// Waits briefly for the background pump to flush `daemon/detach` + `shutdown` and returns
-    /// the detached session ID if a clean detach occurred.
+    fn quit_inner(&mut self) -> bool {
+        if self.read_only {
+            return self.detach_inner();
+        }
+        if self.detached.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        if self.disconnected.load(Ordering::Acquire) {
+            return true;
+        }
+        let Some(session_id) = self.current_session_id() else {
+            let (ack_tx, ack_rx) = oneshot::channel();
+            if self
+                .cmd_tx
+                .send(DaemonCommand::DetachAndClose {
+                    session_id: None,
+                    ack_tx,
+                })
+                .is_ok()
+            {
+                self.exit_ack_rx = Some(PendingExitAck::Detach(ack_rx));
+            }
+            return true;
+        };
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(DaemonCommand::CloseAndShutdown { session_id, ack_tx })
+            .is_ok()
+        {
+            self.exit_ack_rx = Some(PendingExitAck::Quit(ack_rx));
+        }
+        true
+    }
+
+    /// Waits briefly for the background pump to flush detach or close + `shutdown` and returns
+    /// the resulting [`DaemonTuiExit`].
     pub(super) async fn finish(mut self) -> DaemonTuiExit {
         if !self.detached.load(Ordering::Acquire) && !self.disconnected.load(Ordering::Acquire) {
             _ = self.detach_inner();
         }
-        if let Some(ack_rx) = self.detach_ack_rx.take() {
-            _ = tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await;
-        }
+        let exit_ack = self.exit_ack_rx.take();
+        let exit = match exit_ack {
+            Some(PendingExitAck::Detach(ack_rx)) => {
+                _ = tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await;
+                let disconnected = self.disconnected.load(Ordering::Acquire);
+                DaemonTuiExit {
+                    detached_session_id: (!disconnected)
+                        .then_some(self.detached_session_id)
+                        .flatten(),
+                    detached_other_clients: 0,
+                }
+            }
+            Some(PendingExitAck::Quit(ack_rx)) => {
+                match tokio::time::timeout(DETACH_FLUSH_TIMEOUT, ack_rx).await {
+                    Ok(Ok(outcome))
+                        if !self.disconnected.load(Ordering::Acquire) && !outcome.closed =>
+                    {
+                        DaemonTuiExit {
+                            detached_session_id: outcome.detached_session_id,
+                            detached_other_clients: outcome.detached_other_clients,
+                        }
+                    }
+                    _ => DaemonTuiExit::default(),
+                }
+            }
+            None => DaemonTuiExit::default(),
+        };
         if let Some(task) = self.pump_task.take() {
             task.abort();
         }
-        let detached_session_id = if self.disconnected.load(Ordering::Acquire) {
-            None
-        } else {
-            self.detached_session_id
-        };
-        DaemonTuiExit {
-            detached_session_id,
-        }
+        exit
     }
 }
 
@@ -436,6 +529,10 @@ where
 
     fn detach_from_daemon(&mut self) -> bool {
         self.detach_inner()
+    }
+
+    fn quit_daemon_session(&mut self) -> bool {
+        self.quit_inner()
     }
 
     fn detach_session(&mut self) {
