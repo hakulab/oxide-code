@@ -304,6 +304,11 @@ impl CredentialCache {
         }
     }
 
+    /// Returns the configured provider alias associated with this cache, if any.
+    pub(crate) fn provider_name(&self) -> Option<&str> {
+        self.provider_name.as_deref()
+    }
+
     /// Resolves request headers and transport metadata for `config`, reusing a fresh cached
     /// `auth_command` credential when available and delegating `auth_plugin` directly.
     pub(crate) async fn resolve(
@@ -490,7 +495,7 @@ impl CredentialCache {
         let result = client.auth_resolve(&params).await.map_err(|err| {
             if err.is_auth_required() {
                 ClientError::Auth(format!(
-                    "authentication required for provider `{provider}` (plugin `{plugin_name}`); run `ox auth login` or `/login` to sign in"
+                    "authentication required for provider `{provider}` (plugin `{plugin_name}`); run `ox auth login {provider}` or `/login` to sign in"
                 ))
             } else {
                 ClientError::Auth(format!(

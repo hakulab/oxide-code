@@ -222,7 +222,8 @@ pub fn default_bundled_package_dirs() -> Vec<PathBuf> {
 
 /// Discovers bundled native resource package directories (subdirectories containing
 /// `package.toml`) across the standard search locations in lowest-to-highest precedence order,
-/// deduplicated by canonical path:
+/// deduplicated by canonical path and package directory name (higher-precedence layers replace
+/// lower-precedence packages with the same directory name):
 ///
 /// 1. `<exe-dir>/packages/*`
 /// 2. `<exe-dir>/../share/ox/packages/*`
@@ -248,7 +249,7 @@ pub fn discover_bundled_package_dirs(
         search_roots.push(dir.join("ox").join("packages"));
     }
 
-    let mut discovered = Vec::new();
+    let mut discovered: Vec<(String, PathBuf, PathBuf)> = Vec::new();
     let mut seen_canonical = BTreeSet::new();
 
     for packages_dir in search_roots {
@@ -288,12 +289,12 @@ pub fn discover_bundled_package_dirs(
             if fs::metadata(&path).is_ok_and(|meta| meta.is_dir())
                 && path.join(PACKAGE_MANIFEST_FILENAME).is_file()
             {
-                candidates.push(path);
+                candidates.push((name.to_owned(), path));
             }
         }
-        candidates.sort();
+        candidates.sort_by(|a, b| a.1.cmp(&b.1));
 
-        for pkg_dir in candidates {
+        for (dir_name, pkg_dir) in candidates {
             let canonical = match fs::canonicalize(&pkg_dir) {
                 Ok(canonical) => canonical,
                 Err(err) => {
@@ -305,13 +306,21 @@ pub fn discover_bundled_package_dirs(
                     continue;
                 }
             };
-            if seen_canonical.insert(canonical) {
-                discovered.push(pkg_dir);
+            if seen_canonical.insert(canonical.clone()) {
+                discovered.retain(|(existing, _, existing_canonical)| {
+                    if existing == &dir_name {
+                        _ = seen_canonical.remove(existing_canonical);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                discovered.push((dir_name, pkg_dir, canonical));
             }
         }
     }
 
-    discovered
+    discovered.into_iter().map(|(_, path, _)| path).collect()
 }
 
 pub(super) fn load_from_file(

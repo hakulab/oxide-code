@@ -655,7 +655,7 @@ async fn send_with_retry_triggers_timeout_cleanly() {
     let err = send_with_retry(&cfg, || http.post(server.uri()))
         .await
         .expect_err("request exceeding timeout_ms must time out");
-    assert!(matches!(err, ClientError::Http(ref e) if e.is_timeout()));
+    assert!(matches!(err, ClientError::Http { ref source, .. } if source.is_timeout()));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
@@ -1524,8 +1524,8 @@ async fn auth_plugin_auth_required_error_is_actionable_without_leaking_secrets()
         "expected ClientError::Auth, got {err:?}"
     );
     assert!(
-        rendered.contains("ox auth login") && rendered.contains("/login"),
-        "expected actionable login instructions, got `{rendered}`"
+        rendered.contains("ox auth login login-provider") && rendered.contains("/login"),
+        "expected actionable login instructions with provider alias, got `{rendered}`"
     );
     assert!(
         !rendered.contains(CANARY) && !format!("{err:?}").contains(CANARY),
@@ -1622,15 +1622,46 @@ async fn http_error_formats_nested_source_cause_chain() {
         .await
         .expect_err("request to closed port must fail");
     let plain = reqwest_err.to_string();
-    let wrapped = ClientError::Http(reqwest_err).to_string();
+    let wrapped_without_provider = ClientError::from(reqwest_err);
+    let rendered_without_provider = wrapped_without_provider.to_string();
 
     assert!(
-        wrapped.starts_with("HTTP error: "),
-        "unexpected formatted error: {wrapped}"
+        rendered_without_provider.starts_with("HTTP error: "),
+        "unexpected formatted error: {rendered_without_provider}"
     );
     assert!(
-        wrapped.len() > "HTTP error: ".len() + plain.len(),
-        "expected nested .source() cause beyond `{plain}`, got `{wrapped}`"
+        rendered_without_provider.len() > "HTTP error: ".len() + plain.len(),
+        "expected nested .source() cause beyond `{plain}`, got `{rendered_without_provider}`"
+    );
+
+    let rendered_with_provider = wrapped_without_provider
+        .with_provider(Some("my-relay"))
+        .to_string();
+    assert!(
+        rendered_with_provider.starts_with("HTTP error (provider `my-relay`): "),
+        "unexpected formatted error with provider alias: {rendered_with_provider}"
+    );
+
+    let wire = build_wire_with_auth(
+        Some("corp-proxy".into()),
+        ProviderConfig {
+            base_url: Some(format!("http://{addr}")),
+            api_key: Some("test-key".into()),
+            no_proxy: true,
+            max_retries: Some(0),
+            ..test_provider_config(ProviderWire::OpenAi)
+        },
+        None,
+    )
+    .unwrap();
+    let Err(wire_err) = wire.stream(sample_request()).await else {
+        panic!("request to closed port must fail");
+    };
+    assert!(
+        wire_err
+            .to_string()
+            .starts_with("HTTP error (provider `corp-proxy`): "),
+        "expected provider alias in wire HTTP error, got `{wire_err}`"
     );
 }
 

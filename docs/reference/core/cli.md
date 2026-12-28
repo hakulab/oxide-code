@@ -13,17 +13,17 @@ This page documents the shipped `ox` subcommands, flags, and session storage.
 
 Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 
-| Flag                       | Description                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------ |
-| `--api-key <key>`          | Override the API key when no credential is set in config                             |
-| `--base-url <url>`         | Override the provider base URL                                                       |
-| `--config <path>`          | Path to a [TOML configuration][Configuration] file (also read from `OX_CONFIG`)      |
-| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration                    |
-| `--profile <name>`         | Named [agent profile][Profiles] from config or `profiles/` (fails fast when missing) |
-| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                         |
-| `-s`, `--system <text>`    | Optional system instruction                                                          |
+| Flag                       | Description                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `--api-key <key>`          | Override the API key when no credential is set in config                                                 |
+| `--base-url <url>`         | Override the provider base URL                                                                           |
+| `--config <path>`          | Top-level global flag specifying a [TOML configuration][Configuration] file (also read from `OX_CONFIG`) |
+| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration                                        |
+| `--profile <name>`         | Named [agent profile][Profiles] from config or `profiles/` (fails fast when missing)                     |
+| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                                             |
+| `-s`, `--system <text>`    | Optional system instruction                                                                              |
 
-When `--config` and `OX_CONFIG` are unset, `ox` looks for `$XDG_CONFIG_HOME/ox/config.toml`. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
+`--config <path>` is accepted globally before or after any subcommand. When `--config` and `OX_CONFIG` are unset, `ox` looks for `$XDG_CONFIG_HOME/ox/config.toml`. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
 With configuration loaded, `ox` looks up a `[models]` key from `--model`, the selected profile, or `default_model`, in that order. Without configuration, `ox` uses the `google` wire and requires a model ID from `--model` or the selected profile.
 
@@ -83,13 +83,13 @@ Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match 
 
 Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs (unless `--raw` is passed), it launches the interactive TUI attached to the session. Otherwise it streams text updates to stdout until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
 
-| Flag              | Description                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------ |
-| `<session-id>`    | Identifier of the live daemon session to attach to (required)                        |
-| `--observer`      | Attach as a read-only observer without receiving permission or elicitation prompts   |
-| `--raw`           | Stream raw text output to stdout instead of launching the interactive TUI            |
-| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
-| `--config <path>` | Path to a TOML configuration file (also read from `OX_CONFIG`)                       |
+| Flag              | Description                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `[session-id]`    | Identifier of the live daemon session to attach to (auto-selects when exactly one live session exists) |
+| `--observer`      | Attach as a read-only observer without receiving permission or elicitation prompts                     |
+| `--raw`           | Stream raw text output to stdout instead of launching the interactive TUI                              |
+| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)                   |
+| `--config <path>` | Top-level global flag specifying a TOML configuration file (also read from `OX_CONFIG`)                |
 
 ### `ox auth`
 

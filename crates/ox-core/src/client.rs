@@ -50,8 +50,14 @@ pub enum ClientError {
     #[error("authentication error: {0}")]
     Auth(String),
     /// Underlying HTTP transport error.
-    #[error("HTTP error: {}", format_http_error(.0))]
-    Http(#[from] reqwest::Error),
+    #[error("{}", format_provider_http_error(.provider.as_deref(), .source))]
+    Http {
+        /// Configured provider alias, when known.
+        provider: Option<String>,
+        /// Underlying reqwest transport error.
+        #[source]
+        source: reqwest::Error,
+    },
     /// Server returned a non-success HTTP status.
     #[error("provider returned HTTP {status}: {}", format_http_status_body(.body))]
     HttpStatus {
@@ -85,6 +91,36 @@ pub enum ClientError {
     /// Request contained an invalid model identifier for the provider endpoint.
     #[error("invalid model identifier `{0}`")]
     InvalidModel(String),
+}
+
+impl From<reqwest::Error> for ClientError {
+    fn from(source: reqwest::Error) -> Self {
+        Self::Http {
+            provider: None,
+            source,
+        }
+    }
+}
+
+impl ClientError {
+    pub(crate) fn with_provider(mut self, provider: Option<&str>) -> Self {
+        if let Self::Http {
+            provider: slot @ None,
+            ..
+        } = &mut self
+        {
+            *slot = provider.map(str::to_owned);
+        }
+        self
+    }
+}
+
+fn format_provider_http_error(provider: Option<&str>, err: &dyn std::error::Error) -> String {
+    let detail = format_http_error(err);
+    match provider {
+        Some(alias) => format!("HTTP error (provider `{alias}`): {detail}"),
+        None => format!("HTTP error: {detail}"),
+    }
 }
 
 fn format_http_error(err: &dyn std::error::Error) -> String {
@@ -430,6 +466,7 @@ where
     F: FnMut(&ResolvedRequestAuth) -> Result<(String, B), ClientError>,
     P: SseParser,
 {
+    let provider_name = credentials.provider_name();
     let auth = credentials.resolve(config).await?;
     let (url, body) = build_request(&auth)?;
     let response = match send_post_json(http, config, &url, &body, &auth.headers).await {
@@ -446,11 +483,16 @@ where
                 &refreshed_body,
                 &refreshed.headers,
             )
-            .await?
+            .await
+            .map_err(|err| err.with_provider(provider_name))?
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(err.with_provider(provider_name)),
     };
-    Ok(sse_event_stream(response, parser))
+    Ok(sse_event_stream(
+        response,
+        parser,
+        provider_name.map(str::to_owned),
+    ))
 }
 
 async fn send_post_json<B>(
@@ -543,12 +585,17 @@ pub(crate) fn normalize_media_type(raw: &str) -> Option<String> {
     ))
 }
 
-/// Wraps a `reqwest` response byte stream in an SSE framer driven by `parser`.
+/// Wraps a `reqwest` response byte stream in an SSE framer driven by `parser`, attaching
+/// `provider_name` to any mid-stream HTTP transport errors.
 pub(crate) fn sse_event_stream<P: SseParser>(
     response: reqwest::Response,
     parser: P,
+    provider_name: Option<String>,
 ) -> EventStream {
-    sse_event_stream_from_bytes(response.bytes_stream(), parser)
+    let byte_stream = response.bytes_stream().map(move |chunk| {
+        chunk.map_err(|err| ClientError::from(err).with_provider(provider_name.as_deref()))
+    });
+    sse_event_stream_from_bytes(byte_stream, parser)
 }
 
 /// Wraps an arbitrary byte stream in an SSE framer driven by `parser`.
@@ -748,7 +795,7 @@ where
                     attempt += 1;
                     continue;
                 }
-                return Err(ClientError::Http(err));
+                return Err(ClientError::from(err));
             }
         }
     }

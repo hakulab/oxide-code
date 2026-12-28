@@ -38,8 +38,8 @@ use crate::workspace::{
 /// CLI flags for `ox doctor`.
 #[derive(Debug, Default, Args)]
 pub(crate) struct DoctorArgs {
-    /// Path to a TOML configuration file.
-    #[arg(long, env = "OX_CONFIG")]
+    /// Path to a TOML configuration file (populated from the top-level `--config` flag).
+    #[arg(skip)]
     pub(crate) config: Option<PathBuf>,
     /// Working directory to inspect (defaults to current directory).
     #[arg(short = 'C', long)]
