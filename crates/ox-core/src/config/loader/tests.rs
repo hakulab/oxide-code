@@ -1221,16 +1221,18 @@ fn discover_bundled_package_dirs_deduplicates_same_name_across_layers() {
 
     let share_default = prefix.join("share/ox/packages/default");
     let share_essentials = prefix.join("share/ox/packages/essentials");
+    let share_extra = prefix.join("share/ox/packages/extra");
     let home_default = xdg_data_home.join("ox/packages/default");
     let home_essentials = xdg_data_home.join("ox/packages/essentials");
 
     write_pkg(&share_default, "default");
     write_pkg(&share_essentials, "essentials");
+    write_pkg(&share_extra, "extra");
     write_pkg(&home_default, "default");
     write_pkg(&home_essentials, "essentials");
 
     let discovered = discover_bundled_package_dirs(Some(&exe_dir), &[], Some(&xdg_data_home));
-    assert_eq!(discovered, vec![home_default, home_essentials]);
+    assert_eq!(discovered, vec![share_extra, home_default, home_essentials]);
 }
 
 #[test]

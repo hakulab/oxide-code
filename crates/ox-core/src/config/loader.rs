@@ -249,7 +249,7 @@ pub fn discover_bundled_package_dirs(
         search_roots.push(dir.join("ox").join("packages"));
     }
 
-    let mut discovered: Vec<(String, PathBuf)> = Vec::new();
+    let mut discovered: Vec<(String, PathBuf, PathBuf)> = Vec::new();
     let mut seen_canonical = BTreeSet::new();
 
     for packages_dir in search_roots {
@@ -306,14 +306,21 @@ pub fn discover_bundled_package_dirs(
                     continue;
                 }
             };
-            if seen_canonical.insert(canonical) {
-                discovered.retain(|(existing, _)| existing != &dir_name);
-                discovered.push((dir_name, pkg_dir));
+            if seen_canonical.insert(canonical.clone()) {
+                discovered.retain(|(existing, _, existing_canonical)| {
+                    if existing == &dir_name {
+                        _ = seen_canonical.remove(existing_canonical);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                discovered.push((dir_name, pkg_dir, canonical));
             }
         }
     }
 
-    discovered.into_iter().map(|(_, path)| path).collect()
+    discovered.into_iter().map(|(_, path, _)| path).collect()
 }
 
 pub(super) fn load_from_file(

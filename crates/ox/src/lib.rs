@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::parser::ValueSource;
-use clap::{ArgMatches, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use ox_core::client::{ReasoningEffort, Request, build_wire_with_auth};
 use ox_core::message::Message;
 use ox_core::session::SessionArchiveFilter;
@@ -65,7 +65,7 @@ struct RawCli {
     chat: ChatArgs,
 }
 
-impl clap::CommandFactory for Cli {
+impl CommandFactory for Cli {
     fn command() -> clap::Command {
         RawCli::command()
     }
@@ -75,7 +75,7 @@ impl clap::CommandFactory for Cli {
     }
 }
 
-impl clap::FromArgMatches for Cli {
+impl FromArgMatches for Cli {
     fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
         reject_root_chat_args_with_subcommand(matches)?;
         let raw = RawCli::from_arg_matches(matches)?;
@@ -103,40 +103,54 @@ impl clap::FromArgMatches for Cli {
 
 impl Parser for Cli {}
 
-// Reject root chat-only flags before a subcommand while still permitting the global `--config`
-// flag in both positions (clap's `args_conflicts_with_subcommands` rejects global args too).
+// Reject root chat-only flags before a subcommand while still permitting global flags
+// (such as `--config`) in both positions, since clap's `args_conflicts_with_subcommands`
+// rejects global args too.
 fn reject_root_chat_args_with_subcommand(matches: &ArgMatches) -> Result<(), clap::Error> {
     let Some((subcommand, sub_matches)) = matches.subcommand() else {
         return Ok(());
     };
     let mut cmd = Cli::command();
+    let sub_cmd = cmd.find_subcommand(subcommand);
     for id in matches.ids() {
-        if id == "config" {
+        let root_arg = cmd.get_arguments().find(|arg| arg.get_id() == id);
+        if root_arg.is_some_and(clap::Arg::is_global_set) {
             continue;
         }
-        if matches.value_source(id.as_str()) == Some(ValueSource::CommandLine) {
-            if sub_matches.try_contains_id(id.as_str()).unwrap_or(false)
-                && sub_matches.value_source(id.as_str()) == Some(ValueSource::CommandLine)
-            {
-                continue;
-            }
-            let arg_display = cmd
-                .get_arguments()
-                .find(|arg| arg.get_id() == id)
-                .map_or_else(
-                    || format!("--{id}"),
-                    |arg| {
-                        arg.get_long()
-                            .map(|long| format!("--{long}"))
-                            .or_else(|| arg.get_short().map(|short| format!("-{short}")))
-                            .unwrap_or_else(|| id.to_string())
-                    },
-                );
-            return Err(cmd.error(
-                clap::error::ErrorKind::ArgumentConflict,
-                format!("the subcommand '{subcommand}' cannot be used with '{arg_display}'"),
-            ));
+        if matches.value_source(id.as_str()) != Some(ValueSource::CommandLine) {
+            continue;
         }
+        // Subcommand-scoped `global = true` flags (such as `auth -C` or `mcp --socket`)
+        // propagate upward into the parent `ArgMatches` when they share an id with a root
+        // chat flag. Allow them only when the subcommand's own flag is global and every
+        // matched occurrence came from the subcommand rather than the root command.
+        let from_subcommand_global = sub_cmd
+            .and_then(|sc| sc.get_arguments().find(|arg| arg.get_id() == id))
+            .is_some_and(clap::Arg::is_global_set)
+            && sub_matches.try_contains_id(id.as_str()).unwrap_or(false)
+            && sub_matches.value_source(id.as_str()) == Some(ValueSource::CommandLine)
+            && matches
+                .indices_of(id.as_str())
+                .map(Iterator::collect::<Vec<_>>)
+                == sub_matches
+                    .indices_of(id.as_str())
+                    .map(Iterator::collect::<Vec<_>>);
+        if from_subcommand_global {
+            continue;
+        }
+        let arg_display = root_arg.map_or_else(
+            || format!("--{id}"),
+            |arg| {
+                arg.get_long()
+                    .map(|long| format!("--{long}"))
+                    .or_else(|| arg.get_short().map(|short| format!("-{short}")))
+                    .unwrap_or_else(|| id.to_string())
+            },
+        );
+        return Err(cmd.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!("the subcommand '{subcommand}' cannot be used with '{arg_display}'"),
+        ));
     }
     Ok(())
 }
@@ -793,6 +807,7 @@ mod tests {
     #[test]
     fn cli_parses_global_config_before_and_after_subcommands_and_tracks_source() {
         for (label, argv) in [
+            ("root chat", &["ox", "--config", "/tmp/ox.toml"][..]),
             (
                 "before auth status",
                 &["ox", "--config", "/tmp/ox.toml", "auth", "status"][..],
@@ -834,12 +849,15 @@ mod tests {
         }
 
         let omitted = Cli::command()
+            .mut_arg("config", |arg| arg.env(None::<&str>))
             .try_get_matches_from(["ox", "doctor"])
             .expect("parse ox doctor");
         assert!(!config_passed_on_cli(&omitted));
 
         let from_default = Cli::command()
-            .mut_arg("config", |arg| arg.default_value("/tmp/default.toml"))
+            .mut_arg("config", |arg| {
+                arg.env(None::<&str>).default_value("/tmp/default.toml")
+            })
             .try_get_matches_from(["ox", "doctor"])
             .expect("parse ox doctor with non-CLI config source");
         assert!(!config_passed_on_cli(&from_default));
@@ -1077,6 +1095,32 @@ mod tests {
             (
                 "root --model before run subcommand",
                 &["ox", "--model", TEST_MODEL, "run", "-p", "hi"],
+            ),
+            (
+                "root --config plus --model before run subcommand",
+                &[
+                    "ox",
+                    "--config",
+                    "/tmp/ox.toml",
+                    "--model",
+                    TEST_MODEL,
+                    "run",
+                    "-p",
+                    "hi",
+                ],
+            ),
+            (
+                "root --model repeated on run subcommand",
+                &[
+                    "ox",
+                    "--model",
+                    TEST_MODEL,
+                    "run",
+                    "--model",
+                    "alt-model",
+                    "-p",
+                    "hi",
+                ],
             ),
             (
                 "root -C before sessions live subcommand",

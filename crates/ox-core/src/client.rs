@@ -488,14 +488,11 @@ where
         }
         Err(err) => return Err(err.with_provider(provider_name)),
     };
-    let stream = sse_event_stream(response, parser);
-    if let Some(provider) = provider_name.map(str::to_owned) {
-        Ok(Box::pin(stream.map(move |item| {
-            item.map_err(|err| err.with_provider(Some(provider.as_str())))
-        })))
-    } else {
-        Ok(stream)
-    }
+    Ok(sse_event_stream(
+        response,
+        parser,
+        provider_name.map(str::to_owned),
+    ))
 }
 
 async fn send_post_json<B>(
@@ -588,12 +585,17 @@ pub(crate) fn normalize_media_type(raw: &str) -> Option<String> {
     ))
 }
 
-/// Wraps a `reqwest` response byte stream in an SSE framer driven by `parser`.
+/// Wraps a `reqwest` response byte stream in an SSE framer driven by `parser`, attaching
+/// `provider_name` to any mid-stream HTTP transport errors.
 pub(crate) fn sse_event_stream<P: SseParser>(
     response: reqwest::Response,
     parser: P,
+    provider_name: Option<String>,
 ) -> EventStream {
-    sse_event_stream_from_bytes(response.bytes_stream(), parser)
+    let byte_stream = response.bytes_stream().map(move |chunk| {
+        chunk.map_err(|err| ClientError::from(err).with_provider(provider_name.as_deref()))
+    });
+    sse_event_stream_from_bytes(byte_stream, parser)
 }
 
 /// Wraps an arbitrary byte stream in an SSE framer driven by `parser`.

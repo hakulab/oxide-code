@@ -23,6 +23,7 @@ use ox_daemon::{
 };
 use ox_jsonrpc::LineReader;
 use ox_sys::env::{env_flag_enabled_from, is_ci_from};
+use ox_sys::fs::collapse_tilde;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
@@ -329,12 +330,12 @@ async fn resolve_attach_session_id(
                     .to_owned(),
             ];
             for s in many {
-                let cwd = abbreviate_cwd(&s.cwd, home.as_deref());
+                let cwd = collapse_tilde(Path::new(&s.cwd), home.as_deref());
+                let cwd = cwd.display();
                 let title = s.title.as_deref().unwrap_or("(untitled)");
-                lines.push(format!(
-                    "  - {} [{}] {} ({title})",
-                    s.session_id, s.state, cwd
-                ));
+                let session_id = &s.session_id;
+                let state = &s.state;
+                lines.push(format!("  - {session_id} [{state}] {cwd} ({title})"));
             }
             bail!("{}", lines.join("\n"));
         }
@@ -1124,12 +1125,16 @@ async fn print_daemon_status(
     writeln!(stdout, "  clients:   {}", status.attached_clients)?;
     writeln!(stdout, "  sessions:  {}", status.live_sessions)?;
     for s in &sessions.sessions {
-        let cwd = abbreviate_cwd(&s.cwd, home.as_deref());
+        let cwd = collapse_tilde(Path::new(&s.cwd), home.as_deref());
+        let cwd = cwd.display();
         let title = s.title.as_deref().unwrap_or("(untitled)");
+        let session_id = &s.session_id;
+        let state = &s.state;
+        let model = &s.model;
+        let clients = s.attached_clients;
         writeln!(
             stdout,
-            "    - {} [{}] {} ({}, {} client(s)) {}",
-            s.session_id, s.state, cwd, s.model, s.attached_clients, title
+            "    - {session_id} [{state}] {cwd} ({model}, {clients} client(s)) {title}"
         )?;
     }
     Ok(())
@@ -1166,17 +1171,6 @@ fn format_uptime(secs: u64) -> String {
         } else {
             format!("{days}d {hours}h")
         }
-    }
-}
-
-fn abbreviate_cwd(cwd: &str, home: Option<&Path>) -> String {
-    let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
-        return cwd.to_owned();
-    };
-    match Path::new(cwd).strip_prefix(home) {
-        Ok(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
-        Ok(rel) => format!("~/{}", rel.display()),
-        Err(_) => cwd.to_owned(),
     }
 }
 
@@ -1291,12 +1285,13 @@ fn build_daemon_start_args(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use indoc::indoc;
     use ox_core::permissions::SessionMode as PermissionMode;
-    use ox_daemon::DaemonMode;
+    use ox_core::test_support::TEST_MODEL;
+    use ox_daemon::{DaemonClient, DaemonMode};
     use ox_jsonrpc::unix::bind_private_unix_listener;
     use ox_jsonrpc::{LineReader, Response, write_message};
     use serde_json::json;
@@ -1305,9 +1300,10 @@ mod tests {
     use tokio::net::UnixStream;
 
     use super::{
-        DaemonClientTargetRequest, DaemonOverrideMode, abbreviate_cwd, bridge_stdio_to_unix,
-        format_uptime, load_daemon_and_attachment_config_from, resolve_daemon_client_target_with,
-        stop_daemon_with_timeout, validate_daemon_client_overrides,
+        DaemonClientTargetRequest, DaemonOverrideMode, bridge_stdio_to_unix, format_uptime,
+        load_daemon_and_attachment_config_from, resolve_attach_session_id,
+        resolve_daemon_client_target_with, stop_daemon_with_timeout,
+        validate_daemon_client_overrides,
     };
     use crate::{DaemonFlags, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
 
@@ -1756,22 +1752,104 @@ mod tests {
         assert_eq!(format_uptime(187_200), "2d 4h");
     }
 
-    #[test]
-    fn abbreviate_cwd_replaces_leading_home_only_on_path_boundary() {
-        let home = Path::new("/Users/alice");
-        assert_eq!(abbreviate_cwd("/Users/alice", Some(home)), "~");
-        assert_eq!(
-            abbreviate_cwd("/Users/alice/projects/ox", Some(home)),
-            "~/projects/ox"
+    #[tokio::test]
+    async fn resolve_attach_session_id_handles_explicit_zero_one_and_multiple_sessions() {
+        async fn mock_daemon_with_sessions(
+            sessions: serde_json::Value,
+        ) -> (TempDir, DaemonClient, tokio::task::JoinHandle<()>) {
+            let dir = TempDir::new().expect("tempdir");
+            let sock_path = dir.path().join("attach-mock.sock");
+            let (listener, guard) =
+                bind_private_unix_listener(&sock_path).expect("bind mock daemon");
+            let server = tokio::spawn(async move {
+                let _socket_guard = guard;
+                if let Ok((stream, _)) = listener.accept().await {
+                    let (read_half, mut write_half) = stream.into_split();
+                    let mut reader = LineReader::new(read_half);
+                    while let Ok(Some(line)) = reader.read_line().await {
+                        if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                            && let Some(id) = req.id
+                        {
+                            let reply = Response::ok(id, json!({ "sessions": sessions }));
+                            _ = write_message(&mut write_half, &reply).await;
+                        }
+                    }
+                }
+            });
+            let client = DaemonClient::connect(&sock_path)
+                .await
+                .expect("connect mock daemon");
+            (dir, client, server)
+        }
+
+        // Explicit session ID returns immediately without querying the daemon.
+        let (_dir, mut client, server) = mock_daemon_with_sessions(json!([])).await;
+        let explicit = resolve_attach_session_id(&mut client, Some("explicit-id".into()))
+            .await
+            .expect("explicit session id");
+        assert_eq!(explicit, "explicit-id");
+        server.abort();
+
+        // Zero live sessions fails with actionable guidance.
+        let (_dir, mut client, server) = mock_daemon_with_sessions(json!([])).await;
+        let empty_err = resolve_attach_session_id(&mut client, None)
+            .await
+            .expect_err("zero live sessions must fail");
+        assert!(empty_err.to_string().contains("no live daemon sessions"));
+        server.abort();
+
+        // Single live session auto-selects its session ID.
+        let one_session = json!([{
+            "sessionId": "solo-session",
+            "state": "idle",
+            "cwd": "/tmp/work",
+            "model": TEST_MODEL,
+            "mode": "manual",
+            "attachedClients": 0,
+            "title": "Solo task",
+            "latestSeq": 1
+        }]);
+        let (_dir, mut client, server) = mock_daemon_with_sessions(one_session).await;
+        let selected = resolve_attach_session_id(&mut client, None)
+            .await
+            .expect("single live session auto-selects");
+        assert_eq!(selected, "solo-session");
+        server.abort();
+
+        // Multiple live sessions fails and lists each candidate with instructions.
+        let many_sessions = json!([
+            {
+                "sessionId": "session-1",
+                "state": "idle",
+                "cwd": "/tmp/alpha",
+                "model": TEST_MODEL,
+                "mode": "manual",
+                "attachedClients": 0,
+                "title": "First",
+                "latestSeq": 2
+            },
+            {
+                "sessionId": "session-2",
+                "state": "running",
+                "cwd": "/tmp/beta",
+                "model": TEST_MODEL,
+                "mode": "plan",
+                "attachedClients": 1,
+                "title": null,
+                "latestSeq": 5
+            }
+        ]);
+        let (_dir, mut client, server) = mock_daemon_with_sessions(many_sessions).await;
+        let many_err = resolve_attach_session_id(&mut client, None)
+            .await
+            .expect_err("multiple live sessions must fail");
+        let msg = many_err.to_string();
+        assert!(msg.contains("ox attach <session-id>"), "{msg}");
+        assert!(msg.contains("session-1 [idle] /tmp/alpha (First)"), "{msg}");
+        assert!(
+            msg.contains("session-2 [running] /tmp/beta ((untitled))"),
+            "{msg}"
         );
-        assert_eq!(
-            abbreviate_cwd("/Users/alice2/projects/ox", Some(home)),
-            "/Users/alice2/projects/ox"
-        );
-        assert_eq!(abbreviate_cwd("/tmp/work", Some(home)), "/tmp/work");
-        assert_eq!(
-            abbreviate_cwd("/Users/alice/projects/ox", None),
-            "/Users/alice/projects/ox"
-        );
+        server.abort();
     }
 }

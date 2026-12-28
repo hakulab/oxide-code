@@ -1078,7 +1078,7 @@ mod tests {
         )
         .expect("write config");
 
-        let app = build_daemon_tui_app(Some(&cfg_path), dir.path(), None, false, true)
+        let mut app = build_daemon_tui_app(Some(&cfg_path), dir.path(), None, false, true)
             .expect("build_daemon_tui_app");
         assert!(app.is_daemon_mode());
         assert!(app.active_session().is_read_only());
@@ -1086,6 +1086,7 @@ mod tests {
         assert_eq!(app.model(), TEST_MODEL);
         assert_eq!(app.active_model_key(), Some(TEST_MODEL));
         assert!(app.auth_login_executor().is_some());
+        assert!(app.take_doctor_runner().is_some());
         assert_eq!(app.cwd(), Some(dir.path().to_string_lossy().as_ref()));
     }
 
