@@ -175,6 +175,15 @@ impl TokenStore {
         })
     }
 
+    /// Reads the stored token for `key` directly from disk without acquiring the `.lock` file.
+    ///
+    /// Safe because [`write_store_file`] updates the file via atomic temp-file rename, so
+    /// unlocked readers always observe a complete snapshot.
+    pub(crate) fn read_unlocked(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
+        let store = read_store_file(&self.path)?;
+        Ok(store.accounts.get(key).cloned())
+    }
+
     /// Loads the stored token for `key` under an exclusive lock.
     pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
         let guard = self.lock().await?;

@@ -95,7 +95,7 @@ The daemon splits out-of-process plugins into two hosting tiers:
 
 ## Client-Side `/login`
 
-In daemon-attached TUI sessions, `/login` runs client-side in the local terminal process (like [`ox auth`][cli-auth]) so OAuth loopback callbacks, browser launches, and login challenge notices stay bound to the user's desktop session. Credentials write atomically to the shared token store (such as `$XDG_STATE_HOME/ox/openai-auth.json` for [`ox-plugin-auth-openai`][OpenAI Auth Plugin]), where the daemon's hosted `auth-*` plugin reads them on the next turn without restarting the daemon.
+In daemon-attached TUI sessions, `/login` runs client-side in the local terminal process (like [`ox auth`][cli-auth]) so OAuth loopback callbacks, browser launches, and login challenge notices stay bound to the user's desktop session. Credentials write atomically to the shared token store (such as `$XDG_STATE_HOME/ox/openai-auth.json` for [`ox-plugin-auth-openai`][OpenAI Auth Plugin]), so client-side `/login` and `ox auth logout` take effect on the next provider request for all sessions sharing that provider / account key without restarting the daemon. Local logout clears stored credentials immediately without remote OAuth revocation.
 
 ## Workspace Trust
 
