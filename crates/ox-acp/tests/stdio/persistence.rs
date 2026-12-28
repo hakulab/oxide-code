@@ -999,7 +999,10 @@ async fn session_close_idle_runs_session_end_hook_evicts_and_keeps_db() -> Resul
         .await?;
     let closed = harness.read().await?;
     assert_eq!(closed["id"], 3);
-    assert_eq!(closed["result"], json!({}));
+    assert_eq!(
+        closed["result"],
+        json!({ "closed": true, "detached": false, "remainingClients": 0 })
+    );
     assert_eq!(
         std::fs::read_to_string(&marker)?,
         "ended\n",
@@ -1068,7 +1071,10 @@ async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps
         .await?;
     let close_2 = harness.read().await?;
     assert_eq!(close_2["id"], 4);
-    assert_eq!(close_2["result"], json!({}));
+    assert_eq!(
+        close_2["result"],
+        json!({ "closed": true, "detached": false, "remainingClients": 0 })
+    );
     assert_eq!(
         std::fs::read_to_string(&marker)?,
         "ended\n",
@@ -1084,7 +1090,10 @@ async fn session_close_in_flight_cancels_prompt_fires_session_end_once_and_keeps
 
     let close_resp = harness.read().await?;
     assert_eq!(close_resp["id"], 5);
-    assert_eq!(close_resp["result"], json!({}));
+    assert_eq!(
+        close_resp["result"],
+        json!({ "closed": true, "detached": false, "remainingClients": 0 })
+    );
 
     assert_eq!(
         std::fs::read_to_string(&marker)?,

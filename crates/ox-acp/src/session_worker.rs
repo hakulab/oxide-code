@@ -29,7 +29,7 @@ use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
 use ox_protocol::plugin::EnqueueDelivery;
-use ox_protocol::session::{SessionCompactResult, SessionDetachTaskResult};
+use ox_protocol::session::{SessionCloseResult, SessionCompactResult, SessionDetachTaskResult};
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -518,7 +518,13 @@ impl SessionWorker {
                 self.session.agent().run_session_end_hooks().await;
                 self.session_lease = None;
                 if let Some(id) = id {
-                    _ = self.send_result_to(&reply_to, id, json!({})).await;
+                    let result = serde_json::to_value(SessionCloseResult {
+                        closed: true,
+                        detached: false,
+                        remaining_clients: 0,
+                    })
+                    .expect("serialize close result");
+                    _ = self.send_result_to(&reply_to, id, result).await;
                 }
                 true
             }
@@ -1204,7 +1210,13 @@ impl SessionWorker {
                 }
                 self.session_lease = None;
                 if let Some(cid) = close_id {
-                    _ = self.send_result_to(&close_reply_to, cid, json!({})).await;
+                    let result = serde_json::to_value(SessionCloseResult {
+                        closed: true,
+                        detached: false,
+                        remaining_clients: 0,
+                    })
+                    .expect("serialize close result");
+                    _ = self.send_result_to(&close_reply_to, cid, result).await;
                 }
                 true
             }

@@ -1,5 +1,5 @@
-//! Shared ACP `_session/*` and `session/fork` wire constants, DTOs, context metadata types, and
-//! pure ACP prompt content-block encoding helpers.
+//! Shared ACP `_session/*`, `session/fork`, and `session/close` wire constants, DTOs, context
+//! metadata types, and pure ACP prompt content-block encoding helpers.
 //!
 //! These types live outside [`crate::plugin`] so the frozen v1 plugin wire schema
 //! (`wire-schema.json`) remains unchanged while `ox-core`, `ox-acp`, and `ox-daemon` (`client`
@@ -15,6 +15,9 @@ use crate::plugin::SessionContextSnapshot;
 
 /// Standard ACP JSON-RPC method forking a persisted session (extended with optional `readOnly`).
 pub const SESSION_FORK_METHOD: &str = "session/fork";
+
+/// Standard ACP JSON-RPC method closing a live session (extended with optional `ifLastClient`).
+pub const SESSION_CLOSE_METHOD: &str = "session/close";
 
 /// Private ACP JSON-RPC method rewinding a live session to a previous active user turn.
 pub const SESSION_REWIND_METHOD: &str = "_session/rewind";
@@ -133,6 +136,33 @@ pub struct SessionForkResult {
     pub modes: Value,
     /// Current ACP `configOptions` array.
     pub config_options: Value,
+}
+
+/// Request parameters for `session/close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCloseParams {
+    /// Live session identifier to close.
+    pub session_id: String,
+    /// When `true`, close the session only if no other clients are attached, and otherwise detach
+    /// the calling client while keeping the session live.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub if_last_client: bool,
+}
+
+/// Response payload for `session/close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCloseResult {
+    /// Whether the session was closed.
+    #[serde(default)]
+    pub closed: bool,
+    /// Whether the calling client was detached because other clients remained attached.
+    #[serde(default)]
+    pub detached: bool,
+    /// Number of other clients still attached to the session.
+    #[serde(default)]
+    pub remaining_clients: usize,
 }
 
 /// Request parameters for `_session/rewind`.

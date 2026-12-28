@@ -106,7 +106,10 @@ async fn concurrent_sessions_run_in_parallel_with_independent_permissions_and_no
     }
     assert_eq!(responses[&10]["result"]["stopReason"], "end_turn");
     assert_eq!(responses[&11]["result"]["stopReason"], "end_turn");
-    assert_eq!(responses[&12]["result"], json!({}));
+    assert_eq!(
+        responses[&12]["result"],
+        json!({ "closed": true, "detached": false, "remainingClients": 0 })
+    );
 
     harness.send_rpc(13, "shutdown", None).await?;
     let shutdown = harness.read().await?;

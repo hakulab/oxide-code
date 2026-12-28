@@ -241,11 +241,8 @@ pub(crate) async fn run_attach(
             initial_mode: None,
         };
         let exit = Box::pin(ox_tui::run_tui_daemon(client, options, app)).await?;
-        if let Some(session_id) = exit.detached_session_id {
-            writeln!(
-                stderr,
-                "[daemon] detached from {session_id} (re-attach with: ox attach {session_id})"
-            )?;
+        if let Some(notice) = exit.detach_notice() {
+            writeln!(stderr, "{notice}")?;
         }
         return Ok(());
     }

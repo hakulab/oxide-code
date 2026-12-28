@@ -15,8 +15,8 @@ use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::ForkPoint;
 use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
-    DaemonClient, SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
+    DaemonClient, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
+    SESSION_CONTEXT_METADATA_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
@@ -827,4 +827,159 @@ async fn pump_filters_non_primary_notifications_handles_permissions_and_disconne
     assert!(saw_disconnect);
     let exit = res.host.finish().await;
     assert_eq!(exit.detached_session_id, None);
+}
+
+#[tokio::test]
+async fn quit_closes_when_last_client_and_detaches_when_other_clients_remain() {
+    // Sole-client interactive `/quit` sends `session/close` with `ifLastClient: true` and returns
+    // `detached_session_id: None`.
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            if req.method == SESSION_CLOSE_METHOD {
+                send_ok(
+                    w,
+                    &req,
+                    json!({ "closed": true, "detached": false, "remainingClients": 0 }),
+                )
+                .await;
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    });
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect sole");
+    assert!(RunnerHost::<TestBackend>::quit_daemon_session(
+        &mut res.host
+    ));
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id, None);
+    assert_eq!(exit.detached_other_clients, 0);
+    assert_eq!(exit.detach_notice(), None);
+    let recorded = daemon.recorded.lock().expect("lock").clone();
+    let close_idx = recorded
+        .iter()
+        .position(|(m, p)| {
+            m == SESSION_CLOSE_METHOD && p["sessionId"] == "s-new" && p["ifLastClient"] == true
+        })
+        .expect("session/close with ifLastClient: true must be recorded");
+    let shutdown_idx = recorded
+        .iter()
+        .position(|(m, _)| m == "shutdown")
+        .expect("shutdown must be recorded after session/close");
+    assert!(shutdown_idx > close_idx);
+    assert!(!recorded.iter().any(|(m, _)| m == DAEMON_DETACH_METHOD));
+
+    // Multi-client interactive `/quit` reports detached session + remaining clients.
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            if req.method == SESSION_CLOSE_METHOD {
+                send_ok(
+                    w,
+                    &req,
+                    json!({ "closed": false, "detached": true, "remainingClients": 2 }),
+                )
+                .await;
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    });
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect shared");
+    assert!(RunnerHost::<TestBackend>::quit_daemon_session(
+        &mut res.host
+    ));
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id.as_deref(), Some("s-new"));
+    assert_eq!(exit.detached_other_clients, 2);
+    assert_eq!(
+        exit.detach_notice().as_deref(),
+        Some(
+            "[daemon] detached from s-new (2 other clients still attached, re-attach with: ox attach s-new)"
+        )
+    );
+    assert_eq!(
+        super::super::DaemonTuiExit {
+            detached_session_id: Some("s-new".to_owned()),
+            detached_other_clients: 1,
+        }
+        .detach_notice()
+        .as_deref(),
+        Some(
+            "[daemon] detached from s-new (1 other client still attached, re-attach with: ox attach s-new)"
+        )
+    );
+}
+
+#[tokio::test]
+async fn observer_quit_and_interactive_detach_never_send_session_close() {
+    // Observer `/quit` detaches without sending `session/close`.
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::Attach {
+            session_id: "s-live".to_owned(),
+            mode: DaemonAttachMode::Observer,
+        },
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect observer");
+    assert!(RunnerHost::<TestBackend>::quit_daemon_session(
+        &mut res.host
+    ));
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id.as_deref(), Some("s-live"));
+    assert_eq!(exit.detached_other_clients, 0);
+    let methods = daemon.methods();
+    assert!(methods.contains(&DAEMON_DETACH_METHOD.to_owned()));
+    assert!(!methods.contains(&SESSION_CLOSE_METHOD.to_owned()));
+
+    // Interactive `/detach` detaches without sending `session/close`.
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let opts = DaemonTuiOptions {
+        cwd: PathBuf::from("/work"),
+        startup: DaemonSessionStartup::New,
+        initial_model: None,
+        initial_effort: None,
+        initial_mode: None,
+    };
+    let mut res = DaemonRunnerHost::connect(client, opts, None, false)
+        .await
+        .expect("connect detach");
+    assert!(RunnerHost::<TestBackend>::detach_from_daemon(&mut res.host));
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id.as_deref(), Some("s-new"));
+    assert_eq!(exit.detached_other_clients, 0);
+    assert_eq!(
+        exit.detach_notice().as_deref(),
+        Some("[daemon] detached from s-new (re-attach with: ox attach s-new)")
+    );
+    let methods = daemon.methods();
+    assert!(methods.contains(&DAEMON_DETACH_METHOD.to_owned()));
+    assert!(!methods.contains(&SESSION_CLOSE_METHOD.to_owned()));
 }

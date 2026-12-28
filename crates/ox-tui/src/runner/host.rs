@@ -278,6 +278,13 @@ pub(super) trait RunnerHost<B: Backend> {
         false
     }
 
+    /// Quits an `ox daemon` session, closing it if this client is the last attached client or
+    /// detaching when other clients remain attached (or when attached as a read-only observer).
+    /// Returns `true` when running in daemon mode and `false` in standalone mode.
+    fn quit_daemon_session(&mut self) -> bool {
+        false
+    }
+
     /// Sends steering directly to a daemon-hosted turn. Returns `true` if handled by the host.
     fn send_daemon_steering(
         &mut self,

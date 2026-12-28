@@ -1285,7 +1285,10 @@ async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
             Some(&json!({ "stopReason": "cancelled" }))
         );
         if is_close {
-            assert_eq!(results.get(&20), Some(&json!({})));
+            assert_eq!(
+                results.get(&20),
+                Some(&json!({ "closed": true, "detached": false, "remainingClients": 0 }))
+            );
         }
 
         plugin_release.notify_one();

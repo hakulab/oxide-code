@@ -284,7 +284,7 @@ async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     if ctx.host.is_daemon_mode() {
         ctx.detach_all_active();
         ctx.app.set_active_detach(None);
-        _ = ctx.host.detach_from_daemon();
+        _ = ctx.host.quit_daemon_session();
         return LoopControl::Break;
     }
 
