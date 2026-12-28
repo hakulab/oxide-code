@@ -71,13 +71,55 @@ async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
         );
 
         assert!(
-            tools.get("invoke_subagent").is_some(),
+            tools.get("invoke_subagent").is_none(),
             "has_skills={has_skills}"
         );
         assert_eq!(
             tools.get("load_skill").is_some(),
             has_skills,
             "has_skills={has_skills}"
+        );
+    }
+}
+
+#[test]
+fn build_tool_registry_registers_invoke_subagent_only_when_profiles_exist() {
+    let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
+    let skills = Arc::new(SkillRegistry::default());
+    let hooks = HookRunner::new(Vec::new());
+
+    for has_profiles in [false, true] {
+        let profiles = if has_profiles {
+            BTreeMap::from([("worker".to_owned(), AgentProfile::default())])
+        } else {
+            BTreeMap::new()
+        };
+
+        let (tools, _spawner) = build_tool_registry(
+            &[],
+            &skills,
+            None,
+            SubagentWiring {
+                wire: &wire,
+                wire_model: TEST_MODEL,
+                max_turns: None,
+                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                trusted: None,
+                hooks: &hooks,
+                model_resolver: stub_model_resolver(&wire),
+                profiles: Arc::new(profiles),
+                permission_handler: None,
+                session_mode: None,
+                mailbox: None,
+                session_store: None,
+                team: None,
+            },
+        );
+
+        assert_eq!(
+            tools.get("invoke_subagent").is_some(),
+            has_profiles,
+            "has_profiles={has_profiles}"
         );
     }
 }
@@ -115,7 +157,10 @@ fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
                 trusted: None,
                 hooks: &hooks,
                 model_resolver: stub_model_resolver(&wire),
-                profiles: Arc::new(BTreeMap::new()),
+                profiles: Arc::new(BTreeMap::from([(
+                    "worker".to_owned(),
+                    AgentProfile::default(),
+                )])),
                 permission_handler: None,
                 session_mode: None,
                 mailbox,

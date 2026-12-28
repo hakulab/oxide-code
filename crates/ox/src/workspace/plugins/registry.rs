@@ -114,6 +114,7 @@ pub(crate) fn build_tool_registry_with_overlay(
     };
 
     let base_tools = Arc::new(base_registry);
+    let has_profiles = !subagent.profiles.is_empty();
     let mut spawner = AgentSpawner::new(
         Arc::clone(subagent.wire),
         Arc::clone(&base_tools),
@@ -153,11 +154,13 @@ pub(crate) fn build_tool_registry_with_overlay(
             root_registry.register(tool);
         }
     };
-    let invoke_tool = match subagent.team {
-        Some(team) => InvokeSubagentTool::with_team(spawner.clone(), team),
-        None => InvokeSubagentTool::new(spawner.clone()),
-    };
-    register_if_allowed(Arc::new(invoke_tool));
+    if has_profiles {
+        let invoke_tool = match subagent.team {
+            Some(team) => InvokeSubagentTool::with_team(spawner.clone(), team),
+            None => InvokeSubagentTool::new(spawner.clone()),
+        };
+        register_if_allowed(Arc::new(invoke_tool));
+    }
     if let Some(mailbox) = subagent.mailbox {
         register_if_allowed(Arc::new(SendMessageTool::new(
             Arc::clone(&mailbox),
