@@ -175,6 +175,15 @@ impl TokenStore {
         })
     }
 
+    /// Reads the stored token for `key` directly from disk without acquiring the `.lock` file.
+    ///
+    /// Safe because [`write_store_file`] updates the file via atomic temp-file rename, so
+    /// unlocked readers always observe a complete snapshot.
+    pub(crate) fn read_unlocked(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
+        let store = read_store_file(&self.path)?;
+        Ok(store.accounts.get(key).cloned())
+    }
+
     /// Loads the stored token for `key` under an exclusive lock.
     pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
         let guard = self.lock().await?;
@@ -281,6 +290,27 @@ mod tests {
         assert_eq!(
             store.load("default").await.expect("load after delete"),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn read_unlocked_handles_missing_entries_and_reads_while_lock_held() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("openai-auth.json");
+        let store = TokenStore::new(path);
+        let token = sample_token();
+
+        assert_eq!(store.read_unlocked("default").expect("missing file"), None);
+
+        store.save("default", token.clone()).await.expect("save");
+        assert_eq!(store.read_unlocked("other").expect("missing key"), None);
+
+        let _guard = store.lock().await.expect("exclusive lock");
+        assert_eq!(
+            store
+                .read_unlocked("default")
+                .expect("unlocked read while locked"),
+            Some(token)
         );
     }
 

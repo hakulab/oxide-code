@@ -55,7 +55,6 @@ pub(crate) struct AuthProvider {
     http_client: reqwest::Client,
     store: TokenStore,
     refresh_lock: Mutex<()>,
-    cache: Mutex<BTreeMap<String, StoredToken>>,
 }
 
 impl AuthProvider {
@@ -69,7 +68,6 @@ impl AuthProvider {
             http_client,
             store: TokenStore::new(store_path),
             refresh_lock: Mutex::new(()),
-            cache: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -89,16 +87,13 @@ impl AuthProvider {
 
         let key = account_key(params.account.as_deref());
         let now = unix_now_secs();
-        let snapshot_access_token = {
-            let guard = self.cache.lock().await;
-            if let Some(token) = guard.get(&key) {
-                if !params.force_refresh && !needs_refresh(token, now) {
-                    return Ok(self.build_resolve_result(token));
-                }
-                Some(token.access_token.clone())
-            } else {
-                None
+        let snapshot_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
+            if can_reuse_token(&token, now, params.force_refresh, None) {
+                return Ok(self.build_resolve_result(&token));
             }
+            params.force_refresh.then_some(token.access_token)
+        } else {
+            None
         };
 
         let _refresh_guard = self.refresh_lock.lock().await;
@@ -107,32 +102,24 @@ impl AuthProvider {
         }
 
         let now = unix_now_secs();
-        let rejected_access_token = {
-            let guard = self.cache.lock().await;
-            if let Some(token) = guard.get(&key) {
-                if !params.force_refresh && !needs_refresh(token, now) {
-                    return Ok(self.build_resolve_result(token));
-                }
-                if params.force_refresh
-                    && snapshot_access_token
-                        .as_deref()
-                        .is_some_and(|snap| token.access_token != snap)
-                    && !needs_refresh(token, now)
-                {
-                    return Ok(self.build_resolve_result(token));
-                }
-                if params.force_refresh {
-                    snapshot_access_token.or_else(|| Some(token.access_token.clone()))
-                } else {
-                    None
-                }
-            } else {
-                snapshot_access_token.filter(|_| params.force_refresh)
+        let rejected_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
+            if can_reuse_token(
+                &token,
+                now,
+                params.force_refresh,
+                snapshot_access_token.as_deref(),
+            ) {
+                return Ok(self.build_resolve_result(&token));
             }
+            params
+                .force_refresh
+                .then(|| snapshot_access_token.unwrap_or(token.access_token))
+        } else {
+            snapshot_access_token.filter(|_| params.force_refresh)
         };
 
         let store_guard = self.store.lock().await?;
-        let outcome = self
+        let token = self
             .resolve_under_store_lock(
                 &store_guard,
                 &key,
@@ -140,20 +127,9 @@ impl AuthProvider {
                 rejected_access_token.as_deref(),
                 cancel,
             )
-            .await;
+            .await?;
 
-        match outcome {
-            Ok(token) => {
-                let result = self.build_resolve_result(&token);
-                _ = self.cache.lock().await.insert(key, token);
-                Ok(result)
-            }
-            Err(err @ ProviderError::AuthRequired(_)) => {
-                _ = self.cache.lock().await.remove(&key);
-                Err(err)
-            }
-            Err(err) => Err(err),
-        }
+        Ok(self.build_resolve_result(&token))
     }
 
     async fn resolve_under_store_lock(
@@ -170,17 +146,10 @@ impl AuthProvider {
             ));
         };
 
-        let now = unix_now_secs();
-        if !force_refresh && !needs_refresh(&disk_token, now) {
-            return Ok(disk_token);
-        }
-
         // Double-check after acquiring the cross-process lock: if another process already rotated
         // the token, adopt it instead of double-spending a rotating refresh token.
-        if force_refresh
-            && rejected_access_token.is_some_and(|rejected| disk_token.access_token != rejected)
-            && !needs_refresh(&disk_token, now)
-        {
+        let now = unix_now_secs();
+        if can_reuse_token(&disk_token, now, force_refresh, rejected_access_token) {
             return Ok(disk_token);
         }
 
@@ -318,7 +287,6 @@ impl AuthProvider {
         {
             let _refresh_guard = self.refresh_lock.lock().await;
             self.store.save(&key, stored.clone()).await?;
-            _ = self.cache.lock().await.insert(key, stored.clone());
         }
 
         let account_label =
@@ -434,9 +402,7 @@ impl AuthProvider {
         let key = account_key(params.account.as_deref());
         let removed = {
             let _refresh_guard = self.refresh_lock.lock().await;
-            let removed = self.store.delete(&key).await?;
-            _ = self.cache.lock().await.remove(&key);
-            removed
+            self.store.delete(&key).await?
         };
         let message = if removed {
             "Signed out of OpenAI."
@@ -484,6 +450,18 @@ fn account_key(account: Option<&str>) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| DEFAULT_ACCOUNT_KEY.to_owned(), str::to_owned)
+}
+
+fn can_reuse_token(
+    token: &StoredToken,
+    now_secs: i64,
+    force_refresh: bool,
+    rejected_access_token: Option<&str>,
+) -> bool {
+    if needs_refresh(token, now_secs) {
+        return false;
+    }
+    !force_refresh || rejected_access_token.is_some_and(|rejected| token.access_token != rejected)
 }
 
 fn needs_refresh(token: &StoredToken, now_secs: i64) -> bool {
@@ -859,12 +837,11 @@ mod tests {
             .expect("provider"),
         );
 
-        // Warm in-memory cache with initial-tok.
-        let warm = provider
+        let initial = provider
             .resolve(&resolve_params(false, None), &CancellationToken::new())
             .await
-            .expect("warm cache");
-        assert_eq!(warm.token.as_deref(), Some("initial-tok"));
+            .expect("initial resolve");
+        assert_eq!(initial.token.as_deref(), Some("initial-tok"));
 
         let params = resolve_params(true, None);
         let cancel = CancellationToken::new();
@@ -975,13 +952,15 @@ mod tests {
         );
         store.save("default", initial.clone()).await.expect("save");
 
-        let provider = AuthProvider::new(PluginConfig {
-            issuer: server.uri(),
-            client_id: "app_test".to_owned(),
-            store_path: Some(store_path),
-            ..PluginConfig::default()
-        })
-        .expect("provider");
+        let provider = Arc::new(
+            AuthProvider::new(PluginConfig {
+                issuer: server.uri(),
+                client_id: "app_test".to_owned(),
+                store_path: Some(store_path),
+                ..PluginConfig::default()
+            })
+            .expect("provider"),
+        );
         let cancel = CancellationToken::new();
 
         let first = provider
@@ -990,21 +969,217 @@ mod tests {
             .expect("initial resolve");
         assert_eq!(first.token.as_deref(), Some("token-v1"));
 
+        let peer_guard = store.lock().await.expect("peer lock");
+        let resolve_task = {
+            let provider = Arc::clone(&provider);
+            let cancel = cancel.clone();
+            tokio::spawn(
+                async move { provider.resolve(&resolve_params(true, None), &cancel).await },
+            )
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while provider.refresh_lock.try_lock().is_ok() {
+                assert!(
+                    !resolve_task.is_finished(),
+                    "resolve task exited before acquiring refresh_lock"
+                );
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("timed out waiting for resolve task to acquire refresh_lock");
+
         let rotated = StoredToken {
             access_token: "token-v2".to_owned(),
             refresh_token: Some("refresh-v2".to_owned()),
             ..initial
         };
-        store.save("default", rotated).await.expect("save v2");
+        peer_guard
+            .set("default".to_owned(), rotated)
+            .expect("save v2");
+        drop(peer_guard);
 
-        let second = provider
-            .resolve(&resolve_params(true, None), &cancel)
+        let second = resolve_task
             .await
+            .expect("resolve task join")
             .expect("adopt rotated token");
         assert_eq!(second.token.as_deref(), Some("token-v2"));
         assert_eq!(
             second.headers.get("ChatGPT-Account-Id").map(String::as_str),
             Some("acct_peer")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_observes_account_switch_written_by_another_provider_instance() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let config = PluginConfig {
+            issuer: "https://auth.openai.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        };
+        let provider_a = AuthProvider::new(config.clone()).expect("provider a");
+        let provider_b = AuthProvider::new(config).expect("provider b");
+        let cancel = CancellationToken::new();
+
+        provider_a
+            .store
+            .save(
+                "default",
+                stored_token(
+                    "token-account-a",
+                    Some("refresh-a"),
+                    unix_now_secs() + 3600,
+                    "https://auth.openai.com",
+                    "acct_a",
+                ),
+            )
+            .await
+            .expect("save account a");
+
+        let first = provider_a
+            .resolve(&resolve_params(false, None), &cancel)
+            .await
+            .expect("resolve account a");
+        assert_eq!(first.token.as_deref(), Some("token-account-a"));
+        assert_eq!(
+            first.headers.get("ChatGPT-Account-Id").map(String::as_str),
+            Some("acct_a")
+        );
+
+        provider_b
+            .store
+            .save(
+                "default",
+                stored_token(
+                    "token-account-b",
+                    Some("refresh-b"),
+                    unix_now_secs() + 3600,
+                    "https://auth.openai.com",
+                    "acct_b",
+                ),
+            )
+            .await
+            .expect("save account b");
+
+        let second = provider_a
+            .resolve(&resolve_params(false, None), &cancel)
+            .await
+            .expect("resolve account b");
+        assert_eq!(second.token.as_deref(), Some("token-account-b"));
+        assert_eq!(
+            second.headers.get("ChatGPT-Account-Id").map(String::as_str),
+            Some("acct_b")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_returns_auth_required_after_another_provider_instance_logs_out() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let config = PluginConfig {
+            issuer: "https://auth.openai.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        };
+        let provider_a = AuthProvider::new(config.clone()).expect("provider a");
+        let provider_b = AuthProvider::new(config).expect("provider b");
+        let cancel = CancellationToken::new();
+
+        provider_a
+            .store
+            .save(
+                "default",
+                stored_token(
+                    "token-account-a",
+                    Some("refresh-a"),
+                    unix_now_secs() + 3600,
+                    "https://auth.openai.com",
+                    "acct_a",
+                ),
+            )
+            .await
+            .expect("save account a");
+
+        let resolved = provider_a
+            .resolve(&resolve_params(false, None), &cancel)
+            .await
+            .expect("resolve account a");
+        assert_eq!(resolved.token.as_deref(), Some("token-account-a"));
+
+        let logout = provider_b
+            .logout(&AuthAccountParams::default())
+            .await
+            .expect("logout");
+        assert!(logout.logged_out);
+
+        let err = provider_a
+            .resolve(&resolve_params(false, None), &cancel)
+            .await
+            .expect_err("resolve after logout must require auth");
+        assert!(matches!(err, ProviderError::AuthRequired(_)));
+    }
+
+    #[tokio::test]
+    async fn concurrent_force_refresh_across_two_providers_issues_single_oauth_token_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(50))
+                    .set_body_json(json!({
+                        "access_token": "rotated-cross-provider",
+                        "refresh_token": "refresh-v2",
+                        "expires_in": 3600
+                    })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let config = PluginConfig {
+            issuer: server.uri(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        };
+        let provider_a = AuthProvider::new(config.clone()).expect("provider a");
+        let provider_b = AuthProvider::new(config).expect("provider b");
+
+        provider_a
+            .store
+            .save(
+                "default",
+                stored_token(
+                    "initial-tok",
+                    Some("refresh-v1"),
+                    unix_now_secs() + 3600,
+                    &server.uri(),
+                    "acct_cross",
+                ),
+            )
+            .await
+            .expect("save");
+
+        let params = resolve_params(true, None);
+        let cancel = CancellationToken::new();
+        let (r1, r2) = tokio::join!(
+            provider_a.resolve(&params, &cancel),
+            provider_b.resolve(&params, &cancel),
+        );
+        assert_eq!(
+            r1.expect("r1").token.as_deref(),
+            Some("rotated-cross-provider")
+        );
+        assert_eq!(
+            r2.expect("r2").token.as_deref(),
+            Some("rotated-cross-provider")
         );
     }
 
