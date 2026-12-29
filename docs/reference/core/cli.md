@@ -138,7 +138,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 Runs offline, read-only diagnostics and exits with a non-zero status when any check fails:
 
 - **Configuration and models**: [Configuration], [model catalogs][Models], and TLS / proxy settings.
-- **Workspace resources**: [Instruction files][System Prompt], [skills][Skills], and prompt overrides.
+- **Workspace resources**: [Instruction files][System Prompt], [packages][Packages], [skills][Skills], and prompt overrides.
 - **Extensions and policy**: [Plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], and [OS sandbox][configuration-sandbox] backend and policy.
 - **Runtime and storage**: `[daemon]` settings and socket status, plus SQLite databases (`sessions.db` and `stats.db`).
 
@@ -240,6 +240,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [Models]: models.md
 [Official Plugins]: ../plugins/index.md
 [ox-logging]: ../../../crates/ox/src/logging.rs
+[Packages]: ../extensions/packages.md
 [Permissions]: permissions.md
 [Plugin Protocol conformance harness]: ../plugins/protocol.md#conformance-test-harness-ox-plugin-test
 [Profiles]: configuration.md#profiles
