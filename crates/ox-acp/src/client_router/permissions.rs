@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::{
-    AttachMode, AttachedClientRouter, BroadcastKind, BroadcastOutcome, DetachedPermissionPolicy,
+    AttachMode, AttachedClientRouter, BroadcastKind, DetachedPermissionPolicy,
     collect_delivered_writers, send_cancel_notifications,
 };
 use crate::event_bus::ClientId;
@@ -181,7 +181,7 @@ impl AttachedClientRouter {
         rpc_req: RpcRequest,
         targets: Vec<(ClientId, OutboundWriter)>,
     ) -> Result<Option<String>, ()> {
-        let outcome = self
+        let pending = self
             .broadcast_and_reconcile(
                 BroadcastKind::Permission,
                 &req_id,
@@ -190,14 +190,7 @@ impl AttachedClientRouter {
                 |dur| spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur),
             )
             .await;
-        match outcome {
-            BroadcastOutcome::Pending => Ok(Some(req_id)),
-            BroadcastOutcome::ResolvedByTransition => Err(()),
-            BroadcastOutcome::DenyNow => {
-                self.deny_permission(&req_id).await;
-                Err(())
-            }
-        }
+        pending.then_some(Some(req_id)).ok_or(())
     }
 
     /// Resolves a pending permission from `responding_client` if still open, sending
@@ -256,52 +249,46 @@ impl AttachedClientRouter {
 
     /// Denies a specific pending permission and dismisses it on interactive clients when enabled.
     pub async fn deny_permission(&self, req_id: &str) {
-        let to_deny = self.take_matching_permissions(|id, _| id == req_id);
-        self.finish_permission_denials(to_deny).await;
+        self.deny_matching_permissions(|id, _| id == req_id).await;
     }
 
     /// Denies all pending permissions registered on this session.
     pub async fn deny_all_permissions(&self) {
-        let to_deny = self.take_matching_permissions(|_, _| true);
-        self.finish_permission_denials(to_deny).await;
+        self.deny_matching_permissions(|_, _| true).await;
     }
 
     /// Denies only session-scoped pending permissions (used by `session/cancel` and cleanup).
     pub async fn deny_session_scoped_permissions(&self) {
-        let to_deny = self.take_matching_permissions(|_, entry| entry.session_scoped);
-        self.finish_permission_denials(to_deny).await;
+        self.deny_matching_permissions(|_, entry| entry.session_scoped)
+            .await;
     }
 
-    fn take_matching_permissions(
+    async fn deny_matching_permissions(
         &self,
         predicate: impl Fn(&str, &PendingPermissionEntry) -> bool,
-    ) -> Vec<(String, PendingPermissionEntry, Vec<OutboundWriter>)> {
-        let mut guard = lock_unpoisoned(&self.state);
-        let ids: Vec<String> = guard
-            .pending_permissions
-            .iter()
-            .filter(|(id, entry)| predicate(id, entry))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(mut entry) = guard.pending_permissions.remove(&id) {
-                entry.cancel_timeout();
-                let cancel_targets = if self.emit_cancel_on_deny {
-                    collect_delivered_writers(&guard, &entry.delivered_to)
-                } else {
-                    Vec::new()
-                };
-                out.push((id, entry, cancel_targets));
-            }
-        }
-        out
-    }
-
-    async fn finish_permission_denials(
-        &self,
-        to_deny: Vec<(String, PendingPermissionEntry, Vec<OutboundWriter>)>,
     ) {
+        let to_deny = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let ids: Vec<String> = guard
+                .pending_permissions
+                .iter()
+                .filter(|(id, entry)| predicate(id, entry))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(mut entry) = guard.pending_permissions.remove(&id) {
+                    entry.cancel_timeout();
+                    let cancel_targets = if self.emit_cancel_on_deny {
+                        collect_delivered_writers(&guard, &entry.delivered_to)
+                    } else {
+                        Vec::new()
+                    };
+                    out.push((id, entry, cancel_targets));
+                }
+            }
+            out
+        };
         for (id, entry, cancel_targets) in to_deny {
             entry.pending.respond(PermissionDecision::Deny);
             send_cancel_notifications(&id, &cancel_targets, self.drop_on_full).await;

@@ -6,7 +6,6 @@ mod protocol;
 mod transport;
 
 use std::fmt;
-use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -485,7 +484,7 @@ impl PluginClient {
     /// commands advertised in [`PluginManifest::commands`].
     pub async fn list_commands(&self) -> Result<Vec<PluginCommand>, PluginError> {
         match self
-            .request_typed::<CommandListResult>("command/list", &json!({}), CrashReplay::Allow)
+            .request_typed::<_, CommandListResult>("command/list", &json!({}), CrashReplay::Allow)
             .await
         {
             Ok(parsed) => Ok(parsed.commands),
@@ -558,7 +557,7 @@ impl PluginClient {
         params: &PromptSectionsParams,
     ) -> Result<Vec<PromptSection>, PluginError> {
         match self
-            .request_typed::<PromptSectionsResult>("prompt/sections", params, CrashReplay::Allow)
+            .request_typed::<_, PromptSectionsResult>("prompt/sections", params, CrashReplay::Allow)
             .await
         {
             Ok(parsed) => Ok(parsed.sections),
@@ -798,37 +797,38 @@ impl PluginClient {
             .map(f)
     }
 
-    fn request_typed<'a, R: DeserializeOwned>(
-        &'a self,
-        method: &'a str,
-        params: &(impl Serialize + ?Sized),
-        replay: CrashReplay<'a>,
-    ) -> impl Future<Output = Result<R, PluginError>> + 'a {
+    async fn request_typed<P, R>(
+        &self,
+        method: &str,
+        params: &P,
+        replay: CrashReplay<'_>,
+    ) -> Result<R, PluginError>
+    where
+        P: Serialize + Sync + ?Sized,
+        R: DeserializeOwned,
+    {
         self.request_typed_with_controls(method, params, self.timeout, None, None, replay)
+            .await
     }
 
-    fn request_typed_with_controls<'a, R: DeserializeOwned>(
-        &'a self,
-        method: &'a str,
-        params: &(impl Serialize + ?Sized),
+    async fn request_typed_with_controls<P, R>(
+        &self,
+        method: &str,
+        params: &P,
         timeout: Option<Duration>,
-        cancel: Option<&'a CancellationToken>,
-        detach: Option<&'a CancellationToken>,
-        replay: CrashReplay<'a>,
-    ) -> impl Future<Output = Result<R, PluginError>> + 'a {
-        let raw_params = serde_json::to_value(params);
-        async move {
-            let result = Box::pin(self.request_with_controls(
-                method,
-                raw_params?,
-                timeout,
-                cancel,
-                detach,
-                replay,
-            ))
+        cancel: Option<&CancellationToken>,
+        detach: Option<&CancellationToken>,
+        replay: CrashReplay<'_>,
+    ) -> Result<R, PluginError>
+    where
+        P: Serialize + Sync + ?Sized,
+        R: DeserializeOwned,
+    {
+        let raw_params = serde_json::to_value(params)?;
+        let result = self
+            .request_with_controls(method, raw_params, timeout, cancel, detach, replay)
             .await?;
-            Ok(serde_json::from_value(result)?)
-        }
+        Ok(serde_json::from_value(result)?)
     }
 
     async fn request_with_controls(
@@ -866,7 +866,7 @@ impl PluginClient {
             if self.spawn_source.is_none() {
                 return Err(PluginError::Closed);
             }
-            let new_transport = self.ensure_restarted(generation, cancel).await?;
+            let new_transport = Box::pin(self.ensure_restarted(generation, cancel)).await?;
             self.validate_post_restart(replay)?;
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             return new_transport
@@ -900,7 +900,7 @@ impl PluginClient {
                 if self.spawn_source.is_none() {
                     return Err(failure.error);
                 }
-                let new_transport = self.ensure_restarted(generation, cancel).await?;
+                let new_transport = Box::pin(self.ensure_restarted(generation, cancel)).await?;
                 self.validate_post_restart(replay)?;
                 if failure.sent && !replay.allows_replay() {
                     return Err(failure.error);

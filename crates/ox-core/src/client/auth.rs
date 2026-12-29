@@ -1307,9 +1307,20 @@ mod tests {
                 .map(String::as_str),
             Some("Bearer tok-1")
         );
+
+        let next_retry = cache
+            .refresh_after_unauthorized(&cfg, first_retry.generation)
+            .await
+            .expect("subsequent 401 refresh");
+        assert_eq!(
+            header_map(&next_retry.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-2")
+        );
         assert_eq!(
             *observed_force_refresh.lock().expect("lock observed"),
-            vec![false, true, false]
+            vec![false, true, false, true]
         );
     }
 

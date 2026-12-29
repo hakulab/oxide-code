@@ -14,6 +14,7 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
+use ox_core::test_support::{TEST_MODEL_ALT, TEST_PROVIDER};
 use ox_sys::process::GracefulStdioChild;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -69,6 +70,68 @@ async fn acp_initialize_new_prompt_shutdown() {
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
 
     shutdown_acp_session(child, stdin, &mut lines).await;
+}
+
+#[tokio::test]
+async fn acp_standalone_resolves_session_cwd_workspace_config() {
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let startup_dir = tmp.path().join("startup-ws");
+    let session_dir = tmp.path().join("session-ws");
+    std::fs::create_dir_all(startup_dir.join(".ox/profiles")).expect("create startup profiles");
+    std::fs::create_dir_all(session_dir.join(".ox/profiles")).expect("create session profiles");
+    std::fs::write(
+        startup_dir.join(".ox/profiles/reviewer.toml"),
+        "model = \"test\"\n",
+    )
+    .expect("write startup workspace profile");
+    std::fs::write(
+        session_dir.join(".ox/profiles/reviewer.toml"),
+        "model = \"alt\"\n",
+    )
+    .expect("write session workspace profile");
+
+    let extra_toml = formatdoc! {r#"
+        [models.alt]
+        provider = "{TEST_PROVIDER}"
+        model = "{TEST_MODEL_ALT}"
+    "#};
+    let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), &extra_toml);
+
+    let captured_model = Arc::new(std::sync::Mutex::new(None::<String>));
+    let captured_model_clone = Arc::clone(&captured_model);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |req: &Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse request body");
+            *captured_model_clone.lock().expect("lock model") =
+                body.get("model").and_then(Value::as_str).map(str::to_owned);
+            sse_response(anthropic_text_sse("ok"))
+        })
+        .mount(&server)
+        .await;
+
+    let extra_args = [OsString::from("--profile"), OsString::from("reviewer")];
+    let mut child = spawn_acp_child_with_args(&config, &startup_dir, tmp.path(), true, &extra_args);
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("child stdout")).lines();
+
+    let session_id = init_acp_session(&mut stdin, &mut lines, &session_dir, None).await;
+    send_acp_prompt(&mut stdin, 3, &session_id, "check workspace").await;
+    loop {
+        let msg = read_json(&mut lines).await;
+        if msg.get("id") == Some(&json!(3)) {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+    shutdown_acp_session(child, stdin, &mut lines).await;
+
+    assert_eq!(
+        captured_model.lock().expect("lock model").as_deref(),
+        Some(TEST_MODEL_ALT),
+        "session/new with distinct cwd must resolve session_dir's workspace profile"
+    );
 }
 
 #[tokio::test]

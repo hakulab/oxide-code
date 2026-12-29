@@ -30,13 +30,11 @@ pub(crate) async fn run_headless_via_daemon(
     let mut client = DaemonClient::connect_or_autostart(socket_path, None, &[]).await?;
     _ = client.initialize(None).await?;
 
-    let (session_id, created_new) =
+    let session_id =
         open_or_create_daemon_session(&mut client, args.session.to_mode(), &workdir, &mut stderr)
             .await?;
     if let Err(err) = apply_daemon_run_config_options(&mut client, &session_id, &args).await {
-        if created_new {
-            _ = client.session_close(&session_id, false).await;
-        }
+        _ = client.session_close(&session_id, true).await;
         _ = client.close_connection().await;
         return Err(err);
     }
@@ -126,7 +124,7 @@ async fn open_or_create_daemon_session(
     session_mode: Option<SessionMode>,
     workdir: &Path,
     stderr: &mut impl Write,
-) -> Result<(String, bool)> {
+) -> Result<String> {
     let cwd = workdir.display().to_string();
     let resolved = match session_mode {
         Some(SessionMode::Continue) => latest_session_id_for_cwd(client, &cwd)
@@ -147,7 +145,7 @@ async fn open_or_create_daemon_session(
                 .call("session/resume", json!({ "sessionId": id, "cwd": cwd }))
                 .await?;
             writeln!(stderr, "[session] resumed {id}")?;
-            Ok((id, false))
+            Ok(id)
         }
         Some(SessionMode::Fork(id)) => {
             let res = client
@@ -158,7 +156,7 @@ async fn open_or_create_daemon_session(
                 .await?;
             let new_id = res.session_id;
             writeln!(stderr, "[session] forked {new_id}")?;
-            Ok((new_id, true))
+            Ok(new_id)
         }
         _ => {
             let res = client.call("session/new", json!({ "cwd": cwd })).await?;
@@ -166,7 +164,7 @@ async fn open_or_create_daemon_session(
                 .as_str()
                 .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
                 .to_owned();
-            Ok((id, true))
+            Ok(id)
         }
     }
 }

@@ -8,7 +8,7 @@ use ox_core::permissions::SessionMode as PermissionMode;
 use ox_core::test_support::TEST_MODEL;
 use ox_daemon::{DaemonClient, DaemonFrame, DaemonMode};
 use ox_jsonrpc::unix::bind_private_unix_listener;
-use ox_jsonrpc::{LineReader, Notification, Request, Response, write_message};
+use ox_jsonrpc::{LineReader, Notification, Request, Response, RpcError, write_message};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt as _;
@@ -578,7 +578,7 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     .await;
     assert_eq!(out, "hello world\n");
     assert!(err.contains("[session] session-new"));
-    assert_headless_teardown(&run1_requests, false);
+    assert_headless_teardown(&run1_requests, "session-new", false);
 
     // 2. `--continue --fork --detach` looks up latest session, forks it, and detaches immediately.
     let (out, err, run2_requests) = run_headless_test_case(
@@ -603,7 +603,7 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     .await;
     assert_eq!(out, "session-forked\n");
     assert!(err.contains("[session] session-forked (detached)"));
-    assert_headless_teardown(&run2_requests, true);
+    assert_headless_teardown(&run2_requests, "session-forked", true);
 
     // 3. `--continue` resumes the latest session without creating a new one.
     let (_, err, run3_requests) = run_headless_test_case(
@@ -626,7 +626,7 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     )
     .await;
     assert!(err.contains("[session] resumed session-latest"));
-    assert_headless_teardown(&run3_requests, false);
+    assert_headless_teardown(&run3_requests, "session-latest", false);
 
     server.abort();
     let methods: Vec<String> = run1_requests
@@ -652,6 +652,44 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
             "expected RPC `{expected}` in {methods:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn run_headless_via_daemon_closes_session_on_prompt_error() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("headless-err-mock.sock");
+    let (seen_requests_tx, mut seen_requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = spawn_mock_headless_daemon(&sock_path, seen_requests_tx);
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let prompt_err = run_headless_via_daemon(
+        RunArgs {
+            prompt: "fail-prompt".to_owned(),
+            workspace: WorkspaceArgs {
+                cwd: Some(dir.path().to_path_buf()),
+                ..WorkspaceArgs::default()
+            },
+            attach: Vec::new(),
+            session: RunSessionArgs::default(),
+            daemon: DaemonFlags::default(),
+            detach: false,
+        },
+        &sock_path,
+        4096,
+        &mut stdout,
+        &mut stderr,
+    )
+    .await
+    .expect_err("prompt RPC error must fail headless run");
+    assert!(prompt_err.to_string().contains("mock prompt failure"));
+
+    server.abort();
+    let mut requests = Vec::new();
+    while let Ok(req) = seen_requests_rx.try_recv() {
+        requests.push(req);
+    }
+    assert_headless_teardown(&requests, "session-new", false);
 }
 
 #[tokio::test]
@@ -893,57 +931,6 @@ fn resolve_target(
     )
 }
 
-async fn run_headless_test_case(
-    sock_path: &Path,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Option<Value>)>,
-    args: RunArgs,
-) -> (String, String, Vec<(String, Option<Value>)>) {
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    run_headless_via_daemon(args, sock_path, 4096, &mut stdout, &mut stderr)
-        .await
-        .expect("headless daemon run succeeds");
-    let mut requests = Vec::new();
-    while let Ok(req) = rx.try_recv() {
-        requests.push(req);
-    }
-    (
-        String::from_utf8(stdout).expect("utf8 stdout"),
-        String::from_utf8(stderr).expect("utf8 stderr"),
-        requests,
-    )
-}
-
-fn assert_headless_teardown(requests: &[(String, Option<Value>)], expect_detach: bool) {
-    let has_detach = requests.iter().any(|(m, _)| m == "daemon/detach");
-    let has_close_if_last = requests.iter().any(|(m, p)| {
-        m == "session/close"
-            && p.as_ref()
-                .and_then(|v| v.get("ifLastClient"))
-                .and_then(Value::as_bool)
-                == Some(true)
-    });
-    if expect_detach {
-        assert!(
-            has_detach,
-            "--detach run must call daemon/detach: {requests:?}"
-        );
-        assert!(
-            !requests.iter().any(|(m, _)| m == "session/close"),
-            "--detach run must not close the session: {requests:?}"
-        );
-    } else {
-        assert!(
-            has_close_if_last,
-            "non-detached run must close session with ifLastClient=true: {requests:?}"
-        );
-        assert!(
-            !has_detach,
-            "non-detached run must not detach: {requests:?}"
-        );
-    }
-}
-
 fn spawn_mock_headless_daemon(
     sock_path: &Path,
     seen_requests: tokio::sync::mpsc::UnboundedSender<(String, Option<Value>)>,
@@ -965,6 +952,20 @@ fn spawn_mock_headless_daemon(
                         continue;
                     };
                     if req.method == "session/prompt" {
+                        let fail_prompt = req
+                            .params
+                            .as_ref()
+                            .and_then(|p| p.get("prompt"))
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(|b| b.get("text"))
+                            .and_then(Value::as_str)
+                            == Some("fail-prompt");
+                        if fail_prompt {
+                            let err = RpcError::internal_error("mock prompt failure");
+                            _ = write_message(&mut write_half, &Response::err(id, err)).await;
+                            continue;
+                        }
                         let chunk = Notification::new(
                             "session/update",
                             json!({
@@ -994,4 +995,69 @@ fn spawn_mock_headless_daemon(
             });
         }
     })
+}
+
+async fn run_headless_test_case(
+    sock_path: &Path,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Option<Value>)>,
+    args: RunArgs,
+) -> (String, String, Vec<(String, Option<Value>)>) {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run_headless_via_daemon(args, sock_path, 4096, &mut stdout, &mut stderr)
+        .await
+        .expect("headless daemon run succeeds");
+    let mut requests = Vec::new();
+    while let Ok(req) = rx.try_recv() {
+        requests.push(req);
+    }
+    (
+        String::from_utf8(stdout).expect("utf8 stdout"),
+        String::from_utf8(stderr).expect("utf8 stderr"),
+        requests,
+    )
+}
+
+fn assert_headless_teardown(
+    requests: &[(String, Option<Value>)],
+    expected_session_id: &str,
+    expect_detach: bool,
+) {
+    let has_detach = requests.iter().any(|(m, p)| {
+        m == "daemon/detach"
+            && p.as_ref()
+                .and_then(|v| v.get("sessionId"))
+                .and_then(Value::as_str)
+                == Some(expected_session_id)
+    });
+    let has_close_if_last = requests.iter().any(|(m, p)| {
+        m == "session/close"
+            && p.as_ref()
+                .and_then(|v| v.get("sessionId"))
+                .and_then(Value::as_str)
+                == Some(expected_session_id)
+            && p.as_ref()
+                .and_then(|v| v.get("ifLastClient"))
+                .and_then(Value::as_bool)
+                == Some(true)
+    });
+    if expect_detach {
+        assert!(
+            has_detach,
+            "--detach run must call daemon/detach for {expected_session_id}: {requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|(m, _)| m == "session/close"),
+            "--detach run must not close the session: {requests:?}"
+        );
+    } else {
+        assert!(
+            has_close_if_last,
+            "non-detached run must close {expected_session_id} with ifLastClient=true: {requests:?}"
+        );
+        assert!(
+            !has_detach,
+            "non-detached run must not detach: {requests:?}"
+        );
+    }
 }

@@ -1061,4 +1061,11 @@ mod tests {
             "DynamicToolsMask::WRITE must require both read_text_file and write_text_file"
         );
     }
+
+    #[test]
+    fn format_numbered_lines_saturates_at_usize_max() {
+        let formatted = super::format_numbered_lines("a\nb\n", usize::MAX, 10);
+        let max = usize::MAX;
+        assert_eq!(formatted, format!("{max:>6}\ta\n{max:>6}\tb\n"));
+    }
 }

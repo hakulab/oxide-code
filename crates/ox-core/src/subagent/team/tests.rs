@@ -1123,22 +1123,22 @@ async fn foreground_subagent_promotes_to_background_and_lazily_persists_session(
     let done = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Completed).await;
     assert_eq!(done.session_id.as_deref(), Some(session_id.as_str()));
 
-    let mut saw_spawned = false;
-    let mut saw_replayed_working = false;
-    while let Ok(event) = event_rx.try_recv() {
-        match event {
-            TeamEvent::Spawned(snap) if snap.name == name => saw_spawned = true,
-            TeamEvent::AgentEvent {
-                name: ev_name,
-                event: AgentEvent::TextDelta(text),
-            } if ev_name == name && text == "working..." => saw_replayed_working = true,
-            _ => {}
-        }
-    }
-    assert!(saw_spawned, "expected TeamEvent::Spawned on promotion");
+    let events: Vec<_> = std::iter::from_fn(|| event_rx.try_recv().ok()).collect();
+    let spawned_idx = events
+        .iter()
+        .position(|ev| matches!(ev, TeamEvent::Spawned(snap) if snap.name == name))
+        .expect("expected TeamEvent::Spawned on promotion");
+    let replayed_idx = events
+        .iter()
+        .position(|ev| matches!(ev, TeamEvent::AgentEvent { name: n, event: AgentEvent::TextDelta(t) } if n == &name && t == "working..."))
+        .expect("expected buffered pre-promotion TextDelta to be replayed");
+    let live_idx = events
+        .iter()
+        .position(|ev| matches!(ev, TeamEvent::AgentEvent { name: n, event: AgentEvent::TextDelta(t) } if n == &name && t == " done!"))
+        .expect("expected post-promotion live TextDelta");
     assert!(
-        saw_replayed_working,
-        "expected buffered pre-promotion TextDelta to be replayed"
+        spawned_idx < replayed_idx && replayed_idx < live_idx,
+        "expected Spawned ({spawned_idx}) < replayed ({replayed_idx}) < live ({live_idx})"
     );
 
     let saved = store

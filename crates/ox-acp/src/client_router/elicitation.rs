@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::{
-    AttachMode, AttachedClientRouter, BroadcastKind, BroadcastOutcome, DetachedPermissionPolicy,
+    AttachMode, AttachedClientRouter, BroadcastKind, DetachedPermissionPolicy,
     collect_delivered_writers, send_cancel_notifications,
 };
 use crate::event_bus::ClientId;
@@ -197,23 +197,14 @@ impl AttachedClientRouter {
         if targets.is_empty() {
             return true;
         }
-        let outcome = self
-            .broadcast_and_reconcile(
-                BroadcastKind::Elicitation,
-                req_id,
-                rpc_req,
-                targets,
-                |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
-            )
-            .await;
-        match outcome {
-            BroadcastOutcome::Pending => true,
-            BroadcastOutcome::ResolvedByTransition => false,
-            BroadcastOutcome::DenyNow => {
-                self.cancel_elicitation(req_id).await;
-                false
-            }
-        }
+        self.broadcast_and_reconcile(
+            BroadcastKind::Elicitation,
+            req_id,
+            rpc_req,
+            targets,
+            |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
+        )
+        .await
     }
 
     /// Resolves a pending elicitation from `responding_client`, sending `$/cancel_request` to all
@@ -265,42 +256,33 @@ impl AttachedClientRouter {
 
     /// Cancels a pending elicitation and dismisses it on all interactive clients.
     pub async fn cancel_elicitation(&self, req_id: &str) {
-        let to_cancel = self.take_matching_elicitations(|id| id == req_id);
-        self.finish_elicitation_cancellations(to_cancel).await;
+        self.cancel_matching_elicitations(|id| id == req_id).await;
     }
 
     /// Cancels all pending elicitations on this session.
     pub async fn cancel_all_elicitations(&self) {
-        let to_cancel = self.take_matching_elicitations(|_| true);
-        self.finish_elicitation_cancellations(to_cancel).await;
+        self.cancel_matching_elicitations(|_| true).await;
     }
 
-    fn take_matching_elicitations(
-        &self,
-        predicate: impl Fn(&str) -> bool,
-    ) -> Vec<(String, PendingElicitationEntry, Vec<OutboundWriter>)> {
-        let mut guard = lock_unpoisoned(&self.state);
-        let ids: Vec<String> = guard
-            .pending_elicitations
-            .keys()
-            .filter(|id| predicate(id))
-            .cloned()
-            .collect();
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(mut entry) = guard.pending_elicitations.remove(&id) {
-                entry.cancel_timeout();
-                let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
-                out.push((id, entry, cancel_targets));
+    async fn cancel_matching_elicitations(&self, predicate: impl Fn(&str) -> bool) {
+        let to_cancel = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let ids: Vec<String> = guard
+                .pending_elicitations
+                .keys()
+                .filter(|id| predicate(id))
+                .cloned()
+                .collect();
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(mut entry) = guard.pending_elicitations.remove(&id) {
+                    entry.cancel_timeout();
+                    let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
+                    out.push((id, entry, cancel_targets));
+                }
             }
-        }
-        out
-    }
-
-    async fn finish_elicitation_cancellations(
-        &self,
-        to_cancel: Vec<(String, PendingElicitationEntry, Vec<OutboundWriter>)>,
-    ) {
+            out
+        };
         for (id, entry, targets) in to_cancel {
             _ = entry.reply_tx.send(Err(ElicitationError::Cancelled));
             send_cancel_notifications(&id, &targets, self.drop_on_full).await;
