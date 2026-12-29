@@ -33,6 +33,7 @@ use crate::permissions::SessionMode;
 use crate::plugin::PluginManager;
 use crate::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
+    with_session_store,
 };
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
@@ -320,7 +321,7 @@ impl AgentSpawner {
     ) -> Result<SpawnResult, SpawnError> {
         let is_new_session = matches!(spec.persistence, SpawnPersistence::PersistNew { .. });
         let prefix_len = spec.context.history_len();
-        let (_, mut run) = self.start_agent(&mut spec, options)?;
+        let (_, mut run) = self.start_agent_async(&mut spec, options).await?;
         let mut progress = progress.map(SubagentProgressTracker::started);
 
         let step = drive_spawn_stream(
@@ -353,6 +354,7 @@ impl AgentSpawner {
                     prefix_len,
                     step.compacted,
                 )
+                .await
                 .map(|()| SpawnResult {
                     model,
                     text: extract_final_assistant_text(&messages).unwrap_or(fallback_text),
@@ -400,6 +402,53 @@ impl AgentSpawner {
         spec: &mut SpawnSpec,
         options: RunOptions,
     ) -> Result<(Agent, SpawnRun), SpawnError> {
+        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
+        let persisted_session_id = self.resolve_session_id_sync(
+            &spec.persistence,
+            &spec.prompt,
+            &target.model,
+            &spec.cwd,
+        )?;
+        let mut agent =
+            self.build_spawn_agent(spec, &target, config, persisted_session_id.as_deref());
+        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
+            agent = agent
+                .with_session(Arc::clone(store), id.clone())
+                .without_steering_persistence();
+        }
+        let messages = std::mem::take(&mut spec.context).into_history();
+        let prompt = std::mem::take(&mut spec.prompt);
+        let run = SpawnRun::start(&agent, target, messages, prompt, options);
+        Ok((agent, run))
+    }
+
+    pub(super) async fn start_agent_async(
+        &self,
+        spec: &mut SpawnSpec,
+        options: RunOptions,
+    ) -> Result<(Agent, SpawnRun), SpawnError> {
+        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
+        let persisted_session_id = self
+            .resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)
+            .await?;
+        let mut agent =
+            self.build_spawn_agent(spec, &target, config, persisted_session_id.as_deref());
+        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
+            agent = agent
+                .with_session_async(Arc::clone(store), id.clone())
+                .await
+                .without_steering_persistence();
+        }
+        let messages = std::mem::take(&mut spec.context).into_history();
+        let prompt = std::mem::take(&mut spec.prompt);
+        let run = SpawnRun::start(&agent, target, messages, prompt, options);
+        Ok((agent, run))
+    }
+
+    fn prepare_spawn_target_and_config(
+        &self,
+        spec: &SpawnSpec,
+    ) -> Result<(ResolvedModelTarget, AgentConfig), SpawnError> {
         let max_depth = spec.max_depth.unwrap_or(self.default_max_depth);
         if self.current_depth >= max_depth {
             return Err(SpawnError::MaxDepthExceeded {
@@ -407,14 +456,20 @@ impl AgentSpawner {
                 max_depth,
             });
         }
-
         let target = self.resolve_model_target(spec)?;
-        let mut config = self.build_agent_config(spec, &target);
+        let config = self.build_agent_config(spec, &target);
+        Ok((target, config))
+    }
 
-        let persisted_session_id =
-            self.resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)?;
+    fn build_spawn_agent(
+        &self,
+        spec: &mut SpawnSpec,
+        target: &ResolvedModelTarget,
+        mut config: AgentConfig,
+        persisted_session_id: Option<&str>,
+    ) -> Agent {
         let effective_session_id = persisted_session_id
-            .clone()
+            .map(str::to_owned)
             .or_else(|| spec.session_id.clone())
             .or_else(|| self.session_id.clone());
         let agent_id = spec.agent_id.take().unwrap_or_else(generate_subagent_id);
@@ -456,11 +511,7 @@ impl AgentSpawner {
         if let Some(plugins) = &self.plugins {
             agent = agent.with_plugins(Arc::clone(plugins));
         }
-        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
-            agent = agent
-                .with_session(Arc::clone(store), id.clone())
-                .without_steering_persistence();
-        } else if persisted_session_id.is_none() {
+        if persisted_session_id.is_none() {
             agent = agent.with_telemetry_session_id(format!("subagent-{}", generate_session_id()));
         }
         let parent_cost_session_id = match &spec.persistence {
@@ -473,19 +524,15 @@ impl AgentSpawner {
         .or(spec.session_id.as_deref())
         .or(self.session_id.as_deref());
         if let (Some(store), Some(parent_id)) = (&self.session_store, parent_cost_session_id)
-            && persisted_session_id.as_deref() != Some(parent_id)
+            && persisted_session_id != Some(parent_id)
         {
             agent = agent.with_parent_cost_session(Arc::clone(store), parent_id.to_owned());
         }
-        agent.set_attachment_resolver(self.attachment_resolver_for(&target));
+        agent.set_attachment_resolver(self.attachment_resolver_for(target));
         if let Some(handler) = &self.permission_handler {
             agent = agent.with_permission_handler(Arc::clone(handler));
         }
-
-        let messages = std::mem::take(&mut spec.context).into_history();
-        let prompt = std::mem::take(&mut spec.prompt);
-        let run = SpawnRun::start(&agent, target, messages, prompt, options);
-        Ok((agent, run))
+        agent
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
@@ -511,6 +558,33 @@ impl AgentSpawner {
         Ok(ForkedSession { record, messages })
     }
 
+    /// Forks persisted session `source_id` at `at` with an optional `title` without blocking an
+    /// async worker thread.
+    pub async fn fork_session_async(
+        &self,
+        source_id: &str,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<ForkedSession, SpawnError> {
+        let Some(store) = &self.session_store else {
+            return Err(SpawnError::SessionError(
+                "no session store attached to spawner".to_owned(),
+            ));
+        };
+        let source_id = source_id.to_owned();
+        let title = title.map(str::to_owned);
+        with_session_store(store, move |guard| {
+            let record = guard
+                .fork_session_with_title(&source_id, at, title.as_deref())
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+            let messages = guard
+                .load_hydrated_active_messages(&record.id)
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+            Ok(ForkedSession { record, messages })
+        })
+        .await
+    }
+
     /// Persists new messages from a completed spawn run into `session_id`.
     ///
     /// When `compacted` is `true`, skips the currently active persisted prefix (such as the
@@ -532,7 +606,7 @@ impl AgentSpawner {
             .map_err(|err| SpawnError::SessionError(err.to_string()))
     }
 
-    pub(super) fn persist_spawn_messages_with_unpersisted_prefix(
+    pub(super) async fn persist_spawn_messages_with_unpersisted_prefix(
         &self,
         session_id: Option<&str>,
         messages: &[Message],
@@ -540,21 +614,25 @@ impl AgentSpawner {
         unpersisted_prefix_len: usize,
         compacted: bool,
     ) -> Result<(), SpawnError> {
+        let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
+            return Ok(());
+        };
         let (to_persist, persisted_prefix_len) = if compacted || unpersisted_prefix_len == 0 {
             (messages, prefix_len)
         } else {
             let skip = unpersisted_prefix_len.min(messages.len());
             (&messages[skip..], prefix_len.saturating_sub(skip))
         };
-        self.persist_spawn_messages_with_compaction(
-            session_id,
-            to_persist,
-            persisted_prefix_len,
-            compacted,
-        )
+        let id = session_id.to_owned();
+        let to_persist = to_persist.to_vec();
+        with_session_store(store, move |guard| {
+            guard.append_turn_messages(&id, &to_persist, persisted_prefix_len, compacted)
+        })
+        .await
+        .map_err(|err| SpawnError::SessionError(err.to_string()))
     }
 
-    fn persist_completed_spawn(
+    async fn persist_completed_spawn(
         &self,
         session_id: Option<&str>,
         messages: &[Message],
@@ -570,6 +648,7 @@ impl AgentSpawner {
             unpersisted_prefix_len,
             compacted,
         )
+        .await
     }
 
     pub(super) async fn run_subagent_stop_for_spec(
@@ -685,7 +764,71 @@ impl AgentSpawner {
         })
     }
 
-    pub(super) fn resolve_session_id(
+    pub(super) async fn resolve_session_id(
+        &self,
+        persistence: &SpawnPersistence,
+        prompt: &str,
+        model: &str,
+        cwd: &Path,
+    ) -> Result<Option<String>, SpawnError> {
+        match persistence {
+            SpawnPersistence::Ephemeral => Ok(None),
+
+            SpawnPersistence::PersistNew {
+                parent_session_id,
+                title,
+            } => {
+                let Some(store) = &self.session_store else {
+                    return Err(SpawnError::SessionError(
+                        "no session store attached to spawner".to_owned(),
+                    ));
+                };
+                let id = generate_session_id();
+                let id_for_db = id.clone();
+                let title = title.clone().unwrap_or_else(|| derive_spawn_title(prompt));
+                let model = model.to_owned();
+                let working_dir = cwd.to_string_lossy().into_owned();
+                let parent_id = parent_session_id.clone();
+                with_session_store(store, move |guard| match parent_id.as_deref() {
+                    Some(parent_id) => guard.create_child_session(
+                        &id_for_db,
+                        &title,
+                        &model,
+                        &working_dir,
+                        parent_id,
+                    ),
+                    None => guard.create_session(&id_for_db, &title, &model, &working_dir),
+                })
+                .await
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+                Ok(Some(id))
+            }
+
+            SpawnPersistence::AttachSession(session_id) => {
+                let Some(store) = &self.session_store else {
+                    return Err(SpawnError::SessionError(
+                        "no session store attached to spawner".to_owned(),
+                    ));
+                };
+                let id = session_id.clone();
+                let exists = with_session_store(store, move |guard| guard.get_session(&id))
+                    .await
+                    .map_err(|err| SpawnError::SessionError(err.to_string()))?
+                    .is_some();
+                if !exists {
+                    return Err(SpawnError::SessionError(
+                        SessionError::NotFound {
+                            id: session_id.clone(),
+                        }
+                        .to_string(),
+                    ));
+                }
+                Ok(Some(session_id.clone()))
+            }
+        }
+    }
+
+    fn resolve_session_id_sync(
         &self,
         persistence: &SpawnPersistence,
         prompt: &str,

@@ -2403,6 +2403,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
                 ..SpawnSpec::new("audit", PathBuf::from("/tmp"))
             },
         )
+        .await
         .expect("spawn persistent teammate");
 
     let mut app = test_app()

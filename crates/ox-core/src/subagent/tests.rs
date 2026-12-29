@@ -1826,6 +1826,7 @@ async fn concurrent_team_siblings_survive_single_permission_denial() {
             },
             denied_spec,
         )
+        .await
         .expect("spawn denied-sibling");
 
     let mut allowed_spec = SpawnSpec::new("run allowed tool", dir.path());
@@ -1838,6 +1839,7 @@ async fn concurrent_team_siblings_survive_single_permission_denial() {
             },
             allowed_spec,
         )
+        .await
         .expect("spawn allowed-sibling");
 
     let denied_snap = team::tests::wait_for_snapshot(&team, "denied-sibling", |s| {
@@ -2232,6 +2234,7 @@ async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_o
             },
             SpawnSpec::new("bg task", dir.path()),
         )
+        .await
         .expect("spawn background one-shot");
     assert_eq!(agent_name, "worker-1");
 
@@ -3251,6 +3254,7 @@ async fn raw_fallback_succeeding_on_parent_wire_and_team_foreground_diagnostics(
     fg_spec.model = Some("raw-fg-missing".to_owned());
     let mut handle = team
         .spawn_foreground(TeamSpawnOptions::default(), fg_spec, None)
+        .await
         .expect("foreground team spawn starts");
     let fg_msg = handle
         .wait()
@@ -3267,6 +3271,7 @@ async fn raw_fallback_succeeding_on_parent_wire_and_team_foreground_diagnostics(
     turn2_spec.model = Some("raw-turn2-model".to_owned());
     let mut turn2_handle = team
         .spawn_foreground(TeamSpawnOptions::default(), turn2_spec, None)
+        .await
         .expect("foreground turn2 spawn starts");
     let turn2_msg = turn2_handle
         .wait()
@@ -3323,6 +3328,7 @@ async fn raw_fallback_background_team_first_turn_error_enriches_state_event_and_
             },
             bg_spec,
         )
+        .await
         .expect("background team spawn starts");
     assert_eq!(bg_name, "bg-worker");
 
@@ -4092,6 +4098,7 @@ async fn root_and_cross_model_subagent_persist_cost_without_double_counting() {
             },
             spec,
         )
+        .await
         .expect("spawn");
     assert_eq!(name, "worker");
 

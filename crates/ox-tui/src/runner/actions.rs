@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use ox_core::message::Message;
+use ox_core::session::with_session_store as with_session_store_async;
 use ratatui::backend::Backend;
 
 #[cfg(test)]
@@ -37,10 +38,13 @@ use self::plugins::{
     handle_invoke_plugin_action, handle_reload_plugin, handle_reload_plugins,
     handle_restart_plugin_service,
 };
-pub(super) use self::session::{ensure_agent_session, rewind_agent_session, switch_agent_session};
+pub(super) use self::session::{
+    ensure_agent_session, rewind_agent_session_async, switch_agent_session_async,
+};
 #[cfg(test)]
 pub(super) use self::session::{
-    format_file_restore_summary, handle_fork_session, handle_switch_session,
+    format_file_restore_summary, handle_fork_session, handle_switch_session, rewind_agent_session,
+    switch_agent_session,
 };
 use self::session::{
     handle_archive_session_action, handle_clear_action, handle_execute_rewind_action,
@@ -70,7 +74,7 @@ use super::{
     EditorOutcome, LoopContext, LoopControl, RunnerHost, flush_pending_injected_shells,
     prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{AppAction, BackgroundTaskRecord, TaskId, TaskKind, with_session_store};
+use crate::app::{AppAction, BackgroundTaskRecord, TaskId, TaskKind};
 use crate::notices::{Notice, NoticeSeverity};
 
 pub(super) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
@@ -341,12 +345,18 @@ async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     }
 
     if !running_summaries.is_empty()
-        && let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id())
+        && let (Some(store), Some(session_id)) = (
+            ctx.app.session_store().cloned(),
+            ctx.app.session_id().map(str::to_owned),
+        )
     {
         let record = format_parent_cancellation_record(&running_summaries);
-        if let Err(err) = with_session_store(store, |guard| {
-            guard.append_message(session_id, &Message::user(record))
-        }) {
+        let id = session_id.clone();
+        if let Err(err) = with_session_store_async(&store, move |guard| {
+            guard.append_message(&id, &Message::user(record))
+        })
+        .await
+        {
             tracing::warn!(
                 session_id = %session_id,
                 error = %err,

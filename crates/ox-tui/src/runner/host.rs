@@ -35,7 +35,8 @@ use serde_json::Value;
 
 use super::actions::{
     copy_to_system_clipboard, ensure_agent_session, persist_agent_turn_messages,
-    rewind_agent_session, set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
+    rewind_agent_session_async, set_agent_reasoning_effort, switch_agent_model,
+    switch_agent_session_async,
 };
 use super::daemon_host::DaemonHostEvent;
 use super::state::BackgroundEvent;
@@ -569,8 +570,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_> {
-        let result = rewind_agent_session(&mut self.agent, turn_index);
-        Box::pin(std::future::ready(result))
+        Box::pin(rewind_agent_session_async(&mut self.agent, turn_index))
     }
 
     fn reset_context_fill(&mut self) {
@@ -615,23 +615,30 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         title: Option<&'a str>,
         _read_only: bool,
     ) -> ForkSessionFuture<'a> {
-        let result = (|| {
+        Box::pin(async move {
             if self.session_store.is_none() {
                 return Ok(None);
             }
-            let Some(source_id) = source_id.or_else(|| self.agent.session().map(|(_, id)| id))
+            let Some(source_id) = source_id
+                .map(str::to_owned)
+                .or_else(|| self.agent.session().map(|(_, id)| id.to_owned()))
             else {
                 return Err(anyhow!("nothing to fork yet, send a message first"));
             };
-            let forked = self.spawner().fork_session(source_id, at, title)?;
+            let forked = self
+                .spawner()
+                .fork_session_async(&source_id, at, title)
+                .await?;
             Ok(Some(forked))
-        })();
-        Box::pin(std::future::ready(result))
+        })
     }
 
     fn switch_session<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a> {
-        let result = switch_agent_session(&mut self.agent, self.session_store.as_ref(), session_id);
-        Box::pin(std::future::ready(result))
+        Box::pin(switch_agent_session_async(
+            &mut self.agent,
+            self.session_store.as_ref(),
+            session_id,
+        ))
     }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {

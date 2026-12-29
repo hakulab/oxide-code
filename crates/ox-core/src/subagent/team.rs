@@ -31,6 +31,7 @@ use crate::mailbox::{
 use crate::message::{
     BackgroundNotification, Message, SubagentNotification, SubagentNotificationStatus,
 };
+use crate::session::with_session_store;
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
@@ -194,36 +195,17 @@ impl ForegroundSubagentHandle {
     ///
     /// If the subagent already finished before the lock was acquired, returns
     /// [`PromoteOutcome::AlreadyFinished`] so the caller can await [`Self::wait`] without racing.
-    pub fn promote_to_background(&mut self, notify_peer: Option<String>) -> PromoteOutcome {
-        let mut bridge = lock_unpoisoned(&self.bridge);
-        if bridge.finished {
-            return PromoteOutcome::AlreadyFinished;
-        }
-        let BridgeMode::Foreground {
-            buffered_events,
-            parent_session_id,
-            title,
-            cwd,
-            prompt,
-        } = &mut bridge.mode
-        else {
-            return PromoteOutcome::Promoted {
-                name: self.name.clone(),
-                session_id: match &bridge.mode {
-                    BridgeMode::Background { session_id, .. } => session_id.clone(),
-                    BridgeMode::Foreground { .. } => None,
-                },
-            };
+    pub async fn promote_to_background(&mut self, notify_peer: Option<String>) -> PromoteOutcome {
+        let pending_session = match self.prepare_promotion_session() {
+            Ok(pending) => pending,
+            Err(outcome) => return outcome,
         };
 
-        let session_id = if self.spawner.session_store.is_some() {
-            let persistence = SpawnPersistence::PersistNew {
-                parent_session_id: parent_session_id.take(),
-                title: title.take(),
-            };
-            match self
+        let session_id = match pending_session {
+            Some((persistence, prompt, cwd)) => match self
                 .spawner
-                .resolve_session_id(&persistence, prompt, &self.wire_model, cwd)
+                .resolve_session_id(&persistence, &prompt, &self.wire_model, &cwd)
+                .await
             {
                 Ok(id) => id,
                 Err(err) => {
@@ -234,27 +216,25 @@ impl ForegroundSubagentHandle {
                     );
                     None
                 }
-            }
-        } else {
-            None
+            },
+            None => None,
         };
 
-        let replay = std::mem::take(buffered_events);
-        bridge.mode = BridgeMode::Background {
-            session_id: session_id.clone(),
-            notify_peer,
-        };
-
-        self.agents.mutate(|agents| {
-            if let Some(entry) = agents.get_mut(&self.name) {
-                entry.is_foreground = false;
-                entry.snapshot.session_id.clone_from(&session_id);
-                emit_event(
-                    self.event_tx.as_ref(),
-                    TeamEvent::Spawned(entry.snapshot.clone()),
-                );
+        let replay = match self.commit_bridge_promotion(session_id.as_deref(), notify_peer) {
+            PromoteStep::AlreadyFinished => {
+                if let (Some(store), Some(id)) = (&self.spawner.session_store, session_id) {
+                    _ = with_session_store(store, move |guard| guard.delete_session(&id)).await;
+                }
+                return PromoteOutcome::AlreadyFinished;
             }
-        });
+            PromoteStep::AlreadyPromoted(existing) => {
+                return PromoteOutcome::Promoted {
+                    name: self.name.clone(),
+                    session_id: existing,
+                };
+            }
+            PromoteStep::Promoted(replay) => replay,
+        };
 
         for event in replay {
             emit_event(
@@ -272,6 +252,88 @@ impl ForegroundSubagentHandle {
             session_id,
         }
     }
+
+    fn prepare_promotion_session(
+        &self,
+    ) -> Result<Option<(SpawnPersistence, String, PathBuf)>, PromoteOutcome> {
+        let mut bridge = lock_unpoisoned(&self.bridge);
+        if bridge.finished {
+            return Err(PromoteOutcome::AlreadyFinished);
+        }
+        let BridgeMode::Foreground {
+            parent_session_id,
+            title,
+            cwd,
+            prompt,
+            ..
+        } = &mut bridge.mode
+        else {
+            return Err(PromoteOutcome::Promoted {
+                name: self.name.clone(),
+                session_id: match &bridge.mode {
+                    BridgeMode::Background { session_id, .. } => session_id.clone(),
+                    BridgeMode::Foreground { .. } => None,
+                },
+            });
+        };
+
+        Ok(self.spawner.session_store.is_some().then(|| {
+            (
+                SpawnPersistence::PersistNew {
+                    parent_session_id: parent_session_id.take(),
+                    title: title.take(),
+                },
+                prompt.clone(),
+                cwd.clone(),
+            )
+        }))
+    }
+
+    fn commit_bridge_promotion(
+        &self,
+        session_id: Option<&str>,
+        notify_peer: Option<String>,
+    ) -> PromoteStep {
+        let mut bridge = lock_unpoisoned(&self.bridge);
+        if bridge.finished {
+            return PromoteStep::AlreadyFinished;
+        }
+        let BridgeMode::Foreground {
+            buffered_events, ..
+        } = &mut bridge.mode
+        else {
+            let existing = match &bridge.mode {
+                BridgeMode::Background { session_id, .. } => session_id.clone(),
+                BridgeMode::Foreground { .. } => None,
+            };
+            return PromoteStep::AlreadyPromoted(existing);
+        };
+
+        let replay = std::mem::take(buffered_events);
+        let owned_session_id = session_id.map(str::to_owned);
+        bridge.mode = BridgeMode::Background {
+            session_id: owned_session_id.clone(),
+            notify_peer,
+        };
+
+        self.agents.mutate(|agents| {
+            if let Some(entry) = agents.get_mut(&self.name) {
+                entry.is_foreground = false;
+                entry.snapshot.session_id = owned_session_id;
+                emit_event(
+                    self.event_tx.as_ref(),
+                    TeamEvent::Spawned(entry.snapshot.clone()),
+                );
+            }
+        });
+        PromoteStep::Promoted(replay)
+    }
+}
+
+enum PromoteStep {
+    AlreadyFinished,
+    AlreadyPromoted(Option<String>),
+    Promoted(VecDeque<AgentEvent>),
 }
 
 impl Drop for ForegroundSubagentHandle {
@@ -415,12 +477,12 @@ impl TeamHandle {
 
     /// Spawns a background one-shot subagent or persistent teammate according to `options` and
     /// `spec.lifecycle`, returning its assigned unique name.
-    pub fn spawn_agent(
+    pub async fn spawn_agent(
         &self,
         options: TeamSpawnOptions,
         spec: SpawnSpec,
     ) -> Result<String, SpawnError> {
-        let prepared = self.prepare_spawn(options, spec, false)?;
+        let prepared = self.prepare_spawn(options, spec, false).await?;
         let name = prepared.name.clone();
         self.commit_spawn(prepared, None, None)?;
         Ok(name)
@@ -428,7 +490,7 @@ impl TeamHandle {
 
     /// Spawns a foreground one-shot subagent managed by this team so it can be promoted to
     /// background execution via [`ForegroundSubagentHandle::promote_to_background`].
-    pub fn spawn_foreground(
+    pub async fn spawn_foreground(
         &self,
         options: TeamSpawnOptions,
         mut spec: SpawnSpec,
@@ -447,7 +509,7 @@ impl TeamHandle {
         let prompt_for_title = spec.prompt.clone();
         let cwd_for_session = spec.cwd.clone();
 
-        let prepared = self.prepare_spawn(options, spec, true)?;
+        let prepared = self.prepare_spawn(options, spec, true).await?;
         let bridge = Arc::new(Mutex::new(ForegroundBridge {
             mode: BridgeMode::Foreground {
                 buffered_events: VecDeque::new(),
@@ -479,7 +541,7 @@ impl TeamHandle {
         Ok(handle)
     }
 
-    fn prepare_spawn(
+    async fn prepare_spawn(
         &self,
         options: TeamSpawnOptions,
         mut spec: SpawnSpec,
@@ -527,7 +589,7 @@ impl TeamHandle {
             .with_steering(steering_rx)
             .with_cancel(cancel.clone())
             .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
-        let (agent, initial_run) = match spawner.start_agent(&mut spec, run_options) {
+        let (agent, initial_run) = match spawner.start_agent_async(&mut spec, run_options).await {
             Ok(run) => run,
             Err(err) => {
                 self.mailbox.unregister(&name);
@@ -1029,7 +1091,9 @@ async fn run_agent_loop(
                     compacted,
                     turns,
                     fallback_text,
-                ) {
+                )
+                .await
+                {
                     Ok(text) => text,
                     Err(msg) => break (TeammateState::Failed(msg.clone()), Some(Err(msg))),
                 };
@@ -1043,18 +1107,16 @@ async fn run_agent_loop(
                 messages,
                 compacted,
             } => {
-                flush_cancelled_messages(&ctx, session_id.as_deref(), &messages, prefix, compacted);
+                flush_cancelled_messages(&ctx, session_id.as_deref(), &messages, prefix, compacted)
+                    .await;
                 break (cancelled_state(&ctx), None);
             }
-            TurnOutcome::Failed(err) => {
-                break (TeammateState::Failed(err.clone()), Some(Err(err)));
-            }
+            TurnOutcome::Failed(err) => break (TeammateState::Failed(err.clone()), Some(Err(err))),
         };
 
         if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot {
             break (TeammateState::Completed, Some(Ok(turn_text)));
         }
-
         if ctx.cancel.is_cancelled() {
             break (cancelled_state(&ctx), None);
         }
@@ -1092,7 +1154,7 @@ struct PersistPrefix {
     unpersisted: usize,
 }
 
-fn persist_completed_turn(
+async fn persist_completed_turn(
     ctx: &AgentTaskContext,
     session_id: Option<&str>,
     messages: &[Message],
@@ -1109,6 +1171,7 @@ fn persist_completed_turn(
             prefix.unpersisted,
             compacted,
         )
+        .await
         .map_err(|err| err.to_string())?;
     if compacted {
         prefix.unpersisted = 0;
@@ -1117,20 +1180,24 @@ fn persist_completed_turn(
     Ok(super::extract_final_assistant_text(messages).unwrap_or(fallback_text))
 }
 
-fn flush_cancelled_messages(
+async fn flush_cancelled_messages(
     ctx: &AgentTaskContext,
     session_id: Option<&str>,
     messages: &[Message],
     prefix: PersistPrefix,
     compacted: bool,
 ) {
-    if let Err(err) = ctx.spawner.persist_spawn_messages_with_unpersisted_prefix(
-        session_id,
-        messages,
-        prefix.len,
-        prefix.unpersisted,
-        compacted,
-    ) {
+    if let Err(err) = ctx
+        .spawner
+        .persist_spawn_messages_with_unpersisted_prefix(
+            session_id,
+            messages,
+            prefix.len,
+            prefix.unpersisted,
+            compacted,
+        )
+        .await
+    {
         tracing::warn!(
             agent = %ctx.name,
             session_id = ?session_id,

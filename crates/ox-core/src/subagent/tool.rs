@@ -57,7 +57,7 @@ impl InvokeSubagentTool {
         }
     }
 
-    fn execute_background(
+    async fn execute_background(
         &self,
         ctx: &ToolContext,
         mut spec: SpawnSpec,
@@ -104,7 +104,7 @@ impl InvokeSubagentTool {
             notify_peer,
             spawner_override: Some(self.spawner.clone()),
         };
-        match team.spawn_agent(options, spec) {
+        match team.spawn_agent(options, spec).await {
             Ok(name) => {
                 let kind = if persistent {
                     "persistent teammate"
@@ -155,7 +155,10 @@ impl InvokeSubagentTool {
             notify_peer: None,
             spawner_override: Some(self.spawner.clone()),
         };
-        let mut handle = match team.spawn_foreground(options, spec, ctx.progress.clone()) {
+        let mut handle = match team
+            .spawn_foreground(options, spec, ctx.progress.clone())
+            .await
+        {
             Ok(handle) => handle,
             Err(err) => return ToolOutput::error(err.to_string()),
         };
@@ -169,7 +172,7 @@ impl InvokeSubagentTool {
             }
             () = ctx.detach.cancelled() => {
                 let will_notify = notify_peer.is_some();
-                match handle.promote_to_background(notify_peer) {
+                match handle.promote_to_background(notify_peer).await {
                     PromoteOutcome::Promoted { name, .. } => {
                         let display = build_subagent_display(
                             summary,
@@ -448,14 +451,16 @@ impl Tool for InvokeSubagentTool {
             .or_else(|| profile.and_then(|p| p.max_turns));
 
         if background {
-            return Ok(self.execute_background(
-                ctx,
-                spec,
-                persistent,
-                parsed.name,
-                parsed.description.as_deref(),
-                parsed.notify_on_complete,
-            ));
+            return Ok(self
+                .execute_background(
+                    ctx,
+                    spec,
+                    persistent,
+                    parsed.name,
+                    parsed.description.as_deref(),
+                    parsed.notify_on_complete,
+                )
+                .await);
         }
 
         if let Some(team) = &self.team {

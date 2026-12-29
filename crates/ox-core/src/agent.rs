@@ -40,7 +40,9 @@ use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, Message, MessageDisplay, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
-use crate::session::{SessionLease, SessionStore, generate_session_id};
+use crate::session::{
+    SessionError, SessionLease, SessionStore, generate_session_id, with_session_store,
+};
 use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::tools::{
@@ -711,6 +713,17 @@ impl Agent {
         self
     }
 
+    /// Attaches a persistent [`SessionStore`] and session identifier asynchronously, acquiring the
+    /// liveness lease on Tokio's blocking pool.
+    pub async fn with_session_async(
+        mut self,
+        store: Arc<Mutex<SessionStore>>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        self.set_session_async(store, session_id).await;
+        self
+    }
+
     /// Attaches or replaces the persistent [`SessionStore`] and active session identifier.
     ///
     /// Acquires a liveness lease for the new session before releasing any previous lease.
@@ -718,11 +731,32 @@ impl Agent {
         self.bind_session(Some(store), session_id.into());
     }
 
+    /// Attaches or replaces the persistent [`SessionStore`] and active session identifier without
+    /// blocking an async worker thread while acquiring the liveness lease.
+    pub async fn set_session_async(
+        &mut self,
+        store: Arc<Mutex<SessionStore>>,
+        session_id: impl Into<String>,
+    ) {
+        let id = session_id.into();
+        let new_lease = acquire_agent_lease(&store, &id).await;
+        self.apply_session_binding(Some(store), id, new_lease);
+    }
+
     fn bind_session(&mut self, store: Option<Arc<Mutex<SessionStore>>>, id: String) {
-        let session_changed = self.runtime.session_id().as_deref() != Some(id.as_str());
         let new_lease = store
             .as_ref()
-            .and_then(|store| acquire_agent_lease(store, &id));
+            .and_then(|store| acquire_agent_lease_sync(store, &id));
+        self.apply_session_binding(store, id, new_lease);
+    }
+
+    fn apply_session_binding(
+        &mut self,
+        store: Option<Arc<Mutex<SessionStore>>>,
+        id: String,
+        new_lease: Option<Arc<SessionLease>>,
+    ) {
+        let session_changed = self.runtime.session_id().as_deref() != Some(id.as_str());
         self.runtime.telemetry_session_id = None;
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
@@ -1013,18 +1047,6 @@ impl Agent {
         let mut config = self.config.clone();
         config.session_mode = self.session_mode();
 
-        let persisted_prefix_len = self
-            .runtime
-            .session
-            .as_ref()
-            .and_then(|(store, session_id)| {
-                lock_unpoisoned(store)
-                    .load_active_messages(session_id)
-                    .ok()
-                    .map(|active| active.len().min(messages.len()))
-            })
-            .unwrap_or(0);
-
         let latest_user_prompt = if prompt_origin == SteeringOrigin::User {
             messages.iter().rev().find_map(extract_user_prompt)
         } else {
@@ -1036,7 +1058,7 @@ impl Agent {
                 ctx,
                 config,
                 messages,
-                persisted_prefix_len,
+                persisted_prefix_len: 0,
                 steering,
                 external_cancel,
                 detach,
@@ -1118,6 +1140,18 @@ impl LoopState {
             return;
         }
 
+        if let Some((store, session_id)) = &self.ctx.runtime.session {
+            let id = session_id.clone();
+            let message_count = self.messages.len();
+            self.persisted_prefix_len = with_session_store(store, move |guard| {
+                guard
+                    .load_active_messages(&id)
+                    .ok()
+                    .map_or(0, |active| active.len().min(message_count))
+            })
+            .await;
+        }
+
         let start = run_session_start_hooks(
             &self.ctx,
             &mut self.messages,
@@ -1135,7 +1169,7 @@ impl LoopState {
         }
         self.session_start_context = start.session_start_context;
         self.sync_system_and_loaded_skills(true);
-        discard_stale_unlinked_snapshots(&self.ctx);
+        discard_stale_unlinked_snapshots(&self.ctx).await;
 
         while self.has_remaining_turns() {
             match self.step_turn().await {
@@ -1317,7 +1351,7 @@ impl LoopState {
             .as_ref()
             .and_then(|u| self.config.pricing?.estimate_cost_micros(u))
         {
-            self.persist_turn_cost_micros(cost_micros);
+            self.persist_turn_cost_micros(cost_micros).await;
         }
         let hook_usage = usage.map(|usage| build_hook_usage(usage, self.config.pricing));
         run_turn_end_hook(
@@ -1336,9 +1370,9 @@ impl LoopState {
         .await;
     }
 
-    fn persist_turn_cost_micros(&self, cost_micros: i64) {
+    async fn persist_turn_cost_micros(&self, cost_micros: i64) {
         if let Some((store, session_id)) = &self.ctx.runtime.session {
-            persist_session_cost(store, session_id, cost_micros);
+            persist_session_cost(store, session_id, cost_micros).await;
         }
         if let Some((store, parent_id)) = &self.ctx.runtime.parent_cost_session
             && self
@@ -1348,7 +1382,7 @@ impl LoopState {
                 .as_ref()
                 .is_none_or(|(_, id)| id != parent_id)
         {
-            persist_session_cost(store, parent_id, cost_micros);
+            persist_session_cost(store, parent_id, cost_micros).await;
         }
     }
 
@@ -1502,12 +1536,16 @@ fn build_turn_request(
 pub(crate) const MAX_PERMISSION_USER_PROMPT_BYTES: usize = 2 * 1024;
 const USER_PROMPT_TRUNCATED_SUFFIX: &str = " [truncated]";
 
-fn discard_stale_unlinked_snapshots(ctx: &RunContext) {
+async fn discard_stale_unlinked_snapshots(ctx: &RunContext) {
     let Some((store, session_id)) = &ctx.runtime.session else {
         return;
     };
-    let guard = lock_unpoisoned(store);
-    if let Err(err) = guard.discard_unlinked_file_snapshots(session_id) {
+    let id = session_id.clone();
+    if let Err(err) = with_session_store(store, move |guard| {
+        guard.discard_unlinked_file_snapshots(&id)
+    })
+    .await
+    {
         tracing::warn!(
             session_id = %session_id,
             error = %err,
@@ -1544,10 +1582,18 @@ fn cap_user_prompt(text: &str) -> String {
     format!("{prefix}{USER_PROMPT_TRUNCATED_SUFFIX}")
 }
 
-fn persist_session_cost(store: &Arc<Mutex<SessionStore>>, session_id: &str, cost_micros: i64) {
-    let guard = lock_unpoisoned(store);
-    match guard.add_session_cost_micros(session_id, cost_micros) {
-        Ok(()) | Err(crate::session::SessionError::NotFound { .. }) => {}
+async fn persist_session_cost(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    cost_micros: i64,
+) {
+    let id = session_id.to_owned();
+    match with_session_store(store, move |guard| {
+        guard.add_session_cost_micros(&id, cost_micros)
+    })
+    .await
+    {
+        Ok(()) | Err(SessionError::NotFound { .. }) => {}
         Err(err) => {
             tracing::warn!(
                 session_id = %session_id,
@@ -1585,11 +1631,27 @@ pub(crate) fn append_system_context(system: &mut Option<String>, ctx: &str) {
     }
 }
 
-fn acquire_agent_lease(
+async fn acquire_agent_lease(
     store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
 ) -> Option<Arc<SessionLease>> {
-    match lock_unpoisoned(store).acquire_lease(session_id) {
+    let id = session_id.to_owned();
+    let result = with_session_store(store, move |guard| guard.acquire_lease(&id)).await;
+    log_agent_lease_result(session_id, result)
+}
+
+fn acquire_agent_lease_sync(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> Option<Arc<SessionLease>> {
+    log_agent_lease_result(session_id, lock_unpoisoned(store).acquire_lease(session_id))
+}
+
+fn log_agent_lease_result(
+    session_id: &str,
+    result: Result<Option<SessionLease>, SessionError>,
+) -> Option<Arc<SessionLease>> {
+    match result {
         Ok(lease) => lease.map(Arc::new),
         Err(err) => {
             tracing::warn!(

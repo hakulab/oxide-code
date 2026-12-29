@@ -65,7 +65,7 @@ async fn teammates_exchange_messages_and_wake_idle_peer() {
 
     let mut bob_spec = SpawnSpec::new("wait for tasks", dir.path());
     bob_spec.system_prompt = Some("bob".to_owned());
-    spawn_teammate(&team, "bob", bob_spec).unwrap();
+    spawn_teammate(&team, "bob", bob_spec).await.unwrap();
 
     let bob_idle = wait_for_snapshot(&team, "bob", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
@@ -75,7 +75,7 @@ async fn teammates_exchange_messages_and_wake_idle_peer() {
 
     let mut alice_spec = SpawnSpec::new("coordinate with bob", dir.path());
     alice_spec.system_prompt = Some("alice".to_owned());
-    spawn_teammate(&team, "alice", alice_spec).unwrap();
+    spawn_teammate(&team, "alice", alice_spec).await.unwrap();
 
     let bob_done = wait_for_snapshot(&team, "bob", |s| {
         s.state == TeammateState::Waiting && s.turns == 3
@@ -131,7 +131,7 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
 
     let mut spec = SpawnSpec::new("start worker", dir.path());
     spec.allowed_tools = Some(Vec::new());
-    spawn_teammate(&team, "worker", spec).unwrap();
+    spawn_teammate(&team, "worker", spec).await.unwrap();
 
     _ = wait_for_snapshot(&team, "worker", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
@@ -210,7 +210,7 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         let mut spec = SpawnSpec::new("start worker", dir.path());
         spec.context = context;
         spec.read_only = true;
-        spawn_teammate(&team, "worker", spec).unwrap();
+        spawn_teammate(&team, "worker", spec).await.unwrap();
 
         _ = wait_for_snapshot(&team, "worker", |s| {
             s.state == TeammateState::Waiting && s.turns == 1
@@ -265,7 +265,9 @@ async fn teammate_wake_preserves_session_start_and_active_schemas() {
     let team = TeamHandle::new(
         AgentSpawner::new(wire.clone(), Arc::new(tools), TEST_MODEL).with_hooks(hooks),
     );
-    spawn_teammate(&team, "worker", SpawnSpec::new("start", dir.path())).unwrap();
+    spawn_teammate(&team, "worker", SpawnSpec::new("start", dir.path()))
+        .await
+        .unwrap();
     _ = wait_for_snapshot(&team, "worker", |s| s.state == TeammateState::Waiting).await;
     team.mailbox()
         .send("coordinator", "worker", "follow up")
@@ -274,7 +276,9 @@ async fn teammate_wake_preserves_session_start_and_active_schemas() {
         s.state == TeammateState::Waiting && s.turns == 3
     })
     .await;
-    spawn_teammate(&team, "peer", SpawnSpec::new("start", dir.path())).unwrap();
+    spawn_teammate(&team, "peer", SpawnSpec::new("start", dir.path()))
+        .await
+        .unwrap();
     _ = wait_for_snapshot(&team, "peer", |s| s.state == TeammateState::Waiting).await;
     let requests = wire.recorded_requests();
     let [_, loaded, wake, peer] = requests.as_slice() else {
@@ -297,25 +301,27 @@ async fn spawn_teammate_rejects_invalid_and_duplicate_names() {
     let team = TeamHandle::new(spawner);
 
     assert_eq!(
-        spawn_teammate(&team, "   ", SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, "   ", SpawnSpec::new("hi", dir.path())).await,
         Err(SpawnError::InvalidTeammateName("   ".to_owned()))
     );
     assert_eq!(
-        spawn_teammate(&team, ROOT_PEER_ID, SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, ROOT_PEER_ID, SpawnSpec::new("hi", dir.path())).await,
         Err(SpawnError::InvalidTeammateName(ROOT_PEER_ID.to_owned()))
     );
     assert_eq!(
-        spawn_teammate(&team, "*", SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, "*", SpawnSpec::new("hi", dir.path())).await,
         Err(SpawnError::InvalidTeammateName("*".to_owned()))
     );
     assert_eq!(
-        spawn_teammate(&team, "session:abc123", SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, "session:abc123", SpawnSpec::new("hi", dir.path())).await,
         Err(SpawnError::InvalidTeammateName("session:abc123".to_owned()))
     );
 
-    spawn_teammate(&team, "alice", SpawnSpec::new("hi", dir.path())).unwrap();
+    spawn_teammate(&team, "alice", SpawnSpec::new("hi", dir.path()))
+        .await
+        .unwrap();
     assert_eq!(
-        spawn_teammate(&team, "alice", SpawnSpec::new("hi again", dir.path())),
+        spawn_teammate(&team, "alice", SpawnSpec::new("hi again", dir.path())).await,
         Err(SpawnError::DuplicateTeammate("alice".to_owned()))
     );
 
@@ -336,7 +342,9 @@ async fn teammate_wire_error_transitions_to_failed_and_unregisters() {
     let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
     let team = TeamHandle::new(spawner);
 
-    spawn_teammate(&team, "worker", SpawnSpec::new("run", dir.path())).unwrap();
+    spawn_teammate(&team, "worker", SpawnSpec::new("run", dir.path()))
+        .await
+        .unwrap();
 
     let failed = wait_for_snapshot(&team, "worker", |s| {
         matches!(s.state, TeammateState::Failed(_))
@@ -371,7 +379,9 @@ async fn mid_turn_steering_deduplicates_without_losing_follow_up_mail() {
         .with_session_mode_handle(Arc::new(std::sync::RwLock::new(SessionMode::Yolo)));
     let team = TeamHandle::new(spawner);
 
-    spawn_teammate(&team, "worker", SpawnSpec::new("start task", dir.path())).unwrap();
+    spawn_teammate(&team, "worker", SpawnSpec::new("start task", dir.path()))
+        .await
+        .unwrap();
 
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
@@ -436,7 +446,7 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
         parent_session_id: None,
         title: Some("worker session".to_owned()),
     };
-    spawn_teammate(&team, "worker", spec).unwrap();
+    spawn_teammate(&team, "worker", spec).await.unwrap();
 
     let first_idle = wait_for_snapshot(&team, "worker", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
@@ -521,6 +531,7 @@ async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagen
             },
             SpawnSpec::new("run audit", dir.path()),
         )
+        .await
         .unwrap();
     assert_eq!(name, "agent-1");
 
@@ -596,6 +607,7 @@ async fn cancel_agent_cancels_single_agent_without_stopping_siblings_and_set_spa
             },
             SpawnSpec::new("long job", dir.path()),
         )
+        .await
         .unwrap();
     assert_eq!(name, "slow");
     assert!(team.has_active_oneshot());
@@ -613,7 +625,9 @@ async fn cancel_agent_cancels_single_agent_without_stopping_siblings_and_set_spa
         Arc::new(ToolRegistry::new()),
         TEST_MODEL,
     ));
-    spawn_teammate(&team, "sibling", SpawnSpec::new("stay alive", dir.path())).unwrap();
+    spawn_teammate(&team, "sibling", SpawnSpec::new("stay alive", dir.path()))
+        .await
+        .unwrap();
     _ = wait_for_snapshot(&team, "sibling", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
     })
@@ -689,6 +703,7 @@ async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
                 },
                 spec,
             )
+            .await
             .expect("spawn persistent teammate");
 
         let snap = wait_for_snapshot(&team, "reviewer", |s| {
@@ -753,7 +768,9 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     let team = TeamHandle::new(spawner);
 
     let spec = SpawnSpec::new("attempt write in plan", dir.path());
-    spawn_teammate(&team, "worker", spec).expect("spawn persistent teammate");
+    spawn_teammate(&team, "worker", spec)
+        .await
+        .expect("spawn persistent teammate");
 
     let snap = wait_for_snapshot(&team, "worker", |s| {
         s.state == TeammateState::Waiting && s.turns == 2
@@ -830,19 +847,21 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     _ = team.shutdown_all().await;
 }
 
-fn spawn_teammate(
+async fn spawn_teammate(
     team: &TeamHandle,
     name: impl Into<String>,
     mut spec: SpawnSpec,
 ) -> Result<(), SpawnError> {
     spec.lifecycle = SpawnLifecycle::Persistent;
-    _ = team.spawn_agent(
-        TeamSpawnOptions {
-            name: Some(name.into()),
-            ..TeamSpawnOptions::default()
-        },
-        spec,
-    )?;
+    _ = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some(name.into()),
+                ..TeamSpawnOptions::default()
+            },
+            spec,
+        )
+        .await?;
     Ok(())
 }
 
@@ -993,6 +1012,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             },
             named_spec,
         )
+        .await
         .expect("spawn named");
 
     let fallback = team
@@ -1003,6 +1023,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             },
             SpawnSpec::new("use default model", dir.path()),
         )
+        .await
         .expect("spawn fallback");
 
     let named_snap =
@@ -1060,6 +1081,7 @@ async fn foreground_subagent_promotes_to_background_and_lazily_persists_session(
             SpawnSpec::new("check status", dir.path()),
             None,
         )
+        .await
         .expect("spawn foreground");
 
     started.notified().await;
@@ -1086,7 +1108,9 @@ async fn foreground_subagent_promotes_to_background_and_lazily_persists_session(
     assert_eq!(team.snapshots(), Vec::new());
     assert!(event_rx.try_recv().is_err());
 
-    let promoted = handle.promote_to_background(Some(ROOT_PEER_ID.to_owned()));
+    let promoted = handle
+        .promote_to_background(Some(ROOT_PEER_ID.to_owned()))
+        .await;
     let (name, session_id) = match promoted {
         PromoteOutcome::Promoted { name, session_id } => (name, session_id),
         PromoteOutcome::AlreadyFinished => panic!("expected promotion while gated"),
@@ -1156,6 +1180,7 @@ async fn foreground_subagent_promote_after_finish_is_race_free_and_leaves_no_ses
             SpawnSpec::new("quick task", dir.path()),
             None,
         )
+        .await
         .expect("spawn foreground");
 
     started.notified().await;
@@ -1181,7 +1206,9 @@ async fn foreground_subagent_promote_after_finish_is_race_free_and_leaves_no_ses
     .expect("foreground subagent should reach Finished state");
 
     assert_eq!(
-        handle.promote_to_background(Some(ROOT_PEER_ID.to_owned())),
+        handle
+            .promote_to_background(Some(ROOT_PEER_ID.to_owned()))
+            .await,
         PromoteOutcome::AlreadyFinished
     );
 
@@ -1224,6 +1251,7 @@ async fn cancelled_background_subagent_flushes_partial_progress_to_session_store
     };
     let name = team
         .spawn_agent(TeamSpawnOptions::default(), spec)
+        .await
         .expect("spawn persisted background subagent");
 
     started.notified().await;
@@ -1426,6 +1454,7 @@ async fn promoted_foreground_subagent_persists_wire_model_id_for_cataloged_model
             SpawnSpec::new("Check catalog model", dir.path()),
             None,
         )
+        .await
         .expect("spawn foreground");
     assert_eq!(handle.model(), "Friendly Display Name");
 
@@ -1433,7 +1462,7 @@ async fn promoted_foreground_subagent_persists_wire_model_id_for_cataloged_model
     let PromoteOutcome::Promoted {
         session_id: Some(session_id),
         ..
-    } = handle.promote_to_background(None)
+    } = handle.promote_to_background(None).await
     else {
         panic!("expected promotion with created session_id");
     };
@@ -1503,6 +1532,7 @@ async fn assert_forked_oneshot_persists(
         },
         spec,
     )
+    .await
     .expect("spawn forked oneshot");
 
     let snap = wait_for_snapshot(&team, "oneshot", |s| s.state == TeammateState::Completed).await;
@@ -1543,6 +1573,7 @@ async fn assert_forked_persistent_persists(
         },
         spec,
     )
+    .await
     .expect("spawn forked persistent");
 
     let turn1 = wait_for_snapshot(&team, "worker", |s| {
@@ -1635,6 +1666,7 @@ async fn assert_forked_persistent_compacted_followup_persists(
         },
         spec,
     )
+    .await
     .expect("spawn compacted forked persistent");
 
     let turn1 = wait_for_snapshot(&team, "compacted-worker", |s| {
@@ -1697,12 +1729,13 @@ async fn assert_forked_promoted_persists(
             spec,
             None,
         )
+        .await
         .expect("spawn forked foreground");
     started.notified().await;
     let PromoteOutcome::Promoted {
         session_id: Some(sid),
         ..
-    } = handle.promote_to_background(None)
+    } = handle.promote_to_background(None).await
     else {
         panic!("expected promoted session id");
     };
@@ -1733,6 +1766,7 @@ async fn teammate_snapshot_populates_effort_context_window_and_accumulates_usage
 
     let name = "meta-worker";
     spawn_teammate(&team, name, SpawnSpec::new("check metadata", dir.path()))
+        .await
         .expect("spawn meta-worker");
 
     let spawned_snapshot = loop {

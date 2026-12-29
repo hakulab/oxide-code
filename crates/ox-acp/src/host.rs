@@ -17,7 +17,7 @@ use ox_core::message::Message;
 use ox_core::plugin::{PluginLifecycleEvent, PluginNoticeEvent};
 use ox_core::session::{
     ForkPoint, SessionArchiveFilter, SessionError, SessionLease, SessionListCursor, SessionRecord,
-    SessionStore, generate_session_id,
+    SessionStore, generate_session_id, with_session_store,
 };
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, ParsedFrame, Response as RpcResponse, RpcError,
@@ -1200,12 +1200,11 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         let session_lease = if let Some(store) = self.host.config.session_store.clone() {
             let model = session.agent().config().model.clone();
             let workdir = canonical_workdir(session.agent().workdir());
-            let created = lock_unpoisoned(&store).create_session(
-                &session_id,
-                DEFAULT_ACP_SESSION_TITLE,
-                &model,
-                &workdir,
-            );
+            let sid = session_id.clone();
+            let created = with_session_store(&store, move |guard| {
+                guard.create_session(&sid, DEFAULT_ACP_SESSION_TITLE, &model, &workdir)
+            })
+            .await;
             if let Err(err) = created {
                 session.run_shutdown().await;
                 _ = self
@@ -1223,7 +1222,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             else {
                 return Ok(());
             };
-            session.agent_mut().set_session(store, &session_id);
+            session
+                .agent_mut()
+                .set_session_async(store, &session_id)
+                .await;
             lease
         } else {
             session.agent_mut().set_session_id(&session_id);
@@ -1288,12 +1290,15 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
 
         let cwd_filter = parsed.cwd.map(|dir| dir.display().to_string());
-        let listed = lock_unpoisoned(&store).list_sessions_page(
-            cwd_filter.as_deref(),
-            cursor.as_ref(),
-            DEFAULT_SESSION_LIST_PAGE_SIZE,
-            SessionArchiveFilter::Active,
-        );
+        let listed = with_session_store(&store, move |guard| {
+            guard.list_sessions_page(
+                cwd_filter.as_deref(),
+                cursor.as_ref(),
+                DEFAULT_SESSION_LIST_PAGE_SIZE,
+                SessionArchiveFilter::Active,
+            )
+        })
+        .await;
         let page = match listed {
             Ok(page) => page,
             Err(err) => {
@@ -1377,7 +1382,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         self.host.await_closing_session(&parsed.session_id).await;
 
-        let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id) {
+        let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id).await {
             Ok(loaded) => loaded,
             Err(err) => {
                 _ = self.writer.send_error(id, err).await?;
@@ -1402,13 +1407,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
             Err(err) => {
-                if let Err(del_err) = lock_unpoisoned(&store).delete_session(&forked.id) {
-                    tracing::warn!(
-                        session_id = %forked.id,
-                        error = %del_err,
-                        "failed to roll back forked ACP session after factory error"
-                    );
-                }
+                rollback_forked_session(&store, &forked.id).await;
                 _ = self
                     .writer
                     .send_error(
@@ -1422,7 +1421,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
 
         if cwd_override {
-            update_forked_working_dir(&store, &forked, session.agent().workdir());
+            update_forked_working_dir(&store, &forked, session.agent().workdir()).await;
         }
         if parsed.read_only {
             session.restrict_to_read_only();
@@ -1436,7 +1435,8 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
         session
             .agent_mut()
-            .set_session(Arc::clone(&store), &forked.id);
+            .set_session_async(Arc::clone(&store), &forked.id)
+            .await;
         let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let initial_cost_micros = forked.cost_micros;
         let title = (!forked.title.is_empty()).then_some(forked.title);
@@ -1996,12 +1996,13 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         let mcp_servers = match validate_cwd_param(parsed.cwd.as_deref())
             .and_then(|()| parse_mcp_servers(parsed.mcp_servers))
-            .and_then(|servers| {
-                ensure_persisted_session_exists(&store, &parsed.session_id).map(|()| servers)
-            }) {
+        {
             Ok(servers) => servers,
             Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
         };
+        if let Err(err) = ensure_persisted_session_exists(&store, &parsed.session_id).await {
+            return self.writer.send_error(id, err).await.map(|_| ());
+        }
 
         // Serialize persisted-session activation per session_id so two concurrent clients loading
         // or resuming the same offline session attach to the same live worker instead of tearing
@@ -2063,7 +2064,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         self.client_rpc.close_session(&session_id);
         self.host.shutdown_and_await_session(&session_id).await;
 
-        let (record, messages) = match load_persisted_session(store, &session_id) {
+        let (record, messages) = match load_persisted_session(store, &session_id).await {
             Ok(loaded) => loaded,
             Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
         };
@@ -2092,7 +2093,8 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
         session
             .agent_mut()
-            .set_session(Arc::clone(store), &session_id);
+            .set_session_async(Arc::clone(store), &session_id)
+            .await;
 
         if replay_history {
             let tools = Arc::clone(session.agent().tools());
@@ -2183,18 +2185,23 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     async fn acquire_session_lease(
         &mut self,
         session: &mut AcpSession,
-        store: &Mutex<SessionStore>,
+        store: &Arc<Mutex<SessionStore>>,
         session_id: &str,
         id: Option<Value>,
         delete_on_err: bool,
     ) -> Result<Option<Option<SessionLease>>> {
-        let acquired = lock_unpoisoned(store).acquire_lease(session_id);
+        let sid = session_id.to_owned();
+        let acquired = with_session_store(store, move |guard| {
+            let acquired = guard.acquire_lease(&sid);
+            if acquired.is_err() && delete_on_err {
+                _ = guard.delete_session(&sid);
+            }
+            acquired
+        })
+        .await;
         match acquired {
             Ok(lease) => Ok(Some(lease)),
             Err(err) => {
-                if delete_on_err {
-                    _ = lock_unpoisoned(store).delete_session(session_id);
-                }
                 session.run_shutdown().await;
                 _ = self
                     .writer
@@ -2622,11 +2629,12 @@ fn canonical_workdir(path: &Path) -> String {
     SessionStore::normalize_working_dir(&path.display().to_string())
 }
 
-fn ensure_persisted_session_exists(
-    store: &Mutex<SessionStore>,
+async fn ensure_persisted_session_exists(
+    store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
 ) -> std::result::Result<(), RpcError> {
-    match lock_unpoisoned(store).get_session(session_id) {
+    let id = session_id.to_owned();
+    match with_session_store(store, move |guard| guard.get_session(&id)).await {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(RpcError::invalid_params(format!(
             "unknown session `{session_id}`"
@@ -2637,58 +2645,58 @@ fn ensure_persisted_session_exists(
     }
 }
 
-fn load_persisted_session(
-    store: &Mutex<SessionStore>,
+async fn load_persisted_session(
+    store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
 ) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
-    let guard = lock_unpoisoned(store);
-    match guard.get_session(session_id) {
+    let id = session_id.to_owned();
+    with_session_store(store, move |guard| match guard.get_session(&id) {
         Ok(Some(record)) => guard
-            .load_hydrated_active_messages(session_id)
+            .load_hydrated_active_messages(&id)
             .map(|messages| (record, messages))
             .map_err(|err| {
-                crate::internal_error(format!(
-                    "failed to load messages for session `{session_id}`: {err}"
-                ))
+                crate::internal_error(format!("failed to load messages for session `{id}`: {err}"))
             }),
-        Ok(None) => Err(RpcError::invalid_params(format!(
-            "unknown session `{session_id}`"
-        ))),
+        Ok(None) => Err(RpcError::invalid_params(format!("unknown session `{id}`"))),
         Err(err) => Err(crate::internal_error(format!(
-            "failed to load session `{session_id}`: {err}"
+            "failed to load session `{id}`: {err}"
         ))),
-    }
+    })
+    .await
 }
 
-fn fork_persisted_session(
-    store: &Mutex<SessionStore>,
+async fn fork_persisted_session(
+    store: &Arc<Mutex<SessionStore>>,
     source_id: &str,
 ) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
-    let guard = lock_unpoisoned(store);
-    let forked = match guard.fork_session(source_id, ForkPoint::Head) {
-        Ok(record) => record,
-        Err(SessionError::NotFound { .. }) => {
-            return Err(RpcError::invalid_params(format!(
-                "unknown session `{source_id}`"
-            )));
-        }
-        Err(err) => {
-            return Err(crate::internal_error(format!(
-                "failed to fork session `{source_id}`: {err}"
-            )));
-        }
-    };
-    let messages = match guard.load_hydrated_active_messages(&forked.id) {
-        Ok(messages) => messages,
-        Err(err) => {
-            _ = guard.delete_session(&forked.id);
-            return Err(crate::internal_error(format!(
-                "failed to load messages for forked session `{}`: {err}",
-                forked.id
-            )));
-        }
-    };
-    Ok((forked, messages))
+    let source_id = source_id.to_owned();
+    with_session_store(store, move |guard| {
+        let forked = match guard.fork_session(&source_id, ForkPoint::Head) {
+            Ok(record) => record,
+            Err(SessionError::NotFound { .. }) => {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown session `{source_id}`"
+                )));
+            }
+            Err(err) => {
+                return Err(crate::internal_error(format!(
+                    "failed to fork session `{source_id}`: {err}"
+                )));
+            }
+        };
+        let messages = match guard.load_hydrated_active_messages(&forked.id) {
+            Ok(messages) => messages,
+            Err(err) => {
+                _ = guard.delete_session(&forked.id);
+                return Err(crate::internal_error(format!(
+                    "failed to load messages for forked session `{}`: {err}",
+                    forked.id
+                )));
+            }
+        };
+        Ok((forked, messages))
+    })
+    .await
 }
 
 fn make_session_exit_hook(
@@ -2722,16 +2730,38 @@ fn make_session_exit_hook(
     })
 }
 
-fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord, workdir: &Path) {
-    let normalized = canonical_workdir(workdir);
-    if normalized != forked.working_dir
-        && let Err(err) = lock_unpoisoned(store).update_working_dir(&forked.id, &normalized)
+async fn rollback_forked_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
+    let rollback_id = session_id.to_owned();
+    if let Err(del_err) =
+        with_session_store(store, move |guard| guard.delete_session(&rollback_id)).await
     {
         tracing::warn!(
-            session_id = %forked.id,
-            error = %err,
-            "failed to update forked ACP session working directory"
+            session_id = %session_id,
+            error = %del_err,
+            "failed to roll back forked ACP session after factory error"
         );
+    }
+}
+
+async fn update_forked_working_dir(
+    store: &Arc<Mutex<SessionStore>>,
+    forked: &SessionRecord,
+    workdir: &Path,
+) {
+    let normalized = canonical_workdir(workdir);
+    if normalized != forked.working_dir {
+        let id = forked.id.clone();
+        if let Err(err) = with_session_store(store, move |guard| {
+            guard.update_working_dir(&id, &normalized)
+        })
+        .await
+        {
+            tracing::warn!(
+                session_id = %forked.id,
+                error = %err,
+                "failed to update forked ACP session working directory"
+            );
+        }
     }
 }
 
@@ -4926,5 +4956,94 @@ mod tests {
         async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
             (self.0)(req)
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_list_does_not_block_current_thread_runtime_while_store_mutex_is_held() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        lock_unpoisoned(&store)
+            .create_session(
+                "listed-1",
+                "Listed",
+                TEST_MODEL,
+                &dir.path().to_string_lossy(),
+            )
+            .expect("seed session");
+
+        let mut cfg = SessionHostConfig::stdio(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(SimpleFactory {
+                workdir: dir.path().to_path_buf(),
+            }),
+        );
+
+        let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+        let init = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": 1 }
+            }),
+        )
+        .await;
+        assert!(init.get("result").is_some());
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let held_store = Arc::clone(&store);
+        let blocker = std::thread::spawn(move || {
+            let _guard = lock_unpoisoned(&held_store);
+            locked_tx.send(()).expect("signal store locked");
+            release_rx.recv().expect("wait for release");
+        });
+        locked_rx.recv().expect("store mutex locked");
+
+        write_test_rpc(
+            &mut writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/list",
+                "params": {}
+            }),
+        )
+        .await;
+
+        let (sibling_tx, sibling_rx) = tokio::sync::oneshot::channel();
+        let sibling = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            _ = sibling_tx.send(());
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), sibling_rx)
+            .await
+            .expect("sibling task must complete while store mutex is held")
+            .expect("sibling task sent completion");
+        sibling.await.expect("join sibling task");
+
+        release_tx.send(()).expect("release store mutex");
+        blocker.join().expect("join blocker thread");
+
+        let listed = tokio::time::timeout(Duration::from_secs(2), read_test_frame(&mut reader))
+            .await
+            .expect("session/list must complete after store mutex is released");
+        assert_eq!(listed["id"], json!(2));
+        let sessions = listed["result"]["sessions"]
+            .as_array()
+            .expect("sessions array");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["sessionId"], json!("listed-1"));
+
+        drop(writer);
+        drop(reader);
+        host_task.await.expect("join host task").expect("host ok");
     }
 }

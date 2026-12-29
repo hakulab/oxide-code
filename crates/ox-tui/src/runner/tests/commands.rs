@@ -2258,6 +2258,7 @@ async fn quit_with_running_background_tasks_appends_cancellation_record_to_paren
             },
             spec,
         )
+        .await
         .expect("spawn background subagent");
     started.notified().await;
 

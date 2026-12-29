@@ -474,15 +474,26 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
 
     let store_for_switch = Arc::clone(&store);
+    let fresh_switched = Arc::new(tokio::sync::Notify::new());
+    let fresh_switched_ref = Arc::clone(&fresh_switched);
+    let fresh_id_for_switch = fresh_id.clone();
+    let recap_done = Arc::new(tokio::sync::Notify::new());
+    let recap_done_ref = Arc::clone(&recap_done);
     let host = TestHost {
         switch_session: Box::new(move |sid| {
             let guard = store_for_switch.lock().unwrap();
-            Ok(guard.load_hydrated_active_history(sid)?)
+            let result = Ok(guard.load_hydrated_active_history(sid)?);
+            if sid == fresh_id_for_switch {
+                fresh_switched_ref.notify_one();
+            }
+            result
         }),
         start_complete: Box::new(move |_params, _cancel| {
             let calls = Arc::clone(&calls_ref);
+            let recap_done = Arc::clone(&recap_done_ref);
             Some(Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
+                recap_done.notify_one();
                 Some(Ok(HostCompleteResult {
                     content: "- Resumed summary".into(),
                     stop_reason: None,
@@ -499,7 +510,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
         for ev in fresh_events {
             _ = ev_tx.send(ev);
         }
-        tokio::task::yield_now().await;
+        fresh_switched.notified().await;
         tokio::task::yield_now().await;
 
         let mut old_events = Vec::new();
@@ -507,6 +518,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
         for ev in old_events {
             _ = ev_tx.send(ev);
         }
+        recap_done.notified().await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         drop(ev_tx);

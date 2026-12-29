@@ -218,7 +218,9 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["result"]["stopReason"], json!("cancelled"));
 
-    worker.persist_submitted_user_message(Message::user("fallback user"));
+    worker
+        .persist_submitted_user_message(Message::user("fallback user"))
+        .await;
     assert_eq!(
         worker.messages.last(),
         Some(&Message::user("fallback user"))
@@ -309,8 +311,8 @@ fn replay_attachment_percent_encodes_resource_uri() {
     }
 }
 
-#[test]
-fn reload_session_messages_replaces_cached_messages_from_store() {
+#[tokio::test]
+async fn reload_session_messages_replaces_cached_messages_from_store() {
     let dir = TempDir::new().expect("tempdir");
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open store"),
@@ -336,7 +338,9 @@ fn reload_session_messages_replaces_cached_messages_from_store() {
         false,
     );
 
-    worker.reload_session_messages(Message::user("fallback"));
+    worker
+        .reload_session_messages(Message::user("fallback"))
+        .await;
 
     assert_eq!(
         worker.messages,
@@ -347,8 +351,8 @@ fn reload_session_messages_replaces_cached_messages_from_store() {
     );
 }
 
-#[test]
-fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors() {
+#[tokio::test]
+async fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors() {
     let dir = TempDir::new().expect("tempdir");
 
     let (mut ephemeral, _cmd_tx, _, _, _) = make_worker(
@@ -358,7 +362,9 @@ fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors
         None,
         false,
     );
-    ephemeral.reload_session_messages(Message::user("prompt after compaction"));
+    ephemeral
+        .reload_session_messages(Message::user("prompt after compaction"))
+        .await;
     assert_eq!(
         ephemeral.messages,
         vec![
@@ -393,7 +399,9 @@ fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors
     }
     let (mut backed, _cmd_tx2, _, _, _) =
         make_worker(dir.path(), "s-corrupt", Vec::new(), Some(store), false);
-    backed.reload_session_messages(Message::user("preserved on error"));
+    backed
+        .reload_session_messages(Message::user("preserved on error"))
+        .await;
     assert_eq!(backed.messages, vec![Message::user("preserved on error")]);
 }
 
