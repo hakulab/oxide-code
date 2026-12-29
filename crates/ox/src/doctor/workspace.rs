@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::{StreamExt as _, stream};
 use ox_core::config::LoadedConfig;
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginHookSubscription};
 use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
@@ -12,6 +13,8 @@ use ox_core::trust::TrustDecision;
 
 use super::{CheckStatus, DiagnosticCheck};
 use crate::workspace::collect_skill_roots;
+
+const MAX_DOCTOR_PLUGIN_PROBES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PluginProbeStatus {
@@ -198,84 +201,95 @@ pub(super) fn check_prompts(
 pub(super) async fn check_plugins(
     plugins: &[PluginConfig],
 ) -> (Vec<DiagnosticCheck>, Vec<PluginProbeResult>) {
-    let mut checks = Vec::new();
-    let mut probes = Vec::new();
     let callback = Arc::new(NoopHostCallback);
+    let probe_futures: Vec<_> = plugins
+        .iter()
+        .filter(|cfg| cfg.is_enabled())
+        .map(|cfg| probe_plugin(cfg, Arc::clone(&callback)))
+        .collect();
+    stream::iter(probe_futures)
+        .buffered(MAX_DOCTOR_PLUGIN_PROBES)
+        .unzip()
+        .await
+}
 
-    for cfg in plugins {
-        if !cfg.is_enabled() {
-            continue;
-        }
-        let check_name = format!("plugin:{}", cfg.name);
-        if cfg.command.is_empty() {
-            let reason = "plugin command is empty".to_owned();
-            checks.push(DiagnosticCheck {
+async fn probe_plugin(
+    cfg: &PluginConfig,
+    callback: Arc<NoopHostCallback>,
+) -> (DiagnosticCheck, PluginProbeResult) {
+    let check_name = format!("plugin:{}", cfg.name);
+    if cfg.command.is_empty() {
+        let reason = "plugin command is empty".to_owned();
+        return (
+            DiagnosticCheck {
                 name: check_name,
                 status: CheckStatus::Fail,
                 summary: reason.clone(),
                 details: Vec::new(),
-            });
-            probes.push(PluginProbeResult {
+            },
+            PluginProbeResult {
                 config_name: cfg.name.clone(),
                 manifest_name: None,
                 permission_classifier: false,
                 hooks: Vec::new(),
                 status: PluginProbeStatus::Failed(reason),
-            });
-            continue;
-        }
-
-        let command_detail = format!(
-            "command: {}",
-            format_plugin_command_for_diagnostics(&cfg.command)
+            },
         );
-        match PluginClient::spawn(cfg, callback.clone()).await {
-            Ok(client) => {
-                let manifest = client.manifest();
-                let tool_count = manifest.tools.len();
-                let hook_count = manifest.hooks.len();
-                let version = manifest.version.clone();
-                let manifest_name = manifest.name.clone();
-                let permission_classifier = manifest.capabilities.permission_classifier;
-                let hooks = manifest.hooks.clone();
-                _ = client.shutdown().await;
+    }
 
-                checks.push(DiagnosticCheck {
+    let command_detail = format!(
+        "command: {}",
+        format_plugin_command_for_diagnostics(&cfg.command)
+    );
+    match PluginClient::spawn(cfg, callback).await {
+        Ok(client) => {
+            let manifest = client.manifest();
+            let tool_count = manifest.tools.len();
+            let hook_count = manifest.hooks.len();
+            let version = manifest.version.clone();
+            let manifest_name = manifest.name.clone();
+            let permission_classifier = manifest.capabilities.permission_classifier;
+            let hooks = manifest.hooks.clone();
+            _ = client.shutdown().await;
+
+            (
+                DiagnosticCheck {
                     name: check_name,
                     status: CheckStatus::Pass,
                     summary: format!(
                         "{manifest_name} v{version} ({tool_count} tool(s), {hook_count} hook(s))"
                     ),
                     details: vec![command_detail],
-                });
-                probes.push(PluginProbeResult {
+                },
+                PluginProbeResult {
                     config_name: cfg.name.clone(),
                     manifest_name: Some(manifest_name),
                     permission_classifier,
                     hooks,
                     status: PluginProbeStatus::Ready,
-                });
-            }
-            Err(err) => {
-                let reason = err.to_string();
-                checks.push(DiagnosticCheck {
+                },
+            )
+        }
+
+        Err(err) => {
+            let reason = err.to_string();
+            (
+                DiagnosticCheck {
                     name: check_name,
                     status: CheckStatus::Fail,
                     summary: "failed to start or initialize plugin".to_owned(),
                     details: vec![command_detail, reason.clone()],
-                });
-                probes.push(PluginProbeResult {
+                },
+                PluginProbeResult {
                     config_name: cfg.name.clone(),
                     manifest_name: None,
                     permission_classifier: false,
                     hooks: Vec::new(),
                     status: PluginProbeStatus::Failed(reason),
-                });
-            }
+                },
+            )
         }
     }
-
-    (checks, probes)
 }
 
 fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
