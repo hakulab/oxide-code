@@ -7,17 +7,16 @@ use ox_core::permissions::SessionMode;
 use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonAttachParams, DaemonDetachParams, DaemonListSessionsParams, DaemonSessionInfo,
-    SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
-    SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD,
-    SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
+    SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_DETACH_TASK_METHOD,
+    SESSION_FORK_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
     SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams, SessionCompactParams,
-    SessionCompactResult, SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
-    SessionForkResult, SessionInjectContextParams, SessionRewindParams, SessionRewindResult,
+    SessionCompactResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
+    SessionRewindParams, SessionRewindResult,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::handshake::{session_load_params, session_new_params};
+use super::super::handshake::session_new_params;
 use super::super::{
     ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonInvokePluginCommand, DaemonTuiExit,
     encode_content_blocks,
@@ -105,7 +104,7 @@ impl DaemonPump {
                 self.cmd_permission_response(rpc_id, option_id).await
             }
             DaemonCommand::QueryContextMetadata { session_id } => {
-                self.cmd_query_context_metadata(session_id).await
+                self.query_context_metadata(session_id).await
             }
             DaemonCommand::InjectContext {
                 session_id,
@@ -230,9 +229,6 @@ impl DaemonPump {
                 true
             }
             Err(err) => {
-                if let Some(tx) = self.active_btw_streams.remove(&btw_id) {
-                    _ = tx.send(AgentEvent::Error(err.to_string()));
-                }
                 self.notify_disconnect(&err.to_string());
                 false
             }
@@ -299,15 +295,7 @@ impl DaemonPump {
         event_tx: mpsc::UnboundedSender<AgentEvent>,
     ) -> bool {
         if let Some(sid) = session_id {
-            self.active_side_session_id = Some(sid.clone());
-            self.active_side_streams.insert(sid.clone(), event_tx);
-            let blocks = vec![json!({ "type": "text", "text": prompt })];
-            self.send_rpc_or_disconnect(
-                "session/prompt",
-                json!({ "sessionId": sid, "prompt": blocks }),
-                PendingRpcKind::SidePrompt { session_id: sid },
-            )
-            .await
+            self.send_side_prompt(sid, prompt, event_tx).await
         } else if let Some(source) = source_session_id.or_else(|| self.primary_session_id.clone()) {
             let params = SessionForkParams {
                 session_id: source,
@@ -357,19 +345,10 @@ impl DaemonPump {
         {
             return false;
         }
-        self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
         if self.untrusted {
-            return self
-                .send_rpc_or_disconnect(
-                    "session/load",
-                    session_load_params(&new_session_id, &cwd, true),
-                    PendingRpcKind::SwitchLoad {
-                        new_session_id,
-                        reply_tx,
-                    },
-                )
-                .await;
+            return self.send_switch_load(new_session_id, &cwd, reply_tx).await;
         }
+        self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
         let mode = if self.read_only {
             DaemonAttachMode::Observer
         } else {
@@ -428,15 +407,6 @@ impl DaemonPump {
         .await
     }
 
-    pub(super) async fn cmd_query_context_metadata(&mut self, session_id: String) -> bool {
-        self.send_typed_rpc(
-            SESSION_CONTEXT_METADATA_METHOD,
-            SessionContextMetadataParams { session_id },
-            PendingRpcKind::ContextMetadata,
-        )
-        .await
-    }
-
     async fn cmd_inject_context(
         &mut self,
         session_id: Option<String>,
@@ -445,15 +415,7 @@ impl DaemonPump {
     ) -> bool {
         let target_sid = session_id.or_else(|| self.primary_session_id.clone());
         if let Some(sid) = target_sid {
-            self.send_typed_rpc(
-                SESSION_INJECT_CONTEXT_METHOD,
-                SessionInjectContextParams {
-                    session_id: sid,
-                    content,
-                },
-                PendingRpcKind::InjectContext,
-            )
-            .await
+            self.send_inject_context(sid, content).await
         } else {
             self.enqueue_after_new_session(cwd, PendingAfterNewSession::InjectContext { content })
                 .await
@@ -534,32 +496,6 @@ impl DaemonPump {
             },
         )
         .await
-    }
-
-    pub(super) async fn send_prompt_on_session(
-        &mut self,
-        sid: String,
-        prompt: Vec<Value>,
-        event_tx: mpsc::UnboundedSender<AgentEvent>,
-    ) -> bool {
-        self.active_turn_streams.insert(sid.clone(), event_tx);
-        if let Err(err) = self
-            .send_rpc(
-                "session/prompt",
-                json!({ "sessionId": sid, "prompt": prompt }),
-                PendingRpcKind::Prompt {
-                    session_id: sid.clone(),
-                },
-            )
-            .await
-        {
-            if let Some(tx) = self.active_turn_streams.remove(&sid) {
-                _ = tx.send(AgentEvent::Error(err.to_string()));
-            }
-            self.notify_disconnect(&err.to_string());
-            return false;
-        }
-        true
     }
 
     async fn enqueue_after_new_session(

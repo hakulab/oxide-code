@@ -1,4 +1,4 @@
-//! Inbound daemon frame, notification, and RPC response handling for [`super::DaemonPump`].
+//! Inbound daemon frame handling for [`super::DaemonPump`].
 
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
@@ -6,17 +6,15 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 use ox_core::plugin::{PluginCommandOutput, PluginError};
 use ox_daemon::{
-    DaemonAttachResult, DaemonFrame, DaemonListSessionsResult, SESSION_INJECT_CONTEXT_METHOD,
-    SessionCloseResult, SessionCompactResult, SessionContextMetadataResult, SessionForkResult,
-    SessionInjectContextParams, SessionInvokePluginCommandResult, SessionRewindResult,
+    DaemonAttachResult, DaemonFrame, DaemonListSessionsResult, SessionCloseResult,
+    SessionCompactResult, SessionContextMetadataResult, SessionForkResult,
+    SessionInvokePluginCommandResult, SessionRewindResult,
 };
 use ox_jsonrpc::{Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::handshake::{
-    extract_modes_and_config, extract_modes_and_config_from_value, session_load_params,
-};
+use super::super::handshake::{extract_modes_and_config, extract_modes_and_config_from_value};
 use super::super::translate::{
     DaemonConfigUpdate, TranslatedSessionUpdate, build_permission_request_from_rpc,
     parse_config_options, rpc_id_to_string, translate_session_update,
@@ -181,10 +179,6 @@ impl DaemonPump {
         }
     }
 
-    fn is_primary_session(&self, session_id: &str) -> bool {
-        self.primary_session_id.as_deref() == Some(session_id)
-    }
-
     fn handle_server_request(&mut self, req: &RpcRequest) {
         if req.method != "session/request_permission" || self.read_only {
             return;
@@ -290,7 +284,7 @@ impl DaemonPump {
                 if resp_invoke_plugin_command(*pending, resp)
                     && let Some(sid) = self.primary_session_id.clone()
                 {
-                    return self.cmd_query_context_metadata(sid).await;
+                    return self.query_context_metadata(sid).await;
                 }
             }
             PendingRpcKind::SetConfigOption {
@@ -348,15 +342,7 @@ impl DaemonPump {
                         .await
                 }
                 PendingAfterNewSession::InjectContext { content } => {
-                    self.send_typed_rpc(
-                        SESSION_INJECT_CONTEXT_METHOD,
-                        SessionInjectContextParams {
-                            session_id: sid.clone(),
-                            content,
-                        },
-                        PendingRpcKind::InjectContext,
-                    )
-                    .await
+                    self.send_inject_context(sid.clone(), content).await
                 }
             };
             if !ok {
@@ -401,15 +387,7 @@ impl DaemonPump {
             ));
             return true;
         };
-        self.active_side_session_id = Some(sid.clone());
-        self.active_side_streams.insert(sid.clone(), event_tx);
-        let blocks = vec![json!({ "type": "text", "text": prompt })];
-        self.send_rpc_or_disconnect(
-            "session/prompt",
-            json!({ "sessionId": sid, "prompt": blocks }),
-            PendingRpcKind::SidePrompt { session_id: sid },
-        )
-        .await
+        self.send_side_prompt(sid, prompt, event_tx).await
     }
 
     async fn resp_switch_attach(
@@ -451,16 +429,7 @@ impl DaemonPump {
             _ = reply_tx.send(Ok(()));
             true
         } else {
-            self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
-            self.send_rpc_or_disconnect(
-                "session/load",
-                session_load_params(&new_session_id, &cwd, self.untrusted),
-                PendingRpcKind::SwitchLoad {
-                    new_session_id,
-                    reply_tx,
-                },
-            )
-            .await
+            self.send_switch_load(new_session_id, &cwd, reply_tx).await
         }
     }
 
@@ -564,7 +533,7 @@ impl DaemonPump {
                     .daemon_tx
                     .send(DaemonHostEvent::ModelSwitchResult(Ok(resolved)));
             }
-            return self.cmd_query_context_metadata(session_id.to_owned()).await;
+            return self.query_context_metadata(session_id.to_owned()).await;
         }
 
         true
@@ -589,6 +558,10 @@ impl DaemonPump {
             PendingRpcKind::QuitAck { exit, ack_tx },
         )
         .await
+    }
+
+    fn is_primary_session(&self, session_id: &str) -> bool {
+        self.primary_session_id.as_deref() == Some(session_id)
     }
 }
 

@@ -39,8 +39,8 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use self::handshake::{StartupReplay, apply_initial_session_options, perform_startup_session};
-use self::pump::{DaemonPump, DaemonPumpInit, DaemonPumpStartup};
+use self::handshake::{apply_initial_session_options, perform_startup_session};
+use self::pump::{DaemonPump, DaemonPumpInit};
 pub(crate) use self::translate::{DaemonConfigUpdate, EffortUpdate};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
@@ -359,21 +359,6 @@ impl DaemonRunnerHost {
         let disconnected = Arc::new(AtomicBool::new(false));
         let read_only = startup.read_only;
 
-        let pump_startup = match startup.replay {
-            StartupReplay::None => DaemonPumpStartup {
-                replayed_from_snapshot: false,
-                replay_expected: false,
-                is_busy: false,
-            },
-            StartupReplay::Expected {
-                replayed_from_snapshot,
-                is_busy,
-            } => DaemonPumpStartup {
-                replayed_from_snapshot,
-                replay_expected: true,
-                is_busy,
-            },
-        };
         let mut pump = DaemonPump::new(DaemonPumpInit {
             reader,
             writer,
@@ -386,7 +371,7 @@ impl DaemonRunnerHost {
             primary_session_id: startup.session_id.clone(),
             read_only,
             untrusted: options.untrusted,
-            startup: pump_startup,
+            replay: startup.replay,
         });
         let pump_task = tokio::spawn(async move {
             pump.run(cmd_rx).await;

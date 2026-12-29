@@ -10,25 +10,22 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result};
 use ox_core::agent::AgentEvent;
 use ox_daemon::{
-    DaemonFrame, DaemonSessionInfo, SessionCompactResult, SessionForkResult, SessionRewindResult,
+    DaemonFrame, DaemonSessionInfo, SESSION_CONTEXT_METADATA_METHOD, SESSION_INJECT_CONTEXT_METHOD,
+    SessionCompactResult, SessionContextMetadataParams, SessionForkResult,
+    SessionInjectContextParams, SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
     write_message,
 };
 use ox_sys::sync::lock_unpoisoned;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
+use super::handshake::{StartupReplay, session_load_params};
 use super::{DaemonCommand, DaemonHostEvent, DaemonTuiExit};
 use crate::runner::state::BackgroundEvent;
-
-pub(super) struct DaemonPumpStartup {
-    pub(super) replayed_from_snapshot: bool,
-    pub(super) replay_expected: bool,
-    pub(super) is_busy: bool,
-}
 
 enum PendingAfterNewSession {
     Prompt {
@@ -108,18 +105,18 @@ struct PendingPluginCommand {
 }
 
 pub(super) struct DaemonPump {
-    pub(super) reader: LineReader<OwnedReadHalf>,
-    pub(super) writer: OwnedWriteHalf,
-    pub(super) next_id: u64,
-    pub(super) buffered_frames: VecDeque<DaemonFrame>,
-    pub(super) cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
-    pub(super) daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
-    pub(super) shared_session_id: Arc<Mutex<Option<String>>>,
-    pub(super) disconnected: Arc<AtomicBool>,
-    pub(super) primary_session_id: Option<String>,
-    pub(super) read_only: bool,
-    pub(super) untrusted: bool,
-    pub(super) startup: DaemonPumpStartup,
+    reader: LineReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+    next_id: u64,
+    buffered_frames: VecDeque<DaemonFrame>,
+    cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
+    daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
+    shared_session_id: Arc<Mutex<Option<String>>>,
+    disconnected: Arc<AtomicBool>,
+    primary_session_id: Option<String>,
+    read_only: bool,
+    untrusted: bool,
+    replay: StartupReplay,
     active_turn_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_rpc_ids: HashMap<String, u64>,
@@ -142,7 +139,7 @@ pub(super) struct DaemonPumpInit {
     pub(super) primary_session_id: Option<String>,
     pub(super) read_only: bool,
     pub(super) untrusted: bool,
-    pub(super) startup: DaemonPumpStartup,
+    pub(super) replay: StartupReplay,
 }
 
 impl DaemonPump {
@@ -159,7 +156,7 @@ impl DaemonPump {
             primary_session_id: init.primary_session_id,
             read_only: init.read_only,
             untrusted: init.untrusted,
-            startup: init.startup,
+            replay: init.replay,
             active_turn_streams: HashMap::new(),
             active_btw_streams: HashMap::new(),
             active_btw_rpc_ids: HashMap::new(),
@@ -172,7 +169,12 @@ impl DaemonPump {
     }
 
     pub(super) async fn run(&mut self, mut cmd_rx: mpsc::UnboundedReceiver<DaemonCommand>) {
-        if self.startup.replayed_from_snapshot && self.primary_session_id.is_some() {
+        if let StartupReplay::Expected {
+            replayed_from_snapshot: true,
+            ..
+        } = self.replay
+            && self.primary_session_id.is_some()
+        {
             _ = self.daemon_tx.send(DaemonHostEvent::SnapshotReset);
         }
         while let Some(frame) = self.buffered_frames.pop_front() {
@@ -180,10 +182,12 @@ impl DaemonPump {
                 return;
             }
         }
-        if self.startup.replay_expected && self.primary_session_id.is_some() {
-            _ = self.daemon_tx.send(DaemonHostEvent::ReplayComplete {
-                is_busy: self.startup.is_busy,
-            });
+        if let StartupReplay::Expected { is_busy, .. } = self.replay
+            && self.primary_session_id.is_some()
+        {
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ReplayComplete { is_busy });
         }
 
         loop {
@@ -226,6 +230,77 @@ impl DaemonPump {
     fn set_primary_session_id(&mut self, session_id: Option<String>) {
         self.primary_session_id.clone_from(&session_id);
         *lock_unpoisoned(&self.shared_session_id) = session_id;
+    }
+
+    async fn send_prompt_on_session(
+        &mut self,
+        sid: String,
+        prompt: Vec<Value>,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    ) -> bool {
+        self.active_turn_streams.insert(sid.clone(), event_tx);
+        self.send_rpc_or_disconnect(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": prompt }),
+            PendingRpcKind::Prompt { session_id: sid },
+        )
+        .await
+    }
+
+    async fn send_side_prompt(
+        &mut self,
+        sid: String,
+        prompt: String,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    ) -> bool {
+        self.active_side_session_id = Some(sid.clone());
+        self.active_side_streams.insert(sid.clone(), event_tx);
+        let blocks = vec![json!({ "type": "text", "text": prompt })];
+        self.send_rpc_or_disconnect(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": blocks }),
+            PendingRpcKind::SidePrompt { session_id: sid },
+        )
+        .await
+    }
+
+    async fn send_switch_load(
+        &mut self,
+        new_session_id: String,
+        cwd: &str,
+        reply_tx: oneshot::Sender<std::result::Result<(), String>>,
+    ) -> bool {
+        self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
+        self.send_rpc_or_disconnect(
+            "session/load",
+            session_load_params(&new_session_id, cwd, self.untrusted),
+            PendingRpcKind::SwitchLoad {
+                new_session_id,
+                reply_tx,
+            },
+        )
+        .await
+    }
+
+    async fn query_context_metadata(&mut self, session_id: String) -> bool {
+        self.send_typed_rpc(
+            SESSION_CONTEXT_METADATA_METHOD,
+            SessionContextMetadataParams { session_id },
+            PendingRpcKind::ContextMetadata,
+        )
+        .await
+    }
+
+    async fn send_inject_context(&mut self, session_id: String, content: String) -> bool {
+        self.send_typed_rpc(
+            SESSION_INJECT_CONTEXT_METHOD,
+            SessionInjectContextParams {
+                session_id,
+                content,
+            },
+            PendingRpcKind::InjectContext,
+        )
+        .await
     }
 
     async fn send_typed_rpc<T: serde::Serialize>(
