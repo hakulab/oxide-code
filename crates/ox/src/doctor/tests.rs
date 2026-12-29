@@ -34,7 +34,9 @@ use super::storage::{
     EXPECTED_STATS_SCHEMA_VERSION, SQLITE_WAL_WARN_BYTES, default_stats_db_path,
     resolve_stats_db_path, storage_check_from_inspection_with_wal_threshold,
 };
-use super::workspace::{PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts};
+use super::workspace::{
+    MAX_DOCTOR_PLUGIN_PROBES, PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts,
+};
 use super::{
     CheckStatus, DiagnosticCheck, DoctorArgs, DoctorEnv, DoctorReport, DoctorSummary,
     collect_report_with_env, run_doctor_with_env, write_report,
@@ -917,7 +919,7 @@ async fn check_plugins_probes_enabled_plugins_concurrently_without_disabled_cons
             "first-manifest",
         ),
     )];
-    for idx in 0..10 {
+    for idx in 0..MAX_DOCTOR_PLUGIN_PROBES {
         let mut disabled = plugin_config(&format!("disabled-{idx}"), Vec::new());
         disabled.enabled = Some(false);
         plugins.push(disabled);
@@ -2382,33 +2384,6 @@ fn check_config(
     check_config_with_bundled(config_path, default_config_path, &[], |_| None)
 }
 
-fn sample_guard_probe() -> PluginProbeResult {
-    PluginProbeResult {
-        config_name: "guard".to_owned(),
-        manifest_name: Some("ox-plugin-guard".to_owned()),
-        permission_classifier: true,
-        hooks: vec![
-            PluginHookSubscription {
-                event: HookEvent::PreToolUse,
-                matchers: vec!["bash".into()],
-                on_error: HookErrorPolicy::Block,
-                stage: None,
-            },
-            PluginHookSubscription {
-                event: HookEvent::PermissionRequest,
-                matchers: Vec::new(),
-                on_error: HookErrorPolicy::Allow,
-                stage: None,
-            },
-        ],
-        status: PluginProbeStatus::Ready,
-    }
-}
-
-fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
-    storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
-}
-
 fn make_fifo(path: &Path) {
     let status = Command::new("mkfifo")
         .arg(path)
@@ -2439,4 +2414,31 @@ fn barrier_plugin_command(
     command.push("--plugin-name".to_owned());
     command.push(plugin_name.to_owned());
     command
+}
+
+fn sample_guard_probe() -> PluginProbeResult {
+    PluginProbeResult {
+        config_name: "guard".to_owned(),
+        manifest_name: Some("ox-plugin-guard".to_owned()),
+        permission_classifier: true,
+        hooks: vec![
+            PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Block,
+                stage: None,
+            },
+            PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            },
+        ],
+        status: PluginProbeStatus::Ready,
+    }
+}
+
+fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
+    storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
 }

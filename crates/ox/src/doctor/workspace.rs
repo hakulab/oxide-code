@@ -14,7 +14,7 @@ use ox_core::trust::TrustDecision;
 use super::{CheckStatus, DiagnosticCheck};
 use crate::workspace::collect_skill_roots;
 
-const MAX_DOCTOR_PLUGIN_PROBES: usize = 8;
+pub(super) const MAX_DOCTOR_PLUGIN_PROBES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PluginProbeStatus {

@@ -150,7 +150,7 @@ run_barrier_wait_init() {
     id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        IFS= read -r _ < "$fifo_path"
+        IFS= read -r _ <"$fifo_path"
         reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
         ;;
       *'"method":"shutdown"'*)
@@ -174,8 +174,8 @@ run_barrier_signal_shutdown() {
         reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
         ;;
       *'"method":"shutdown"'*)
+        printf 'ready\n' >"$fifo_path"
         touch "$shutdown_path"
-        printf 'ready\n' > "$fifo_path"
         reply "$id" '{}'
         exit 0
         ;;
