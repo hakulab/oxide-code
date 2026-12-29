@@ -1217,6 +1217,69 @@ async fn mcp_auth_command_authenticates_reconnects_and_updates_manifest() {
 }
 
 #[tokio::test]
+async fn mcp_auth_command_honors_cancel_request() {
+    let (server, oauth_config) = mount_oauth_mcp_mock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let mut servers = BTreeMap::new();
+    servers.insert("oauth_srv".to_owned(), oauth_config);
+
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+    let url_tx = Arc::new(std::sync::Mutex::new(Some(url_tx)));
+    let hook = Arc::new(move |url: &str| {
+        if let Some(tx) = url_tx.lock().expect("lock").take() {
+            _ = tx.send(url.to_owned());
+        }
+    });
+
+    let bridge = Arc::new(TestBridge::with_oauth_harness(
+        McpConfig {
+            servers,
+            ..McpConfig::default()
+        },
+        store,
+        hook,
+    ));
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+
+    let cancel = CancellationToken::new();
+    let bridge_task = Arc::clone(&bridge);
+    let cancel_task = cancel.clone();
+    let auth_task = tokio::spawn(async move {
+        bridge_task
+            .handle_request_with_cancel(
+                RpcRequest::new(
+                    2,
+                    "command/invoke",
+                    json!({ "name": "mcp", "args": "auth oauth_srv" }),
+                ),
+                cancel_task,
+            )
+            .await
+    });
+
+    _ = tokio::time::timeout(Duration::from_secs(5), url_rx)
+        .await
+        .expect("oauth url hook timed out")
+        .expect("oauth url emitted");
+    cancel.cancel();
+
+    let (resp, _logs) = tokio::time::timeout(Duration::from_secs(5), auth_task)
+        .await
+        .expect("cancelled /mcp auth timed out")
+        .expect("join auth task");
+    assert_eq!(
+        resp.error.expect("cancelled error").code,
+        ox_jsonrpc::REQUEST_CANCELLED
+    );
+
+    bridge.shutdown().await;
+    drop(server);
+}
+
+#[tokio::test]
 async fn mcp_auth_command_rejects_unknown_non_oauth_and_stdio_servers() {
     let mut servers = BTreeMap::new();
     servers.insert(

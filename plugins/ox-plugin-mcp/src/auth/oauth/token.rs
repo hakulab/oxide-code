@@ -104,10 +104,12 @@ async fn post_token_endpoint(
     .await?;
 
     let status = response.status();
-    let body = response
-        .bytes()
-        .await
-        .map_err(|err| OAuthError::TokenExchange(err.to_string()))?;
+    let body = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(OAuthError::Cancelled),
+        res = response.bytes() => res,
+    }
+    .map_err(|err| OAuthError::TokenExchange(err.to_string()))?;
 
     if !status.is_success() {
         if let Ok(err_resp) = serde_json::from_slice::<TokenEndpointErrorResponse>(&body) {

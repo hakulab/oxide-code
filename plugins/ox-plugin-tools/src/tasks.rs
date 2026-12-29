@@ -90,6 +90,7 @@ pub(crate) struct AdoptTaskRequest<'a> {
     pub(crate) agent_id: Option<String>,
     pub(crate) sandbox: Option<Arc<SandboxRuntime>>,
     pub(crate) notifications: Option<NotificationSender>,
+    pub(crate) cancel: CancellationToken,
     pub(crate) child: ProcessGroupChild,
     pub(crate) stdout: Option<ChildStdout>,
     pub(crate) stderr: Option<ChildStderr>,
@@ -223,11 +224,28 @@ impl BackgroundTaskStore {
     pub(crate) async fn adopt(
         self: &Arc<Self>,
         slot: ActiveSlotGuard<'_>,
-        req: AdoptTaskRequest<'_>,
+        mut req: AdoptTaskRequest<'_>,
     ) -> Result<StartedTask, ToolError> {
+        if req.cancel.is_cancelled() {
+            req.child.terminate().await;
+            return Err(ToolError::Cancelled);
+        }
+
         let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
-        let tmp_log = create_task_log_file(&task_id).await?;
-        let (std_file, output_path) = tmp_log.keep().map_err(|err| ToolError::Io(err.error))?;
+        let tmp_log = match create_task_log_file(&task_id).await {
+            Ok(file) => file,
+            Err(err) => {
+                req.child.terminate().await;
+                return Err(err);
+            }
+        };
+        let (std_file, output_path) = match tmp_log.keep() {
+            Ok(kept) => kept,
+            Err(err) => {
+                req.child.terminate().await;
+                return Err(ToolError::Io(err.error));
+            }
+        };
         let log_file = tokio::fs::File::from_std(std_file);
         let log_writer = Arc::new(AsyncMutex::new(BoundedLogWriter::new(
             log_file,
@@ -267,6 +285,13 @@ impl BackgroundTaskStore {
         }
         log_writer.lock().await.flush().await;
 
+        if req.cancel.is_cancelled() {
+            drop(log_writer);
+            _ = tokio::fs::remove_file(&output_path).await;
+            req.child.terminate().await;
+            return Err(ToolError::Cancelled);
+        }
+
         Ok(self.register_process(
             slot,
             RegisterProcessParams {
@@ -278,7 +303,7 @@ impl BackgroundTaskStore {
                 agent_id: req.agent_id,
                 sandbox: req.sandbox,
                 notifications: req.notifications,
-                cancel: CancellationToken::new(),
+                cancel: req.cancel,
                 child: req.child,
                 stdout: req.stdout,
                 stderr: req.stderr,

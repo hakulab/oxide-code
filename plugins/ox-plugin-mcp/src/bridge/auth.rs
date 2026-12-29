@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::oauth::{run_interactive_auth, run_interactive_auth_with_options};
+use crate::auth::oauth::{OAuthError, run_interactive_auth, run_interactive_auth_with_options};
 use crate::auth::token_store::TokenStore;
 use crate::config::{HttpServerConfig, McpConfig, McpServerConfig};
 use crate::mcp::build_http_client;
@@ -30,7 +30,7 @@ pub(super) async fn authenticate_server_cli_impl(
     let cancel = CancellationToken::new();
     run_oauth_for_http_server(&http, token_store, oauth_url_hook, &cancel)
         .await
-        .map_err(|msg| anyhow!("{msg}"))?;
+        .map_err(|err| anyhow!("{err}"))?;
     Ok(format!("Authenticated MCP server `{server}`."))
 }
 
@@ -60,17 +60,17 @@ pub(super) async fn run_oauth_for_http_server(
     token_store: Option<TokenStore>,
     oauth_url_hook: Option<OAuthUrlHook>,
     cancel: &CancellationToken,
-) -> Result<(), String> {
+) -> Result<(), OAuthError> {
     let oauth_config = http
         .oauth
         .as_ref()
         .expect("validated oauth config is present");
     let http_client = build_http_client(http)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| OAuthError::Http(err.to_string()))?;
     let store = match token_store {
         Some(store) => store,
-        None => TokenStore::default_store().map_err(|err| err.to_string())?,
+        None => TokenStore::default_store()?,
     };
     if let Some(hook) = oauth_url_hook {
         _ = run_interactive_auth_with_options(
@@ -82,12 +82,9 @@ pub(super) async fn run_oauth_for_http_server(
             cancel,
             move |url| hook(url),
         )
-        .await
-        .map_err(|err| err.to_string())?;
+        .await?;
     } else {
-        _ = run_interactive_auth(&http.url, oauth_config, &http_client, &store, cancel)
-            .await
-            .map_err(|err| err.to_string())?;
+        _ = run_interactive_auth(&http.url, oauth_config, &http_client, &store, cancel).await?;
     }
     Ok(())
 }

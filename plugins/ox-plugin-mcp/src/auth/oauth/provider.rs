@@ -88,7 +88,11 @@ impl OAuthTokenProvider {
             }
         }
 
-        let _refresh_guard = self.refresh_lock.lock().await;
+        let _refresh_guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            guard = self.refresh_lock.lock() => guard,
+        };
         if cancel.is_cancelled() {
             return Err(McpError::Cancelled);
         }
@@ -116,7 +120,11 @@ impl OAuthTokenProvider {
             return Err(McpError::Cancelled);
         }
 
-        let _refresh_guard = self.refresh_lock.lock().await;
+        let _refresh_guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            guard = self.refresh_lock.lock() => guard,
+        };
         if cancel.is_cancelled() {
             return Err(McpError::Cancelled);
         }

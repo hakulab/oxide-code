@@ -80,7 +80,11 @@ impl AuthCommandCache {
         &self,
         cancel: &CancellationToken,
     ) -> Result<(String, u64), McpError> {
-        let mut guard = self.state.lock().await;
+        let mut guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            guard = self.state.lock() => guard,
+        };
         if let Some(entry) = &guard.cached
             && !is_command_token_stale(entry, SystemTime::now())
         {
@@ -99,7 +103,11 @@ impl AuthCommandCache {
         failed_generation: u64,
         cancel: &CancellationToken,
     ) -> Result<String, McpError> {
-        let mut guard = self.state.lock().await;
+        let mut guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            guard = self.state.lock() => guard,
+        };
         if guard.generation > failed_generation
             && let Some(entry) = &guard.cached
         {

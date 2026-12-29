@@ -103,6 +103,60 @@ async fn spawn_with_cancelled_request_starts_no_process() {
 }
 
 #[tokio::test]
+async fn adopt_with_cancelled_request_terminates_child_and_registers_no_task() {
+    let dir = tempdir().expect("tempdir");
+    let store = Arc::new(BackgroundTaskStore::new());
+    let slot = store.reserve_slot().expect("reserve slot");
+    let mut cmd = build_bash_command("printf ready; exec sleep 60", dir.path(), None, None)
+        .expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let mut stdout = child.take_stdout().expect("stdout");
+    let stderr = child.take_stderr();
+
+    let mut ready = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut ready))
+        .await
+        .expect("child startup timed out")
+        .expect("read ready");
+    assert_eq!(&ready, b"ready");
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let err = store
+        .adopt(
+            slot,
+            AdoptTaskRequest {
+                command: "printf ready; exec sleep 60",
+                description: None,
+                timeout_secs: None,
+                session_id: None,
+                agent_id: None,
+                sandbox: None,
+                notifications: None,
+                cancel,
+                child,
+                stdout: None,
+                stderr,
+                stdout_capture: StreamCapture::default(),
+                stderr_capture: StreamCapture::default(),
+            },
+        )
+        .await
+        .expect_err("reject cancelled adopt");
+
+    assert!(matches!(err, ToolError::Cancelled));
+    assert!(store.get_entry("bash-1", TaskSessionFilter::Any).is_none());
+
+    let mut eof = Vec::new();
+    let n = tokio::time::timeout(Duration::from_secs(5), stdout.read_to_end(&mut eof))
+        .await
+        .expect("terminated child should close stdout")
+        .expect("read eof");
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
 async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
     let dir = tempdir().expect("tempdir");
     let store = Arc::new(BackgroundTaskStore::new());
@@ -615,6 +669,7 @@ async fn run_adopted_task_with_capture(
                 agent_id: None,
                 sandbox,
                 notifications: None,
+                cancel: ctx.cancel.child_token(),
                 child,
                 stdout,
                 stderr,

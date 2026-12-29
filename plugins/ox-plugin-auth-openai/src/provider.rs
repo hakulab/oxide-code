@@ -96,7 +96,11 @@ impl AuthProvider {
             None
         };
 
-        let _refresh_guard = self.refresh_lock.lock().await;
+        let _refresh_guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            guard = self.refresh_lock.lock() => guard,
+        };
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -118,7 +122,11 @@ impl AuthProvider {
             snapshot_access_token.filter(|_| params.force_refresh)
         };
 
-        let store_guard = self.store.lock().await?;
+        let store_guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            guard = self.store.lock() => guard?,
+        };
         let token = self
             .resolve_under_store_lock(
                 &store_guard,

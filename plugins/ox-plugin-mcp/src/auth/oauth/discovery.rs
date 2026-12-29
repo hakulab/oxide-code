@@ -297,9 +297,12 @@ async fn fetch_json_optional<T: for<'de> Deserialize<'de>>(
         return Ok(None);
     }
 
-    let parsed = response.json::<T>().await.map_err(|err| {
-        OAuthError::Discovery(format!("invalid metadata JSON from `{url}`: {err}"))
-    })?;
+    let parsed = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(OAuthError::Cancelled),
+        res = response.json::<T>() => res,
+    }
+    .map_err(|err| OAuthError::Discovery(format!("invalid metadata JSON from `{url}`: {err}")))?;
     Ok(Some(parsed))
 }
 
@@ -340,10 +343,12 @@ pub(super) async fn register_client(
         )));
     }
 
-    let reg: DynamicClientRegistrationResponse = response
-        .json()
-        .await
-        .map_err(|err| OAuthError::Registration(format!("invalid registration JSON: {err}")))?;
+    let reg: DynamicClientRegistrationResponse = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(OAuthError::Cancelled),
+        res = response.json() => res,
+    }
+    .map_err(|err| OAuthError::Registration(format!("invalid registration JSON: {err}")))?;
     if reg.client_id.trim().is_empty() {
         return Err(OAuthError::Registration(
             "registration response contained an empty client_id".to_owned(),
