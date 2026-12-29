@@ -324,7 +324,7 @@ Notification:
 
 ## `host/enqueue_prompt`
 
-Enqueues a prompt onto a session. When the target session is live and idle with `wake_if_idle` set to `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active, the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). On `ox daemon` with a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists, then automatically close the worker once idle and detached unless a client attaches before it exits. Workspace-scoped plugins may only target live sessions registered in their own workspace. When no matching session or enqueue handler is available (or the session is idle or stopped with `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`. Blank `prompt` values return `-32602` (`invalid params`). When `session_id` or `source` is omitted, the host defaults `session_id` to the active session when available and `source` to the calling plugin's name.
+Enqueues a prompt onto a session. When the target session is live and idle with `wake_if_idle` set to `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active and `steer_if_busy` is `true` (default), the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When `steer_if_busy` is `false`, the host queues the prompt to start a fresh turn after the active turn completes (`delivery: "started_turn"`). On `ox daemon` with a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists, then automatically close the worker once idle and detached unless a client attaches before it exits. Workspace-scoped plugins may only target live sessions registered in their own workspace. When no matching session or enqueue handler is available (or the session is idle or stopped with `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`. Blank `prompt` values return `-32602` (`invalid params`). When `session_id` or `source` is omitted, the host defaults `session_id` to the active session when available and `source` to the calling plugin's name.
 
 Request:
 
@@ -338,7 +338,8 @@ Request:
     // Optional (omitted when unset)
     "session_id": "session-1",
     "source": "schedule",
-    "wake_if_idle": true // defaults to true
+    "wake_if_idle": true, // defaults to true
+    "steer_if_busy": true // defaults to true (false queues a fresh next turn)
   }
 }
 ```

@@ -645,6 +645,7 @@ fn build_enqueue_params(schedule: &Schedule) -> HostEnqueuePromptParams {
         session_id: schedule.session_id.clone(),
         source: Some(format!("schedule:{id}")),
         wake_if_idle: true,
+        steer_if_busy: true,
     }
 }
 

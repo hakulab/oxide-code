@@ -160,14 +160,6 @@ impl BackgroundTaskStore {
         Self::default()
     }
 
-    /// Creates an empty background task store with an optional concurrent task cap.
-    #[cfg(test)]
-    pub(crate) fn with_max_concurrent_tasks(max_concurrent_tasks: Option<usize>) -> Self {
-        let store = Self::default();
-        store.set_max_concurrent_tasks(max_concurrent_tasks);
-        store
-    }
-
     /// Updates the optional maximum number of concurrently running background bash tasks.
     pub(crate) fn set_max_concurrent_tasks(&self, max_concurrent_tasks: Option<usize>) {
         lock_unpoisoned(&self.inner).max_concurrent_tasks = max_concurrent_tasks;

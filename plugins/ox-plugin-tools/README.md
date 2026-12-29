@@ -33,7 +33,7 @@ Shared behavior across these tools:
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-tools` under `name = "tools"` with `timeout_ms = 0` (unbounded per-RPC timeout so `bash` commands honor their own `timeout_secs` parameter) whenever the binary is available beside `ox` or on `PATH`. When `[sandbox]` is enabled in [Configuration], `ox` injects `sandbox` (the resolved `SandboxSpec`) and `ox_bin` into `initialize.params.config` while preserving any existing user-configured keys.
+`ox` auto-enables `ox-plugin-tools` under `name = "tools"` with `timeout_ms = 0` (unbounded per-RPC timeout so `bash` commands honor their own `timeout_secs` parameter) whenever the binary is available beside `ox` or on `PATH`. When `[sandbox]` is enabled in [Configuration], `ox` injects `sandbox` (the resolved `SandboxSpec`) and `ox_bin` into `initialize.params.config` while preserving any existing user-configured keys. Background `bash` concurrency is unbounded by default. Set `max_concurrent_tasks` (at least `1`) under `[[plugins]].config` to enforce a cap.
 
 To enforce a host-side RPC timeout without repeating `command`:
 

@@ -414,6 +414,7 @@ impl SessionHost {
         prompt: String,
         source: Option<String>,
         wake_if_idle: bool,
+        steer_if_busy: bool,
     ) -> EnqueueDelivery {
         let existing_tx = {
             let guard = lock_unpoisoned(&self.state);
@@ -427,12 +428,14 @@ impl SessionHost {
             session_id,
             source = source.as_deref().unwrap_or("plugin"),
             wake_if_idle,
+            steer_if_busy,
             hydrated = existing_tx.is_none(),
             "enqueuing plugin prompt"
         );
 
         if let Some(cmd_tx) = existing_tx
-            && let Some(delivery) = send_enqueue_prompt(&cmd_tx, prompt.clone(), wake_if_idle).await
+            && let Some(delivery) =
+                send_enqueue_prompt(&cmd_tx, prompt.clone(), wake_if_idle, steer_if_busy).await
         {
             return delivery;
         }
@@ -447,7 +450,7 @@ impl SessionHost {
         let Some(cmd_tx) = self.hydrate_persisted_session_for_enqueue(session_id).await else {
             return EnqueueDelivery::SessionNotFound;
         };
-        send_enqueue_prompt(&cmd_tx, prompt, true)
+        send_enqueue_prompt(&cmd_tx, prompt, true, steer_if_busy)
             .await
             .unwrap_or(EnqueueDelivery::SessionNotFound)
     }
@@ -829,6 +832,7 @@ async fn send_enqueue_prompt(
     cmd_tx: &mpsc::UnboundedSender<SessionCommand>,
     prompt: String,
     wake_if_idle: bool,
+    steer_if_busy: bool,
 ) -> Option<EnqueueDelivery> {
     let (delivery_tx, delivery_rx) = oneshot::channel();
     let (reply_to, _rx, _closed) = OutboundWriter::channel_with_capacity(1);
@@ -842,7 +846,7 @@ async fn send_enqueue_prompt(
         .send(SessionCommand::EnqueuePrompt {
             queued,
             cancel: CancellationToken::new(),
-            steer_if_busy: true,
+            steer_if_busy,
             wake_if_idle,
             delivery_tx: Some(delivery_tx),
         })

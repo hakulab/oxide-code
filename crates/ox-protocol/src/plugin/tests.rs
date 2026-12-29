@@ -178,6 +178,7 @@ fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
                 session_id: Some("session-1".to_owned()),
                 source: Some("schedule".to_owned()),
                 wake_if_idle: true,
+                steer_if_busy: true,
             })),
         ),
         ("custom/unknown", json!({}), None),

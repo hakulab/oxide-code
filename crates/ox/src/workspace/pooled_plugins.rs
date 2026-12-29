@@ -419,6 +419,7 @@ pub(super) fn session_host_enqueue_handler(
                         params.prompt,
                         params.source,
                         params.wake_if_idle,
+                        params.steer_if_busy,
                     )
                     .await)
             })

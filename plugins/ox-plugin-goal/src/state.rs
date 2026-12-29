@@ -22,7 +22,7 @@ const MAX_PROGRESS_NOTES: usize = 50;
 pub enum GoalStatus {
     /// Goal loop is actively evaluating on `Stop`.
     Active,
-    /// Goal loop is paused and will not block `Stop` until resumed.
+    /// Goal loop is paused and will not evaluate on `Stop` until resumed.
     Paused,
     /// Goal objective has been satisfied.
     Completed,

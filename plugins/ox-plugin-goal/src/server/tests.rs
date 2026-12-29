@@ -34,20 +34,14 @@ struct TestHarness {
 }
 
 impl TestHarness {
-    fn spawn(config: GoalConfig) -> Self {
-        Self::spawn_with_overlays(config, Vec::new())
-    }
-
-    fn spawn_with_overlays(base: GoalConfig, overlays: Vec<GoalConfig>) -> Self {
-        let (client_tx, server_rx) = duplex(64 * 1024);
-        let (server_tx, client_rx) = duplex(64 * 1024);
-        let server =
-            tokio::spawn(
-                async move { serve_with_overlays(server_rx, server_tx, base, overlays).await },
-            );
+    fn from_parts(
+        writer: DuplexStream,
+        reader: DuplexStream,
+        server: tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) -> Self {
         Self {
-            writer: client_tx,
-            reader: BufReader::new(client_rx),
+            writer,
+            reader: BufReader::new(reader),
             server,
             next_id: 1,
             notices: Vec::new(),
@@ -59,6 +53,27 @@ impl TestHarness {
                 delivery: EnqueueDelivery::StartedTurn,
             }),
         }
+    }
+
+    fn spawn(config: GoalConfig) -> Self {
+        Self::spawn_with_overlays(config, Vec::new())
+    }
+
+    fn spawn_serve(config: GoalConfig) -> Self {
+        let (client_tx, server_rx) = duplex(64 * 1024);
+        let (server_tx, client_rx) = duplex(64 * 1024);
+        let server = tokio::spawn(async move { serve(server_rx, server_tx, config).await });
+        Self::from_parts(client_tx, client_rx, server)
+    }
+
+    fn spawn_with_overlays(base: GoalConfig, overlays: Vec<GoalConfig>) -> Self {
+        let (client_tx, server_rx) = duplex(64 * 1024);
+        let (server_tx, client_rx) = duplex(64 * 1024);
+        let server =
+            tokio::spawn(
+                async move { serve_with_overlays(server_rx, server_tx, base, overlays).await },
+            );
+        Self::from_parts(client_tx, client_rx, server)
     }
 
     async fn send_request(&mut self, method: &str, params: Value) -> u64 {
@@ -245,24 +260,7 @@ fn config_with_temp_store(dir: &TempDir) -> GoalConfig {
 #[tokio::test]
 async fn initialize_advertises_standing_hooks_deferred_tools_and_goal_command() {
     let dir = TempDir::new().expect("tempdir");
-    let (client_tx, server_rx) = duplex(64 * 1024);
-    let (server_tx, client_rx) = duplex(64 * 1024);
-    let cfg = config_with_temp_store(&dir);
-    let server = tokio::spawn(async move { serve(server_rx, server_tx, cfg).await });
-    let mut harness = TestHarness {
-        writer: client_tx,
-        reader: BufReader::new(client_rx),
-        server,
-        next_id: 1,
-        notices: Vec::new(),
-        standing_states: Vec::new(),
-        logs: Vec::new(),
-        enqueued: Vec::new(),
-        enqueue_outcome: Ok(HostEnqueuePromptResult {
-            accepted: true,
-            delivery: EnqueueDelivery::StartedTurn,
-        }),
-    };
+    let mut harness = TestHarness::spawn_serve(config_with_temp_store(&dir));
 
     let manifest: PluginManifest = harness.call("initialize", json!({})).await;
     assert_eq!(manifest.name, "ox-plugin-goal");
@@ -420,17 +418,16 @@ async fn goal_command_and_stop_loop_enqueue_on_continue_and_terminate_on_verdict
         .await;
     assert!(!hook_res.block);
     assert_eq!(hook_res.reason, None);
-    assert_eq!(harness.enqueued.len(), 1);
-    assert_eq!(harness.enqueued[0].prompt, "Run cargo test.");
     assert_eq!(
-        harness.enqueued[0].session_id.as_deref(),
-        Some("session-loop")
+        harness.enqueued,
+        vec![HostEnqueuePromptParams {
+            prompt: "Run cargo test.".to_owned(),
+            session_id: Some("session-loop".to_owned()),
+            source: Some("goal:session-loop".to_owned()),
+            wake_if_idle: true,
+            steer_if_busy: false,
+        }]
     );
-    assert_eq!(
-        harness.enqueued[0].source.as_deref(),
-        Some("goal:session-loop")
-    );
-    assert!(harness.enqueued[0].wake_if_idle);
     let sent = captured_params.expect("host/complete params");
     assert_eq!(sent.model.as_deref(), Some("test-model"));
     assert_eq!(sent.session_id.as_deref(), Some("session-loop"));
@@ -988,12 +985,10 @@ async fn continue_enqueue_failure_deactivates_goal_without_stale_standing_state(
             )
             .await;
         assert!(!res.block, "case={label}");
+        let msg = &res.system_message;
         assert!(
-            res.system_message
-                .as_deref()
-                .is_some_and(|m| m.contains("Goal stopped")),
-            "case={label}, msg={:?}",
-            res.system_message
+            msg.as_deref().is_some_and(|m| m.contains("Goal stopped")),
+            "case={label}, msg={msg:?}"
         );
         assert_eq!(
             harness.notices.last().and_then(|n| n.message.as_ref()),
@@ -1016,6 +1011,88 @@ async fn continue_enqueue_failure_deactivates_goal_without_stale_standing_state(
 
         harness.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn cancel_request_during_enqueue_prompt_preserves_active_goal_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-enq-cancel", "Keep going after cancel")
+        .await;
+
+    let stop_id = harness
+        .send_request(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::stop("/tmp").with_session_id(Some("session-enq-cancel".to_owned())),
+            )
+            .expect("serialize"),
+        )
+        .await;
+
+    let mut saw_outbound_cancel = false;
+    let stop_resp = loop {
+        let line = tokio::time::timeout(Duration::from_secs(5), read_line(&mut harness.reader))
+            .await
+            .expect("timed out reading frame")
+            .expect("read line")
+            .expect("unexpected EOF");
+        match parse_frame(&line).expect("parse frame") {
+            ParsedFrame::Response(resp) => {
+                assert_eq!(resp.id, json!(stop_id));
+                break resp;
+            }
+            ParsedFrame::Request(req) if req.id.is_none() => {
+                if req.method == "$/cancelRequest" {
+                    saw_outbound_cancel = true;
+                } else {
+                    harness.record_notification(&req);
+                }
+            }
+            ParsedFrame::Request(req) => {
+                let req_id = req.id.expect("request id");
+                match req.method.as_str() {
+                    HOST_METHOD_COMPLETE => {
+                        let reply = Response::ok_serialize(
+                            req_id,
+                            &HostCompleteResult {
+                                content: r#"{"verdict": "continue", "reason": "More work.", "next_step": "Next step."}"#
+                                    .to_owned(),
+                                stop_reason: Some("end_turn".to_owned()),
+                            },
+                        );
+                        write_message(&mut harness.writer, &reply)
+                            .await
+                            .expect("write host/complete response");
+                    }
+                    HOST_METHOD_ENQUEUE_PROMPT => {
+                        harness.send_cancel(stop_id).await;
+                    }
+                    other => panic!("unexpected host callback method: {other}"),
+                }
+            }
+        }
+    };
+
+    assert!(saw_outbound_cancel);
+    let err = stop_resp.error.expect("expected cancellation error");
+    assert_eq!(err.code, REQUEST_CANCELLED);
+
+    let store = GoalStore::new(dir.path().to_path_buf());
+    let persisted = store
+        .load("session-enq-cancel")
+        .expect("load")
+        .expect("state");
+    assert_eq!(persisted.status, GoalStatus::Active);
+    assert_eq!(persisted.rounds_started, 0);
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+
+    harness.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]

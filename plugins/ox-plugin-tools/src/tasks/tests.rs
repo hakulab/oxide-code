@@ -219,9 +219,8 @@ async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
     const TEST_CAP: usize = 3;
 
     let dir = tempdir().expect("tempdir");
-    let store = Arc::new(BackgroundTaskStore::with_max_concurrent_tasks(Some(
-        TEST_CAP,
-    )));
+    let store = Arc::new(BackgroundTaskStore::new());
+    store.set_max_concurrent_tasks(Some(TEST_CAP));
     let spawn = || {
         store.spawn(SpawnTaskRequest {
             command: CLOSE_STDOUT,
