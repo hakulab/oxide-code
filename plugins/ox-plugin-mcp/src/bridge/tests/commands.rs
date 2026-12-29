@@ -33,11 +33,36 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
 
     let mut client = TestStdioClient::spawn(config);
     let requests = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}),
-        json!({"jsonrpc":"2.0","id":2,"method":"command/list","params":{}}),
-        json!({"jsonrpc":"2.0","id":3,"method":"command/invoke","params":{"name":"gh:review","args":""}}),
-        json!({"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"gh:review","args":"pr=42"}}),
-        json!({"jsonrpc":"2.0","id":5,"method":"command/invoke","params":{"name":"bad_name","args":""}}),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "command/list",
+            "params": {},
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "command/invoke",
+            "params": { "name": "gh:review", "args": "" },
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "command/invoke",
+            "params": { "name": "gh:review", "args": "pr=42" },
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "command/invoke",
+            "params": { "name": "bad_name", "args": "" },
+        }),
     ];
     let mut lines = Vec::with_capacity(requests.len() + 1);
     for request in &requests {
@@ -195,21 +220,20 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
         ..McpConfig::default()
     });
 
-    let (init_resp, _) = bridge
+    let init_resp = bridge
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
         .await;
     let init_manifest: PluginManifest =
-        serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
-            .expect("manifest");
+        serde_json::from_value(init_resp.result.expect("manifest")).expect("manifest");
     assert_eq!(init_manifest.commands.len(), 2);
     assert_eq!(init_manifest.commands[0].name, "mcp");
     assert_eq!(init_manifest.commands[1].name, "gh:review");
 
     server.reset().await;
-    let (list_resp, _) = bridge
+    let list_resp = bridge
         .handle_request(RpcRequest::new(2, "command/list", json!({})))
         .await;
-    let commands = list_resp.expect("list").result.expect("result")["commands"]
+    let commands = list_resp.result.expect("result")["commands"]
         .as_array()
         .expect("commands array")
         .clone();

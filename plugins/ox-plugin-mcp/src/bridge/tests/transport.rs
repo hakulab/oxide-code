@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use indoc::indoc;
 use ox_jsonrpc::CANCEL_REQUEST_METHOD;
@@ -16,7 +17,7 @@ use super::super::server::serve_with_ready;
 use super::{TestStdioClient, http_server_config, mock_mcp_command};
 use crate::config::{CommandSpec, McpConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{HOST_METHOD_LOG, PluginManifest, PluginServiceState};
-use crate::test_support::AsyncMcpTestServer;
+use crate::test_support::{AsyncMcpResponse, AsyncMcpTestServer, mcp_init_reply, mcp_text_reply};
 
 #[tokio::test]
 async fn serve_rejects_ambiguous_server_names_in_deserialized_config() {
@@ -438,13 +439,13 @@ async fn serve_dispatches_concurrent_tool_calls_on_same_server() {
             let rpc_method = body["method"].as_str().unwrap_or("");
             let id = body.get("id").cloned().unwrap_or(Value::Null);
             match rpc_method {
-                "initialize" => mcp_init_reply(&id, "same-srv"),
+                "initialize" => mcp_init_reply(&id, "same-srv", &json!({ "tools": {} })),
 
-                "notifications/initialized" => (202, None),
+                "notifications/initialized" => AsyncMcpResponse::empty(202),
 
-                "tools/list" => (
+                "tools/list" => AsyncMcpResponse::json(
                     200,
-                    Some(json!({
+                    json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
@@ -455,7 +456,7 @@ async fn serve_dispatches_concurrent_tool_calls_on_same_server() {
                                 "annotations": { "readOnlyHint": true }
                             }]
                         }
-                    })),
+                    }),
                 ),
 
                 "tools/call" => {
@@ -466,7 +467,7 @@ async fn serve_dispatches_concurrent_tool_calls_on_same_server() {
                     mcp_text_reply(&id, &format!("done:{tag}"))
                 }
 
-                _ => (400, None),
+                _ => AsyncMcpResponse::empty(400),
             }
         }
     })
@@ -523,8 +524,7 @@ async fn serve_dispatches_concurrent_tool_calls_on_same_server() {
 }
 
 #[tokio::test]
-async fn serve_cancel_request_cancels_in_flight_tool_call_without_affecting_sibling_or_reconnecting()
- {
+async fn serve_cancel_request_isolates_sibling_and_avoids_reconnect() {
     let cancel_srv = start_cancel_tool_server().await;
 
     let mut servers = BTreeMap::new();
@@ -614,6 +614,163 @@ async fn serve_cancel_request_cancels_in_flight_tool_call_without_affecting_sibl
     assert_eq!(shutdown["result"], json!({}));
 }
 
+#[tokio::test]
+async fn serve_shutdown_cancels_in_flight_tool_call_promptly() {
+    let cancel_srv = start_cancel_tool_server().await;
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "svc".to_owned(),
+        http_server_config(cancel_srv.server.url()),
+    );
+    let mut client = TestStdioClient::spawn(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
+    _ = client.read_json().await;
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tool/call",
+            "params": { "name": "svc__hang", "arguments": {} },
+        }))
+        .await;
+    cancel_srv.hang_started.notified().await;
+
+    let started = Instant::now();
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "shutdown",
+            "params": {},
+        }))
+        .await;
+    let call_resp = client.read_json().await;
+    let shutdown_resp = client.read_json().await;
+    drop(client.writer);
+    drop(client.reader);
+    client
+        .server_task
+        .await
+        .expect("join serve task")
+        .expect("serve succeeds");
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "shutdown should unwind in-flight tool/call well before the 1s drain timeout"
+    );
+    assert!(
+        call_resp.get("method").is_none(),
+        "shutdown cancellation must not emit host/log warning: {call_resp}"
+    );
+    assert_eq!(call_resp["id"], json!(2));
+    assert_eq!(
+        call_resp["error"]["code"],
+        json!(ox_jsonrpc::REQUEST_CANCELLED)
+    );
+    assert_eq!(shutdown_resp["id"], json!(3));
+    assert_eq!(shutdown_resp["result"], json!({}));
+    assert_eq!(cancel_srv.init_count.load(Ordering::SeqCst), 1);
+    cancel_srv.hang_release.notify_one();
+}
+
+#[tokio::test]
+async fn serve_shutdown_cancels_in_flight_initialize_promptly() {
+    let init_started = Arc::new(Notify::new());
+    let init_release = Arc::new(Notify::new());
+    let init_started_hook = Arc::clone(&init_started);
+    let init_release_hook = Arc::clone(&init_release);
+    let slow_init_srv = AsyncMcpTestServer::start(move |body| {
+        let init_started = Arc::clone(&init_started_hook);
+        let init_release = Arc::clone(&init_release_hook);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => mcp_init_reply(&id, "slow-init", &json!({ "tools": {} })),
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+                "tools/list" => {
+                    init_started.notify_one();
+                    init_release.notified().await;
+                    AsyncMcpResponse::json(
+                        200,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "tools": [] }
+                        }),
+                    )
+                }
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    let mut init_servers = BTreeMap::new();
+    init_servers.insert("svc".to_owned(), http_server_config(slow_init_srv.url()));
+    let mut init_client = TestStdioClient::spawn(McpConfig {
+        defer_tools: false,
+        servers: init_servers,
+        ..McpConfig::default()
+    });
+    init_client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
+    init_started.notified().await;
+
+    let init_shutdown_start = Instant::now();
+    init_client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "shutdown",
+            "params": {},
+        }))
+        .await;
+    let mut replies = BTreeMap::new();
+    while replies.len() < 2 {
+        let frame = init_client.read_json().await;
+        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+            replies.insert(id, frame);
+        }
+    }
+    drop(init_client.writer);
+    drop(init_client.reader);
+    init_client
+        .server_task
+        .await
+        .expect("join init serve task")
+        .expect("serve succeeds");
+    assert!(
+        init_shutdown_start.elapsed() < Duration::from_millis(800),
+        "shutdown should unwind in-flight initialize well before the 1s drain timeout"
+    );
+    assert_eq!(
+        replies[&10]["error"]["code"],
+        json!(ox_jsonrpc::REQUEST_CANCELLED)
+    );
+    assert_eq!(replies[&11]["result"], json!({}));
+    init_release.notify_one();
+}
+
 async fn start_test_socket_server(
     sock_path: PathBuf,
 ) -> (
@@ -648,13 +805,13 @@ async fn start_barrier_tool_server(
             let rpc_method = body["method"].as_str().unwrap_or("");
             let id = body.get("id").cloned().unwrap_or(Value::Null);
             match rpc_method {
-                "initialize" => mcp_init_reply(&id, "barrier-srv"),
+                "initialize" => mcp_init_reply(&id, "barrier-srv", &json!({ "tools": {} })),
 
-                "notifications/initialized" => (202, None),
+                "notifications/initialized" => AsyncMcpResponse::empty(202),
 
-                "tools/list" => (
+                "tools/list" => AsyncMcpResponse::json(
                     200,
-                    Some(json!({
+                    json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
@@ -665,7 +822,7 @@ async fn start_barrier_tool_server(
                                 "annotations": { "readOnlyHint": true }
                             }]
                         }
-                    })),
+                    }),
                 ),
 
                 "tools/call" => {
@@ -673,7 +830,7 @@ async fn start_barrier_tool_server(
                     mcp_text_reply(&id, reply_text)
                 }
 
-                _ => (400, None),
+                _ => AsyncMcpResponse::empty(400),
             }
         }
     })
@@ -714,14 +871,16 @@ async fn start_cancel_tool_server() -> CancelToolServer {
             match rpc_method {
                 "initialize" => {
                     init_count.fetch_add(1, Ordering::SeqCst);
-                    mcp_init_reply(&id, "cancel-srv")
+                    mcp_init_reply(&id, "cancel-srv", &json!({ "tools": {} }))
                 }
 
-                "notifications/initialized" | "notifications/cancelled" => (202, None),
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
 
-                "tools/list" => (
+                "tools/list" => AsyncMcpResponse::json(
                     200,
-                    Some(json!({
+                    json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
@@ -740,7 +899,7 @@ async fn start_cancel_tool_server() -> CancelToolServer {
                                 }
                             ]
                         }
-                    })),
+                    }),
                 ),
 
                 "tools/call" => match body["params"]["name"].as_str().unwrap_or("") {
@@ -756,10 +915,10 @@ async fn start_cancel_tool_server() -> CancelToolServer {
                         mcp_text_reply(&id, "quick-ok")
                     }
 
-                    _ => (400, None),
+                    _ => AsyncMcpResponse::empty(400),
                 },
 
-                _ => (400, None),
+                _ => AsyncMcpResponse::empty(400),
             }
         }
     })
@@ -773,33 +932,4 @@ async fn start_cancel_tool_server() -> CancelToolServer {
         quick_started,
         quick_release,
     }
-}
-
-fn mcp_init_reply(id: &Value, server_name: &str) -> (u16, Option<Value>) {
-    (
-        200,
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": server_name, "version": "1.0.0" }
-            }
-        })),
-    )
-}
-
-fn mcp_text_reply(id: &Value, text: &str) -> (u16, Option<Value>) {
-    (
-        200,
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "content": [{ "type": "text", "text": text }],
-                "isError": false
-            }
-        })),
-    )
 }

@@ -387,6 +387,14 @@ impl McpClient {
         }
     }
 
+    /// Shuts down a shared [`Arc<McpClient>`] only when no other clones remain, letting healthy
+    /// in-flight sibling calls finish before the underlying service drops.
+    pub(crate) async fn shutdown_if_unique(self: Arc<Self>) {
+        if let Ok(client) = Arc::try_unwrap(self) {
+            client.shutdown().await;
+        }
+    }
+
     async fn collect_paginated<T, Fut, Fetch>(
         &self,
         method: &'static str,

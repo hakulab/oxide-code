@@ -106,6 +106,7 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
         .iter()
         .map(|tool| (tool.name.as_str(), (tool.read_only, tool.parallel_safe)))
         .collect();
+    assert_eq!(tools.len(), 3);
     assert_eq!(
         by_name,
         BTreeMap::from([
@@ -113,11 +114,6 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
             ("svc__query", (true, true)),
             ("svc__unannotated", (false, false)),
         ])
-    );
-    assert!(
-        tools
-            .iter()
-            .all(|tool| tool.parallel_safe == tool.read_only)
     );
     client.shutdown().await;
 }

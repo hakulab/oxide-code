@@ -9,11 +9,12 @@ use indoc::indoc;
 use ox_jsonrpc::parse_optional_params;
 use ox_protocol::display::sanitize_single_line;
 use serde_json::Value;
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::commands::mcp_management_command;
-use super::{McpBridge, ServerFailure, warn_host_log};
+use super::{McpBridge, ServerFailure, request_cancelled, warn_host_log};
 use crate::auth::token_store::TokenStore;
 use crate::config::{McpConfigOverlay, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{McpClient, McpError, format_stderr_suffix};
@@ -30,24 +31,37 @@ struct ServerInitOutput {
 }
 
 impl McpBridge {
-    /// Marks the bridge as shutting down so no concurrent request can lazily re-initialize it.
-    pub(super) async fn begin_shutdown(bridge: &Mutex<Self>) {
-        let mut guard = bridge.lock().await;
-        guard.shutting_down = true;
-        guard.shutdown_token.cancel();
-    }
-
     /// Shuts down all connected MCP servers cleanly without holding the lock across transport I/O.
     pub(super) async fn shutdown_shared(bridge: &Mutex<Self>) {
-        Self::begin_shutdown(bridge).await;
-        let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
+        let lifecycle = {
+            let guard = bridge.lock().await;
+            guard.shutdown_token.cancel();
+            Arc::clone(&guard.lifecycle)
+        };
         let _lifecycle_guard = lifecycle.lock().await;
         let clients = {
             let mut guard = bridge.lock().await;
-            guard.shutting_down = true;
             guard.drain_for_shutdown()
         };
         shutdown_clients(clients).await;
+    }
+
+    pub(super) async fn acquire_lifecycle_lock<'a>(
+        lifecycle: &'a Mutex<()>,
+        cancel: Option<&CancellationToken>,
+    ) -> Option<MutexGuard<'a, ()>> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return None;
+        }
+        let guard = match cancel {
+            Some(token) => tokio::select! {
+                biased;
+                () = token.cancelled() => return None,
+                guard = lifecycle.lock() => guard,
+            },
+            None => lifecycle.lock().await,
+        };
+        (!cancel.is_some_and(CancellationToken::is_cancelled)).then_some(guard)
     }
 
     pub(super) async fn reconnect_server(
@@ -58,12 +72,12 @@ impl McpBridge {
         cancel: Option<&CancellationToken>,
     ) -> Result<(PluginServiceStatus, PluginManifest), RpcError> {
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
-        let Some(_lifecycle_guard) = acquire_lifecycle_lock(lifecycle, cancel).await else {
-            return Err(RpcError::request_cancelled("request cancelled"));
+        let Some(_lifecycle_guard) = Self::acquire_lifecycle_lock(&lifecycle, cancel).await else {
+            return Err(request_cancelled());
         };
         let (already_initialized, server_known) = {
             let guard = bridge.lock().await;
-            if guard.shutting_down {
+            if guard.is_shutting_down() {
                 return Err(RpcError::invalid_request("bridge is shutting down"));
             }
             (guard.initialized, guard.config.servers.contains_key(name))
@@ -74,41 +88,28 @@ impl McpBridge {
             )));
         }
         if !already_initialized {
-            let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs)).await;
-            let service = manifest
-                .services
-                .iter()
-                .find(|s| s.name == name)
-                .cloned()
-                .unwrap_or_else(|| PluginServiceStatus {
-                    name: name.to_owned(),
-                    state: PluginServiceState::Failed,
-                    summary: None,
-                    error: Some("server status unavailable after initialization".to_owned()),
-                });
+            let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs, None)).await;
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(request_cancelled());
+            }
+            let service = find_service_status(
+                &manifest,
+                name,
+                "server status unavailable after initialization",
+            );
             return Ok((service, manifest));
         }
 
         let (server_config, deferred, old_client, token_store, shutdown_token) = {
             let mut guard = bridge.lock().await;
             if let Some(expected_client) = expected
-                && guard
+                && !guard
                     .clients
                     .get(name)
-                    .is_some_and(|current| !Arc::ptr_eq(current, expected_client))
+                    .is_some_and(|current| Arc::ptr_eq(current, expected_client))
             {
                 let manifest = guard.build_manifest();
-                let service = manifest
-                    .services
-                    .iter()
-                    .find(|s| s.name == name)
-                    .cloned()
-                    .unwrap_or_else(|| PluginServiceStatus {
-                        name: name.to_owned(),
-                        state: PluginServiceState::Ready,
-                        summary: None,
-                        error: None,
-                    });
+                let service = find_service_status(&manifest, name, "server status unavailable");
                 return Ok((service, manifest));
             }
             let Some(raw_server_config) = guard.config.servers.get(name) else {
@@ -136,7 +137,11 @@ impl McpBridge {
         };
 
         if let Some(old_client) = old_client {
-            old_client.shutdown_shared().await;
+            if expected.is_some() {
+                old_client.shutdown_if_unique().await;
+            } else {
+                old_client.shutdown_shared().await;
+            }
         }
 
         let outcome = Box::pin(initialize_server(
@@ -149,7 +154,7 @@ impl McpBridge {
         .await;
 
         let mut guard = bridge.lock().await;
-        if guard.shutting_down {
+        if guard.is_shutting_down() {
             drop(guard);
             if let Ok(output) = outcome {
                 output.client.shutdown().await;
@@ -157,7 +162,12 @@ impl McpBridge {
             return Err(RpcError::invalid_request("bridge is shutting down"));
         }
         let service = guard.apply_restart_outcome(name.to_owned(), outcome, logs);
-        Ok((service, guard.build_manifest()))
+        let manifest = guard.build_manifest();
+        drop(guard);
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(request_cancelled());
+        }
+        Ok((service, manifest))
     }
 
     fn apply_restart_outcome(
@@ -211,37 +221,44 @@ impl McpBridge {
         service
     }
 
+    /// Initializes the bridge once unless already initialized or shutting down, returning
+    /// `-32800` if `cancel` triggers.
     pub(super) async fn ensure_initialized(
         bridge: &Mutex<Self>,
         logs: &mut Vec<HostLogParams>,
         cancel: Option<&CancellationToken>,
-    ) -> bool {
+    ) -> Result<(), RpcError> {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
-            return false;
+            return Err(request_cancelled());
         }
         let lifecycle = {
             let guard = bridge.lock().await;
-            if guard.initialized || guard.shutting_down {
-                return true;
+            if guard.initialized || guard.is_shutting_down() {
+                return Ok(());
             }
             Arc::clone(&guard.lifecycle)
         };
-        let Some(_lifecycle_guard) = acquire_lifecycle_lock(lifecycle, cancel).await else {
-            return false;
+        let Some(_lifecycle_guard) = Self::acquire_lifecycle_lock(&lifecycle, cancel).await else {
+            return Err(request_cancelled());
         };
         let should_init = {
             let guard = bridge.lock().await;
-            !guard.initialized && !guard.shutting_down
+            !guard.initialized && !guard.is_shutting_down()
         };
         if should_init {
-            _ = Self::initialize_locked_lifecycle(bridge, logs).await;
+            _ = Self::initialize_locked_lifecycle(bridge, logs, None).await;
         }
-        !cancel.is_some_and(CancellationToken::is_cancelled)
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            Err(request_cancelled())
+        } else {
+            Ok(())
+        }
     }
 
     pub(super) async fn initialize_locked_lifecycle(
         bridge: &Mutex<Self>,
         logs: &mut Vec<HostLogParams>,
+        cancel: Option<&CancellationToken>,
     ) -> PluginManifest {
         let (old_clients, server_entries, token_store, shutdown_token) = {
             let mut guard = bridge.lock().await;
@@ -263,11 +280,12 @@ impl McpBridge {
 
         shutdown_clients(old_clients).await;
 
+        let linked_cancel = link_cancellation(&shutdown_token, cancel);
         let results: Vec<(String, Result<ServerInitOutput, ServerFailure>)> = join_all(
             server_entries
                 .into_iter()
                 .map(|(name, server_config, deferred)| {
-                    let cancel = shutdown_token.clone();
+                    let cancel = linked_cancel.token.clone();
                     let store = token_store.clone();
                     async move {
                         let outcome =
@@ -278,6 +296,7 @@ impl McpBridge {
                 }),
         )
         .await;
+        drop(linked_cancel);
 
         let mut clients = BTreeMap::new();
         let mut failed_servers = BTreeMap::new();
@@ -310,9 +329,9 @@ impl McpBridge {
             }
         }
 
-        let (shutting_down, manifest) = {
+        let (discard, manifest) = {
             let mut guard = bridge.lock().await;
-            if guard.shutting_down {
+            if guard.is_shutting_down() || cancel.is_some_and(CancellationToken::is_cancelled) {
                 (true, guard.build_manifest())
             } else {
                 guard.clients = clients;
@@ -325,7 +344,7 @@ impl McpBridge {
                 return guard.build_manifest();
             }
         };
-        if shutting_down {
+        if discard {
             shutdown_clients(clients.into_values()).await;
         }
         manifest
@@ -418,26 +437,51 @@ impl McpBridge {
     }
 }
 
-async fn shutdown_clients(clients: impl IntoIterator<Item = Arc<McpClient>>) {
-    join_all(clients.into_iter().map(McpClient::shutdown_shared)).await;
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
-async fn acquire_lifecycle_lock(
-    lifecycle: Arc<Mutex<()>>,
-    cancel: Option<&CancellationToken>,
-) -> Option<OwnedMutexGuard<()>> {
-    if cancel.is_some_and(CancellationToken::is_cancelled) {
-        return None;
-    }
-    let guard = match cancel {
-        Some(token) => tokio::select! {
-            biased;
-            () = token.cancelled() => return None,
-            guard = lifecycle.lock_owned() => guard,
-        },
-        None => lifecycle.lock_owned().await,
+struct LinkedCancel {
+    token: CancellationToken,
+    _forward: Option<AbortOnDrop>,
+}
+
+fn link_cancellation(
+    shutdown_token: &CancellationToken,
+    request_cancel: Option<&CancellationToken>,
+) -> LinkedCancel {
+    let Some(req_cancel) = request_cancel else {
+        return LinkedCancel {
+            token: shutdown_token.clone(),
+            _forward: None,
+        };
     };
-    (!cancel.is_some_and(CancellationToken::is_cancelled)).then_some(guard)
+    let token = shutdown_token.child_token();
+    if req_cancel.is_cancelled() {
+        token.cancel();
+        return LinkedCancel {
+            token,
+            _forward: None,
+        };
+    }
+    let target = token.clone();
+    let req_cancel = req_cancel.clone();
+    let handle = tokio::spawn(async move {
+        req_cancel.cancelled().await;
+        target.cancel();
+    });
+    LinkedCancel {
+        token,
+        _forward: Some(AbortOnDrop(handle)),
+    }
+}
+
+async fn shutdown_clients(clients: impl IntoIterator<Item = Arc<McpClient>>) {
+    join_all(clients.into_iter().map(McpClient::shutdown_shared)).await;
 }
 
 async fn initialize_server(
@@ -471,42 +515,58 @@ async fn initialize_server(
     })?;
 
     let list_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let (tools_result, prompts_result) = tokio::join!(
-        client.list_tools(deferred, subagent_only, Some(list_timeout)),
-        client.list_prompts(Some(list_timeout)),
-    );
-
-    let tools = match tools_result {
-        Ok(tools) => tools,
-
-        Err(err) => {
-            let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
+    let discovery = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
             client.shutdown().await;
             return Err(ServerFailure {
                 state: PluginServiceState::Failed,
-                message: format!("failed to list tools: {err}{stderr_suffix}"),
+                message: McpError::Cancelled.to_string(),
             });
         }
+        res = async {
+            tokio::join!(
+                client.list_tools(deferred, subagent_only, Some(list_timeout)),
+                client.list_prompts(Some(list_timeout)),
+            )
+        } => res,
     };
 
-    let commands = match prompts_result {
-        Ok(commands) => commands,
-
-        Err(err) => {
-            let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
-            client.shutdown().await;
-            return Err(ServerFailure {
-                state: PluginServiceState::Failed,
-                message: format!("failed to list prompts: {err}{stderr_suffix}"),
+    let (context, err) = match discovery {
+        (Ok(tools), Ok(commands)) => {
+            return Ok(ServerInitOutput {
+                client,
+                tools,
+                commands,
             });
         }
+        (Err(err), _) => ("failed to list tools", err),
+        (Ok(_), Err(err)) => ("failed to list prompts", err),
     };
-
-    Ok(ServerInitOutput {
-        client,
-        tools,
-        commands,
+    let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
+    client.shutdown().await;
+    Err(ServerFailure {
+        state: PluginServiceState::Failed,
+        message: format!("{context}: {err}{stderr_suffix}"),
     })
+}
+
+fn find_service_status(
+    manifest: &PluginManifest,
+    name: &str,
+    fallback_error: &str,
+) -> PluginServiceStatus {
+    manifest
+        .services
+        .iter()
+        .find(|s| s.name == name)
+        .cloned()
+        .unwrap_or_else(|| PluginServiceStatus {
+            name: name.to_owned(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some(fallback_error.to_owned()),
+        })
 }
 
 fn format_tool_count(tool_count: usize) -> String {

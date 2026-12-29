@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{header, method, path};
@@ -143,6 +144,72 @@ impl MockMcpServerBuilder {
     }
 }
 
+/// HTTP response produced by an [`AsyncMcpTestServer`] handler, with an optional post-flush
+/// signal that fires only after the response bytes are written and the socket closes.
+pub(crate) struct AsyncMcpResponse {
+    status: u16,
+    body: Option<Value>,
+    after_flush: Option<Arc<Notify>>,
+}
+
+impl AsyncMcpResponse {
+    pub(crate) const fn json(status: u16, body: Value) -> Self {
+        Self {
+            status,
+            body: Some(body),
+            after_flush: None,
+        }
+    }
+
+    pub(crate) const fn empty(status: u16) -> Self {
+        Self {
+            status,
+            body: None,
+            after_flush: None,
+        }
+    }
+
+    pub(crate) fn notify_after_flush(mut self, notify: Arc<Notify>) -> Self {
+        self.after_flush = Some(notify);
+        self
+    }
+}
+
+/// Builds a standard MCP `initialize` success response for [`AsyncMcpTestServer`].
+pub(crate) fn mcp_init_reply(
+    id: &Value,
+    server_name: &str,
+    capabilities: &Value,
+) -> AsyncMcpResponse {
+    AsyncMcpResponse::json(
+        200,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": capabilities,
+                "serverInfo": { "name": server_name, "version": "1.0.0" }
+            }
+        }),
+    )
+}
+
+/// Builds a standard MCP `tools/call` text reply for [`AsyncMcpTestServer`].
+pub(crate) fn mcp_text_reply(id: &Value, text: &str) -> AsyncMcpResponse {
+    AsyncMcpResponse::json(
+        200,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }],
+                "isError": false
+            }
+        }),
+    )
+}
+
 /// Minimal async HTTP/1.1 MCP JSON-RPC test server supporting `tokio::sync::Barrier` and
 /// `tokio::sync::Notify` coordination across concurrent requests.
 pub(crate) struct AsyncMcpTestServer {
@@ -155,7 +222,7 @@ impl AsyncMcpTestServer {
     pub(crate) async fn start<F, Fut>(handler: F) -> Self
     where
         F: Fn(Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = (u16, Option<Value>)> + Send + 'static,
+        Fut: Future<Output = AsyncMcpResponse> + Send + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -209,7 +276,7 @@ impl Drop for AsyncMcpTestServer {
 async fn serve_http_connection<F, Fut>(stream: TcpStream, handler: Arc<F>)
 where
     F: Fn(Value) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = (u16, Option<Value>)> + Send + 'static,
+    Fut: Future<Output = AsyncMcpResponse> + Send + 'static,
 {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
@@ -261,16 +328,20 @@ where
         return;
     };
 
-    let (status, response_body) = handler(payload).await;
+    let response = handler(payload).await;
+    let status = response.status;
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
         400 => "Bad Request",
+        401 => "Unauthorized",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Status",
     };
-    let encoded =
-        response_body.map(|value| serde_json::to_vec(&value).expect("serialize mock MCP response"));
+    let encoded = response
+        .body
+        .map(|value| serde_json::to_vec(&value).expect("serialize mock MCP response"));
     let headers = match &encoded {
         Some(bytes) => {
             let content_len = bytes.len();
@@ -287,4 +358,8 @@ where
         _ = stream.write_all(&bytes).await;
     }
     _ = stream.flush().await;
+    drop(stream);
+    if let Some(notify) = response.after_flush {
+        notify.notify_one();
+    }
 }

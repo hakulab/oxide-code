@@ -35,9 +35,10 @@ impl TestBridge {
         ))
     }
 
-    async fn handle_request(&self, req: RpcRequest) -> (Option<RpcResponse>, bool) {
-        let result = McpBridge::dispatch_request(&self.0, req, CancellationToken::new()).await;
-        (Some(result.response), false)
+    async fn handle_request(&self, req: RpcRequest) -> RpcResponse {
+        McpBridge::dispatch_request(&self.0, req, CancellationToken::new())
+            .await
+            .response
     }
 
     async fn handle_request_with_cancel(

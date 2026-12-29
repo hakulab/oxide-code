@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+use tokio::sync::{Barrier, Notify};
 use wiremock::MockServer;
 
 use super::super::McpBridge;
@@ -11,7 +12,9 @@ use crate::config::McpConfig;
 use crate::protocol::{
     METHOD_SERVICE_RESTART, PluginManifest, PluginServiceState, RpcRequest, ServiceRestartResult,
 };
-use crate::test_support::MockMcpServerBuilder;
+use crate::test_support::{
+    AsyncMcpResponse, AsyncMcpTestServer, MockMcpServerBuilder, mcp_init_reply, mcp_text_reply,
+};
 
 #[tokio::test]
 async fn service_restart_reconnects_single_server_without_disturbing_siblings() {
@@ -39,12 +42,11 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
         ..McpConfig::default()
     });
 
-    let (init_resp, _) = bridge
+    let init_resp = bridge
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
         .await;
     let init_manifest: PluginManifest =
-        serde_json::from_value(init_resp.expect("init response").result.expect("manifest"))
-            .expect("deserialize manifest");
+        serde_json::from_value(init_resp.result.expect("manifest")).expect("deserialize manifest");
     assert!(init_manifest.capabilities.service_restart);
     assert_eq!(init_manifest.tools.len(), 1);
     assert_eq!(init_manifest.tools[0].name, "healthy__ping");
@@ -61,7 +63,7 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
         .mount(&flaky_server)
         .await;
 
-    let (restart_resp, _) = bridge
+    let restart_resp = bridge
         .handle_request(RpcRequest::new(
             2,
             METHOD_SERVICE_RESTART,
@@ -69,8 +71,7 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
         ))
         .await;
     let restart_result: ServiceRestartResult =
-        serde_json::from_value(restart_resp.expect("restart").result.expect("result"))
-            .expect("ServiceRestartResult");
+        serde_json::from_value(restart_resp.result.expect("result")).expect("ServiceRestartResult");
     assert_eq!(restart_result.service.name, "flaky");
     assert_eq!(restart_result.service.state, PluginServiceState::Ready);
     assert_eq!(restart_result.service.summary.as_deref(), Some("1 tool"));
@@ -87,17 +88,14 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
     );
 
     for (id, params) in [(3, json!({ "name": "nonexistent" })), (4, json!({}))] {
-        let (resp, _) = bridge
+        let resp = bridge
             .handle_request(RpcRequest::new(id, METHOD_SERVICE_RESTART, params))
             .await;
-        assert_eq!(
-            resp.expect("resp").error.expect("error").code,
-            ox_jsonrpc::INVALID_PARAMS
-        );
+        assert_eq!(resp.error.expect("error").code, ox_jsonrpc::INVALID_PARAMS);
     }
 
     flaky_server.reset().await;
-    let (failed_resp, _) = bridge
+    let failed_resp = bridge
         .handle_request(RpcRequest::new(
             5,
             METHOD_SERVICE_RESTART,
@@ -105,7 +103,7 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
         ))
         .await;
     let failed_result: ServiceRestartResult =
-        serde_json::from_value(failed_resp.expect("failed").result.expect("result"))
+        serde_json::from_value(failed_resp.result.expect("result"))
             .expect("failed ServiceRestartResult");
     assert_eq!(failed_result.service.state, PluginServiceState::Failed);
     assert!(failed_result.service.error.is_some());
@@ -162,22 +160,19 @@ async fn service_restart_validates_name_before_lazy_init_and_avoids_double_conne
         ..McpConfig::default()
     });
 
-    let (unknown_resp, _) = bridge
+    let unknown_resp = bridge
         .handle_request(RpcRequest::new(
             1,
             METHOD_SERVICE_RESTART,
             json!({ "name": "nonexistent" }),
         ))
         .await;
-    let unknown_err = unknown_resp
-        .expect("response")
-        .error
-        .expect("unknown server error");
+    let unknown_err = unknown_resp.error.expect("unknown server error");
     assert_eq!(unknown_err.code, ox_jsonrpc::INVALID_PARAMS);
     assert_eq!(init_calls.load(Ordering::SeqCst), 0);
     assert!(!bridge.lock().await.initialized);
 
-    let (restart_resp, _) = bridge
+    let restart_resp = bridge
         .handle_request(RpcRequest::new(
             2,
             METHOD_SERVICE_RESTART,
@@ -185,8 +180,7 @@ async fn service_restart_validates_name_before_lazy_init_and_avoids_double_conne
         ))
         .await;
     let result: ServiceRestartResult =
-        serde_json::from_value(restart_resp.expect("response").result.expect("result"))
-            .expect("ServiceRestartResult");
+        serde_json::from_value(restart_resp.result.expect("result")).expect("ServiceRestartResult");
     assert_eq!(result.service.name, "svc");
     assert_eq!(result.service.state, PluginServiceState::Ready);
     assert_eq!(result.service.summary.as_deref(), Some("1 tool"));
@@ -198,7 +192,7 @@ async fn service_restart_validates_name_before_lazy_init_and_avoids_double_conne
 #[tokio::test]
 async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
     let empty_bridge = TestBridge::new(McpConfig::default());
-    let (resp, _) = empty_bridge
+    let resp = empty_bridge
         .handle_request(RpcRequest::new(
             1,
             "command/invoke",
@@ -206,7 +200,6 @@ async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
         ))
         .await;
     let err = resp
-        .expect("response")
         .error
         .expect("unknown server on empty config must fail");
     assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
@@ -237,7 +230,7 @@ async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
         ))
         .await;
 
-    let (fail_resp, _) = bridge
+    let fail_resp = bridge
         .handle_request(RpcRequest::new(
             2,
             "command/invoke",
@@ -245,8 +238,7 @@ async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
         ))
         .await;
     let output: ox_protocol::plugin::PluginCommandOutput =
-        serde_json::from_value(fail_resp.expect("response").result.expect("result"))
-            .expect("PluginCommandOutput");
+        serde_json::from_value(fail_resp.result.expect("result")).expect("PluginCommandOutput");
     assert!(
         output
             .content
@@ -261,7 +253,7 @@ async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
 
     bridge.shutdown().await;
 
-    let (post_shutdown_cmd, _) = bridge
+    let post_shutdown_cmd = bridge
         .handle_request(RpcRequest::new(
             3,
             "command/invoke",
@@ -269,13 +261,12 @@ async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
         ))
         .await;
     let cmd_err = post_shutdown_cmd
-        .expect("response")
         .error
         .expect("reconnect after shutdown must fail");
     assert_eq!(cmd_err.code, ox_jsonrpc::INVALID_REQUEST);
     assert!(cmd_err.message.contains("shutting down"));
 
-    let (post_shutdown_restart, _) = bridge
+    let post_shutdown_restart = bridge
         .handle_request(RpcRequest::new(
             4,
             METHOD_SERVICE_RESTART,
@@ -283,7 +274,6 @@ async fn mcp_reconnect_reports_failure_unknown_empty_and_shutdown_rejection() {
         ))
         .await;
     let restart_err = post_shutdown_restart
-        .expect("response")
         .error
         .expect("service/restart after shutdown must fail");
     assert_eq!(restart_err.code, ox_jsonrpc::INVALID_REQUEST);
@@ -303,7 +293,7 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
         servers,
         ..McpConfig::default()
     });
-    let (init_resp, _) = bridge
+    let init_resp = bridge
         .handle_request(RpcRequest::new(
             1,
             "initialize",
@@ -311,8 +301,7 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
         ))
         .await;
     let init_manifest: PluginManifest =
-        serde_json::from_value(init_resp.expect("response").result.expect("manifest"))
-            .expect("PluginManifest");
+        serde_json::from_value(init_resp.result.expect("manifest")).expect("PluginManifest");
     assert_eq!(
         init_manifest.services[0].state,
         PluginServiceState::Ready,
@@ -330,14 +319,14 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
 
     // Reconnect via service/restart replaces the client, so a stale caller passing `first_client`
     // must observe the already-refreshed service without triggering another `initialize`.
-    let (restart_resp, _) = bridge
+    let restart_resp = bridge
         .handle_request(RpcRequest::new(
             2,
             METHOD_SERVICE_RESTART,
             json!({ "name": "svc" }),
         ))
         .await;
-    assert!(restart_resp.expect("response").result.is_some());
+    assert!(restart_resp.result.is_some());
     assert_eq!(init_calls.load(Ordering::SeqCst), 2);
 
     let mut logs = Vec::new();
@@ -355,7 +344,7 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
     // Now force reconnect `initialize` to fail (401) when `prompts/get` hits a transient 503.
     // Prompt invocation must fail with the reconnect error instead of retrying a dead client.
     fail_init.store(true, Ordering::SeqCst);
-    let (prompt_resp, _) = bridge
+    let prompt_resp = bridge
         .handle_request(RpcRequest::new(
             3,
             "command/invoke",
@@ -363,7 +352,6 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
         ))
         .await;
     let prompt_err = prompt_resp
-        .expect("response")
         .error
         .expect("prompt invoke must fail when reconnect fails");
     assert_eq!(prompt_err.code, ox_jsonrpc::INTERNAL_ERROR);
@@ -379,14 +367,14 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
 #[tokio::test]
 async fn mcp_reconnect_command_handles_empty_config_and_invalid_usage() {
     let empty_bridge = TestBridge::new(McpConfig::default());
-    let (empty_resp, _) = empty_bridge
+    let empty_resp = empty_bridge
         .handle_request(RpcRequest::new(
             1,
             "command/invoke",
             json!({ "name": "mcp", "args": "reconnect" }),
         ))
         .await;
-    let empty_result = empty_resp.expect("response").result.expect("result");
+    let empty_result = empty_resp.result.expect("result");
     assert_eq!(
         empty_result["content"],
         json!("No MCP servers are configured.")
@@ -394,14 +382,14 @@ async fn mcp_reconnect_command_handles_empty_config_and_invalid_usage() {
     assert_eq!(empty_result["mode"], json!("markdown"));
 
     for (id, args) in [(2, ""), (3, "status"), (4, "reconnect a b")] {
-        let (resp, _) = empty_bridge
+        let resp = empty_bridge
             .handle_request(RpcRequest::new(
                 id,
                 "command/invoke",
                 json!({ "name": "mcp", "args": args }),
             ))
             .await;
-        let err = resp.expect("response").error.expect("invalid usage error");
+        let err = resp.error.expect("invalid usage error");
         assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
         assert!(
             err.message.contains("usage: /mcp reconnect [server]"),
@@ -437,14 +425,14 @@ async fn mcp_reconnect_command_reconnects_all_or_single_server_and_validates_nam
         ..McpConfig::default()
     });
 
-    let (all_resp, _) = bridge
+    let all_resp = bridge
         .handle_request(RpcRequest::new(
             10,
             "command/invoke",
             json!({ "name": "mcp", "args": "reconnect" }),
         ))
         .await;
-    let all_content = all_resp.expect("response").result.expect("result")["content"]
+    let all_content = all_resp.result.expect("result")["content"]
         .as_str()
         .expect("content str")
         .to_owned();
@@ -455,14 +443,14 @@ async fn mcp_reconnect_command_reconnects_all_or_single_server_and_validates_nam
         "servers should be listed alphabetically: {all_content}"
     );
 
-    let (unknown_resp, _) = bridge
+    let unknown_resp = bridge
         .handle_request(RpcRequest::new(
             11,
             "command/invoke",
             json!({ "name": "mcp", "args": "reconnect ghost" }),
         ))
         .await;
-    let unknown_err = unknown_resp.expect("response").error.expect("unknown err");
+    let unknown_err = unknown_resp.error.expect("unknown err");
     assert_eq!(unknown_err.code, ox_jsonrpc::INVALID_PARAMS);
     assert!(unknown_err.message.contains("alpha"));
     assert!(unknown_err.message.contains("zeta"));
@@ -472,14 +460,14 @@ async fn mcp_reconnect_command_reconnects_all_or_single_server_and_validates_nam
         .tool("recover", "Zeta recovered")
         .mount(&down_server)
         .await;
-    let (single_resp, _) = bridge
+    let single_resp = bridge
         .handle_request(RpcRequest::new(
             12,
             "command/invoke",
             json!({ "name": "mcp", "args": "reconnect zeta" }),
         ))
         .await;
-    let single_result = single_resp.expect("response").result.expect("result");
+    let single_result = single_resp.result.expect("result");
     let single_content = single_result["content"].as_str().expect("content");
     assert!(
         single_content.contains("`zeta`: ready"),
@@ -564,10 +552,10 @@ async fn command_list_recovers_after_transient_503_on_http_server() {
         .await;
     assert_eq!(init_calls.load(Ordering::SeqCst), 1);
 
-    let (list_resp, _) = bridge
+    let list_resp = bridge
         .handle_request(RpcRequest::new(2, "command/list", json!({})))
         .await;
-    let commands = list_resp.expect("list").result.expect("result")["commands"]
+    let commands = list_resp.result.expect("result")["commands"]
         .as_array()
         .expect("commands array")
         .clone();
@@ -600,7 +588,7 @@ async fn http_mid_session_drop_recovers_for_subsequent_tool_calls_and_retries_pr
         .await;
     assert_eq!(init_calls.load(Ordering::SeqCst), 1);
 
-    let (first_call, _) = bridge
+    let first_call = bridge
         .handle_request(RpcRequest::new(
             2,
             "tool/call",
@@ -608,13 +596,13 @@ async fn http_mid_session_drop_recovers_for_subsequent_tool_calls_and_retries_pr
         ))
         .await;
     assert!(
-        first_call.expect("resp").error.is_some(),
+        first_call.error.is_some(),
         "transient tool/call failure must not replay the tool call"
     );
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
     assert_eq!(init_calls.load(Ordering::SeqCst), 2);
 
-    let (second_call, _) = bridge
+    let second_call = bridge
         .handle_request(RpcRequest::new(
             3,
             "tool/call",
@@ -622,11 +610,11 @@ async fn http_mid_session_drop_recovers_for_subsequent_tool_calls_and_retries_pr
         ))
         .await;
     assert_eq!(
-        second_call.expect("resp").result.expect("result")["content"],
+        second_call.result.expect("result")["content"],
         json!("pong-after-reconnect")
     );
 
-    let (prompt_resp, _) = bridge
+    let prompt_resp = bridge
         .handle_request(RpcRequest::new(
             4,
             "command/invoke",
@@ -634,11 +622,221 @@ async fn http_mid_session_drop_recovers_for_subsequent_tool_calls_and_retries_pr
         ))
         .await;
     assert_eq!(
-        prompt_resp.expect("resp").result.expect("result")["content"],
+        prompt_resp.result.expect("result")["content"],
         json!("hello after reconnect")
     );
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 2);
     assert_eq!(init_calls.load(Ordering::SeqCst), 3);
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn mid_session_http_reconnect_preserves_healthy_concurrent_sibling() {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let healthy_started = Arc::new(Notify::new());
+    let healthy_release = Arc::new(Notify::new());
+
+    let init_hook = Arc::clone(&init_calls);
+    let healthy_started_hook = Arc::clone(&healthy_started);
+    let healthy_release_hook = Arc::clone(&healthy_release);
+
+    let server = AsyncMcpTestServer::start(move |body| {
+        let init_calls = Arc::clone(&init_hook);
+        let healthy_started = Arc::clone(&healthy_started_hook);
+        let healthy_release = Arc::clone(&healthy_release_hook);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => {
+                    init_calls.fetch_add(1, Ordering::SeqCst);
+                    mcp_init_reply(&id, "sibling-safe", &json!({ "tools": {} }))
+                }
+
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+
+                "tools/list" => AsyncMcpResponse::json(
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "healthy",
+                                    "description": "In-flight healthy sibling",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                },
+                                {
+                                    "name": "flaky",
+                                    "description": "Returns 503",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                }
+                            ]
+                        }
+                    }),
+                ),
+
+                "tools/call" => match body["params"]["name"].as_str().unwrap_or("") {
+                    "healthy" => {
+                        healthy_started.notify_one();
+                        healthy_release.notified().await;
+                        mcp_text_reply(&id, "sibling-survived")
+                    }
+                    "flaky" => AsyncMcpResponse::empty(503),
+                    _ => AsyncMcpResponse::empty(400),
+                },
+
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.url()));
+    let bridge = Arc::new(TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    }));
+
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    let sibling_bridge = Arc::clone(&bridge);
+    let sibling_task = tokio::spawn(async move {
+        sibling_bridge
+            .handle_request(RpcRequest::new(
+                2,
+                "tool/call",
+                json!({ "name": "svc__healthy", "arguments": {} }),
+            ))
+            .await
+    });
+
+    healthy_started.notified().await;
+
+    let flaky_resp = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "tool/call",
+            json!({ "name": "svc__flaky", "arguments": {} }),
+        ))
+        .await;
+    assert!(flaky_resp.error.is_some());
+    assert_eq!(init_calls.load(Ordering::SeqCst), 2);
+
+    healthy_release.notify_one();
+    let sibling_resp = sibling_task.await.expect("join sibling");
+    assert_eq!(
+        sibling_resp.result.expect("healthy sibling must survive")["content"],
+        json!("sibling-survived")
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn parallel_wave_deduplicates_failed_http_reconnect() {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let call_barrier = Arc::new(Barrier::new(3));
+
+    let init_hook = Arc::clone(&init_calls);
+    let barrier_hook = Arc::clone(&call_barrier);
+
+    let server = AsyncMcpTestServer::start(move |body| {
+        let init_calls = Arc::clone(&init_hook);
+        let barrier = Arc::clone(&barrier_hook);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => {
+                    if init_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        mcp_init_reply(&id, "wave-srv", &json!({ "tools": {} }))
+                    } else {
+                        AsyncMcpResponse::empty(401)
+                    }
+                }
+
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+
+                "tools/list" => AsyncMcpResponse::json(
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "boom",
+                                "description": "Fails with 503",
+                                "inputSchema": { "type": "object" },
+                                "annotations": { "readOnlyHint": true }
+                            }]
+                        }
+                    }),
+                ),
+
+                "tools/call" => {
+                    _ = barrier.wait().await;
+                    AsyncMcpResponse::empty(503)
+                }
+
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.url()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    let (r1, r2, r3) = tokio::join!(
+        bridge.handle_request(RpcRequest::new(
+            2,
+            "tool/call",
+            json!({ "name": "svc__boom", "arguments": {} }),
+        )),
+        bridge.handle_request(RpcRequest::new(
+            3,
+            "tool/call",
+            json!({ "name": "svc__boom", "arguments": {} }),
+        )),
+        bridge.handle_request(RpcRequest::new(
+            4,
+            "tool/call",
+            json!({ "name": "svc__boom", "arguments": {} }),
+        )),
+    );
+
+    assert!(r1.error.is_some());
+    assert!(r2.error.is_some());
+    assert!(r3.error.is_some());
+    assert_eq!(
+        init_calls.load(Ordering::SeqCst),
+        2,
+        "failed reconnect must be deduplicated across the entire parallel wave"
+    );
 
     bridge.shutdown().await;
 }
@@ -650,7 +848,7 @@ fn resolve_client_reports_reconnecting_and_shutdown_errors() {
         "docs".to_owned(),
         http_server_config("http://127.0.0.1:9999/mcp".to_owned()),
     );
-    let mut bridge = McpBridge::new(McpConfig {
+    let bridge = McpBridge::new(McpConfig {
         servers,
         ..McpConfig::default()
     });
@@ -669,7 +867,7 @@ fn resolve_client_reports_reconnecting_and_shutdown_errors() {
     assert_eq!(unknown.code, ox_jsonrpc::INVALID_PARAMS);
     assert_eq!(unknown.message, "unknown MCP server `missing`");
 
-    bridge.shutting_down = true;
+    bridge.shutdown_token.cancel();
     let shutting_down = bridge
         .resolve_client("docs")
         .err()
