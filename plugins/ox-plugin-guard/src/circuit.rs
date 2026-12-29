@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// Number of consecutive rule failures required to trip the circuit open.
-pub(crate) const DEFAULT_CIRCUIT_FAILURE_THRESHOLD: u32 = 2;
+pub(crate) const DEFAULT_CIRCUIT_FAILURE_THRESHOLD: u32 = 4;
 
 /// Cooldown window before an open circuit allows a single half-open probe.
 pub(crate) const DEFAULT_CIRCUIT_COOLDOWN: Duration = Duration::from_secs(60);
@@ -228,14 +228,17 @@ mod tests {
         let t0 = Instant::now();
 
         assert_eq!(breaker.check(&key, t0), CircuitCheck::Allow);
-        assert_eq!(
-            breaker.record_failure(&key, "timeout 1".into(), t0),
-            CircuitTrip::Counted { failures: 1 }
-        );
-        assert_eq!(breaker.check(&key, t0), CircuitCheck::Allow);
+        for attempt in 1..DEFAULT_CIRCUIT_FAILURE_THRESHOLD {
+            assert_eq!(
+                breaker.record_failure(&key, format!("timeout {attempt}"), t0),
+                CircuitTrip::Counted { failures: attempt }
+            );
+            assert_eq!(breaker.check(&key, t0), CircuitCheck::Allow);
+        }
 
+        let trip_reason = format!("timeout {DEFAULT_CIRCUIT_FAILURE_THRESHOLD}");
         assert_eq!(
-            breaker.record_failure(&key, "timeout 2".into(), t0),
+            breaker.record_failure(&key, trip_reason.clone(), t0),
             CircuitTrip::Tripped {
                 failures: DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
                 cooldown: DEFAULT_CIRCUIT_COOLDOWN,
@@ -249,18 +252,20 @@ mod tests {
             breaker.check(&key, t_mid),
             CircuitCheck::Open {
                 remaining: Duration::from_secs(40),
-                failures: 2,
-                last_reason: "timeout 2".into(),
+                failures: DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+                last_reason: trip_reason,
             }
         );
 
         let t_probe = t0 + DEFAULT_CIRCUIT_COOLDOWN;
         assert_eq!(breaker.check(&key, t_probe), CircuitCheck::Allow);
 
+        let probe_failures = DEFAULT_CIRCUIT_FAILURE_THRESHOLD + 1;
+        let probe_reason = format!("timeout {probe_failures}");
         assert_eq!(
-            breaker.record_failure(&key, "timeout 3".into(), t_probe),
+            breaker.record_failure(&key, probe_reason.clone(), t_probe),
             CircuitTrip::Tripped {
-                failures: 3,
+                failures: probe_failures,
                 cooldown: DEFAULT_CIRCUIT_COOLDOWN,
             }
         );
@@ -268,8 +273,8 @@ mod tests {
             breaker.check(&key, t_probe + Duration::from_secs(10)),
             CircuitCheck::Open {
                 remaining: Duration::from_secs(50),
-                failures: 3,
-                last_reason: "timeout 3".into(),
+                failures: probe_failures,
+                last_reason: probe_reason,
             }
         );
 

@@ -24,12 +24,12 @@ use crate::store::{
     Schedule, ScheduleFile, Trigger, acquire_store_lock, load_store, next_schedule_id, save_store,
 };
 
-/// Maximum delay past `fire_at_ms` within which a one-shot timer still fires (5 minutes).
-pub(crate) const ONE_SHOT_GRACE_WINDOW_MS: i64 = 5 * 60 * 1_000;
+/// Maximum delay past `fire_at_ms` within which a one-shot timer still fires (1 hour).
+pub(crate) const ONE_SHOT_GRACE_WINDOW_MS: i64 = 60 * 60 * 1_000;
 
 /// Maximum delay past `next_fire_at_ms` within which a recurring job fires instead of skipping
-/// missed occurrences (60 seconds).
-pub(crate) const RECURRING_MISFIRE_GRACE_MS: i64 = 60 * 1_000;
+/// missed occurrences (5 minutes).
+pub(crate) const RECURRING_MISFIRE_GRACE_MS: i64 = 5 * 60 * 1_000;
 
 /// Upper bound on a single `sleep_until` interval (60 seconds) so far-future schedules cannot
 /// overflow `tokio::time::Instant` and wall-clock drift after host suspend is detected promptly.
@@ -645,6 +645,7 @@ fn build_enqueue_params(schedule: &Schedule) -> HostEnqueuePromptParams {
         session_id: schedule.session_id.clone(),
         source: Some(format!("schedule:{id}")),
         wake_if_idle: true,
+        steer_if_busy: true,
     }
 }
 

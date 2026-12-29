@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -15,8 +15,8 @@ use ox_core::hooks::HookRunner;
 use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    NoopHostCallback, PluginClient, PluginCommand, PluginConfig, PluginLifecycleEvent,
-    PluginManager, PluginManifest, PluginNoticeEvent,
+    HostCallback, NoopHostCallback, PluginClient, PluginCommand, PluginConfig,
+    PluginLifecycleEvent, PluginManager, PluginManifest, PluginNoticeEvent,
 };
 use ox_core::session::{SessionLeaseDir, SessionStore};
 use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
@@ -24,8 +24,15 @@ use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, events_turn, text_turn,
 };
 use ox_core::tools::ToolRegistry;
-use ox_jsonrpc::{INVALID_PARAMS, INVALID_REQUEST, RpcError};
-use ox_protocol::plugin::{EnqueueDelivery, PluginCommandOutputMode};
+use ox_jsonrpc::{
+    ConcurrentAction, INVALID_PARAMS, INVALID_REQUEST, Response, RpcError, parse_params,
+    serve_ndjson_bidirectional,
+};
+use ox_protocol::plugin::{
+    EnqueueDelivery, HOST_METHOD_ENQUEUE_PROMPT, HookErrorPolicy, HookEvent, HookInput,
+    HostEnqueuePromptParams, HostEnqueuePromptResult, PluginCommandOutputMode, PluginHookResult,
+    PluginHookSubscription,
+};
 use ox_protocol::session::{
     SESSION_CLOSE_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
     SESSION_STEERING_METHOD, SessionCloseResult, SessionInjectContextResult,
@@ -899,7 +906,7 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
     );
 
     assert_eq!(
-        host.enqueue_prompt("missing-session", "hi".to_owned(), None, true)
+        host.enqueue_prompt("missing-session", "hi".to_owned(), None, true, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );
@@ -938,6 +945,7 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
             "skip".to_owned(),
             Some("schedule".to_owned()),
             false,
+            true,
         )
         .await,
         EnqueueDelivery::SessionNotFound
@@ -953,6 +961,7 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
             "scheduled task".to_owned(),
             Some("schedule".to_owned()),
             true,
+            true,
         )
         .await,
         EnqueueDelivery::StartedTurn
@@ -965,6 +974,7 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
             "follow-up steering".to_owned(),
             Some("schedule".to_owned()),
             false,
+            true,
         )
         .await,
         EnqueueDelivery::QueuedSteering
@@ -977,6 +987,228 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
     drop(reader);
     host.shutdown_all().await;
     _ = host_task.await;
+}
+
+#[tokio::test]
+async fn stop_hook_enqueue_prompt_with_steer_if_busy_false_runs_next_turn() {
+    let dir = TempDir::new().expect("tempdir");
+    let host_slot: Arc<OnceLock<Weak<SessionHost>>> = Arc::new(OnceLock::new());
+    let stop_calls = Arc::new(AtomicUsize::new(0));
+    let second_stop_done = Arc::new(Notify::new());
+    let wire_calls = Arc::new(AtomicUsize::new(0));
+
+    let (plugin_client, plugin_server) = spawn_stop_enqueue_plugin(
+        Arc::clone(&host_slot),
+        Arc::clone(&stop_calls),
+        Arc::clone(&second_stop_done),
+    )
+    .await;
+
+    let factory_dir = dir.path().to_path_buf();
+    let factory_wire_calls = Arc::clone(&wire_calls);
+    let factory_plugin = Arc::clone(&plugin_client);
+    let factory: Arc<dyn SessionFactory> =
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| factory_dir.clone());
+            let wire = Arc::new(ScriptedWire::from_turns([
+                text_turn("round-1-reply"),
+                text_turn("round-2-reply"),
+            ]));
+            factory_wire_calls.fetch_add(1, Ordering::SeqCst);
+            let hooks = HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&factory_plugin)]);
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_hooks(hooks)
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }));
+
+    let host = SessionHost::new(SessionHostConfig::daemon(1024 * 1024), factory);
+    _ = host_slot.set(Arc::downgrade(&host));
+
+    let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+    _ = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 }
+        }),
+    )
+    .await;
+    let created = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let second_stop_wait = second_stop_done.notified();
+    tokio::pin!(second_stop_wait);
+    second_stop_wait.as_mut().enable();
+
+    write_test_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": "start round 1" }]
+            }
+        }),
+    )
+    .await;
+
+    wait_for_broadcast_texts(&mut reader, &["round-1-reply", "round-2-reply"]).await;
+    tokio::time::timeout(Duration::from_secs(5), second_stop_wait)
+        .await
+        .expect("timed out waiting for second Stop hook");
+    assert_eq!(stop_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(wire_calls.load(Ordering::SeqCst), 1);
+
+    drop(writer);
+    drop(reader);
+    host.shutdown_all().await;
+    _ = host_task.await;
+    plugin_client.shutdown().await.expect("shutdown plugin");
+    plugin_server.await.expect("join plugin server");
+}
+
+struct StopEnqueueHostCallback {
+    host: Arc<OnceLock<Weak<SessionHost>>>,
+}
+
+#[async_trait]
+impl HostCallback for StopEnqueueHostCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        if method != HOST_METHOD_ENQUEUE_PROMPT {
+            return Err(RpcError::method_not_found(method));
+        }
+        let req: HostEnqueuePromptParams = parse_params(method, params)?;
+        let host = self
+            .host
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| RpcError::internal_error("host dropped"))?;
+        let sid = req
+            .session_id
+            .as_deref()
+            .ok_or_else(|| RpcError::invalid_params("missing session_id"))?;
+        let delivery = host
+            .enqueue_prompt(
+                sid,
+                req.prompt,
+                req.source,
+                req.wake_if_idle,
+                req.steer_if_busy,
+            )
+            .await;
+        let result = HostEnqueuePromptResult {
+            accepted: delivery != EnqueueDelivery::SessionNotFound,
+            delivery,
+        };
+        serde_json::to_value(result).map_err(|err| RpcError::internal_error(err.to_string()))
+    }
+}
+
+async fn spawn_stop_enqueue_plugin(
+    host_slot: Arc<OnceLock<Weak<SessionHost>>>,
+    stop_calls: Arc<AtomicUsize>,
+    second_stop_done: Arc<Notify>,
+) -> (Arc<PluginClient>, tokio::task::JoinHandle<()>) {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+
+    let plugin_server = tokio::spawn(async move {
+        serve_ndjson_bidirectional(
+            server_read,
+            server_write,
+            Duration::from_secs(2),
+            "test-goal",
+            move |req, cancel, peer| {
+                let id = req.id.expect("request id");
+                let params = req.params.unwrap_or(Value::Null);
+                match req.method.as_str() {
+                    "initialize" => {
+                        let manifest = PluginManifest {
+                            hooks: vec![PluginHookSubscription {
+                                event: HookEvent::Stop,
+                                matchers: Vec::new(),
+                                on_error: HookErrorPolicy::Allow,
+                                stage: None,
+                            }],
+                            ..PluginManifest::new("test-goal", "0.1.0")
+                        };
+                        ConcurrentAction::Reply(Response::ok_serialize(id, &manifest))
+                    }
+                    "hook/invoke" => {
+                        let stops = Arc::clone(&stop_calls);
+                        let second_stop_done = Arc::clone(&second_stop_done);
+                        let peer = peer.clone();
+                        ConcurrentAction::Spawn(Box::pin(async move {
+                            let input: HookInput =
+                                serde_json::from_value(params).expect("decode hook input");
+                            let call_num = stops.fetch_add(1, Ordering::SeqCst);
+                            if call_num == 0 {
+                                let enq = HostEnqueuePromptParams {
+                                    prompt: "continue round 2".to_owned(),
+                                    session_id: input.session_id,
+                                    source: Some("goal:test".to_owned()),
+                                    wake_if_idle: true,
+                                    steer_if_busy: false,
+                                };
+                                let reply: HostEnqueuePromptResult = peer
+                                    .call(HOST_METHOD_ENQUEUE_PROMPT, &enq, Some(&cancel))
+                                    .await
+                                    .expect("enqueue_prompt ok");
+                                assert!(reply.accepted);
+                                assert_eq!(reply.delivery, EnqueueDelivery::StartedTurn);
+                            } else if call_num == 1 {
+                                second_stop_done.notify_one();
+                            }
+                            Response::ok_serialize(id, &PluginHookResult::default())
+                        }))
+                    }
+                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+                    other => ConcurrentAction::Reply(Response::err(
+                        id,
+                        RpcError::method_not_found(other),
+                    )),
+                }
+            },
+        )
+        .await
+        .expect("plugin server ok");
+    });
+
+    let plugin_client = Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            json!({}),
+            None,
+            Arc::new(StopEnqueueHostCallback { host: host_slot }),
+        )
+        .await
+        .expect("connect test-goal plugin"),
+    );
+
+    (plugin_client, plugin_server)
 }
 
 #[tokio::test]
@@ -1046,6 +1278,7 @@ async fn enqueue_prompt_hydrates_stopped_session_persists_turn_and_auto_closes()
             session_id,
             "scheduled wake-up".to_owned(),
             Some("schedule:schedule-1".to_owned()),
+            true,
             true,
         )
         .await,
@@ -1127,6 +1360,7 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
             "scheduled wake".to_owned(),
             Some("schedule:schedule-1".to_owned()),
             true,
+            true,
         )
         .await,
         EnqueueDelivery::StartedTurn
@@ -1178,6 +1412,7 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
             session_id,
             "follow-up after promotion".to_owned(),
             Some("schedule:schedule-2".to_owned()),
+            true,
             true,
         )
         .await,
@@ -1234,7 +1469,7 @@ async fn enqueue_prompt_concurrent_hydration_serializes_into_single_worker() {
     let host_a = Arc::clone(&host);
     let task_a = tokio::spawn(async move {
         host_a
-            .enqueue_prompt(session_id, "first prompt".to_owned(), None, true)
+            .enqueue_prompt(session_id, "first prompt".to_owned(), None, true, true)
             .await
     });
     factory_wait.await;
@@ -1243,7 +1478,7 @@ async fn enqueue_prompt_concurrent_hydration_serializes_into_single_worker() {
     let host_b = Arc::clone(&host);
     let task_b = tokio::spawn(async move {
         host_b
-            .enqueue_prompt(session_id, "second prompt".to_owned(), None, true)
+            .enqueue_prompt(session_id, "second prompt".to_owned(), None, true, true)
             .await
     });
     tokio::task::yield_now().await;
@@ -1319,7 +1554,7 @@ async fn enqueue_prompt_hydration_lease_failure_runs_shutdown_and_clears_live_co
     let host = SessionHost::new(cfg, factory);
 
     assert_eq!(
-        host.enqueue_prompt(session_id, "wake".to_owned(), None, true)
+        host.enqueue_prompt(session_id, "wake".to_owned(), None, true, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );
@@ -1368,7 +1603,13 @@ async fn enqueue_prompt_in_flight_hydration_counts_as_live_and_bails_cleanly_on_
     let host_for_enqueue = Arc::clone(&host);
     let enqueue_task = tokio::spawn(async move {
         host_for_enqueue
-            .enqueue_prompt(session_id, "wake during shutdown".to_owned(), None, true)
+            .enqueue_prompt(
+                session_id,
+                "wake during shutdown".to_owned(),
+                None,
+                true,
+                true,
+            )
             .await
     });
     entered_wait.await;
@@ -1437,25 +1678,25 @@ async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mo
 
     assert_eq!(
         daemon_host
-            .enqueue_prompt("stopped-ok", "skip".to_owned(), None, false)
+            .enqueue_prompt("stopped-ok", "skip".to_owned(), None, false, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );
     assert_eq!(
         daemon_host
-            .enqueue_prompt("archived-root", "wake".to_owned(), None, true)
+            .enqueue_prompt("archived-root", "wake".to_owned(), None, true, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );
     assert_eq!(
         daemon_host
-            .enqueue_prompt(&archived_child_id, "wake".to_owned(), None, true)
+            .enqueue_prompt(&archived_child_id, "wake".to_owned(), None, true, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );
     assert_eq!(
         daemon_host
-            .enqueue_prompt("missing-cwd", "wake".to_owned(), None, true)
+            .enqueue_prompt("missing-cwd", "wake".to_owned(), None, true, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );
@@ -1466,7 +1707,7 @@ async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mo
     let stdio_host = SessionHost::new(stdio_cfg, simple_factory(workdir));
     assert_eq!(
         stdio_host
-            .enqueue_prompt("stopped-ok", "wake".to_owned(), None, true)
+            .enqueue_prompt("stopped-ok", "wake".to_owned(), None, true, true)
             .await,
         EnqueueDelivery::SessionNotFound
     );

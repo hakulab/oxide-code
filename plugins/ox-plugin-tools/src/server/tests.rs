@@ -1348,6 +1348,65 @@ async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permissi
     server_task.await.expect("join server").expect("server ok");
 }
 
+#[tokio::test]
+async fn initialize_max_concurrent_tasks_enforces_cap_and_rejects_zero() {
+    let dir = tempdir().expect("tempdir");
+    let (client, server_task) =
+        connect_client_with_config(json!({ "max_concurrent_tasks": 1 })).await;
+
+    let first = client
+        .call_tool(
+            "bash",
+            json!({ "command": "sleep 30", "run_in_background": true }),
+            ToolCallOptions::default().with_cwd(dir.path()),
+        )
+        .await
+        .expect("first background bash");
+    assert!(!first.is_error, "first task failed: {}", first.content);
+
+    let second = client
+        .call_tool(
+            "bash",
+            json!({ "command": "sleep 30", "run_in_background": true }),
+            ToolCallOptions::default().with_cwd(dir.path()),
+        )
+        .await
+        .expect("second background bash");
+    assert!(second.is_error);
+    assert!(
+        second
+            .content
+            .contains("maximum concurrent background tasks (1) reached"),
+        "unexpected error: {}",
+        second.content
+    );
+
+    client.shutdown().await.expect("shutdown client");
+    server_task.await.expect("join server").expect("server ok");
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let zero_server = tokio::spawn(serve(server_read, server_write));
+    let zero_err = PluginClient::from_io(
+        client_read,
+        client_write,
+        json!({ "max_concurrent_tasks": 0 }),
+        None,
+        Arc::new(NoopHostCallback),
+    )
+    .await
+    .expect_err("zero max_concurrent_tasks must fail initialize");
+    assert!(
+        format!("{zero_err:#}").contains("max_concurrent_tasks must be at least 1"),
+        "unexpected init error: {zero_err:#}"
+    );
+    zero_server
+        .await
+        .expect("join zero server")
+        .expect("server ok");
+}
+
 async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
     connect_client_with_config(json!({})).await
 }

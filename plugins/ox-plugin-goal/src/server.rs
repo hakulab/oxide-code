@@ -10,9 +10,10 @@ use ox_jsonrpc::{
     parse_params, serve_ndjson_bidirectional,
 };
 use ox_protocol::plugin::{
-    CommandInvokeParams, CommandListResult, HOST_METHOD_COMPLETE, HOST_METHOD_LOG,
-    HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookErrorPolicy, HookEvent, HookInput,
-    HostCompleteParams, HostCompleteResult, HostLogLevel, HostLogParams, HostNoticeParams,
+    CommandInvokeParams, CommandListResult, HOST_METHOD_COMPLETE, HOST_METHOD_ENQUEUE_PROMPT,
+    HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookErrorPolicy, HookEvent,
+    HookInput, HostCompleteParams, HostCompleteResult, HostEnqueuePromptParams,
+    HostEnqueuePromptResult, HostLogLevel, HostLogParams, HostNoticeParams,
     HostStandingStateParams, InitializeParams, PluginCapabilities, PluginCommandOutput,
     PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
     SESSION_END_REASON_CLOSE, ToolCallParams, ToolCallResult,
@@ -409,85 +410,83 @@ async fn evaluate_active_goal(
     initial_state: GoalState,
 ) -> std::result::Result<PluginHookResult, RpcError> {
     let identity = GoalIdentity::from_state(&initial_state);
+    let mut local_errors = initial_state.consecutive_errors;
 
-    let state = match enforce_budget_caps(ctx, &identity) {
-        ActiveGoalCheck::Proceed(state) => state,
-        ActiveGoalCheck::Stopped(result) => return Ok(result),
-    };
-
-    let delay_secs = state.verifier_delay_secs(
-        ctx.config.effective_cooldown_secs(),
-        ctx.config.effective_max_backoff_secs(),
-    );
-    let fresh_state = if delay_secs > 0 {
-        tokio::select! {
-            biased;
-            () = ctx.cancel.cancelled() => {
-                return Err(RpcError::request_cancelled("goal cooldown cancelled"));
-            }
-            () = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
-        }
-        match enforce_budget_caps(ctx, &identity) {
-            ActiveGoalCheck::Proceed(fresh) => fresh,
+    loop {
+        let state = match enforce_budget_caps(ctx, &identity) {
+            ActiveGoalCheck::Proceed(state) => state,
             ActiveGoalCheck::Stopped(result) => return Ok(result),
+        };
+
+        let mut delay_state = state.clone();
+        delay_state.consecutive_errors = delay_state.consecutive_errors.max(local_errors);
+        let delay_secs = delay_state.verifier_delay_secs(
+            ctx.config.effective_cooldown_secs(),
+            ctx.config.effective_max_backoff_secs(),
+        );
+        let fresh_state = if delay_secs > 0 {
+            tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => {
+                    return Err(RpcError::request_cancelled("goal cooldown cancelled"));
+                }
+                () = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
+            }
+            match enforce_budget_caps(ctx, &identity) {
+                ActiveGoalCheck::Proceed(fresh) => fresh,
+                ActiveGoalCheck::Stopped(result) => return Ok(result),
+            }
+        } else {
+            state
+        };
+
+        let elapsed_secs = fresh_state.elapsed_secs(now_epoch_ms());
+        let prompt = build_goal_verifier_prompt(
+            &fresh_state,
+            elapsed_secs,
+            ctx.input.last_assistant_message.as_deref(),
+            &ctx.input.recent_messages,
+            ctx.config.verifier_prompt.as_deref(),
+        );
+        let system = ctx
+            .config
+            .verifier_system
+            .clone()
+            .unwrap_or_else(|| GOAL_VERIFIER_SYSTEM_PROMPT.to_owned());
+
+        let complete_params = HostCompleteParams {
+            prompt,
+            system: Some(system),
+            profile: ctx.config.verifier_profile.clone(),
+            model: ctx.config.verifier_model.clone(),
+            reasoning_effort: ctx.config.verifier_reasoning_effort,
+            max_tokens: ctx.config.verifier_max_tokens,
+            session_id: Some(ctx.session_id.to_owned()),
+            timeout_ms: ctx.config.verifier_timeout_ms,
+        };
+
+        let failure_detail = match ctx
+            .peer
+            .call::<_, HostCompleteResult>(HOST_METHOD_COMPLETE, &complete_params, Some(ctx.cancel))
+            .await
+        {
+            Ok(completion) => match parse_verdict(&completion.content) {
+                Ok(verdict) => return commit_goal_verdict(ctx, &identity, &verdict).await,
+                Err(err) => format!("invalid verifier verdict: {err:#}"),
+            },
+            Err(err) if err.code == REQUEST_CANCELLED => return Err(err),
+            Err(err) => {
+                let message = &err.message;
+                format!("host/complete failed: {message}")
+            }
+        };
+
+        if let Some(stopped) =
+            record_verifier_failure(ctx, &identity, &failure_detail, &mut local_errors)
+        {
+            return Ok(stopped);
         }
-    } else {
-        state
-    };
-
-    let elapsed_secs = fresh_state.elapsed_secs(now_epoch_ms());
-    let prompt = build_goal_verifier_prompt(
-        &fresh_state,
-        elapsed_secs,
-        ctx.input.last_assistant_message.as_deref(),
-        &ctx.input.recent_messages,
-        ctx.config.verifier_prompt.as_deref(),
-    );
-    let system = ctx
-        .config
-        .verifier_system
-        .clone()
-        .unwrap_or_else(|| GOAL_VERIFIER_SYSTEM_PROMPT.to_owned());
-
-    let complete_params = HostCompleteParams {
-        prompt,
-        system: Some(system),
-        profile: ctx.config.verifier_profile.clone(),
-        model: ctx.config.verifier_model.clone(),
-        reasoning_effort: ctx.config.verifier_reasoning_effort,
-        max_tokens: ctx.config.verifier_max_tokens,
-        session_id: Some(ctx.session_id.to_owned()),
-        timeout_ms: ctx.config.verifier_timeout_ms,
-    };
-
-    let completion = match ctx
-        .peer
-        .call::<_, HostCompleteResult>(HOST_METHOD_COMPLETE, &complete_params, Some(ctx.cancel))
-        .await
-    {
-        Ok(result) => result,
-        Err(err) if err.code == REQUEST_CANCELLED => return Err(err),
-        Err(err) => {
-            return Ok(record_verifier_failure(
-                ctx,
-                &identity,
-                &format!("host/complete failed: {}", err.message),
-            ));
-        }
-    };
-
-    let verdict = match parse_verdict(&completion.content) {
-        Ok(verdict) => verdict,
-        Err(err) => {
-            return Ok(record_verifier_failure(
-                ctx,
-                &identity,
-                &format!("invalid verifier verdict: {err:#}"),
-            ));
-        }
-    };
-
-    Ok(commit_goal_verdict(ctx, &identity, &verdict))
+    }
 }
 
 fn enforce_budget_caps(ctx: &GoalStopContext<'_>, identity: &GoalIdentity) -> ActiveGoalCheck {
@@ -524,24 +523,23 @@ fn enforce_budget_caps(ctx: &GoalStopContext<'_>, identity: &GoalIdentity) -> Ac
     })
 }
 
-fn commit_goal_verdict(
+async fn commit_goal_verdict(
     ctx: &GoalStopContext<'_>,
     identity: &GoalIdentity,
     verdict: &GoalVerdict,
-) -> PluginHookResult {
-    let mut guard = lock_unpoisoned(ctx.runtime);
-    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
-        return PluginHookResult::default();
-    };
-    if !identity.matches_active(&state) {
-        return PluginHookResult::default();
-    }
+) -> std::result::Result<PluginHookResult, RpcError> {
+    if let Some(terminal_status) = verdict.verdict.into_terminal_status() {
+        let mut guard = lock_unpoisoned(ctx.runtime);
+        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+            return Ok(PluginHookResult::default());
+        };
+        if !identity.matches_active(&state) {
+            return Ok(PluginHookResult::default());
+        }
 
-    state.consecutive_errors = 0;
-    let reason = verdict.effective_reason();
-    state.last_verdict_reason = Some(reason.clone());
-
-    let (result, effect) = if let Some(terminal_status) = verdict.verdict.into_terminal_status() {
+        state.consecutive_errors = 0;
+        let reason = verdict.effective_reason();
+        state.last_verdict_reason = Some(reason.clone());
         state.status = terminal_status;
         state.push_note(format!("[{terminal_status}] {reason}"));
         if let Err(err) = guard.store.save(ctx.session_id, &state) {
@@ -551,73 +549,175 @@ fn commit_goal_verdict(
                 format!("failed to persist terminal goal state: {err:#}"),
             );
         }
-        let result = PluginHookResult {
+        let effect = GoalLifecycleEffect::Deactivated {
+            session_id: ctx.session_id.to_owned(),
+        };
+        apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
+        return Ok(PluginHookResult {
             block: false,
             reason: None,
             system_message: Some(format!("Goal {terminal_status}: {reason}")),
             hook_specific_output: None,
-        };
-        let effect = GoalLifecycleEffect::Deactivated {
-            session_id: ctx.session_id.to_owned(),
-        };
-        (result, effect)
-    } else {
-        state.rounds_started = state.rounds_started.saturating_add(1);
-        if let Err(err) = guard.store.save(ctx.session_id, &state) {
-            emit_log(
-                ctx.peer,
-                HostLogLevel::Warn,
-                format!("failed to persist goal progress: {err:#}"),
-            );
+        });
+    }
+
+    let still_active = {
+        let guard = lock_unpoisoned(ctx.runtime);
+        matches!(
+            guard.store.load(ctx.session_id),
+            Ok(Some(state)) if identity.matches_active(&state)
+        )
+    };
+    if !still_active {
+        return Ok(PluginHookResult::default());
+    }
+
+    // Start the next goal round as a fresh turn via `host/enqueue_prompt` with
+    // `steer_if_busy: false` so `SessionWorker` queues it directly into the next turn rather than
+    // mid-turn steering (which is already drained by the time `Stop` runs), and multi-round goals
+    // do not trip `AgentConfig::max_stop_blocks`.
+    let enqueue_params = HostEnqueuePromptParams {
+        prompt: verdict.effective_next_step(),
+        session_id: Some(ctx.session_id.to_owned()),
+        source: Some(notice_key(ctx.session_id)),
+        wake_if_idle: true,
+        steer_if_busy: false,
+    };
+    let enqueue_failure = match ctx
+        .peer
+        .call::<_, HostEnqueuePromptResult>(
+            HOST_METHOD_ENQUEUE_PROMPT,
+            &enqueue_params,
+            Some(ctx.cancel),
+        )
+        .await
+    {
+        Ok(res) if res.accepted => None,
+        Ok(res) => {
+            let delivery = res.delivery;
+            Some(format!(
+                "host/enqueue_prompt was not accepted (delivery={delivery:?})"
+            ))
         }
-        let result = PluginHookResult {
-            block: true,
-            reason: Some(verdict.effective_next_step()),
-            system_message: None,
-            hook_specific_output: None,
-        };
-        let effect = GoalLifecycleEffect::Activated {
-            session_id: ctx.session_id.to_owned(),
-            started_at_ms: state.started_at_ms,
-            rounds_started: state.rounds_started,
-            max_rounds: state.max_rounds,
-        };
-        (result, effect)
+        Err(err) if err.code == REQUEST_CANCELLED => return Err(err),
+        Err(err) => {
+            let message = &err.message;
+            Some(format!("host/enqueue_prompt failed: {message}"))
+        }
     };
 
+    if let Some(detail) = enqueue_failure {
+        return Ok(deactivate_on_enqueue_failure(ctx, identity, &detail));
+    }
+
+    let mut guard = lock_unpoisoned(ctx.runtime);
+    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+        return Ok(PluginHookResult::default());
+    };
+    if !identity.matches_active(&state) {
+        return Ok(PluginHookResult::default());
+    }
+
+    state.consecutive_errors = 0;
+    state.last_verdict_reason = Some(verdict.effective_reason());
+    state.rounds_started = state.rounds_started.saturating_add(1);
+    if let Err(err) = guard.store.save(ctx.session_id, &state) {
+        emit_log(
+            ctx.peer,
+            HostLogLevel::Warn,
+            format!("failed to persist goal progress: {err:#}"),
+        );
+    }
+    let effect = GoalLifecycleEffect::Activated {
+        session_id: ctx.session_id.to_owned(),
+        started_at_ms: state.started_at_ms,
+        rounds_started: state.rounds_started,
+        max_rounds: state.max_rounds,
+    };
     apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
-    result
+    Ok(PluginHookResult::default())
+}
+
+fn deactivate_on_enqueue_failure(
+    ctx: &GoalStopContext<'_>,
+    identity: &GoalIdentity,
+    detail: &str,
+) -> PluginHookResult {
+    let session_id = ctx.session_id;
+    emit_log(
+        ctx.peer,
+        HostLogLevel::Warn,
+        format!("failed to enqueue next goal round for `{session_id}`: {detail}"),
+    );
+    let mut guard = lock_unpoisoned(ctx.runtime);
+    let (matched_active, other_active) = match guard.store.load(session_id) {
+        Ok(Some(mut state)) if identity.matches_active(&state) => {
+            state.consecutive_errors = 0;
+            state.status = GoalStatus::Blocked;
+            state.last_verdict_reason = Some(detail.to_owned());
+            state.push_note(format!("[blocked] {detail}"));
+            if let Err(err) = guard.store.save(session_id, &state) {
+                emit_log(
+                    ctx.peer,
+                    HostLogLevel::Warn,
+                    format!("failed to persist enqueue-failure goal state: {err:#}"),
+                );
+            }
+            (true, false)
+        }
+        Ok(Some(state)) if state.status.is_active() => (false, true),
+        _ => (false, false),
+    };
+
+    if matched_active || (!other_active && guard.active_sessions.contains(session_id)) {
+        let effect = GoalLifecycleEffect::Deactivated {
+            session_id: session_id.to_owned(),
+        };
+        apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
+    }
+
+    if matched_active {
+        PluginHookResult {
+            block: false,
+            reason: None,
+            system_message: Some(format!("Goal stopped: {detail}")),
+            hook_specific_output: None,
+        }
+    } else {
+        PluginHookResult::default()
+    }
 }
 
 fn record_verifier_failure(
     ctx: &GoalStopContext<'_>,
     identity: &GoalIdentity,
     detail: &str,
-) -> PluginHookResult {
+    local_errors: &mut u32,
+) -> Option<PluginHookResult> {
+    let session_id = ctx.session_id;
     let mut guard = lock_unpoisoned(ctx.runtime);
-    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
-        return PluginHookResult::default();
+    let Ok(Some(mut state)) = guard.store.load(session_id) else {
+        return Some(PluginHookResult::default());
     };
     if !identity.matches_active(&state) {
-        return PluginHookResult::default();
+        return Some(PluginHookResult::default());
     }
 
-    state.consecutive_errors = state.consecutive_errors.saturating_add(1);
-    let errors = state.consecutive_errors;
+    *local_errors = state
+        .consecutive_errors
+        .max(*local_errors)
+        .saturating_add(1);
+    let errors = *local_errors;
+    state.consecutive_errors = errors;
     let hit_cap = errors >= MAX_CONSECUTIVE_VERIFIER_ERRORS;
-    let effect = if hit_cap {
+    if hit_cap {
         let reason = format!("verifier failed {errors} consecutive times (last: {detail})");
         state.status = GoalStatus::Blocked;
         state.last_verdict_reason = Some(reason.clone());
         state.push_note(format!("[blocked] {reason}"));
-        GoalLifecycleEffect::Deactivated {
-            session_id: ctx.session_id.to_owned(),
-        }
-    } else {
-        GoalLifecycleEffect::None
-    };
+    }
 
-    if let Err(err) = guard.store.save(ctx.session_id, &state) {
+    if let Err(err) = guard.store.save(session_id, &state) {
         emit_log(
             ctx.peer,
             HostLogLevel::Warn,
@@ -627,23 +727,25 @@ fn record_verifier_failure(
     emit_log(
         ctx.peer,
         HostLogLevel::Warn,
-        format!("goal verifier error for `{}`: {detail}", ctx.session_id),
+        format!("goal verifier error for `{session_id}`: {detail}"),
     );
 
-    let system_message = if hit_cap {
-        format!("Goal blocked after {errors} consecutive verifier failures (last: {detail}).")
-    } else {
-        format!("Goal verifier failed ({detail}). Allowing stop with backoff on the next round.")
-    };
-    let result = PluginHookResult {
-        block: false,
-        reason: None,
-        system_message: Some(system_message),
-        hook_specific_output: None,
-    };
+    if hit_cap {
+        let effect = GoalLifecycleEffect::Deactivated {
+            session_id: session_id.to_owned(),
+        };
+        apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
+        return Some(PluginHookResult {
+            block: false,
+            reason: None,
+            system_message: Some(format!(
+                "Goal blocked after {errors} consecutive verifier failures (last: {detail})."
+            )),
+            hook_specific_output: None,
+        });
+    }
 
-    apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
-    result
+    None
 }
 
 async fn evaluate_completeness_gate(

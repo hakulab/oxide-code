@@ -28,9 +28,6 @@ use crate::bash::{MAX_SPILL_BYTES, StreamCapture, build_bash_command};
 use crate::sandbox::DenialDetector;
 use crate::{BoundedLogWriter, SandboxRuntime, ToolError, push_tail_bytes, sanitize_single_line};
 
-/// Maximum number of concurrently running background bash tasks.
-pub(crate) const MAX_CONCURRENT_TASKS: usize = 16;
-
 /// Maximum retained tail bytes per output stream (`stdout` and `stderr`).
 const TAIL_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -108,6 +105,7 @@ pub(crate) struct BackgroundTaskStore {
 
 #[derive(Debug, Default)]
 struct StoreInner {
+    max_concurrent_tasks: Option<usize>,
     running_count: usize,
     tasks: HashMap<String, Arc<TaskEntry>>,
     finished_order: VecDeque<String>,
@@ -157,9 +155,14 @@ struct TaskSnapshot {
 }
 
 impl BackgroundTaskStore {
-    /// Creates an empty background task store.
+    /// Creates an empty background task store with unbounded concurrency by default.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Updates the optional maximum number of concurrently running background bash tasks.
+    pub(crate) fn set_max_concurrent_tasks(&self, max_concurrent_tasks: Option<usize>) {
+        lock_unpoisoned(&self.inner).max_concurrent_tasks = max_concurrent_tasks;
     }
 
     /// Spawns a background shell command, pre-creates its spill log file, emits `task/started`,
@@ -506,9 +509,11 @@ impl BackgroundTaskStore {
 
     pub(crate) fn reserve_slot(&self) -> Result<ActiveSlotGuard<'_>, ToolError> {
         let mut inner = lock_unpoisoned(&self.inner);
-        if inner.running_count >= MAX_CONCURRENT_TASKS {
+        if let Some(limit) = inner.max_concurrent_tasks
+            && inner.running_count >= limit
+        {
             return Err(ToolError::PreconditionFailed(format!(
-                "maximum concurrent background tasks ({MAX_CONCURRENT_TASKS}) reached. Stop an existing task with `bash_stop` before starting another"
+                "maximum concurrent background tasks ({limit}) reached. Stop an existing task with `bash_stop` before starting another"
             )));
         }
         inner.running_count += 1;

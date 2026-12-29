@@ -57,7 +57,7 @@ pub const COMPLETENESS_GATE_SYSTEM_PROMPT: &str = indoc! {r#"
 pub enum VerdictKind {
     /// Objective or request is completely satisfied.
     Completed,
-    /// Actionable work remains, so block `Stop` and instruct the agent with `next_step`.
+    /// Actionable work remains, so enqueue `next_step` (or block `Stop` in the completeness gate).
     Continue,
     /// External blocker requires human intervention, so terminate the loop immediately.
     Blocked,

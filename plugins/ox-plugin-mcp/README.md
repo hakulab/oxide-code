@@ -118,13 +118,13 @@ headers = { Authorization = "Bearer token" }
 
 ### Top-Level Fields
 
-| Field                | Type               | Default | Description                                                                                                              |
-| -------------------- | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `defer_tools`        | `boolean`          | `true`  | Defer full MCP tool schemas until loaded on demand unless overridden on a server entry                                   |
-| `timeout_ms`         | `integer`          | `30000` | Default per-request timeout in milliseconds inherited by servers that omit `timeout_ms`                                  |
-| `startup_timeout_ms` | `integer`          | `30000` | Default startup timeout in milliseconds inherited by servers that omit `startup_timeout_ms` (falls back to `timeout_ms`) |
-| `max_list_pages`     | `integer`          | `64`    | Default maximum number of pages fetched for paginated `tools/list` and `prompts/list` requests                           |
-| `servers`            | `map<string, map>` | `{}`    | Map of server namespace names to stdio or Streamable HTTP server entries (alias `mcpServers`)                            |
+| Field                | Type               | Default  | Description                                                                                                              |
+| -------------------- | ------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `defer_tools`        | `boolean`          | `true`   | Defer full MCP tool schemas until loaded on demand unless overridden on a server entry                                   |
+| `timeout_ms`         | `integer`          | `120000` | Default per-request timeout in milliseconds inherited by servers that omit `timeout_ms`                                  |
+| `startup_timeout_ms` | `integer`          | `30000`  | Default startup timeout in milliseconds inherited by servers that omit `startup_timeout_ms` (falls back to `timeout_ms`) |
+| `max_list_pages`     | `integer`          | `64`     | Default maximum number of pages fetched for paginated `tools/list` and `prompts/list` requests                           |
+| `servers`            | `map<string, map>` | `{}`     | Map of server namespace names to stdio or Streamable HTTP server entries (alias `mcpServers`)                            |
 
 ### Stdio Server Fields
 
@@ -135,7 +135,7 @@ headers = { Authorization = "Bearer token" }
 | `env`                | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process (overrides `env_files` and inherited environment)                                            |
 | `env_files`          | `map<string, string>`  | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                                |
 | `clear_proxy`        | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` and `env_files`  |
-| `timeout_ms`         | `integer`              | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                           |
+| `timeout_ms`         | `integer`              | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `120000`)                                                          |
 | `startup_timeout_ms` | `integer`              | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
 | `max_list_pages`     | `integer`              | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                  |
 | `defer_tools`        | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
@@ -154,7 +154,7 @@ headers = { Authorization = "Bearer token" }
 | `oauth`                 | `table`               | Unset     | [OAuth 2.1 + PKCE] authentication configuration for this server                                                                                                                                     |
 | `extra_ca_certs`        | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                                                                                   |
 | `no_proxy`              | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                                                                         |
-| `timeout_ms`            | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                                                                         |
+| `timeout_ms`            | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `120000`)                                                                                                        |
 | `startup_timeout_ms`    | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`)                                               |
 | `max_list_pages`        | `integer`             | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                                                                |
 | `defer_tools`           | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                                                                                            |

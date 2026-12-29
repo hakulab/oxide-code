@@ -2564,6 +2564,11 @@
         "description": "Optional label identifying the plugin or trigger that enqueued the prompt.",
         "type": ["string", "null"]
       },
+      "steer_if_busy": {
+        "default": true,
+        "description": "Whether to inject the prompt as mid-turn steering when a turn is already active (defaults\nto `true`). When `false`, the prompt is queued to start a fresh turn after the active turn\nfinishes.",
+        "type": "boolean"
+      },
       "wake_if_idle": {
         "default": true,
         "description": "Whether to start a new turn when the target session is idle (defaults to `true`).",

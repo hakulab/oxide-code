@@ -1280,6 +1280,7 @@ mod tests {
             session_id: Some("session-root".to_owned()),
             source: Some("schedule".to_owned()),
             wake_if_idle: true,
+            steer_if_busy: true,
         })
         .await
         .expect("idle wake call");
@@ -1298,6 +1299,7 @@ mod tests {
             session_id: Some("session-root".to_owned()),
             source: Some("schedule".to_owned()),
             wake_if_idle: false,
+            steer_if_busy: true,
         })
         .await
         .expect("busy steer call");
@@ -1312,6 +1314,7 @@ mod tests {
             session_id: Some("session-root".to_owned()),
             source: Some("schedule".to_owned()),
             wake_if_idle: false,
+            steer_if_busy: true,
         })
         .await
         .expect("no-wake call");
@@ -1323,6 +1326,7 @@ mod tests {
             session_id: Some("session-other".to_owned()),
             source: Some("schedule".to_owned()),
             wake_if_idle: true,
+            steer_if_busy: true,
         })
         .await
         .expect("foreign call");

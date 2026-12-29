@@ -10,8 +10,8 @@ use thiserror::Error;
 
 use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 
-/// Default per-request timeout for MCP server calls (30 seconds).
-const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Default per-request timeout for MCP server calls (120 seconds).
+const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 /// Default per-server startup timeout for connecting and discovery (30 seconds).
 const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 30_000;
 /// Default maximum number of paginated `tools/list` or `prompts/list` pages fetched per call.

@@ -67,7 +67,7 @@ Inside an interactive daemon-backed TUI session, run [`/detach`][commands-detach
 
 Manage the daemon explicitly with [`ox daemon`][cli-daemon], attach to live sessions with [`ox attach <session-id>`][cli-attach] (supports `--observer` and `--raw`), and detach from a TUI session without stopping it via [`/detach`][commands-detach].
 
-Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (default `300`, or `0` to disable idle exit) once the idle predicate holds continuously:
+Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (default `1800`, or `0` to disable idle exit) once the idle predicate holds continuously:
 
 ```text
 attached_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
@@ -84,7 +84,7 @@ When a live daemon session has zero interactive clients attached (for example af
 | `"park"` (default) | Holds the prompt until an interactive client attaches (`ox attach <session-id>` or `/resume`) or `detached_permission_timeout_secs` elapses, then fails closed |
 | `"deny"`           | Immediately denies permission requests and cancels elicitations while detached                                                                                 |
 
-`detached_permission_timeout_secs` defaults to `300` seconds. Setting it to `0` waits indefinitely while parked.
+`detached_permission_timeout_secs` defaults to `0` (waits indefinitely while parked). Set a positive number of seconds to fail closed after a bounded wait.
 
 ## Plugin Hosting and Workspace Pooling
 

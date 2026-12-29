@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
+use crate::sandbox::ToolsPluginConfig;
 use crate::{
     BackgroundTaskStore, FileTracker, SandboxRuntime, ToolContext, ToolDisplay, ToolError,
     ToolOutput, bash, edit, format_search_summary, glob, grep, read, tasks, write,
@@ -86,9 +87,14 @@ fn dispatch_request(
 
     match req.method.as_str() {
         "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-            Ok(init) => match SandboxRuntime::from_config_value(init.config) {
-                Ok(parsed_sandbox) => {
-                    *lock_unpoisoned(&state.sandbox) = parsed_sandbox;
+            Ok(init) => match ToolsPluginConfig::from_config_value(init.config) {
+                Ok(cfg) => {
+                    *lock_unpoisoned(&state.sandbox) = cfg
+                        .sandbox
+                        .map(|spec| Arc::new(SandboxRuntime::new(spec, cfg.ox_bin)));
+                    state
+                        .task_store
+                        .set_max_concurrent_tasks(cfg.max_concurrent_tasks);
                     ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
                 }
                 Err(msg) => {

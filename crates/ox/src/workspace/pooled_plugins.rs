@@ -26,7 +26,7 @@ use super::{
 };
 
 const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
-const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
+const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_mins(15);
 const SCHEDULE_PLUGIN_NAME: &str = "schedule";
 const ENV_SCHEDULE_SCOPE: &str = "OX_SCHEDULE_SCOPE";
 const SCHEDULE_SCOPE_GLOBAL: &str = "global";
@@ -419,6 +419,7 @@ pub(super) fn session_host_enqueue_handler(
                         params.prompt,
                         params.source,
                         params.wake_if_idle,
+                        params.steer_if_busy,
                     )
                     .await)
             })

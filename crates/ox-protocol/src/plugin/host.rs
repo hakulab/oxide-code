@@ -309,6 +309,11 @@ pub struct HostEnqueuePromptParams {
     /// Whether to start a new turn when the target session is idle (defaults to `true`).
     #[serde(default = "default_true")]
     pub wake_if_idle: bool,
+    /// Whether to inject the prompt as mid-turn steering when a turn is already active (defaults
+    /// to `true`). When `false`, the prompt is queued to start a fresh turn after the active turn
+    /// finishes.
+    #[serde(default = "default_true")]
+    pub steer_if_busy: bool,
 }
 
 /// Delivery disposition returned by the host for a `host/enqueue_prompt` callback request.

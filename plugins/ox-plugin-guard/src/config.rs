@@ -19,13 +19,13 @@ use crate::render::{
 };
 
 /// Default turn cap for [`GuardKind::Agent`] rules when `max_turns` is omitted.
-pub const DEFAULT_AGENT_MAX_TURNS: usize = 5;
+pub const DEFAULT_AGENT_MAX_TURNS: usize = 10;
 
 /// Default maximum output token budget for the `[auto_classifier]` preset.
 pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 4_096;
 
 /// Default timeout in milliseconds for the `[auto_classifier]` preset.
-pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 15_000;
+pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 30_000;
 
 /// Canonical rule name assigned to the expanded `[auto_classifier]` preset rule.
 pub(crate) const AUTO_CLASSIFIER_RULE_NAME: &str = "auto-classifier";
