@@ -47,21 +47,16 @@ use crate::session_worker::ClientSessionCapabilities;
 use crate::writer::OutboundWriter;
 use crate::{AcpSession, AcpSessionRequest};
 
-struct SimpleFactory {
-    workdir: PathBuf,
-}
-
-#[async_trait]
-impl SessionFactory for SimpleFactory {
-    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+fn simple_factory(workdir: PathBuf) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
         let agent = AgentTestBuilder::new(cwd)
             .wire(wire)
             .build()
             .with_permission_handler(req.permission_handler);
         Ok(AcpSession::new(agent))
-    }
+    }))
 }
 
 #[tokio::test]
@@ -72,12 +67,7 @@ async fn session_new_rejects_nonexistent_cwd_and_pipelined_close_resume_cleans_u
     ));
     let mut cfg = SessionHostConfig::stdio(1024 * 1024);
     cfg.session_store = Some(Arc::clone(&store));
-    let host = SessionHost::new(
-        cfg,
-        Arc::new(SimpleFactory {
-            workdir: dir.path().to_path_buf(),
-        }),
-    );
+    let host = SessionHost::new(cfg, simple_factory(dir.path().to_path_buf()));
 
     let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
 
@@ -181,9 +171,7 @@ async fn observer_clients_are_rejected_on_all_mutating_session_rpcs() {
     let dir = TempDir::new().expect("tempdir");
     let host = SessionHost::new(
         SessionHostConfig::daemon(1024 * 1024),
-        Arc::new(SimpleFactory {
-            workdir: dir.path().to_path_buf(),
-        }),
+        simple_factory(dir.path().to_path_buf()),
     );
 
     let (mut owner_w, mut owner_r, owner_task) = spawn_test_connection(&host, None);
@@ -282,9 +270,7 @@ async fn client_connection_drop_detaches_client_from_host() {
     let dir = TempDir::new().expect("tempdir");
     let host = SessionHost::new(
         SessionHostConfig::daemon(1024 * 1024),
-        Arc::new(SimpleFactory {
-            workdir: dir.path().to_path_buf(),
-        }),
+        simple_factory(dir.path().to_path_buf()),
     );
 
     let (mut client_w, mut client_r, conn_task) = spawn_test_connection(&host, None);
@@ -447,15 +433,12 @@ async fn concurrent_session_resume_and_load_single_flight_share_live_worker() {
     host.shutdown_all().await;
 }
 
-struct CostFactory {
+fn cost_session_factory(
     workdir: PathBuf,
-    team_tx: Arc<Mutex<Option<mpsc::UnboundedSender<TeamEvent>>>>,
-}
-
-#[async_trait]
-impl SessionFactory for CostFactory {
-    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+    team_tx_slot: Arc<Mutex<Option<mpsc::UnboundedSender<TeamEvent>>>>,
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
         let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([events_turn([
             ResponseEvent::Usage(Usage {
                 input_tokens: 1_000_000,
@@ -480,14 +463,14 @@ impl SessionFactory for CostFactory {
             .build()
             .with_permission_handler(req.permission_handler);
         let (team_tx, team_rx) = mpsc::unbounded_channel();
-        *self.team_tx.lock().expect("lock team_tx") = Some(team_tx.clone());
+        *team_tx_slot.lock().expect("lock team_tx") = Some(team_tx.clone());
         let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
         let team = Arc::new(
             TeamHandle::with_mailbox(spawner, Arc::new(AgentMailbox::new()))
                 .with_event_sender(team_tx),
         );
         Ok(AcpSession::new(agent).with_team(team, team_rx))
-    }
+    }))
 }
 
 #[tokio::test]
@@ -516,10 +499,7 @@ async fn session_cost_seeded_from_store_and_accumulates_team_turn_cost() {
     cfg.session_store = Some(Arc::clone(&store));
     let host = SessionHost::new(
         cfg,
-        Arc::new(CostFactory {
-            workdir: dir.path().to_path_buf(),
-            team_tx: Arc::clone(&team_tx_slot),
-        }),
+        cost_session_factory(dir.path().to_path_buf(), Arc::clone(&team_tx_slot)),
     );
 
     let (mut w, mut r, conn_task) = spawn_test_connection(&host, None);
@@ -585,18 +565,15 @@ async fn session_cost_seeded_from_store_and_accumulates_team_turn_cost() {
     host.shutdown_all().await;
 }
 
-struct LifecycleFactory {
+fn lifecycle_session_factory(
     workdir_with_guard: PathBuf,
     guard_plugin: Arc<PluginClient>,
-    refreshed_with_guard: Arc<AtomicUsize>,
-    refreshed_without_guard: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl SessionFactory for LifecycleFactory {
-    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-        let cwd = req.cwd.unwrap_or_else(|| self.workdir_with_guard.clone());
-        let attach_guard = cwd == self.workdir_with_guard;
+    with_guard_refreshes: Arc<AtomicUsize>,
+    without_guard_refreshes: Arc<AtomicUsize>,
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir_with_guard.clone());
+        let attach_guard = cwd == workdir_with_guard;
         let mut cfg = AgentConfig::new(TEST_MODEL);
         if attach_guard {
             cfg.session_mode = SessionMode::Auto;
@@ -607,13 +584,13 @@ impl SessionFactory for LifecycleFactory {
             .build()
             .with_permission_handler(req.permission_handler);
         let counter = if attach_guard {
-            let plugin = Arc::clone(&self.guard_plugin);
+            let plugin = Arc::clone(&guard_plugin);
             agent = agent
                 .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&plugin)]));
             agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![plugin]))));
-            Arc::clone(&self.refreshed_with_guard)
+            Arc::clone(&with_guard_refreshes)
         } else {
-            Arc::clone(&self.refreshed_without_guard)
+            Arc::clone(&without_guard_refreshes)
         };
         Ok(
             AcpSession::new(agent).with_on_plugin_manifest_refresh(
@@ -624,7 +601,7 @@ impl SessionFactory for LifecycleFactory {
                 },
             ),
         )
-    }
+    }))
 }
 
 #[tokio::test]
@@ -645,12 +622,12 @@ async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refresh
     cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
     let host = SessionHost::new(
         cfg,
-        Arc::new(LifecycleFactory {
-            workdir_with_guard: work_a.clone(),
-            guard_plugin: Arc::clone(&guard_plugin),
-            refreshed_with_guard: Arc::clone(&refreshed_a),
-            refreshed_without_guard: Arc::clone(&refreshed_b),
-        }),
+        lifecycle_session_factory(
+            work_a.clone(),
+            Arc::clone(&guard_plugin),
+            Arc::clone(&refreshed_a),
+            Arc::clone(&refreshed_b),
+        ),
     );
 
     let (mut wa, mut ra, task_a) = spawn_test_connection(&host, None);
@@ -914,11 +891,11 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
 
     let host = SessionHost::new(
         SessionHostConfig::daemon(1024 * 1024),
-        Arc::new(EnqueueTestFactory {
-            workdir: dir.path().to_path_buf(),
-            first_entered: Arc::clone(&first_entered),
-            first_release: Arc::clone(&first_release),
-        }),
+        enqueue_test_factory(
+            dir.path().to_path_buf(),
+            Arc::clone(&first_entered),
+            Arc::clone(&first_release),
+        ),
     );
 
     assert_eq!(
@@ -1037,19 +1014,15 @@ async fn enqueue_prompt_hydrates_stopped_session_persists_turn_and_auto_closes()
             .expect("append assistant");
     }
 
-    let captured_requests = Arc::new(Mutex::new(Vec::<Request>::new()));
-    let captured_for_factory = Arc::clone(&captured_requests);
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("hydrated reply")]));
+    let wire_for_factory = Arc::clone(&wire);
     let shutdown_called = Arc::new(AtomicBool::new(false));
     let shutdown_for_factory = Arc::clone(&shutdown_called);
 
     let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
         let cwd = req.cwd.expect("hydrated session receives persisted cwd");
-        let wire = Arc::new(RecordingWire {
-            captured: Arc::clone(&captured_for_factory),
-            reply: "hydrated reply".to_owned(),
-        });
         let agent = AgentTestBuilder::new(cwd)
-            .wire(wire)
+            .wire(Arc::clone(&wire_for_factory) as Arc<dyn Wire>)
             .build()
             .with_permission_handler(req.permission_handler);
         let flag = Arc::clone(&shutdown_for_factory);
@@ -1088,7 +1061,7 @@ async fn enqueue_prompt_hydrates_stopped_session_persists_turn_and_auto_closes()
         "hydrated session shutdown hook must run before exiting"
     );
 
-    let requests = lock_unpoisoned(&captured_requests);
+    let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 1);
     let texts: Vec<String> = requests[0].messages.iter().map(message_text).collect();
     assert_eq!(
@@ -1137,11 +1110,11 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
     cfg.session_store = Some(Arc::clone(&store));
     let host = SessionHost::new(
         cfg,
-        Arc::new(EnqueueTestFactory {
-            workdir: workdir.clone(),
-            first_entered: Arc::clone(&first_entered),
-            first_release: Arc::clone(&first_release),
-        }),
+        enqueue_test_factory(
+            workdir.clone(),
+            Arc::clone(&first_entered),
+            Arc::clone(&first_release),
+        ),
     );
 
     let entered_wait = first_entered.notified();
@@ -1460,12 +1433,7 @@ async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mo
 
     let mut daemon_cfg = SessionHostConfig::daemon(1024 * 1024);
     daemon_cfg.session_store = Some(Arc::clone(&store));
-    let daemon_host = SessionHost::new(
-        daemon_cfg,
-        Arc::new(SimpleFactory {
-            workdir: workdir.clone(),
-        }),
-    );
+    let daemon_host = SessionHost::new(daemon_cfg, simple_factory(workdir.clone()));
 
     assert_eq!(
         daemon_host
@@ -1495,7 +1463,7 @@ async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mo
 
     let mut stdio_cfg = SessionHostConfig::stdio(1024 * 1024);
     stdio_cfg.session_store = Some(Arc::clone(&store));
-    let stdio_host = SessionHost::new(stdio_cfg, Arc::new(SimpleFactory { workdir }));
+    let stdio_host = SessionHost::new(stdio_cfg, simple_factory(workdir));
     assert_eq!(
         stdio_host
             .enqueue_prompt("stopped-ok", "wake".to_owned(), None, true)
@@ -1588,23 +1556,6 @@ fn message_text(msg: &ox_core::message::Message) -> String {
         .collect::<String>()
 }
 
-struct RecordingWire {
-    captured: Arc<Mutex<Vec<Request>>>,
-    reply: String,
-}
-
-#[async_trait]
-impl Wire for RecordingWire {
-    async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
-        lock_unpoisoned(&self.captured).push(req);
-        let reply = self.reply.clone();
-        Ok(Box::pin(futures_util::stream::iter(vec![
-            Ok(ResponseEvent::TextDelta(reply)),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ])))
-    }
-}
-
 struct EnqueueGatedWire {
     calls: AtomicUsize,
     first_entered: Arc<Notify>,
@@ -1634,27 +1585,24 @@ impl Wire for EnqueueGatedWire {
     }
 }
 
-struct EnqueueTestFactory {
+fn enqueue_test_factory(
     workdir: PathBuf,
     first_entered: Arc<Notify>,
     first_release: Arc<Notify>,
-}
-
-#[async_trait]
-impl SessionFactory for EnqueueTestFactory {
-    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
         let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
             calls: AtomicUsize::new(0),
-            first_entered: Arc::clone(&self.first_entered),
-            first_release: Arc::clone(&self.first_release),
+            first_entered: Arc::clone(&first_entered),
+            first_release: Arc::clone(&first_release),
         });
         let agent = AgentTestBuilder::new(cwd)
             .wire(wire)
             .build()
             .with_permission_handler(req.permission_handler);
         Ok(AcpSession::new(agent))
-    }
+    }))
 }
 
 async fn wait_for_broadcast_texts(
@@ -1841,9 +1789,7 @@ async fn session_close_if_last_client_detaches_multi_client_and_closes_when_last
     let dir = TempDir::new().expect("tempdir");
     let host = SessionHost::new(
         SessionHostConfig::daemon(1024 * 1024),
-        Arc::new(SimpleFactory {
-            workdir: dir.path().to_path_buf(),
-        }),
+        simple_factory(dir.path().to_path_buf()),
     );
 
     let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
@@ -1942,9 +1888,7 @@ async fn session_close_without_if_last_client_closes_unconditionally() {
     let dir = TempDir::new().expect("tempdir");
     let host = SessionHost::new(
         SessionHostConfig::daemon(1024 * 1024),
-        Arc::new(SimpleFactory {
-            workdir: dir.path().to_path_buf(),
-        }),
+        simple_factory(dir.path().to_path_buf()),
     );
 
     let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
@@ -2016,8 +1960,8 @@ async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
     let store = Arc::new(Mutex::new(
         SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
     ));
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let host = spawn_capturing_inject_host(&dir, &store, &captured);
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("explained")]));
+    let host = scripted_wire_host(&dir, &store, &wire);
     let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
 
     let init = send_test_rpc(
@@ -2093,12 +2037,14 @@ async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
     .await;
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
 
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 1);
     assert_eq!(
-        *lock_unpoisoned(&captured),
-        vec![vec![
+        requests[0].messages,
+        vec![
             ox_core::message::Message::user(injected_text),
             ox_core::message::Message::user("explain this"),
-        ]]
+        ]
     );
     let persisted = lock_unpoisoned(&store)
         .load_hydrated_active_messages(&session_id)
@@ -2118,38 +2064,21 @@ async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
     host.shutdown_all().await;
 }
 
-fn spawn_capturing_inject_host(
+fn scripted_wire_host(
     dir: &TempDir,
     store: &Arc<Mutex<SessionStore>>,
-    captured: &Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+    wire: &Arc<ScriptedWire>,
 ) -> Arc<SessionHost> {
-    struct CapturingWire {
-        captured: Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
-    }
-
-    #[async_trait]
-    impl Wire for CapturingWire {
-        async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
-            lock_unpoisoned(&self.captured).push(req.messages);
-            let events = vec![
-                Ok(ResponseEvent::TextDelta("explained".to_owned())),
-                Ok(ResponseEvent::Done(StopReason::EndTurn)),
-            ];
-            Ok(Box::pin(futures_util::stream::iter(events)))
-        }
-    }
-
-    let wire_captured = Arc::clone(captured);
+    let wire_for_factory = Arc::clone(wire);
     let workdir = dir.path().to_path_buf();
     let mut cfg = SessionHostConfig::daemon(1024 * 1024);
     cfg.session_store = Some(Arc::clone(store));
     SessionHost::new(
         cfg,
         Arc::new(ClosureSessionFactory(move |_req| {
-            let wire = Arc::new(CapturingWire {
-                captured: Arc::clone(&wire_captured),
-            });
-            let agent = AgentTestBuilder::new(workdir.clone()).wire(wire).build();
+            let agent = AgentTestBuilder::new(workdir.clone())
+                .wire(Arc::clone(&wire_for_factory) as Arc<dyn Wire>)
+                .build();
             Ok(AcpSession::new(agent))
         })),
     )
@@ -2306,57 +2235,15 @@ async fn session_inject_context_rejects_while_turn_is_running() {
 #[tokio::test]
 async fn invoke_plugin_command_forwards_render_context_privately_for_interactive_and_observer() {
     let dir = TempDir::new().expect("tempdir");
-    let workdir = dir.path().to_path_buf();
     let (plugin, captured) = spawn_stats_view_plugin().await;
-
-    let plugin_for_factory = Arc::clone(&plugin);
-    let host = SessionHost::new(
-        SessionHostConfig::daemon(1024 * 1024),
-        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
-            let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| workdir.clone()))
-                .wire(Arc::new(ScriptedWire::from_turns([])))
-                .build();
-            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
-                Arc::clone(&plugin_for_factory),
-            ]))));
-            Ok(AcpSession::new(agent))
-        })),
-    );
+    let host = build_stats_plugin_host(dir.path().to_path_buf(), Arc::clone(&plugin), None);
 
     let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
     let (mut obs_w, mut obs_r, obs_task) =
         spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
 
-    let created = send_test_rpc(
-        &mut c1_w,
-        &mut c1_r,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "session/new",
-            "params": { "cwd": dir.path().display().to_string() }
-        }),
-    )
-    .await;
-    let session_id = created["result"]["sessionId"]
-        .as_str()
-        .expect("sessionId")
-        .to_owned();
-    // Drain initial `available_commands_update` on c1.
-    _ = read_test_frame(&mut c1_r).await;
-
-    let attached = send_test_rpc(
-        &mut obs_w,
-        &mut obs_r,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "test/attach_observer",
-            "params": { "sessionId": session_id }
-        }),
-    )
-    .await;
-    assert!(attached.get("result").is_some());
+    let session_id =
+        open_session_with_observer(dir.path(), &mut c1_w, &mut c1_r, &mut obs_w, &mut obs_r).await;
 
     let render_c1 = json!({ "width": 100, "height": 28 });
     let result1 = invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "week", &render_c1).await;
@@ -2802,12 +2689,7 @@ async fn session_list_does_not_block_current_thread_runtime_while_store_mutex_is
 
     let mut cfg = SessionHostConfig::stdio(1024 * 1024);
     cfg.session_store = Some(Arc::clone(&store));
-    let host = SessionHost::new(
-        cfg,
-        Arc::new(SimpleFactory {
-            workdir: dir.path().to_path_buf(),
-        }),
-    );
+    let host = SessionHost::new(cfg, simple_factory(dir.path().to_path_buf()));
 
     let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
     let init = send_test_rpc(

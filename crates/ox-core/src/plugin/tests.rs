@@ -8,7 +8,6 @@ use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ox_sys::process::{is_pid_alive, wait_for_pid_file};
 use ox_sys::sync::lock_unpoisoned;
 use tempfile::tempdir;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::Notify;
 
 use super::*;
@@ -254,45 +253,39 @@ async fn shutdown_succeeds_when_peer_closes_without_replying() {
 
 #[tokio::test]
 async fn shutdown_succeeds_when_peer_stdin_breaks_before_reply() {
-    let (client_read, mut peer_write) = tokio::io::duplex(4096);
-    let (client_write, peer_read) = tokio::io::duplex(4096);
+    let reader_dropped = Arc::new(Notify::new());
+    let reader_dropped_ref = Arc::clone(&reader_dropped);
+    let keep_stdout_open = Arc::new(Notify::new());
+    let keep_stdout_ref = Arc::clone(&keep_stdout_open);
 
-    let handshake = async {
-        let mut reader = BufReader::new(peer_read);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read initialize");
-        let reply = format!(
-            "{}\n",
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": test_manifest("broken-pipe-shutdown"),
-            })
-        );
-        peer_write
-            .write_all(reply.as_bytes())
-            .await
-            .expect("write initialize reply");
-        peer_write.flush().await.expect("flush initialize reply");
-    };
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Some(Duration::from_secs(2)),
+        Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            let init = peer.read_message().await.expect("read initialize");
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("broken-pipe-shutdown"))
+                    .expect("serialize manifest"),
+            )
+            .await;
+            let (reader, writer) = peer.into_parts();
+            drop(reader);
+            reader_dropped_ref.notify_one();
+            keep_stdout_ref.notified().await;
+            drop(writer);
+        },
+    )
+    .await
+    .expect("initialize client");
 
-    let (client, ()) = tokio::join!(
-        PluginClient::from_io(
-            client_read,
-            client_write,
-            Value::Null,
-            Some(Duration::from_secs(2)),
-            Arc::new(NoopHostCallback),
-        ),
-        handshake,
-    );
-    let client = client.expect("initialize client");
-
+    reader_dropped.notified().await;
     client
         .shutdown()
         .await
         .expect("shutdown should treat broken pipe as already shut down");
-    drop(peer_write);
+    keep_stdout_open.notify_one();
 }
 
 #[tokio::test]
@@ -1630,56 +1623,40 @@ async fn reload_refreshes_negotiated_protocol_capabilities() {
 
 #[tokio::test]
 async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
-    let (client_io, server_io) = tokio::io::duplex(4096);
-    let (client_read, client_write) = tokio::io::split(client_io);
-    let (server_read, mut server_write) = tokio::io::split(server_io);
     let seen_notifications = Arc::new(StdMutex::new(Vec::new()));
     let seen_notifications_ref = Arc::clone(&seen_notifications);
-
     let manifest = test_manifest("raw");
-    tokio::spawn(async move {
-        let mut reader = tokio::io::BufReader::new(server_read);
-        while let Ok(Some(line)) = ox_jsonrpc::read_line(&mut reader).await {
-            let req = ox_jsonrpc::parse_request(&line).expect("parse request");
-            let params = req.params.unwrap_or(Value::Null);
-            match (req.id, req.method.as_str()) {
-                (Some(id), "initialize") => {
-                    let resp = ox_jsonrpc::Response::ok(
-                        id,
-                        serde_json::to_value(&manifest).expect("serialize manifest"),
-                    );
-                    ox_jsonrpc::write_message(&mut server_write, &resp)
-                        .await
-                        .expect("write init response");
-                }
-                (Some(id), "custom/echo") => {
-                    let resp = ox_jsonrpc::Response::ok(id, params);
-                    ox_jsonrpc::write_message(&mut server_write, &resp)
-                        .await
-                        .expect("write echo response");
-                }
-                (None, method) => {
-                    seen_notifications_ref
-                        .lock()
-                        .unwrap()
-                        .push((method.to_owned(), params));
-                }
-                (Some(id), method) => {
-                    let resp = ox_jsonrpc::Response::err(id, RpcError::method_not_found(method));
-                    ox_jsonrpc::write_message(&mut server_write, &resp)
-                        .await
-                        .expect("write error response");
-                }
-            }
-        }
-    });
 
-    let client = PluginClient::from_io(
-        client_read,
-        client_write,
+    let client = ScriptedPlugin::from_peer(
         Value::Null,
         Duration::from_secs(2),
         Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            while let Some(msg) = peer.read_message().await {
+                let method = msg["method"].as_str().unwrap_or("");
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                match (msg.get("id"), method) {
+                    (Some(id), "initialize") => {
+                        peer.respond_ok(
+                            id,
+                            serde_json::to_value(&manifest).expect("serialize manifest"),
+                        )
+                        .await;
+                    }
+                    (Some(id), "custom/echo") => peer.respond_ok(id, params).await,
+                    (None, method) => {
+                        seen_notifications_ref
+                            .lock()
+                            .unwrap()
+                            .push((method.to_owned(), params));
+                    }
+                    (Some(id), method) => {
+                        peer.respond_err(id, &RpcError::method_not_found(method))
+                            .await;
+                    }
+                }
+            }
+        },
     )
     .await
     .unwrap();
@@ -2527,35 +2504,29 @@ async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
 
 #[tokio::test]
 async fn stream_backed_from_io_plugin_does_not_respawn_and_rejects_reload() {
-    let (client_io, server_io) = tokio::io::duplex(4096);
-    let (client_read, client_write) = tokio::io::split(client_io);
-    let (server_read, mut server_write) = tokio::io::split(server_io);
     let manifest = test_manifest("stream-only");
+    let peer_exited = Arc::new(Notify::new());
+    let peer_exited_ref = Arc::clone(&peer_exited);
 
-    let server = tokio::spawn(async move {
-        let mut reader = tokio::io::BufReader::new(server_read);
-        if let Ok(Some(line)) = ox_jsonrpc::read_line(&mut reader).await {
-            let req = ox_jsonrpc::parse_request(&line).expect("parse init");
-            let resp = ox_jsonrpc::Response::ok(
-                req.id.expect("init id"),
-                serde_json::to_value(&manifest).expect("manifest json"),
-            );
-            ox_jsonrpc::write_message(&mut server_write, &resp)
-                .await
-                .expect("write init");
-        }
-    });
-
-    let client = PluginClient::from_io(
-        client_read,
-        client_write,
+    let client = ScriptedPlugin::from_peer(
         Value::Null,
         Duration::from_secs(2),
         Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            if let Some(msg) = peer.read_message().await {
+                peer.respond_ok(
+                    &msg["id"],
+                    serde_json::to_value(&manifest).expect("manifest json"),
+                )
+                .await;
+            }
+            drop(peer);
+            peer_exited_ref.notify_one();
+        },
     )
     .await
     .expect("from_io init");
-    server.await.expect("server exit");
+    peer_exited.notified().await;
 
     let err = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -2614,49 +2585,35 @@ async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconn
     let callback = Arc::new(DisconnectCallback {
         disconnected: Arc::clone(&disconnected),
     });
-
-    let (client_io, peer_io) = tokio::io::duplex(4096);
-    let (client_read, client_write) = tokio::io::split(client_io);
-    let (peer_read, mut peer_write) = tokio::io::split(peer_io);
     let manifest_json = serde_json::to_value(&manifest).expect("serialize manifest");
-
-    let peer_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(peer_read);
-        let mut line = String::new();
-        for _ in 0..3 {
-            line.clear();
-            let n = reader.read_line(&mut line).await.expect("read request");
-            assert!(n > 0, "unexpected EOF from client");
-            let req: Value = serde_json::from_str(&line).expect("parse request");
-            let id = req["id"].clone();
-            let method = req["method"].as_str().unwrap_or("");
-            let result = match method {
-                "initialize" => manifest_json.clone(),
-                METHOD_TASK_CANCEL => {
-                    let task_id = req["params"]["task_id"].as_str().unwrap_or("");
-                    json!({ "cancelled": task_id == "task-1" })
-                }
-                other => panic!("unexpected RPC method: {other}"),
-            };
-            let reply = format!(
-                "{}\n",
-                json!({ "jsonrpc": "2.0", "id": id, "result": result })
-            );
-            peer_write
-                .write_all(reply.as_bytes())
-                .await
-                .expect("write reply");
-            peer_write.flush().await.expect("flush reply");
-        }
-    });
+    let peer_done = Arc::new(Notify::new());
+    let peer_done_ref = Arc::clone(&peer_done);
 
     let client = Arc::new(
-        PluginClient::from_io(
-            client_read,
-            client_write,
+        ScriptedPlugin::from_peer(
             Value::Null,
             Duration::from_secs(2),
             callback,
+            move |mut peer| async move {
+                for _ in 0..3 {
+                    let req = peer
+                        .read_message()
+                        .await
+                        .expect("unexpected EOF from client");
+                    let method = req["method"].as_str().unwrap_or("");
+                    let result = match method {
+                        "initialize" => manifest_json.clone(),
+                        METHOD_TASK_CANCEL => {
+                            let task_id = req["params"]["task_id"].as_str().unwrap_or("");
+                            json!({ "cancelled": task_id == "task-1" })
+                        }
+                        other => panic!("unexpected RPC method: {other}"),
+                    };
+                    peer.respond_ok(&req["id"], result).await;
+                }
+                drop(peer);
+                peer_done_ref.notify_one();
+            },
         )
         .await
         .expect("connect client"),
@@ -2682,7 +2639,7 @@ async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconn
         TaskCancelResult { cancelled: false }
     );
 
-    peer_task.await.expect("peer task finished and closed pipe");
+    peer_done.notified().await;
     tokio::time::timeout(Duration::from_secs(2), disconnected.notified())
         .await
         .expect("handle_disconnect should fire on transport EOF");
@@ -3201,7 +3158,8 @@ async fn auth_resolve_crash_recovery_replays_normal_but_forbids_force_refresh() 
 
 #[tokio::test]
 async fn auth_login_status_and_logout_round_trip_and_support_cancellation() {
-    let client = connect_auth_rpc_peer().await;
+    let hang_login_seen = Arc::new(Notify::new());
+    let client = connect_auth_rpc_peer(Arc::clone(&hang_login_seen)).await;
 
     let login = client
         .auth_login(&AuthLoginParams {
@@ -3218,7 +3176,7 @@ async fn auth_login_status_and_logout_round_trip_and_support_cancellation() {
     let cancel = CancellationToken::new();
     let cancel_trigger = cancel.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        hang_login_seen.notified().await;
         cancel_trigger.cancel();
     });
     let cancel_err = client
@@ -3259,7 +3217,7 @@ async fn auth_login_status_and_logout_round_trip_and_support_cancellation() {
     assert_eq!(logout.message.as_deref(), Some("cleared"));
 }
 
-async fn connect_auth_rpc_peer() -> PluginClient {
+async fn connect_auth_rpc_peer(hang_login_seen: Arc<Notify>) -> PluginClient {
     let mut manifest = test_manifest("auth-rpc");
     manifest.capabilities.provider_auth = true;
 
@@ -3303,6 +3261,7 @@ async fn connect_auth_rpc_peer() -> PluginClient {
                             )
                             .await;
                         } else {
+                            hang_login_seen.notify_one();
                             let cancel_msg = peer.read_message().await.expect("cancel message");
                             assert_eq!(
                                 cancel_msg.get("method").and_then(Value::as_str),

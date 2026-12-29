@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use async_trait::async_trait;
 use futures_util::stream;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream};
 
 use crate::agent::{Agent, AgentConfig};
 use crate::catalog::{CatalogModel, InputModality};
@@ -414,16 +415,21 @@ impl SessionSeed {
 
 /// Plugin-side handle to an in-memory NDJSON JSON-RPC stream paired with a [`PluginClient`].
 pub struct PluginPeer {
-    reader: BufReader<ReadHalf<DuplexStream>>,
-    writer: WriteHalf<DuplexStream>,
+    reader: BufReader<DuplexStream>,
+    writer: DuplexStream,
 }
 
 impl PluginPeer {
-    fn new(reader: ReadHalf<DuplexStream>, writer: WriteHalf<DuplexStream>) -> Self {
+    fn new(reader: DuplexStream, writer: DuplexStream) -> Self {
         Self {
             reader: BufReader::new(reader),
             writer,
         }
+    }
+
+    /// Consumes the peer and returns its independent reader and writer streams.
+    pub fn into_parts(self) -> (BufReader<DuplexStream>, DuplexStream) {
+        (self.reader, self.writer)
     }
 
     /// Reads the next non-empty NDJSON message from the host, returning `None` on EOF.
@@ -614,9 +620,8 @@ impl ScriptedPlugin {
         F: FnOnce(PluginPeer) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let (client_io, peer_io) = tokio::io::duplex(DUPLEX_BUF_SIZE);
-        let (client_read, client_write) = tokio::io::split(client_io);
-        let (peer_read, peer_write) = tokio::io::split(peer_io);
+        let (client_read, peer_write) = tokio::io::duplex(DUPLEX_BUF_SIZE);
+        let (peer_read, client_write) = tokio::io::duplex(DUPLEX_BUF_SIZE);
 
         tokio::spawn(driver(PluginPeer::new(peer_read, peer_write)));
 
@@ -816,12 +821,16 @@ pub fn test_catalog_model(
     }
 }
 
+type StubExecuteFuture = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send>>;
+type StubExecuteHandler = Box<dyn Fn(Value) -> StubExecuteFuture + Send + Sync>;
+
 /// Minimal [`Tool`] stub returning configurable output and counting executions for tests.
 pub struct StubTool {
     spec: ToolSpec,
     output: String,
     available: AtomicBool,
     calls: AtomicUsize,
+    execute: Option<StubExecuteHandler>,
 }
 
 impl StubTool {
@@ -842,6 +851,7 @@ impl StubTool {
             output: "ok".to_owned(),
             available: AtomicBool::new(true),
             calls: AtomicUsize::new(0),
+            execute: None,
         }
     }
 
@@ -856,6 +866,19 @@ impl StubTool {
     #[must_use]
     pub fn with_output(mut self, output: impl Into<String>) -> Self {
         self.output = output.into();
+        self
+    }
+
+    /// Registers a custom async handler for [`Tool::execute`].
+    ///
+    /// Execution counts are still incremented before invoking `handler`.
+    #[must_use]
+    pub fn on_execute<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
+    {
+        self.execute = Some(Box::new(move |args| Box::pin(handler(args))));
         self
     }
 
@@ -908,9 +931,13 @@ impl Tool for StubTool {
         self.available.load(Ordering::Relaxed)
     }
 
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(ToolOutput::ok(self.output.clone()))
+        if let Some(handler) = &self.execute {
+            handler(args).await
+        } else {
+            Ok(ToolOutput::ok(self.output.clone()))
+        }
     }
 }
 

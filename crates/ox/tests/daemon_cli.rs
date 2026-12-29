@@ -38,48 +38,22 @@ fn acp_bridge_and_run_reject_conflicting_daemon_client_overrides_before_connecti
         "[daemon]\nenabled = true",
     );
 
-    for flags in [&["--daemon"][..], &[]] {
-        let output = isolated_ox_cmd(dir.path())
-            .args(["acp", "--mode", "plan"])
-            .args(flags)
-            .output()
-            .expect("run ox acp");
-        assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("--mode") && stderr.contains("--no-daemon"),
-            "{stderr}"
-        );
-    }
-
-    // `--trust`, `--config`, `--session-db`, and `--no-session` are rejected in both
-    // `ox run --daemon` and `ox acp --daemon` so per-invocation overrides cannot diverge from or
-    // widen the shared daemon.
-    for (subcommand, base_args) in [
-        ("run", &["run", "--daemon", "-p", "hi"][..]),
-        ("acp", &["acp", "--daemon"][..]),
+    // Smoke-check one conflicting flag per daemon client subcommand; the full flag matrix is
+    // covered by unit tests in `ox::daemon::tests`.
+    for (flag, args) in [
+        ("--mode", &["acp", "--mode", "plan"][..]),
+        ("--trust", &["run", "--daemon", "--trust", "-p", "hi"][..]),
     ] {
-        for (flag, extra) in [
-            ("--trust", &["--trust"][..]),
-            ("--no-session", &["--no-session"][..]),
-            ("--session-db", &["--session-db", "/tmp/other.db"][..]),
-            ("--config", &["--config", "/tmp/other.toml"][..]),
-        ] {
-            let out = isolated_ox_cmd(dir.path())
-                .args(base_args)
-                .args(extra)
-                .output()
-                .expect("run daemon client command");
-            assert!(
-                !out.status.success(),
-                "{subcommand} {flag} must be rejected"
-            );
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                stderr.contains(flag) && stderr.contains("--no-daemon"),
-                "subcommand={subcommand} flag={flag} stderr={stderr}"
-            );
-        }
+        let out = isolated_ox_cmd(dir.path())
+            .args(args)
+            .output()
+            .expect("run daemon client command");
+        assert!(!out.status.success(), "{args:?} must be rejected");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(flag) && stderr.contains("--no-daemon"),
+            "args={args:?} stderr={stderr}"
+        );
     }
 }
 
@@ -162,19 +136,7 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
     )
     .await;
 
-    let mut stop_cmd = isolated_ox_cmd(dir.path());
-    stop_cmd.args([
-        "daemon",
-        "stop",
-        "--socket",
-        &socket_path.display().to_string(),
-    ]);
-    let out = run_blocking_output(stop_cmd, "ox daemon stop").await;
-    assert!(
-        out.status.success(),
-        "stop failed: stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    stop_isolated_daemon_gracefully(dir.path(), &socket_path).await;
     assert!(
         !ox_sys::process::is_pid_alive(restarted_pid),
         "restarted daemon PID {restarted_pid} must be dead immediately after `ox daemon stop`"
@@ -235,19 +197,7 @@ async fn daemon_stop_waits_until_daemon_and_slow_plugin_exit() {
         "slow plugin must not have shut down before `ox daemon stop`"
     );
 
-    let mut stop_cmd = isolated_ox_cmd(dir.path());
-    stop_cmd.args([
-        "daemon",
-        "stop",
-        "--socket",
-        &socket_path.display().to_string(),
-    ]);
-    let out = run_blocking_output(stop_cmd, "ox daemon stop").await;
-    assert!(
-        out.status.success(),
-        "stop failed: stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    stop_isolated_daemon_gracefully(dir.path(), &socket_path).await;
     assert!(
         !ox_sys::process::is_pid_alive(daemon_pid),
         "daemon PID {daemon_pid} must be dead immediately after `ox daemon stop`"
@@ -1163,29 +1113,8 @@ async fn exercise_run_and_attach(workdir: &Path, socket_path: &Path) {
         "unexpected stdout: {run_stdout}"
     );
 
-    let mut detach_cmd = isolated_ox_cmd(workdir);
-    detach_cmd.args([
-        "run",
-        "--daemon",
-        "--detach",
-        "--socket",
-        &socket_path.display().to_string(),
-        "-C",
-        &workdir.display().to_string(),
-        "-p",
-        "detached turn",
-    ]);
-    let out = run_blocking_output(detach_cmd, "ox run --daemon --detach").await;
-    assert!(
-        out.status.success(),
-        "ox run --daemon --detach failed: stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let detached_session_id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert!(
-        !detached_session_id.is_empty(),
-        "expected detached session ID"
-    );
+    let detached_session_id =
+        run_detached_prompt(workdir, socket_path, workdir, "detached turn").await;
 
     let mut attach_cmd = isolated_ox_cmd(workdir);
     attach_cmd
@@ -1223,87 +1152,69 @@ async fn exercise_run_and_attach(workdir: &Path, socket_path: &Path) {
 }
 
 async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path) {
-    let mut acp_cmd = isolated_ox_cmd(workdir);
-    acp_cmd
-        .args([
-            "acp",
-            "--daemon",
-            "--socket",
-            &socket_path.display().to_string(),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    tokio::task::spawn_blocking(move || {
-        let mut child = acp_cmd.spawn().expect("spawn ox acp --daemon");
-        let mut stdin = child.stdin.take().expect("stdin");
-        let stdout = child.stdout.take().expect("stdout");
-        let mut reader = BufReader::new(stdout);
-
-        writeln!(
-            stdin,
-            "{}",
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } })
-        )
-        .expect("write init");
-        stdin.flush().expect("flush init");
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read init resp");
-        let init_resp: Value = serde_json::from_str(&line).expect("parse init resp");
-        assert_eq!(init_resp["id"], json!(1));
-        assert_eq!(init_resp["result"]["protocolVersion"], json!(1));
-
-        writeln!(
-            stdin,
-            "{}",
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {} })
-        )
-        .expect("write shutdown");
-        stdin.flush().expect("flush shutdown");
-        line.clear();
-        reader.read_line(&mut line).expect("read shutdown resp");
-        let shut_resp: Value = serde_json::from_str(&line).expect("parse shutdown resp");
-        assert_eq!(shut_resp["id"], json!(2));
-        drop(stdin);
-
-        let status = child.wait().expect("wait acp bridge");
-        assert!(status.success(), "acp bridge exited with {status}");
-    })
-    .await
-    .expect("acp bridge task ok");
+    let socket = socket_path.display().to_string();
+    let responses = run_acp_rpc_roundtrip(
+        workdir,
+        &["acp", "--daemon", "--socket", &socket],
+        vec![
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": 1 }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {} }),
+        ],
+    )
+    .await;
+    assert_eq!(responses[0]["id"], json!(1));
+    assert_eq!(responses[0]["result"]["protocolVersion"], json!(1));
+    assert_eq!(responses[1]["id"], json!(2));
 }
 
 async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
+    let socket = socket_path.display().to_string();
+    let responses = run_acp_rpc_roundtrip(
+        workdir,
+        &["acp", "--socket", &socket],
+        vec![json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })],
+    )
+    .await;
+    let resp = &responses[0];
+    assert_eq!(resp["id"], json!(1));
+    assert!(resp.get("error").is_none(), "unexpected error: {resp}");
+}
+
+async fn run_acp_rpc_roundtrip(workdir: &Path, args: &[&str], requests: Vec<Value>) -> Vec<Value> {
     let mut acp_cmd = isolated_ox_cmd(workdir);
     acp_cmd
-        .args(["acp", "--socket", &socket_path.display().to_string()])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
     tokio::task::spawn_blocking(move || {
-        let mut child = acp_cmd.spawn().expect("spawn standalone ox acp");
+        let mut child = acp_cmd.spawn().expect("spawn ox acp");
         let mut stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
         let mut reader = BufReader::new(stdout);
-        writeln!(
-            stdin,
-            "{}",
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })
-        )
-        .expect("write shutdown");
-        stdin.flush().expect("flush shutdown");
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read shutdown resp");
-        let resp: Value = serde_json::from_str(&line).expect("parse shutdown resp");
-        assert_eq!(resp["id"], json!(1));
-        assert!(resp.get("error").is_none(), "unexpected error: {resp}");
+        let mut responses = Vec::with_capacity(requests.len());
+
+        for req in requests {
+            writeln!(stdin, "{req}").expect("write acp request");
+            stdin.flush().expect("flush acp request");
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read acp response");
+            responses.push(serde_json::from_str(&line).expect("parse acp response"));
+        }
         drop(stdin);
-        let status = child.wait().expect("wait acp");
-        assert!(status.success(), "acp exited with {status}");
+
+        let status = child.wait().expect("wait ox acp");
+        assert!(status.success(), "ox acp exited with {status}");
+        responses
     })
     .await
-    .expect("acp task ok");
+    .expect("acp roundtrip task ok")
 }
 
 fn ensure_goal_plugin_built() {
@@ -1430,27 +1341,8 @@ async fn exercise_restarted_daemon_idles_with_stale_goal(
     )
     .expect("write stale goal");
 
-    let mut auto_cmd = isolated_ox_cmd(root);
-    auto_cmd
-        .args([
-            "daemon",
-            "start",
-            "--foreground",
-            "--auto-started",
-            "--no-session",
-            "--socket",
-            &socket_path.display().to_string(),
-            "--config",
-            &config_path.display().to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let daemon_guard = ForegroundDaemonGuard::new(
-        tokio::process::Command::from(auto_cmd)
-            .spawn()
-            .expect("spawn auto-started daemon"),
-    );
+    let daemon_guard =
+        spawn_auto_started_daemon(root, None, socket_path, config_path, &["--no-session"]);
 
     let mut client = ox_daemon::wait_for_daemon_connect(socket_path, Duration::from_secs(10))
         .await
@@ -1629,28 +1521,13 @@ async fn restart_auto_daemon_in_other_cwd_and_verify_hydration(
     sid: &str,
     server: &MockServer,
 ) {
-    let mut auto_cmd = isolated_ox_cmd(root);
-    auto_cmd
-        .current_dir(workdir_b)
-        .args([
-            "daemon",
-            "start",
-            "--foreground",
-            "--auto-started",
-            "--socket",
-            &socket_path.display().to_string(),
-            "--config",
-            &config_path.display().to_string(),
-            "--session-db",
-            &session_db.display().to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let daemon_guard = ForegroundDaemonGuard::new(
-        tokio::process::Command::from(auto_cmd)
-            .spawn()
-            .expect("spawn auto-started daemon in workdir_b"),
+    let session_db_str = session_db.display().to_string();
+    let daemon_guard = spawn_auto_started_daemon(
+        root,
+        Some(workdir_b),
+        socket_path,
+        config_path,
+        &["--session-db", &session_db_str],
     );
 
     let mut restarted_client =
@@ -1705,6 +1582,39 @@ async fn restart_auto_daemon_in_other_cwd_and_verify_hydration(
             "Hydrated turn after restart.",
         ]
     );
+}
+
+fn spawn_auto_started_daemon(
+    root: &Path,
+    cwd: Option<&Path>,
+    socket_path: &Path,
+    config_path: &Path,
+    extra_args: &[&str],
+) -> ForegroundDaemonGuard {
+    let mut auto_cmd = isolated_ox_cmd(root);
+    if let Some(dir) = cwd {
+        auto_cmd.current_dir(dir);
+    }
+    auto_cmd
+        .args([
+            "daemon",
+            "start",
+            "--foreground",
+            "--auto-started",
+            "--socket",
+            &socket_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+        ])
+        .args(extra_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    ForegroundDaemonGuard::new(
+        tokio::process::Command::from(auto_cmd)
+            .spawn()
+            .expect("spawn auto-started daemon"),
+    )
 }
 
 struct ForegroundDaemonGuard {

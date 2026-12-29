@@ -42,7 +42,16 @@ impl Drop for LockGuard {
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
-    _lock_file: LockGuard,
+    // Held until `Drop` so the companion `.lock` file stays exclusively locked for the socket's
+    // lifetime.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "held for its Drop impl to keep the companion lock file locked"
+        )
+    )]
+    lock_file: LockGuard,
 }
 
 impl SocketGuard {
@@ -146,7 +155,7 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let listener = UnixListener::bind(path)?;
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
-        _lock_file: lock_file,
+        lock_file,
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
@@ -472,11 +481,7 @@ mod tests {
 
         let (listener, guard) =
             bind_private_unix_listener(&sock_path).expect("bind initial listener");
-        #[expect(
-            clippy::used_underscore_binding,
-            reason = "test clones the private lock guard fd to simulate a concurrent posix_spawn"
-        )]
-        let cloned_lock_fd = guard._lock_file.0.try_clone().expect("clone lock fd");
+        let cloned_lock_fd = guard.lock_file.0.try_clone().expect("clone lock fd");
 
         drop(listener);
         drop(guard);

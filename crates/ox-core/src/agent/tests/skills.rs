@@ -805,60 +805,7 @@ async fn auto_compaction_without_refresher_does_not_suppress_unreadable_pinned_s
 
 #[tokio::test]
 async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_active_skills() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_root = dir.path().join("skills");
-    let skills = write_test_skills(&skills_root);
-    let rust_skill_path = skills_root.join("rust-files/SKILL.md");
-    let saved_skill_body = std::fs::read_to_string(&rust_skill_path).expect("read rust-files");
-    std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
-
-    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
-    let wire = Arc::new(ScriptedWire::from_turns([
-        high_usage_write_file_turn("skills/rust-files/SKILL.md", &saved_skill_body),
-        text_turn("done"),
-    ]));
-
-    let mut cfg = auto_compact_config(true, 80);
-    cfg.system = Some("initial-sys".into());
-    cfg.pinned_skills = vec!["rust-files".into(), "read-tool".into()];
-    cfg.session_mode = SessionMode::Yolo;
-
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .tools(stub_file_tools_registry())
-        .config(cfg)
-        .build()
-        .with_skills(skills)
-        .with_plugins(plugins);
-
-    let events: Vec<AgentEvent> = agent
-        .run(
-            vec![
-                Message::user(format_skill_block("rust-files", "Follow clippy lints."))
-                    .with_loaded_skills(vec!["rust-files".into(), "read-tool".into()]),
-                Message::assistant("earlier reply"),
-                Message::user("restore skill file"),
-            ],
-            RunOptions::default(),
-        )
-        .collect()
-        .await;
-
-    assert!(events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::Compacted {
-            trigger: CompactionTrigger::Auto,
-            ..
-        }
-    )));
-
-    let tool_results = tool_results_from_events(&events);
-    assert_eq!(tool_results.len(), 1);
-    let (content, is_error) = tool_results[0];
-    assert!(!is_error, "unexpected write error: {content}");
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 2);
+    let requests = run_restored_pinned_skill_compaction(&["rust-files", "read-tool"], None).await;
     for req in &requests {
         let system = req.system.as_deref().expect("system prompt");
         assert!(system.contains("initial-sys"));
@@ -866,7 +813,6 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
         assert!(!system.contains(r#"<skill name="rust-files">"#));
     }
 
-    assert!(has_leading_compaction_summary(&requests[1].messages));
     let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
         panic!("expected single text block in post-compaction summary");
     };
@@ -880,6 +826,24 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
 
 #[tokio::test]
 async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skills() {
+    let requests =
+        run_restored_pinned_skill_compaction(&["rust-files"], Some("refreshed-sys")).await;
+    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
+    let refreshed_system = requests[1].system.as_deref().expect("refreshed system");
+    assert!(refreshed_system.contains("refreshed-sys"));
+    assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
+    assert!(refreshed_system.contains("Follow clippy lints."));
+
+    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
+        panic!("expected single text block in post-compaction summary");
+    };
+    assert!(!summary.contains(r#"<skill name="rust-files">"#));
+}
+
+async fn run_restored_pinned_skill_compaction(
+    pinned_skills: &[&str],
+    refreshed_system: Option<&'static str>,
+) -> Vec<crate::client::Request> {
     let dir = tempdir().expect("create tempdir");
     let skills_root = dir.path().join("skills");
     let skills = write_test_skills(&skills_root);
@@ -893,25 +857,28 @@ async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skill
         text_turn("done"),
     ]));
 
+    let pinned: Vec<String> = pinned_skills.iter().map(|&s| s.to_owned()).collect();
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("initial-sys".into());
-    cfg.pinned_skills = vec!["rust-files".into()];
+    cfg.pinned_skills = pinned.clone();
     cfg.session_mode = SessionMode::Yolo;
 
-    let agent = AgentTestBuilder::new(dir.path())
+    let mut agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())
         .config(cfg)
         .build()
         .with_skills(skills)
-        .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|_| (Some("refreshed-sys".into()), None)));
+        .with_plugins(plugins);
+    if let Some(refreshed) = refreshed_system {
+        agent = agent.with_system_refresher(Arc::new(move |_| (Some(refreshed.into()), None)));
+    }
 
     let events: Vec<AgentEvent> = agent
         .run(
             vec![
                 Message::user(format_skill_block("rust-files", "Follow clippy lints."))
-                    .with_loaded_skills(vec!["rust-files".into()]),
+                    .with_loaded_skills(pinned),
                 Message::assistant("earlier reply"),
                 Message::user("restore skill file"),
             ],
@@ -935,17 +902,8 @@ async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skill
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
-    let refreshed_system = requests[1].system.as_deref().expect("refreshed system");
-    assert!(refreshed_system.contains("refreshed-sys"));
-    assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
-    assert!(refreshed_system.contains("Follow clippy lints."));
-
     assert!(has_leading_compaction_summary(&requests[1].messages));
-    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
-        panic!("expected single text block in post-compaction summary");
-    };
-    assert!(!summary.contains(r#"<skill name="rust-files">"#));
+    requests
 }
 
 #[tokio::test]

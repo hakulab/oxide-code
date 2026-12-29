@@ -12,24 +12,17 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 use ox_jsonrpc::{Response as RpcResponse, RpcError};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use super::elicitation::parse_elicitation_outcome;
 use super::permissions::parse_permission_decision;
 use super::{AttachMode, AttachedClientRouter, DetachedPermissionPolicy, SessionActivityState};
 use crate::ACP_CANCEL_REQUEST_METHOD;
-use crate::permissions::permission_channel;
+use crate::permissions::{PendingAcpPermission, permission_channel};
 use crate::server::protocol::{AcpClientCapabilities, ClientElicitationCapabilities};
 use crate::session_worker::ClientSessionCapabilities;
 use crate::writer::OutboundWriter;
-
-fn new_router(policy: DetachedPermissionPolicy) -> Arc<AttachedClientRouter> {
-    Arc::new(AttachedClientRouter::new(
-        "session-1".to_owned(),
-        policy,
-        Arc::new(AtomicU64::new(1)),
-        Arc::new(AtomicU64::new(1)),
-    ))
-}
 
 #[tokio::test]
 async fn permission_broadcasts_to_interactive_skips_observer_and_cancels_loser() {
@@ -38,38 +31,12 @@ async fn permission_broadcasts_to_interactive_skips_observer_and_cancels_loser()
     let (w2, mut rx2, _c2) = OutboundWriter::channel();
     let (w_obs, mut rx_obs, _c_obs) = OutboundWriter::channel();
 
-    router
-        .attach(
-            1,
-            AttachMode::Interactive,
-            w1,
-            AcpClientCapabilities::default(),
-        )
-        .await;
-    router
-        .attach(
-            2,
-            AttachMode::Interactive,
-            w2,
-            AcpClientCapabilities::default(),
-        )
-        .await;
-    router
-        .attach(
-            3,
-            AttachMode::Observer,
-            w_obs,
-            AcpClientCapabilities::default(),
-        )
-        .await;
+    let caps = AcpClientCapabilities::default();
+    router.attach(1, AttachMode::Interactive, w1, caps).await;
+    router.attach(2, AttachMode::Interactive, w2, caps).await;
+    router.attach(3, AttachMode::Observer, w_obs, caps).await;
 
-    let (handler, mut perm_rx) = permission_channel();
-    let check_task = tokio::spawn(async move {
-        let args = json!({ "command": "echo hi" });
-        handler.check(&PermissionRequest::new("bash", &args)).await
-    });
-
-    let pending = perm_rx.recv().await.expect("pending perm");
+    let (check_task, pending) = spawn_permission_request("echo hi").await;
     let req_id = router
         .request_permission(pending, Path::new("/tmp"), false)
         .await
@@ -81,8 +48,8 @@ async fn permission_broadcasts_to_interactive_skips_observer_and_cancels_loser()
     );
 
     // Both interactive clients received the request and the observer received nothing.
-    let f1: Value = serde_json::from_str(&rx1.recv().await.expect("c1 req")).expect("json");
-    let f2: Value = serde_json::from_str(&rx2.recv().await.expect("c2 req")).expect("json");
+    let f1 = recv_json(&mut rx1, "c1 req").await;
+    let f2 = recv_json(&mut rx2, "c2 req").await;
     assert_eq!(f1["method"], "session/request_permission");
     assert_eq!(f2["method"], "session/request_permission");
     assert_eq!(f1["id"], req_id);
@@ -92,15 +59,15 @@ async fn permission_broadcasts_to_interactive_skips_observer_and_cancels_loser()
     );
 
     // Client 1 responds first -> resolves Allow and cancels on Client 2.
-    let resp = RpcResponse::ok(
-        json!(req_id),
-        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    assert!(
+        router
+            .resolve_permission_response(1, &allow_once_response(&req_id))
+            .await
     );
-    assert!(router.resolve_permission_response(1, &resp).await);
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
     assert_eq!(router.waiting_state(), None);
 
-    let cancel: Value = serde_json::from_str(&rx2.recv().await.expect("c2 cancel")).expect("json");
+    let cancel = recv_json(&mut rx2, "c2 cancel").await;
     assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
     assert_eq!(cancel["params"]["requestId"], req_id);
 }
@@ -112,12 +79,7 @@ async fn detached_permission_parks_and_delivers_on_attach_or_denies_on_timeout()
     )));
 
     // Case 1: parked permission delivered when interactive client attaches.
-    let (handler, mut perm_rx) = permission_channel();
-    let check_task = tokio::spawn(async move {
-        let args = json!({ "command": "ls" });
-        handler.check(&PermissionRequest::new("bash", &args)).await
-    });
-    let pending = perm_rx.recv().await.expect("pending");
+    let (check_task, pending) = spawn_permission_request("ls").await;
     let req_id = router
         .request_permission(pending, Path::new("/tmp"), false)
         .await
@@ -137,31 +99,19 @@ async fn detached_permission_parks_and_delivers_on_attach_or_denies_on_timeout()
             AcpClientCapabilities::default(),
         )
         .await;
-    let delivered: Value =
-        serde_json::from_str(&rx1.recv().await.expect("delivered")).expect("json");
+    let delivered = recv_json(&mut rx1, "delivered").await;
     assert_eq!(delivered["id"], req_id);
 
     assert!(
         router
-            .resolve_permission_response(
-                1,
-                &RpcResponse::ok(
-                    json!(req_id),
-                    json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
-                ),
-            )
+            .resolve_permission_response(1, &allow_once_response(&req_id))
             .await
     );
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
 
     // Case 2: detach client, park another permission, let timeout expire -> fails closed Deny.
     router.detach(1);
-    let (handler2, mut perm_rx2) = permission_channel();
-    let check_task2 = tokio::spawn(async move {
-        let args = json!({ "command": "rm -rf /" });
-        handler2.check(&PermissionRequest::new("bash", &args)).await
-    });
-    let pending2 = perm_rx2.recv().await.expect("pending2");
+    let (check_task2, pending2) = spawn_permission_request("rm -rf /").await;
     _ = router
         .request_permission(pending2, Path::new("/tmp"), false)
         .await
@@ -179,13 +129,7 @@ async fn detached_permission_parks_and_delivers_on_attach_or_denies_on_timeout()
 #[tokio::test]
 async fn elicitation_broadcasts_first_responder_wins_and_cancels_loser() {
     let router = new_router(DetachedPermissionPolicy::Deny);
-    let caps = AcpClientCapabilities {
-        elicitation: ClientElicitationCapabilities {
-            form: true,
-            url: false,
-        },
-        ..AcpClientCapabilities::default()
-    };
+    let caps = form_caps();
     let (w1, mut rx1, _c1) = OutboundWriter::channel();
     let (w2, mut rx2, _c2) = OutboundWriter::channel();
     router.attach(1, AttachMode::Interactive, w1, caps).await;
@@ -194,24 +138,12 @@ async fn elicitation_broadcasts_first_responder_wins_and_cancels_loser() {
     let router_clone = Arc::clone(&router);
     let task = tokio::spawn(async move {
         router_clone
-            .request_elicitation(
-                ElicitationRequest {
-                    message: "Confirm?".to_owned(),
-                    mode: ElicitationMode::Form {
-                        requested_schema: json!({
-                            "type": "object",
-                            "properties": { "ok": { "type": "boolean" } },
-                            "required": ["ok"]
-                        }),
-                    },
-                },
-                CancellationToken::new(),
-            )
+            .request_elicitation(form_elicit_request("Confirm?"), CancellationToken::new())
             .await
     });
 
-    let f1: Value = serde_json::from_str(&rx1.recv().await.expect("c1")).expect("json");
-    let f2: Value = serde_json::from_str(&rx2.recv().await.expect("c2")).expect("json");
+    let f1 = recv_json(&mut rx1, "c1").await;
+    let f2 = recv_json(&mut rx2, "c2").await;
     assert_eq!(f1["method"], "elicitation/create");
     assert_eq!(f1["id"], f2["id"]);
     let req_id = f1["id"].as_str().expect("id").to_owned();
@@ -226,7 +158,7 @@ async fn elicitation_broadcasts_first_responder_wins_and_cancels_loser() {
     );
     assert_eq!(task.await.expect("join"), Ok(ElicitationOutcome::Decline));
 
-    let cancel: Value = serde_json::from_str(&rx1.recv().await.expect("c1 cancel")).expect("json");
+    let cancel = recv_json(&mut rx1, "c1 cancel").await;
     assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
     assert_eq!(cancel["params"]["requestId"], req_id);
 
@@ -234,18 +166,7 @@ async fn elicitation_broadcasts_first_responder_wins_and_cancels_loser() {
     router.detach(1);
     router.detach(2);
     let err = router
-        .request_elicitation(
-            ElicitationRequest {
-                message: "Detached?".to_owned(),
-                mode: ElicitationMode::Form {
-                    requested_schema: json!({
-                        "type": "object",
-                        "properties": { "ok": { "type": "boolean" } },
-                    }),
-                },
-            },
-            CancellationToken::new(),
-        )
+        .request_elicitation(form_elicit_request("Detached?"), CancellationToken::new())
         .await
         .expect_err("detached deny");
     assert_eq!(err, ElicitationError::Cancelled);
@@ -291,7 +212,7 @@ async fn elicitation_parks_while_detached_delivers_on_attach_and_times_out() {
     router
         .attach(1, AttachMode::Interactive, w1, url_caps)
         .await;
-    let frame: Value = serde_json::from_str(&rx1.recv().await.expect("url frame")).expect("json");
+    let frame = recv_json(&mut rx1, "url frame").await;
     assert_eq!(frame["method"], "elicitation/create");
     let req_id = frame["id"].as_str().expect("id").to_owned();
     assert!(
@@ -332,34 +253,13 @@ async fn elicitation_parks_while_detached_delivers_on_attach_and_times_out() {
 #[tokio::test]
 async fn observer_and_unattached_clients_cannot_resolve_permissions_or_elicitations() {
     let router = new_router(DetachedPermissionPolicy::Deny);
-    let caps = AcpClientCapabilities {
-        elicitation: ClientElicitationCapabilities {
-            form: true,
-            url: false,
-        },
-        ..AcpClientCapabilities::default()
-    };
+    let caps = form_caps();
     let (w_int, mut rx_int, _c1) = OutboundWriter::channel();
     let (w_obs, _rx_obs, _c2) = OutboundWriter::channel();
     router.attach(1, AttachMode::Interactive, w_int, caps).await;
     router.attach(2, AttachMode::Observer, w_obs, caps).await;
 
-    let (perm_handler, mut perm_rx) = permission_channel();
-    let check_task = tokio::spawn(async move {
-        perm_handler
-            .check(&PermissionRequest {
-                tool_name: "bash",
-                arguments: &json!({}),
-                tool_call_id: None,
-                summary: Some("bash"),
-                reason: Some("test"),
-                read_only: Some(false),
-                agent_id: None,
-                bypass_session_cache: false,
-            })
-            .await
-    });
-    let pending = perm_rx.recv().await.expect("pending perm");
+    let (check_task, pending) = spawn_permission_request("echo auth").await;
     let req_id = router
         .request_permission(pending, Path::new("/work"), true)
         .await
@@ -368,10 +268,7 @@ async fn observer_and_unattached_clients_cannot_resolve_permissions_or_elicitati
     _ = rx_int.recv().await.expect("delivered to interactive");
 
     // Observer client (2) and unattached client (99) must be rejected.
-    let allow_resp = RpcResponse::ok(
-        json!(req_id),
-        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
-    );
+    let allow_resp = allow_once_response(&req_id);
     assert!(!router.resolve_permission_response(2, &allow_resp).await);
     assert!(!router.resolve_permission_response(99, &allow_resp).await);
     assert_eq!(
@@ -387,22 +284,10 @@ async fn observer_and_unattached_clients_cannot_resolve_permissions_or_elicitati
     let r_clone = Arc::clone(&router);
     let elicit_task = tokio::spawn(async move {
         r_clone
-            .request_elicitation(
-                ElicitationRequest {
-                    message: "Confirm?".to_owned(),
-                    mode: ElicitationMode::Form {
-                        requested_schema: json!({
-                            "type": "object",
-                            "properties": { "ok": { "type": "boolean" } },
-                        }),
-                    },
-                },
-                CancellationToken::new(),
-            )
+            .request_elicitation(form_elicit_request("Confirm?"), CancellationToken::new())
             .await
     });
-    let elicit_frame: Value =
-        serde_json::from_str(&rx_int.recv().await.expect("elicit")).expect("json");
+    let elicit_frame = recv_json(&mut rx_int, "elicit").await;
     let elicit_id = elicit_frame["id"].as_str().expect("id").to_owned();
     let accept = RpcResponse::ok(json!(elicit_id), json!({ "action": "accept" }));
     assert!(!router.resolve_elicitation_response(2, &accept).await);
@@ -417,12 +302,8 @@ async fn observer_and_unattached_clients_cannot_resolve_permissions_or_elicitati
 #[test]
 fn permission_and_elicitation_parsers_validate_offered_options_and_outcomes() {
     let offered = |id: &str| matches!(id, "allow_once" | "reject_once");
-    let allow_once = RpcResponse::ok(
-        json!("ox-perm-1"),
-        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
-    );
     assert_eq!(
-        parse_permission_decision(&allow_once, offered),
+        parse_permission_decision(&allow_once_response("ox-perm-1"), offered),
         (PermissionDecision::Allow, PermissionDecisionScope::Once)
     );
 
@@ -487,23 +368,7 @@ async fn broadcast_permission_does_not_deny_when_concurrent_client_attaches() {
     );
     router.attach(1, AttachMode::Interactive, w1, caps).await;
 
-    let (perm_handler, mut perm_rx) = permission_channel();
-    let check_task = tokio::spawn(async move {
-        perm_handler
-            .check(&PermissionRequest {
-                tool_name: "bash",
-                arguments: &json!({}),
-                tool_call_id: None,
-                summary: Some("bash"),
-                reason: Some("test"),
-                read_only: Some(false),
-                agent_id: None,
-                bypass_session_cache: false,
-            })
-            .await
-    });
-    let pending = perm_rx.recv().await.expect("pending perm");
-
+    let (check_task, pending) = spawn_permission_request("echo race").await;
     let r_clone = Arc::clone(&router);
     let req_task = tokio::spawn(async move {
         r_clone
@@ -515,19 +380,18 @@ async fn broadcast_permission_does_not_deny_when_concurrent_client_attaches() {
     // Client 2 attaches concurrently and receives the pending permission while client 1 fails.
     let (w2, mut rx2, _c2) = OutboundWriter::channel();
     router.attach(2, AttachMode::Interactive, w2, caps).await;
-    let delivered_frame: Value =
-        serde_json::from_str(&rx2.recv().await.expect("client 2 receives prompt")).expect("json");
+    let delivered_frame = recv_json(&mut rx2, "client 2 receives prompt").await;
     let req_id = delivered_frame["id"].as_str().expect("req id").to_owned();
 
     drop(rx1);
     let req_res = req_task.await.expect("join req_task");
     assert_eq!(req_res, Ok(Some(req_id.clone())));
 
-    let allow_resp = RpcResponse::ok(
-        json!(req_id),
-        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    assert!(
+        router
+            .resolve_permission_response(2, &allow_once_response(&req_id))
+            .await
     );
-    assert!(router.resolve_permission_response(2, &allow_resp).await);
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
 }
 
@@ -542,13 +406,7 @@ async fn broadcast_elicitation_does_not_cancel_when_concurrent_client_attaches()
         )
         .with_drop_on_full(false),
     );
-    let caps = AcpClientCapabilities {
-        elicitation: ClientElicitationCapabilities {
-            form: true,
-            url: false,
-        },
-        ..AcpClientCapabilities::default()
-    };
+    let caps = form_caps();
 
     let (w1, rx1, _c1) = OutboundWriter::channel_with_capacity(1);
     assert_eq!(
@@ -560,27 +418,14 @@ async fn broadcast_elicitation_does_not_cancel_when_concurrent_client_attaches()
     let r_clone = Arc::clone(&router);
     let elicit_task = tokio::spawn(async move {
         r_clone
-            .request_elicitation(
-                ElicitationRequest {
-                    message: "Confirm?".to_owned(),
-                    mode: ElicitationMode::Form {
-                        requested_schema: json!({
-                            "type": "object",
-                            "properties": { "ok": { "type": "boolean" } },
-                        }),
-                    },
-                },
-                CancellationToken::new(),
-            )
+            .request_elicitation(form_elicit_request("Confirm?"), CancellationToken::new())
             .await
     });
     tokio::task::yield_now().await;
 
     let (w2, mut rx2, _c2) = OutboundWriter::channel();
     router.attach(2, AttachMode::Interactive, w2, caps).await;
-    let delivered_frame: Value =
-        serde_json::from_str(&rx2.recv().await.expect("client 2 receives elicitation"))
-            .expect("json");
+    let delivered_frame = recv_json(&mut rx2, "client 2 receives elicitation").await;
     let req_id = delivered_frame["id"].as_str().expect("req id").to_owned();
 
     drop(rx1);
@@ -600,23 +445,12 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
     //    permission on that client and immediately resolves it to Deny.
     let deny_router = new_router(DetachedPermissionPolicy::Deny);
     let (w1, mut rx1, _c1) = OutboundWriter::channel();
-    let form_caps = AcpClientCapabilities {
-        elicitation: ClientElicitationCapabilities {
-            form: true,
-            url: false,
-        },
-        ..AcpClientCapabilities::default()
-    };
+    let caps = form_caps();
     deny_router
-        .attach(1, AttachMode::Interactive, w1.clone(), form_caps)
+        .attach(1, AttachMode::Interactive, w1.clone(), caps)
         .await;
 
-    let (handler, mut perm_rx) = permission_channel();
-    let check_task = tokio::spawn(async move {
-        let args = json!({ "command": "echo hi" });
-        handler.check(&PermissionRequest::new("bash", &args)).await
-    });
-    let pending = perm_rx.recv().await.expect("pending perm");
+    let (check_task, pending) = spawn_permission_request("echo hi").await;
     let perm_id = deny_router
         .request_permission(pending, Path::new("/tmp"), false)
         .await
@@ -624,11 +458,8 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
         .expect("perm_id");
     _ = rx1.recv().await.expect("initial perm request");
 
-    deny_router
-        .attach(1, AttachMode::Observer, w1, form_caps)
-        .await;
-    let cancel: Value =
-        serde_json::from_str(&rx1.recv().await.expect("cancel on downgrade")).expect("json");
+    deny_router.attach(1, AttachMode::Observer, w1, caps).await;
+    let cancel = recv_json(&mut rx1, "cancel on downgrade").await;
     assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
     assert_eq!(cancel["params"]["requestId"], perm_id);
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
@@ -641,15 +472,10 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
     )));
     let (w2, mut rx2, _c2) = OutboundWriter::channel();
     park_router
-        .attach(1, AttachMode::Interactive, w2.clone(), form_caps)
+        .attach(1, AttachMode::Interactive, w2.clone(), caps)
         .await;
 
-    let (handler2, mut perm_rx2) = permission_channel();
-    let check_task2 = tokio::spawn(async move {
-        let args = json!({ "command": "echo park" });
-        handler2.check(&PermissionRequest::new("bash", &args)).await
-    });
-    let pending2 = perm_rx2.recv().await.expect("pending perm 2");
+    let (check_task2, pending2) = spawn_permission_request("echo park").await;
     let perm_id2 = park_router
         .request_permission(pending2, Path::new("/tmp"), false)
         .await
@@ -660,32 +486,17 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
     let elicit_router = Arc::clone(&park_router);
     let elicit_task = tokio::spawn(async move {
         elicit_router
-            .request_elicitation(
-                ElicitationRequest {
-                    message: "Confirm?".to_owned(),
-                    mode: ElicitationMode::Form {
-                        requested_schema: json!({
-                            "type": "object",
-                            "properties": { "ok": { "type": "boolean" } },
-                        }),
-                    },
-                },
-                CancellationToken::new(),
-            )
+            .request_elicitation(form_elicit_request("Confirm?"), CancellationToken::new())
             .await
     });
-    let elicit_frame: Value =
-        serde_json::from_str(&rx2.recv().await.expect("initial elicit")).expect("json");
+    let elicit_frame = recv_json(&mut rx2, "initial elicit").await;
     let elicit_id = elicit_frame["id"].as_str().expect("elicit id").to_owned();
 
     // Downgrade client 1 to Observer -> both pending prompts cancel on client 1 and arm timers.
-    park_router
-        .attach(1, AttachMode::Observer, w2, form_caps)
-        .await;
+    park_router.attach(1, AttachMode::Observer, w2, caps).await;
     let mut cancelled_ids = std::collections::HashSet::new();
     for _ in 0..2 {
-        let msg: Value =
-            serde_json::from_str(&rx2.recv().await.expect("downgrade cancel")).expect("json");
+        let msg = recv_json(&mut rx2, "downgrade cancel").await;
         assert_eq!(msg["method"], ACP_CANCEL_REQUEST_METHOD);
         cancelled_ids.insert(msg["params"]["requestId"].as_str().expect("id").to_owned());
     }
@@ -705,23 +516,11 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
 async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_permission() {
     let router = new_router(DetachedPermissionPolicy::Deny);
     let (w1, mut rx1, _c1) = OutboundWriter::channel();
-    let form_caps = AcpClientCapabilities {
-        elicitation: ClientElicitationCapabilities {
-            form: true,
-            url: false,
-        },
-        ..AcpClientCapabilities::default()
-    };
     router
-        .attach(1, AttachMode::Interactive, w1.clone(), form_caps)
+        .attach(1, AttachMode::Interactive, w1.clone(), form_caps())
         .await;
 
-    let (handler, mut perm_rx) = permission_channel();
-    let perm_task = tokio::spawn(async move {
-        let args = json!({ "command": "echo keep" });
-        handler.check(&PermissionRequest::new("bash", &args)).await
-    });
-    let pending = perm_rx.recv().await.expect("pending perm");
+    let (perm_task, pending) = spawn_permission_request("echo keep").await;
     let perm_id = router
         .request_permission(pending, Path::new("/tmp"), false)
         .await
@@ -733,21 +532,12 @@ async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_p
     let elicit_task = tokio::spawn(async move {
         elicit_router
             .request_elicitation(
-                ElicitationRequest {
-                    message: "Provide token?".to_owned(),
-                    mode: ElicitationMode::Form {
-                        requested_schema: json!({
-                            "type": "object",
-                            "properties": { "token": { "type": "string" } },
-                        }),
-                    },
-                },
+                form_elicit_request("Provide token?"),
                 CancellationToken::new(),
             )
             .await
     });
-    let elicit_frame: Value =
-        serde_json::from_str(&rx1.recv().await.expect("initial elicit")).expect("json");
+    let elicit_frame = recv_json(&mut rx1, "initial elicit").await;
     let elicit_id = elicit_frame["id"].as_str().expect("elicit id").to_owned();
 
     // Re-attach client 1 as Interactive without form elicitation capability: elicitation cancels
@@ -760,8 +550,7 @@ async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_p
             AcpClientCapabilities::default(),
         )
         .await;
-    let cancel: Value =
-        serde_json::from_str(&rx1.recv().await.expect("elicit cancel")).expect("json");
+    let cancel = recv_json(&mut rx1, "elicit cancel").await;
     assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
     assert_eq!(cancel["params"]["requestId"], elicit_id);
     assert_eq!(
@@ -776,13 +565,7 @@ async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_p
 
     assert!(
         router
-            .resolve_permission_response(
-                1,
-                &RpcResponse::ok(
-                    json!(perm_id),
-                    json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
-                ),
-            )
+            .resolve_permission_response(1, &allow_once_response(&perm_id))
             .await
     );
     assert_eq!(
@@ -807,23 +590,7 @@ async fn stalled_full_client_does_not_block_healthy_client_in_multi_client_mode(
     let (w2, mut rx2, _c2) = OutboundWriter::channel();
     router.attach(2, AttachMode::Interactive, w2, caps).await;
 
-    let (perm_handler, mut perm_rx) = permission_channel();
-    let check_task = tokio::spawn(async move {
-        perm_handler
-            .check(&PermissionRequest {
-                tool_name: "bash",
-                arguments: &json!({}),
-                tool_call_id: None,
-                summary: Some("bash"),
-                reason: Some("test"),
-                read_only: Some(false),
-                agent_id: None,
-                bypass_session_cache: false,
-            })
-            .await
-    });
-    let pending = perm_rx.recv().await.expect("pending perm");
-
+    let (check_task, pending) = spawn_permission_request("echo healthy").await;
     let req_id = tokio::time::timeout(
         Duration::from_secs(1),
         router.request_permission(pending, Path::new("/work"), true),
@@ -839,15 +606,14 @@ async fn stalled_full_client_does_not_block_healthy_client_in_multi_client_mode(
         "stalled client 1 must be evicted on full channel"
     );
 
-    let delivered: Value =
-        serde_json::from_str(&rx2.recv().await.expect("client 2 receives prompt")).expect("json");
+    let delivered = recv_json(&mut rx2, "client 2 receives prompt").await;
     assert_eq!(delivered["id"], req_id);
 
-    let allow_resp = RpcResponse::ok(
-        json!(req_id),
-        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    assert!(
+        router
+            .resolve_permission_response(2, &allow_once_response(&req_id))
+            .await
     );
-    assert!(router.resolve_permission_response(2, &allow_resp).await);
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
 }
 
@@ -860,22 +626,7 @@ async fn evicting_stalled_client_applies_detached_policy_to_earlier_pending_prom
     let (w1, _rx1, _c1) = OutboundWriter::channel_with_capacity(1);
     router.attach(1, AttachMode::Interactive, w1, caps).await;
 
-    let (perm_handler, mut perm_rx) = permission_channel();
-    let h1 = perm_handler.clone();
-    let p1_task = tokio::spawn(async move {
-        h1.check(&PermissionRequest {
-            tool_name: "bash",
-            arguments: &json!({ "command": "echo p1" }),
-            tool_call_id: None,
-            summary: Some("p1"),
-            reason: None,
-            read_only: Some(false),
-            agent_id: None,
-            bypass_session_cache: false,
-        })
-        .await
-    });
-    let p1_pending = perm_rx.recv().await.expect("p1 pending");
+    let (p1_task, p1_pending) = spawn_permission_request("echo p1").await;
     let p1_id = router
         .request_permission(p1_pending, Path::new("/work"), true)
         .await
@@ -883,21 +634,7 @@ async fn evicting_stalled_client_applies_detached_policy_to_earlier_pending_prom
         .expect("p1 id");
     assert_ne!(p1_id, "");
 
-    let p2_task = tokio::spawn(async move {
-        perm_handler
-            .check(&PermissionRequest {
-                tool_name: "bash",
-                arguments: &json!({ "command": "echo p2" }),
-                tool_call_id: None,
-                summary: Some("p2"),
-                reason: None,
-                read_only: Some(false),
-                agent_id: None,
-                bypass_session_cache: false,
-            })
-            .await
-    });
-    let p2_pending = perm_rx.recv().await.expect("p2 pending");
+    let (p2_task, p2_pending) = spawn_permission_request("echo p2").await;
     let p2_res = router
         .request_permission(p2_pending, Path::new("/work"), true)
         .await;
@@ -961,4 +698,60 @@ async fn attached_session_capabilities_unions_live_clients_and_skips_closed() {
             team: false,
         })
     );
+}
+
+fn new_router(policy: DetachedPermissionPolicy) -> Arc<AttachedClientRouter> {
+    Arc::new(AttachedClientRouter::new(
+        "session-1".to_owned(),
+        policy,
+        Arc::new(AtomicU64::new(1)),
+        Arc::new(AtomicU64::new(1)),
+    ))
+}
+
+async fn spawn_permission_request(
+    command: &'static str,
+) -> (JoinHandle<PermissionDecision>, PendingAcpPermission) {
+    let (handler, mut perm_rx) = permission_channel();
+    let task = tokio::spawn(async move {
+        let args = json!({ "command": command });
+        handler.check(&PermissionRequest::new("bash", &args)).await
+    });
+    let pending = perm_rx.recv().await.expect("pending perm");
+    (task, pending)
+}
+
+async fn recv_json(rx: &mut mpsc::Receiver<String>, label: &str) -> Value {
+    let raw = rx.recv().await.expect(label);
+    serde_json::from_str(&raw).expect("json")
+}
+
+fn allow_once_response(req_id: &str) -> RpcResponse {
+    RpcResponse::ok(
+        json!(req_id),
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    )
+}
+
+fn form_caps() -> AcpClientCapabilities {
+    AcpClientCapabilities {
+        elicitation: ClientElicitationCapabilities {
+            form: true,
+            url: false,
+        },
+        ..AcpClientCapabilities::default()
+    }
+}
+
+fn form_elicit_request(message: &str) -> ElicitationRequest {
+    ElicitationRequest {
+        message: message.to_owned(),
+        mode: ElicitationMode::Form {
+            requested_schema: json!({
+                "type": "object",
+                "properties": { "ok": { "type": "boolean" } },
+                "required": ["ok"]
+            }),
+        },
+    }
 }

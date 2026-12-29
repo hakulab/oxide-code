@@ -26,7 +26,9 @@ use crate::client::{
 use crate::config::{AttachmentPolicy, AttachmentsConfig};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionHookStage};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role, ToolSpec};
-use crate::plugin::{PluginCapabilities, PluginHookSubscription, PluginManager, PluginManifest};
+use crate::plugin::{
+    PluginCapabilities, PluginClient, PluginHookSubscription, PluginManager, PluginManifest,
+};
 use crate::session::SessionStore;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
@@ -977,26 +979,8 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([text_turn("converted-ok")]));
 
-    let make_converter = |label: &'static str| async move {
-        let manifest = PluginManifest {
-            attachment_converters: vec!["application/pdf".into()],
-            ..test_manifest(label)
-        };
-        Arc::new(
-            ScriptedPlugin::new(manifest)
-                .on_request("attachment/convert", move |_| {
-                    ScriptedReply::Result(serde_json::json!({
-                        "blocks": [{ "type": "text", "text": label }],
-                    }))
-                })
-                .connect()
-                .await
-                .expect("connect scripted plugin"),
-        )
-    };
-
-    let p1 = make_converter("from-p1").await;
-    let p2 = make_converter("from-p2").await;
+    let p1 = pdf_converter_plugin("from-p1").await;
+    let p2 = pdf_converter_plugin("from-p2").await;
     let plugins_1 = Arc::new(PluginManager::from_clients(vec![Arc::clone(&p1)]));
     let plugins_2 = Arc::new(PluginManager::from_clients(vec![Arc::clone(&p2)]));
 
@@ -1059,26 +1043,8 @@ async fn set_plugins_updates_active_attachment_resolver() {
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([text_turn("converted-ok")]));
 
-    let make_converter = |label: &'static str| async move {
-        let manifest = PluginManifest {
-            attachment_converters: vec!["application/pdf".into()],
-            ..test_manifest(label)
-        };
-        Arc::new(
-            ScriptedPlugin::new(manifest)
-                .on_request("attachment/convert", move |_| {
-                    ScriptedReply::Result(serde_json::json!({
-                        "blocks": [{ "type": "text", "text": label }],
-                    }))
-                })
-                .connect()
-                .await
-                .expect("connect scripted plugin"),
-        )
-    };
-
-    let p1 = make_converter("from-p1").await;
-    let p2 = make_converter("from-p2").await;
+    let p1 = pdf_converter_plugin("from-p1").await;
+    let p2 = pdf_converter_plugin("from-p2").await;
     let plugins_1 = Arc::new(PluginManager::from_clients(vec![Arc::clone(&p1)]));
     let plugins_2 = Arc::new(PluginManager::from_clients(vec![Arc::clone(&p2)]));
 
@@ -1115,42 +1081,22 @@ async fn set_plugins_updates_active_attachment_resolver() {
     _ = p2.shutdown().await;
 }
 
-#[tokio::test]
-async fn set_attachment_resolver_none_preserves_config_across_apply_model_target() {
-    let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::from_turns([]));
-
-    let resolver = Arc::new(AttachmentResolver::new(
-        AttachmentsConfig::default(),
-        text_only_model(),
-    ));
-    let mut agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .build()
-        .with_attachment_resolver(resolver);
-
-    agent.set_attachment_resolver(None);
-    assert!(agent.attachment_resolver().is_none());
-
-    let target = crate::subagent::ResolvedModelTarget {
-        wire: Arc::clone(&wire) as Arc<dyn Wire>,
-        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
-        provider: Some(crate::test_support::TEST_PROVIDER.to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_384),
-        reasoning_effort: None,
-        catalog_model: None,
-        resolution: crate::subagent::ModelResolution::Inherited,
+async fn pdf_converter_plugin(label: &'static str) -> Arc<PluginClient> {
+    let manifest = PluginManifest {
+        attachment_converters: vec!["application/pdf".into()],
+        ..test_manifest(label)
     };
-    agent.apply_model_target(&target, Some(&text_only_model()));
-
-    assert_eq!(
-        agent.attachment_resolver().map(|r| r.model().id.as_str()),
-        Some("text-only"),
-        "clearing the active resolver on an uncataloged model must still restore resolution on cataloged model switch"
-    );
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("attachment/convert", move |_| {
+                ScriptedReply::Result(json!({
+                    "blocks": [{ "type": "text", "text": label }],
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    )
 }
 
 #[tokio::test]

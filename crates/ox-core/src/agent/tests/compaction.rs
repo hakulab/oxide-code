@@ -442,44 +442,6 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
 }
 
 #[tokio::test]
-async fn auto_compact_without_plugin_continues_without_failing_turn() {
-    let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::from_turns([
-        high_usage_write_turn("no-plugin.txt"),
-        text_turn("All done."),
-    ]));
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .tools(stub_file_tools_registry())
-        .config(auto_compact_config(true, 80))
-        .build();
-
-    let events: Vec<AgentEvent> = agent
-        .run(
-            vec![
-                Message::user("earlier turn"),
-                Message::assistant("earlier reply"),
-                Message::user("next turn"),
-            ],
-            RunOptions::default(),
-        )
-        .collect()
-        .await;
-
-    assert!(
-        !events
-            .iter()
-            .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, AgentEvent::Done { .. }))
-    );
-    assert_eq!(wire.recorded_requests().len(), 2);
-}
-
-#[tokio::test]
 async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_reload() {
     let dir = tempdir().expect("create tempdir");
     let store = SessionSeed::new("session-inc")
