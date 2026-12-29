@@ -1227,6 +1227,8 @@ async fn daemon_compact_outcome_does_not_duplicate_compaction_entry() {
         );
         let mut host: TestHost<'_, TestBackend> = TestHost::default();
         let mut state = LoopState::new((80, 24), &mut app, &host);
+        state.turn_persistence.reset(5);
+        let entries_before = app.entries().len();
         let (generation, _cancel) = if manual {
             state.active_manual_compact.start()
         } else {
@@ -1246,6 +1248,12 @@ async fn daemon_compact_outcome_does_not_duplicate_compaction_entry() {
         .await;
 
         assert!(!app.is_busy(), "manual={manual}");
+        assert_eq!(app.entries().len(), entries_before, "manual={manual}");
+        assert_eq!(
+            state.turn_persistence.prefix_len(),
+            app.root_messages().len(),
+            "manual={manual}"
+        );
         let compact_msgs: Vec<&str> = app
             .entries()
             .iter()
