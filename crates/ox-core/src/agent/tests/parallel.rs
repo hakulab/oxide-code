@@ -803,7 +803,7 @@ async fn parallel_wave_propagates_pre_and_post_tool_use_contexts_per_call() {
 }
 
 #[tokio::test]
-async fn phase_a_cancellation_during_permission_skips_execution_and_preserves_order() {
+async fn preflight_cancellation_during_permission_skips_execution_and_preserves_order() {
     let dir = tempdir().expect("create tempdir");
     let calls_a = Arc::new(AtomicUsize::new(0));
     let calls_b = Arc::new(AtomicUsize::new(0));
@@ -841,7 +841,7 @@ async fn phase_a_cancellation_during_permission_skips_execution_and_preserves_or
     let cancel = CancellationToken::new();
     let sink = Arc::new(Mutex::new(None));
     let stream = agent.run(
-        vec![Message::user("cancel phase a")],
+        vec![Message::user("cancel preflight")],
         RunOptions::default()
             .with_cancel(cancel.clone())
             .with_cancelled_messages_sink(Arc::clone(&sink)),
@@ -860,7 +860,7 @@ async fn phase_a_cancellation_during_permission_skips_execution_and_preserves_or
 
     _ = tokio::time::timeout(TEST_TIMEOUT, stream.collect::<Vec<_>>())
         .await
-        .expect("stream should finish after Phase A cancellation");
+        .expect("stream should finish after preflight cancellation");
     trigger.await.expect("join cancel trigger");
 
     assert_eq!(calls_a.load(Ordering::SeqCst), 0);
@@ -1231,6 +1231,18 @@ async fn load_tool_schemas_executes_concurrently_in_parallel_wave() {
         .await;
 
     assert_all_tool_results_ok(&events, &["c0", "c1"]);
+    let c1_start = events
+        .iter()
+        .position(|ev| matches!(ev, AgentEvent::ToolCallStart { id, .. } if id == "c1"))
+        .expect("c1 ToolCallStart");
+    let c0_result = events
+        .iter()
+        .position(|ev| matches!(ev, AgentEvent::ToolResult { call_id, .. } if call_id == "c0"))
+        .expect("c0 ToolResult");
+    assert!(
+        c1_start < c0_result,
+        "load_tool_schemas and read_fast must enter a parallel wave together"
+    );
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 2);

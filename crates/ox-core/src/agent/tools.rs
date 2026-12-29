@@ -689,16 +689,6 @@ fn send_tool_result(
     (block, sent)
 }
 
-fn activate_deferred_tools(ctx: &RunContext, names: Vec<String>) {
-    if names.is_empty() {
-        return;
-    }
-    let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);
-    for tool_name in names {
-        active.activate(tool_name);
-    }
-}
-
 async fn prepare_tool_call(
     ctx: &RunContext,
     state: &ToolBatchState<'_>,
@@ -871,6 +861,16 @@ async fn dispatch_allowed_tool(
         output,
         activated_deferred,
         duration_ms,
+    }
+}
+
+fn activate_deferred_tools(ctx: &RunContext, names: Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);
+    for tool_name in names {
+        active.activate(tool_name);
     }
 }
 
