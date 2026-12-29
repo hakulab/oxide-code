@@ -298,6 +298,16 @@ impl McpBridge {
         .await;
         drop(linked_cancel);
 
+        if shutdown_token.is_cancelled() || cancel.is_some_and(CancellationToken::is_cancelled) {
+            shutdown_clients(
+                results
+                    .into_iter()
+                    .filter_map(|(_, outcome)| outcome.ok().map(|out| Arc::new(out.client))),
+            )
+            .await;
+            return bridge.lock().await.build_manifest();
+        }
+
         let mut clients = BTreeMap::new();
         let mut failed_servers = BTreeMap::new();
         let mut tools_by_server = BTreeMap::new();
@@ -437,51 +447,26 @@ impl McpBridge {
     }
 }
 
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-struct LinkedCancel {
-    token: CancellationToken,
-    _forward: Option<AbortOnDrop>,
-}
-
-fn link_cancellation(
-    shutdown_token: &CancellationToken,
-    request_cancel: Option<&CancellationToken>,
-) -> LinkedCancel {
-    let Some(req_cancel) = request_cancel else {
-        return LinkedCancel {
-            token: shutdown_token.clone(),
-            _forward: None,
-        };
-    };
-    let token = shutdown_token.child_token();
-    if req_cancel.is_cancelled() {
-        token.cancel();
-        return LinkedCancel {
-            token,
-            _forward: None,
-        };
-    }
-    let target = token.clone();
-    let req_cancel = req_cancel.clone();
-    let handle = tokio::spawn(async move {
-        req_cancel.cancelled().await;
-        target.cancel();
-    });
-    LinkedCancel {
-        token,
-        _forward: Some(AbortOnDrop(handle)),
-    }
-}
-
 async fn shutdown_clients(clients: impl IntoIterator<Item = Arc<McpClient>>) {
     join_all(clients.into_iter().map(McpClient::shutdown_shared)).await;
+}
+
+fn find_service_status(
+    manifest: &PluginManifest,
+    name: &str,
+    fallback_error: &str,
+) -> PluginServiceStatus {
+    manifest
+        .services
+        .iter()
+        .find(|s| s.name == name)
+        .cloned()
+        .unwrap_or_else(|| PluginServiceStatus {
+            name: name.to_owned(),
+            state: PluginServiceState::Failed,
+            summary: None,
+            error: Some(fallback_error.to_owned()),
+        })
 }
 
 async fn initialize_server(
@@ -551,29 +536,54 @@ async fn initialize_server(
     })
 }
 
-fn find_service_status(
-    manifest: &PluginManifest,
-    name: &str,
-    fallback_error: &str,
-) -> PluginServiceStatus {
-    manifest
-        .services
-        .iter()
-        .find(|s| s.name == name)
-        .cloned()
-        .unwrap_or_else(|| PluginServiceStatus {
-            name: name.to_owned(),
-            state: PluginServiceState::Failed,
-            summary: None,
-            error: Some(fallback_error.to_owned()),
-        })
-}
-
 fn format_tool_count(tool_count: usize) -> String {
     if tool_count == 1 {
         "1 tool".to_owned()
     } else {
         format!("{tool_count} tools")
+    }
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct LinkedCancel {
+    token: CancellationToken,
+    _forward: Option<AbortOnDrop>,
+}
+
+fn link_cancellation(
+    shutdown_token: &CancellationToken,
+    request_cancel: Option<&CancellationToken>,
+) -> LinkedCancel {
+    let Some(req_cancel) = request_cancel else {
+        return LinkedCancel {
+            token: shutdown_token.clone(),
+            _forward: None,
+        };
+    };
+    let token = shutdown_token.child_token();
+    if req_cancel.is_cancelled() {
+        token.cancel();
+        return LinkedCancel {
+            token,
+            _forward: None,
+        };
+    }
+    let target = token.clone();
+    let req_cancel = req_cancel.clone();
+    let handle = tokio::spawn(async move {
+        req_cancel.cancelled().await;
+        target.cancel();
+    });
+    LinkedCancel {
+        token,
+        _forward: Some(AbortOnDrop(handle)),
     }
 }
 

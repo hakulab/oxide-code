@@ -1118,55 +1118,6 @@ async fn tool_call_cancelled_while_waiting_on_lifecycle_lock_during_reconnect() 
 }
 
 #[tokio::test]
-async fn mcp_auth_command_rejects_unknown_non_oauth_and_stdio_servers() {
-    let mut servers = BTreeMap::new();
-    servers.insert(
-        "plain_http".to_owned(),
-        http_server_config("https://plain.example.invalid/mcp".to_owned()),
-    );
-    servers.insert(
-        "local_stdio".to_owned(),
-        McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::Single("true".to_owned()),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            env_files: BTreeMap::new(),
-            clear_proxy: false,
-            timeout_ms: None,
-            startup_timeout_ms: None,
-            max_list_pages: None,
-            defer_tools: None,
-            subagent_only: false,
-        }),
-    );
-
-    let bridge = TestBridge::new(McpConfig {
-        servers,
-        ..McpConfig::default()
-    });
-    for (req_id, args, expected) in [
-        (1, "auth missing", "unknown MCP server `missing`"),
-        (2, "auth plain_http", "does not have `[oauth]` configured"),
-        (3, "auth local_stdio", "stdio server"),
-    ] {
-        let resp = bridge
-            .handle_request(RpcRequest::new(
-                req_id,
-                "command/invoke",
-                json!({ "name": "mcp", "args": args }),
-            ))
-            .await;
-        let err = resp.error.expect("error");
-        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
-        assert!(
-            err.message.contains(expected),
-            "expected `{expected}` in `{}`",
-            err.message
-        );
-    }
-}
-
-#[tokio::test]
 async fn mcp_auth_command_authenticates_reconnects_and_updates_manifest() {
     let (server, oauth_config) = mount_oauth_mcp_mock().await;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1263,6 +1214,55 @@ async fn mcp_auth_command_authenticates_reconnects_and_updates_manifest() {
     let err = resp.error.expect("shutdown error");
     assert_eq!(err.code, ox_jsonrpc::INVALID_REQUEST);
     drop(server);
+}
+
+#[tokio::test]
+async fn mcp_auth_command_rejects_unknown_non_oauth_and_stdio_servers() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "plain_http".to_owned(),
+        http_server_config("https://plain.example.invalid/mcp".to_owned()),
+    );
+    servers.insert(
+        "local_stdio".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::Single("true".to_owned()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+            subagent_only: false,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    for (req_id, args, expected) in [
+        (1, "auth missing", "unknown MCP server `missing`"),
+        (2, "auth plain_http", "does not have `[oauth]` configured"),
+        (3, "auth local_stdio", "stdio server"),
+    ] {
+        let resp = bridge
+            .handle_request(RpcRequest::new(
+                req_id,
+                "command/invoke",
+                json!({ "name": "mcp", "args": args }),
+            ))
+            .await;
+        let err = resp.error.expect("error");
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(
+            err.message.contains(expected),
+            "expected `{expected}` in `{}`",
+            err.message
+        );
+    }
 }
 
 #[tokio::test]

@@ -748,9 +748,12 @@ async fn serve_shutdown_cancels_in_flight_initialize_promptly() {
     let mut replies = BTreeMap::new();
     while replies.len() < 2 {
         let frame = init_client.read_json().await;
-        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-            replies.insert(id, frame);
-        }
+        assert!(
+            frame.get("method").is_none(),
+            "shutdown during initialize must not emit host/log warnings: {frame}"
+        );
+        let id = frame["id"].as_u64().expect("response id");
+        replies.insert(id, frame);
     }
     drop(init_client.writer);
     drop(init_client.reader);

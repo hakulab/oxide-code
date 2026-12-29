@@ -70,12 +70,7 @@ where
     let shutdown_token = bridge.shutdown_token();
     let bridge = Arc::new(Mutex::new(bridge));
     let socket_server = match listen_path {
-        Some(path) => Some(UnixSocketServer::start(
-            &path,
-            Arc::clone(&bridge),
-            shutdown_token.clone(),
-            ready,
-        )?),
+        Some(path) => Some(UnixSocketServer::start(&path, Arc::clone(&bridge), ready)?),
         None => None,
     };
 
@@ -83,8 +78,7 @@ where
         reader,
         writer,
         Arc::clone(&bridge),
-        shutdown_token.clone(),
-        true,
+        Some(shutdown_token.clone()),
     )
     .await;
 
@@ -101,29 +95,29 @@ async fn serve_connection<R, W>(
     reader: R,
     writer: W,
     bridge: Arc<Mutex<McpBridge>>,
-    shutdown_token: CancellationToken,
-    allow_shutdown: bool,
+    shutdown_token: Option<CancellationToken>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let allow_host_logs = shutdown_token.is_some();
     serve_ndjson_concurrent(
         reader,
         writer,
         SHUTDOWN_DRAIN_TIMEOUT,
-        move |req, cancel, notifications| match (allow_shutdown, req.method.as_str()) {
-            (false, "shutdown") => ConcurrentAction::Reply(reject_socket_shutdown(
+        move |req, cancel, notifications| match (shutdown_token.as_ref(), req.method.as_str()) {
+            (None, "shutdown") => ConcurrentAction::Reply(reject_socket_shutdown(
                 req.id
                     .expect("serve_ndjson_concurrent filters notifications"),
             )),
-            (false, "initialize") => ConcurrentAction::Reply(RpcResponse::err(
+            (None, "initialize") => ConcurrentAction::Reply(RpcResponse::err(
                 req.id
                     .expect("serve_ndjson_concurrent filters notifications"),
                 RpcError::invalid_request("initialize is not permitted on socket connections"),
             )),
-            (true, "shutdown") => {
-                shutdown_token.cancel();
+            (Some(token), "shutdown") => {
+                token.cancel();
                 ConcurrentAction::Shutdown(RpcResponse::ok(
                     req.id
                         .expect("serve_ndjson_concurrent filters notifications"),
@@ -135,7 +129,7 @@ where
                 let notifications = notifications.clone();
                 ConcurrentAction::Spawn(Box::pin(async move {
                     let outcome = McpBridge::dispatch_request(&req_bridge, req, cancel).await;
-                    if allow_shutdown {
+                    if allow_host_logs {
                         for log in &outcome.logs {
                             _ = notifications.send_serialize(HOST_METHOD_LOG, log);
                         }
@@ -158,7 +152,6 @@ impl UnixSocketServer {
     fn start(
         path: &Path,
         bridge: Arc<Mutex<McpBridge>>,
-        shutdown_token: CancellationToken,
         ready: Option<oneshot::Sender<()>>,
     ) -> std::io::Result<Self> {
         let (listener, guard) = bind_private_unix_listener(path)?;
@@ -171,11 +164,9 @@ impl UnixSocketServer {
         let task = tokio::spawn(async move {
             _ = serve_unix_socket(listener, None, Some(task_shutdown), move |stream| {
                 let conn_bridge = Arc::clone(&bridge);
-                let conn_shutdown = shutdown_token.clone();
                 async move {
                     let (read_half, write_half) = stream.into_split();
-                    _ = serve_connection(read_half, write_half, conn_bridge, conn_shutdown, false)
-                        .await;
+                    _ = serve_connection(read_half, write_half, conn_bridge, None).await;
                 }
             })
             .await;
