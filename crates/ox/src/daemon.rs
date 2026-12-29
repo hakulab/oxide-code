@@ -325,7 +325,7 @@ async fn resolve_attach_session_id(
         [only] => Ok(only.session_id.clone()),
         many => {
             let mut lines = vec![
-                "multiple live daemon sessions found; specify one with `ox attach <session-id>`:"
+                "multiple live daemon sessions found (specify one with `ox attach <session-id>`):"
                     .to_owned(),
             ];
             for s in many {
@@ -1548,7 +1548,7 @@ mod tests {
         );
 
         // Explicit `[daemon].enabled = false` stays standalone, while `--detach` still forces the
-        // daemon unless `OX_NO_DAEMON` is set.
+        // daemon.
         let disabled_cfg = dir.path().join("disabled.toml");
         std::fs::write(
             &disabled_cfg,
@@ -1587,21 +1587,6 @@ mod tests {
         )
         .expect("--detach forces daemon");
         assert!(detach_forced.is_some());
-
-        let detach_err = resolve_daemon_client_target_with(
-            DaemonClientTargetRequest {
-                flags: &base_flags,
-                detach: true,
-                workspace: &ws,
-                storage: &storage,
-                config_from_cli: false,
-                mode: DaemonOverrideMode::Run,
-            },
-            None,
-            |var| (var == "OX_NO_DAEMON").then(|| "1".to_owned()),
-        )
-        .expect_err("--detach with OX_NO_DAEMON must error");
-        assert!(detach_err.to_string().contains("OX_NO_DAEMON"));
     }
 
     #[test]
@@ -1702,55 +1687,60 @@ mod tests {
 
     #[test]
     fn resolve_daemon_client_target_reports_distinct_detach_errors_for_flag_and_env() {
-        let dir = TempDir::new().expect("tempdir");
-        let sock = dir.path().join("d.sock");
-        let base_flags = DaemonFlags {
-            socket: Some(sock.clone()),
-            ..DaemonFlags::default()
-        };
-        let no_daemon_flags = DaemonFlags {
-            no_daemon: true,
-            socket: Some(sock),
-            ..DaemonFlags::default()
-        };
         let ws = WorkspaceArgs::default();
         let storage = SessionStorageArgs::default();
 
-        let flag_err = resolve_daemon_client_target_with(
-            DaemonClientTargetRequest {
-                flags: &no_daemon_flags,
-                detach: true,
-                workspace: &ws,
-                storage: &storage,
-                config_from_cli: false,
-                mode: DaemonOverrideMode::Run,
-            },
-            None,
-            |_| None,
-        )
-        .expect_err("--detach with --no-daemon must error");
-        let flag_msg = flag_err.to_string();
-        assert!(
-            flag_msg.contains("--detach cannot be used with --no-daemon"),
-            "{flag_msg}"
-        );
-        assert!(!flag_msg.contains("OX_NO_DAEMON"), "{flag_msg}");
+        let cases = [
+            (
+                true,
+                None,
+                "--detach cannot be used with --no-daemon",
+                "OX_NO_DAEMON",
+            ),
+            (
+                false,
+                Some("1"),
+                "OX_NO_DAEMON",
+                "--detach cannot be used with --no-daemon",
+            ),
+            (
+                true,
+                Some("1"),
+                "--detach cannot be used with --no-daemon",
+                "OX_NO_DAEMON",
+            ),
+        ];
 
-        let env_err = resolve_daemon_client_target_with(
-            DaemonClientTargetRequest {
-                flags: &base_flags,
-                detach: true,
-                workspace: &ws,
-                storage: &storage,
-                config_from_cli: false,
-                mode: DaemonOverrideMode::Run,
-            },
-            None,
-            |var| (var == "OX_NO_DAEMON").then(|| "1".to_owned()),
-        )
-        .expect_err("--detach with OX_NO_DAEMON must error");
-        let env_msg = env_err.to_string();
-        assert!(env_msg.contains("OX_NO_DAEMON"), "{env_msg}");
+        for (no_daemon, env_val, expected, forbidden) in cases {
+            let flags = DaemonFlags {
+                no_daemon,
+                ..DaemonFlags::default()
+            };
+            let err = resolve_daemon_client_target_with(
+                DaemonClientTargetRequest {
+                    flags: &flags,
+                    detach: true,
+                    workspace: &ws,
+                    storage: &storage,
+                    config_from_cli: false,
+                    mode: DaemonOverrideMode::Run,
+                },
+                None,
+                |var| {
+                    (var == "OX_NO_DAEMON")
+                        .then_some(env_val)
+                        .flatten()
+                        .map(str::to_owned)
+                },
+            )
+            .expect_err("--detach with disabled daemon must error");
+            let msg = err.to_string();
+            assert!(msg.contains(expected), "expected `{expected}` in `{msg}`");
+            assert!(
+                !msg.contains(forbidden),
+                "unexpected `{forbidden}` in `{msg}`"
+            );
+        }
     }
 
     #[test]

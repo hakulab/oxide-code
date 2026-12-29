@@ -25,7 +25,7 @@ Bundled packages load even without a user `config.toml`, and `ox doctor` reports
 | `default`    | [`packages/default/`][default-package]    | `ox`-specific resources shipped from this repository, including `/feedback` and the model-only `goal` skill for [`ox-plugin-goal`][ox-plugin-goal]          |
 | `essentials` | [`hakulab/plugins`][hakulab-plugins-root] | Unopinionated workflow skills covering debugging, planning, design interrogation, session handoff, project onboarding, learning, and local session insights |
 
-Packaged installs from release archives, Homebrew, Nix packages, and `nix develop` stage these bundled packages automatically. Bare source builds from `cargo build` or `cargo run` compile only the workspace binaries and do not stage `packages/default` or `packages/essentials` beside `target/debug/ox`. Run `ox doctor` first to verify which bundled packages are active, and when running a bare source build either work inside `nix develop`, add package directories to `package_roots`, or link them under `$XDG_DATA_HOME/ox/packages/`.
+Release archives, Homebrew, the wrapped Nix package, and Home Manager include these bundled packages automatically, and `nix develop` exposes them via `XDG_DATA_DIRS`. Bare source builds (`cargo build` or `cargo run`) compile only workspace binaries without staging bundled packages under `<exe-dir>/packages/`. For bare source builds, work inside `nix develop`, add package directories to `package_roots`, or link them under `$XDG_DATA_HOME/ox/packages/`, and check active packages with `ox doctor`.
 
 ## Package Roots
 
@@ -44,13 +44,13 @@ Package roots follow these rules:
 
 ```toml title="package.toml"
 name = "default"
-version = "0.4.0"
+version = "0.3.0"
 description = "Official bundled resources for oxide-code"
 license = "MIT"
 authors = ["hakulab"]
 homepage = "https://ox.hakula.xyz"
 repository = "https://github.com/hakulab/oxide-code"
-min_ox_version = "0.4.0"
+min_ox_version = "0.2.0"
 ```
 
 All fields are optional, and unknown keys are ignored for forward compatibility:
