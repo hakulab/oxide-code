@@ -1,4 +1,4 @@
-//! Per-entry transcript renderers and prefix/gutter wrapping helpers.
+//! Per-entry transcript renderers and prefix wrapping helpers.
 
 use std::borrow::Cow;
 
@@ -9,16 +9,13 @@ use unicode_width::UnicodeWidthStr as _;
 use super::super::disclosure::{BoundedBodySpec, bound_inline_body_lines, slice_inline_head_tail};
 use super::super::tool_call::{
     GutterCtx, HeaderBadge, HeaderParts, RenderedToolCall, ToolCallCtx, ToolCallView,
-    build_header_line, fold_marker_prefix, push_gutter_line, push_gutter_markdown_line,
-    push_truncated_notice, render_tool_call_with_action,
+    build_header_line, fold_marker_prefix, push_gutter_line, push_truncated_notice,
+    render_tool_call_with_action,
 };
-use super::TranscriptCtx;
 use super::notifications::render_background_notification_entry;
+use super::{GutterMarkdownTarget, TranscriptCtx};
 use crate::app::{CodeBlockId, CodeBlockSurface, TranscriptEntry, UserMessage, UserMessagePart};
-use crate::render::markdown::{
-    CodeBlockCopyAnchor, MarkdownCache, MarkdownOptions, RenderedMarkdown, apply_copied_feedback,
-    render_inline_markdown, render_markdown_incremental_with_anchors,
-};
+use crate::render::markdown::{CodeBlockCopyAnchor, MarkdownCache, render_inline_markdown};
 use crate::render::transcript_cache::{CachedActionHit, CachedCodeBlockHit};
 use crate::render::wrapping::{WrapOptions, truncate_spans_to_width, wrap_line, wrap_owned_line};
 use crate::style::config::{MessagePrefix, TuiGlyphsConfig, format_attachment_chip};
@@ -168,7 +165,7 @@ fn render_user_entry(
         lines,
         &ctx.config.chrome.prefixes.user,
         prefix_style,
-        ctx.inner_width,
+        ctx.render.width,
         false,
         None,
     );
@@ -243,7 +240,7 @@ fn render_thinking_entry(
         }),
         prefix,
         theme.message.thinking_prefix,
-        ctx.inner_width,
+        ctx.render.width,
         false,
         None,
     );
@@ -257,7 +254,7 @@ fn render_thinking_entry(
         &BoundedBodySpec {
             prefix: Span::styled(cont.into_owned(), theme.message.thinking_prefix),
             prefix_width,
-            inner_width: ctx.inner_width,
+            inner_width: ctx.render.width,
             pre_omitted,
             theme,
             ascii: ctx.ascii,
@@ -300,7 +297,7 @@ fn render_collapsed_thinking_entry(
     let marker = ctx.config.glyphs.tool_collapsed.as_str();
     let marker_span = Span::styled(fold_marker_prefix(marker), theme.chrome.muted);
     let indent_width = marker_span.width();
-    let width = usize::from(ctx.inner_width);
+    let width = usize::from(ctx.render.width);
     // Require 3 content columns after the gutter so wide glyphs and ASCII "..." still fit.
     if width > indent_width + 2 {
         let options = WrapOptions::new(width)
@@ -362,14 +359,14 @@ fn render_assistant_entry(
     ctx: TranscriptCtx<'_>,
 ) {
     let prefix = &ctx.config.chrome.prefixes.assistant;
-    let content_width = prefix.content_width(ctx.inner_width);
-    let rendered = render_entry_markdown(text, Some(content_width), entry_idx, cache, ctx);
+    let content_width = prefix.content_width(ctx.render.width);
+    let rendered = ctx.render_markdown(text, Some(content_width), entry_idx, 0, cache);
     push_prefixed_wrapped_lines(
         out,
         rendered.lines,
         prefix,
         ctx.render.theme.message.assistant_prefix,
-        ctx.inner_width,
+        ctx.render.width,
         true,
         Some((&rendered.copy_anchors, ctx.surface, entry_idx, code_hits)),
     );
@@ -387,7 +384,7 @@ fn render_tool_call_entry(
             render: ctx.render,
             glyphs: &ctx.config.glyphs,
             running_glyph: ctx.running_glyph,
-            inner_width: ctx.inner_width,
+            inner_width: ctx.render.width,
             ascii: ctx.ascii,
             now: ctx.now,
         },
@@ -397,13 +394,15 @@ fn render_tool_call_entry(
 
 fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {
     let style = ctx.render.theme.message.system;
-    push_prefixed_text(
+    push_prefixed_wrapped_lines(
         out,
-        text,
+        text.split('\n')
+            .map(|raw_line| Line::from(Span::styled(crate::sanitize_body_line(raw_line), style))),
         &ctx.config.chrome.prefixes.system,
         style,
-        style,
-        ctx.inner_width,
+        ctx.render.width,
+        false,
+        None,
     );
 }
 
@@ -466,7 +465,7 @@ fn render_shell_entry(
             duration: None,
         },
         theme,
-        usize::from(ctx.inner_width),
+        usize::from(ctx.render.width),
         ctx.ascii,
     ));
 
@@ -478,7 +477,7 @@ fn render_shell_entry(
         theme,
         marker,
         !ok,
-        ctx.inner_width,
+        ctx.render.width,
         ctx.ascii,
         selected.then_some(theme.overlay.selected),
     );
@@ -528,7 +527,7 @@ fn render_expanded_shell_body(
         &BoundedBodySpec {
             prefix: gutter_ctx.gutter,
             prefix_width,
-            inner_width: ctx.inner_width,
+            inner_width: ctx.render.width,
             pre_omitted,
             theme: ctx.render.theme,
             ascii: ctx.ascii,
@@ -583,11 +582,11 @@ fn render_compaction_summary_entry(
             duration: None,
         },
         theme,
-        usize::from(ctx.inner_width),
+        usize::from(ctx.render.width),
         ctx.ascii,
     ));
 
-    let gutter_ctx = GutterCtx::new(theme, marker, false, ctx.inner_width, ctx.ascii, None);
+    let gutter_ctx = GutterCtx::new(theme, marker, false, ctx.render.width, ctx.ascii, None);
 
     if ctx.render.expanded {
         render_expanded_compaction_body(out, code_hits, view, entry_idx, cache, gutter_ctx, ctx)
@@ -628,21 +627,16 @@ fn render_expanded_compaction_body(
     let mut body_code_hits = Vec::new();
     let trimmed = view.summary.trim();
     if !trimmed.is_empty() {
-        let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
-        let rendered = render_entry_markdown(
-            trimmed,
-            (body_width > 0).then_some(body_width),
-            entry_idx,
-            cache,
-            ctx,
-        );
-        push_gutter_markdown_lines(
+        _ = ctx.push_gutter_markdown(
             &mut body_lines,
-            rendered,
-            &gutter_ctx,
-            ctx.surface,
-            entry_idx,
+            trimmed,
+            cache,
             &mut body_code_hits,
+            GutterMarkdownTarget {
+                gutter_ctx: &gutter_ctx,
+                entry_idx,
+                block_idx_offset: 0,
+            },
         );
     }
     if let Some(session_id) = view.archived_session_id {
@@ -661,7 +655,7 @@ fn render_expanded_compaction_body(
         &BoundedBodySpec {
             prefix: gutter_ctx.gutter,
             prefix_width,
-            inner_width: ctx.inner_width,
+            inner_width: ctx.render.width,
             pre_omitted: 0,
             theme: ctx.render.theme,
             ascii: ctx.ascii,
@@ -717,7 +711,7 @@ fn render_recap_card_entry(
             duration: None,
         },
         theme,
-        usize::from(ctx.inner_width),
+        usize::from(ctx.render.width),
         ctx.ascii,
     ));
 
@@ -725,136 +719,21 @@ fn render_recap_card_entry(
         return;
     }
 
-    let gutter_ctx = GutterCtx::new(theme, marker, false, ctx.inner_width, ctx.ascii, None);
+    let gutter_ctx = GutterCtx::new(theme, marker, false, ctx.render.width, ctx.ascii, None);
     let trimmed = content.trim();
     if !trimmed.is_empty() {
-        let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
-        let rendered = render_entry_markdown(
-            trimmed,
-            (body_width > 0).then_some(body_width),
-            entry_idx,
-            cache,
-            ctx,
-        );
-        push_gutter_markdown_lines(
+        _ = ctx.push_gutter_markdown(
             out,
-            rendered,
-            &gutter_ctx,
-            ctx.surface,
-            entry_idx,
+            trimmed,
+            cache,
             code_hits,
+            GutterMarkdownTarget {
+                gutter_ctx: &gutter_ctx,
+                entry_idx,
+                block_idx_offset: 0,
+            },
         );
     }
-}
-
-fn render_entry_markdown(
-    text: &str,
-    width: Option<u16>,
-    entry_idx: usize,
-    cache: &mut MarkdownCache,
-    ctx: TranscriptCtx<'_>,
-) -> RenderedMarkdown {
-    render_entry_markdown_with_offset(text, width, entry_idx, 0, cache, ctx)
-}
-
-pub(super) fn render_entry_markdown_with_offset(
-    text: &str,
-    width: Option<u16>,
-    entry_idx: usize,
-    block_idx_offset: usize,
-    cache: &mut MarkdownCache,
-    ctx: TranscriptCtx<'_>,
-) -> RenderedMarkdown {
-    let md_opts = MarkdownOptions::new(ctx.render.theme)
-        .width(width)
-        .ascii(ctx.ascii)
-        .copy_label(ctx.copy_label);
-    let mut rendered = render_markdown_incremental_with_anchors(cache, text, &md_opts);
-    if let Some(copied) = ctx.copied_block
-        && copied.surface == ctx.surface
-        && copied.entry_idx == entry_idx
-        && let Some(local_block_idx) = copied.block_idx.checked_sub(block_idx_offset)
-        && let Some(label) = ctx.copied_label
-    {
-        apply_copied_feedback(
-            &mut rendered,
-            local_block_idx,
-            label,
-            ctx.render.theme.tool.ok,
-        );
-    }
-    rendered
-}
-
-fn push_gutter_markdown_lines(
-    out: &mut Vec<Line<'static>>,
-    rendered: RenderedMarkdown,
-    gutter_ctx: &GutterCtx<'_>,
-    surface: CodeBlockSurface,
-    entry_idx: usize,
-    code_hits: &mut Vec<CachedCodeBlockHit>,
-) {
-    push_gutter_markdown_lines_with_offset(
-        out, rendered, gutter_ctx, surface, entry_idx, 0, code_hits,
-    );
-}
-
-pub(super) fn push_gutter_markdown_lines_with_offset(
-    out: &mut Vec<Line<'static>>,
-    rendered: RenderedMarkdown,
-    gutter_ctx: &GutterCtx<'_>,
-    surface: CodeBlockSurface,
-    entry_idx: usize,
-    block_idx_offset: usize,
-    code_hits: &mut Vec<CachedCodeBlockHit>,
-) {
-    let gutter_w = gutter_ctx.gutter.content.width();
-    let mut anchor_idx = 0usize;
-    for (idx, line) in rendered.lines.into_iter().enumerate() {
-        let row = out.len();
-        while let Some(anchor) = rendered.copy_anchors.get(anchor_idx) {
-            if anchor.line_idx != idx {
-                break;
-            }
-            code_hits.push(CachedCodeBlockHit {
-                row,
-                col_offset: gutter_w + anchor.col_offset,
-                width: anchor.width,
-                id: CodeBlockId {
-                    surface,
-                    entry_idx,
-                    block_idx: block_idx_offset + anchor.block_idx,
-                },
-                code: anchor.code.clone(),
-            });
-            anchor_idx += 1;
-        }
-        push_gutter_markdown_line(out, line, gutter_ctx);
-    }
-}
-
-fn push_prefixed_text(
-    out: &mut Vec<Line<'static>>,
-    text: &str,
-    prefix: &MessagePrefix,
-    prefix_style: Style,
-    body_style: Style,
-    width: u16,
-) {
-    push_prefixed_wrapped_lines(
-        out,
-        text.split('\n').map(|raw_line| {
-            Line::from(Span::styled(
-                crate::sanitize_body_line(raw_line),
-                body_style,
-            ))
-        }),
-        prefix,
-        prefix_style,
-        width,
-        false,
-        None,
-    );
 }
 
 fn push_prefixed_wrapped_lines<'a>(

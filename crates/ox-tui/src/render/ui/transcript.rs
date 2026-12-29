@@ -23,16 +23,20 @@ pub(super) use self::notifications::{
     NotificationBatchTone, notification_batch_tone, notification_group_label, notification_label,
     push_background_notification_body,
 };
-use super::tool_call::{fold_marker_prefix, format_duration};
+use super::tool_call::{GutterCtx, fold_marker_prefix, format_duration, push_gutter_markdown_line};
 use super::welcome::render_welcome;
 use crate::app::{
     App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, SessionTarget,
     ToolCallStatus, TrackedEntries, TranscriptEntry,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::markdown::MarkdownCache;
+use crate::render::markdown::{
+    MarkdownCache, MarkdownOptions, RenderedMarkdown, apply_copied_feedback,
+    render_markdown_incremental_with_anchors,
+};
 use crate::render::transcript_cache::{
-    RenderedCachedEntry, TranscriptCacheSync, TranscriptRenderCache, TranscriptStyleView,
+    CachedCodeBlockHit, RenderedCachedEntry, TranscriptCacheSync, TranscriptRenderCache,
+    TranscriptStyleView,
 };
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::{Density, TuiConfig};
@@ -43,7 +47,6 @@ struct TranscriptCtx<'a> {
     render: RenderCtx<'a>,
     config: &'a TuiConfig,
     running_glyph: &'a str,
-    inner_width: u16,
     ascii: bool,
     copy_label: Option<&'a str>,
     copied_label: Option<&'a str>,
@@ -51,6 +54,95 @@ struct TranscriptCtx<'a> {
     copied_block: Option<CodeBlockId>,
     now: Instant,
     show_expand_hint: bool,
+}
+
+#[derive(Clone, Copy)]
+struct GutterMarkdownTarget<'a> {
+    gutter_ctx: &'a GutterCtx<'a>,
+    entry_idx: usize,
+    block_idx_offset: usize,
+}
+
+impl TranscriptCtx<'_> {
+    fn render_markdown(
+        self,
+        text: &str,
+        width: Option<u16>,
+        entry_idx: usize,
+        block_idx_offset: usize,
+        cache: &mut MarkdownCache,
+    ) -> RenderedMarkdown {
+        let md_opts = MarkdownOptions::new(self.render.theme)
+            .width(width)
+            .ascii(self.ascii)
+            .copy_label(self.copy_label);
+        let mut rendered = render_markdown_incremental_with_anchors(cache, text, &md_opts);
+        if let Some(copied) = self.copied_block
+            && copied.surface == self.surface
+            && copied.entry_idx == entry_idx
+            && let Some(local_block_idx) = copied.block_idx.checked_sub(block_idx_offset)
+            && let Some(label) = self.copied_label
+        {
+            apply_copied_feedback(
+                &mut rendered,
+                local_block_idx,
+                label,
+                self.render.theme.tool.ok,
+            );
+        }
+        rendered
+    }
+
+    /// Renders `text` as markdown wrapped to `target.gutter_ctx.body_width`, appends
+    /// gutter-prefixed lines to `out`, records copy-button hits shifted by
+    /// `target.block_idx_offset`, and returns the count of rendered code blocks.
+    fn push_gutter_markdown(
+        self,
+        out: &mut Vec<Line<'static>>,
+        text: &str,
+        cache: &mut MarkdownCache,
+        code_hits: &mut Vec<CachedCodeBlockHit>,
+        target: GutterMarkdownTarget<'_>,
+    ) -> usize {
+        let body_width = u16::try_from(target.gutter_ctx.body_width).unwrap_or(u16::MAX);
+        let rendered = self.render_markdown(
+            text,
+            (body_width > 0).then_some(body_width),
+            target.entry_idx,
+            target.block_idx_offset,
+            cache,
+        );
+        let block_count = rendered
+            .copy_anchors
+            .iter()
+            .map(|anchor| anchor.block_idx + 1)
+            .max()
+            .unwrap_or(0);
+        let gutter_w = target.gutter_ctx.gutter.content.width();
+        let mut anchor_idx = 0usize;
+        for (idx, line) in rendered.lines.into_iter().enumerate() {
+            let row = out.len();
+            while let Some(anchor) = rendered.copy_anchors.get(anchor_idx) {
+                if anchor.line_idx != idx {
+                    break;
+                }
+                code_hits.push(CachedCodeBlockHit {
+                    row,
+                    col_offset: gutter_w + anchor.col_offset,
+                    width: anchor.width,
+                    id: CodeBlockId {
+                        surface: self.surface,
+                        entry_idx: target.entry_idx,
+                        block_idx: target.block_idx_offset + anchor.block_idx,
+                    },
+                    code: anchor.code.clone(),
+                });
+                anchor_idx += 1;
+            }
+            push_gutter_markdown_line(out, line, target.gutter_ctx);
+        }
+        block_count
+    }
 }
 
 #[derive(Clone)]
@@ -92,8 +184,53 @@ struct CachedSurfaceSpec<'a> {
     now: Instant,
 }
 
-pub(super) fn empty_transcript_prompt(command_prefix: char) -> String {
-    format!("Type a prompt below and press Enter to begin ({command_prefix}help for commands).")
+pub(super) fn render_transcript(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    if *app.focused_target() == SessionTarget::Root
+        && app.entries().is_empty()
+        && app.hidden_turns() == 0
+        && config.show_welcome
+    {
+        render_welcome(app, ctx, config, frame, area, hits);
+        return;
+    }
+    let slice_start = app
+        .entries()
+        .len()
+        .saturating_sub(app.visible_entries().len());
+    let show_jump_pill =
+        !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
+    render_entries(
+        EntriesView {
+            tracked: app.tracked_entries(),
+            slice_start,
+            entry_offset: slice_start,
+            hidden_turns: app.hidden_turns(),
+            scroll: app.scroll_state(),
+            transcript_view: app.transcript_view(),
+            expand_overrides: app.expand_overrides(),
+            markdown_caches: app.markdown_caches(),
+            render_cache: app.transcript_render_cache(),
+            spinner_tick: app.spinner_tick(),
+            surface: CodeBlockSurface::Transcript,
+            copied_block: app.copied_code_block(),
+            pane_target: Some(HitTarget::TranscriptPane),
+            jump_pill_target: show_jump_pill.then_some(HitTarget::JumpToBottom),
+            pause_auto_follow: app.is_selecting_text(),
+            now: app.task_clock_now(),
+        },
+        ctx,
+        config,
+        frame,
+        area,
+        hits,
+    );
 }
 
 pub(super) fn render_entries(
@@ -211,55 +348,6 @@ fn render_jump_to_bottom_pill(
     hits.push(pill_rect, target);
 }
 
-pub(super) fn render_transcript(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    if *app.focused_target() == SessionTarget::Root
-        && app.entries().is_empty()
-        && app.hidden_turns() == 0
-        && config.show_welcome
-    {
-        render_welcome(app, ctx, config, frame, area, hits);
-        return;
-    }
-    let slice_start = app
-        .entries()
-        .len()
-        .saturating_sub(app.visible_entries().len());
-    let show_jump_pill =
-        !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
-    render_entries(
-        EntriesView {
-            tracked: app.tracked_entries(),
-            slice_start,
-            entry_offset: slice_start,
-            hidden_turns: app.hidden_turns(),
-            scroll: app.scroll_state(),
-            transcript_view: app.transcript_view(),
-            expand_overrides: app.expand_overrides(),
-            markdown_caches: app.markdown_caches(),
-            render_cache: app.transcript_render_cache(),
-            spinner_tick: app.spinner_tick(),
-            surface: CodeBlockSurface::Transcript,
-            copied_block: app.copied_code_block(),
-            pane_target: Some(HitTarget::TranscriptPane),
-            jump_pill_target: show_jump_pill.then_some(HitTarget::JumpToBottom),
-            pause_auto_follow: app.is_selecting_text(),
-            now: app.task_clock_now(),
-        },
-        ctx,
-        config,
-        frame,
-        area,
-        hits,
-    );
-}
-
 pub(super) fn render_rewind_transcript(
     app: &App,
     state: &RewindState,
@@ -334,7 +422,6 @@ fn sync_transcript_cache<'a>(
         },
         config,
         running_glyph,
-        inner_width: width,
         ascii: config.glyphs.is_ascii(),
         copy_label: copy_label.as_deref(),
         copied_label: copied_label.as_deref(),
@@ -393,15 +480,103 @@ fn sync_transcript_cache<'a>(
     render_cache
 }
 
-pub(crate) const fn is_focus_collapsible(entry: &TranscriptEntry) -> bool {
-    matches!(
+fn render_entry_for_cache(
+    entry: &TranscriptEntry,
+    abs_idx: usize,
+    expanded: bool,
+    selected: bool,
+    rewind_file_count: usize,
+    cache: &mut MarkdownCache,
+    base_ctx: TranscriptCtx<'_>,
+) -> RenderedCachedEntry {
+    let entry_ctx = TranscriptCtx {
+        render: RenderCtx {
+            expanded,
+            ..base_ctx.render
+        },
+        ..base_ctx
+    };
+    let mut lines = Vec::new();
+    let mut code_hits = Vec::new();
+    let (toggleable, show_all_hit) = render_transcript_entry(
+        &mut lines,
+        &mut code_hits,
         entry,
-        TranscriptEntry::Thinking(_)
-            | TranscriptEntry::ToolCall {
-                status: ToolCallStatus::Ok(_),
-                ..
-            }
-    )
+        abs_idx,
+        selected,
+        cache,
+        entry_ctx,
+    );
+    if rewind_file_count > 0
+        && let Some(mut tail_line) = lines.pop()
+    {
+        let file_word = crate::pluralize(rewind_file_count, "file", "files");
+        let badge_style = if selected {
+            base_ctx.render.theme.overlay.selected
+        } else {
+            base_ctx.render.theme.chrome.muted
+        };
+        tail_line.spans.push(Span::styled(
+            format!(" [{rewind_file_count} {file_word}]"),
+            badge_style,
+        ));
+        let options = WrapOptions::new(usize::from(base_ctx.render.width)).hanging_indent(true);
+        lines.extend(wrap_owned_line(tail_line, &options));
+    }
+    RenderedCachedEntry {
+        lines,
+        code_hits,
+        show_all_hit,
+        toggleable,
+    }
+}
+
+fn build_preamble_lines(
+    entries_empty: bool,
+    hidden_turns: usize,
+    ctx: TranscriptCtx<'_>,
+) -> Vec<Line<'static>> {
+    let mut raw_lines = Vec::new();
+    if entries_empty && hidden_turns == 0 {
+        let prompt = empty_transcript_prompt(ctx.config.input.triggers.command);
+        raw_lines.push(Line::from(Span::styled(
+            prompt,
+            ctx.render.theme.chrome.muted,
+        )));
+    } else {
+        push_hidden_turns_banner(&mut raw_lines, hidden_turns, !entries_empty, ctx);
+    }
+    let options = WrapOptions::new(usize::from(ctx.render.width)).hanging_indent(true);
+    let mut wrapped = Vec::with_capacity(raw_lines.len());
+    for line in raw_lines {
+        wrapped.extend(wrap_owned_line(line, &options));
+    }
+    wrapped
+}
+
+pub(super) fn empty_transcript_prompt(command_prefix: char) -> String {
+    format!("Type a prompt below and press Enter to begin ({command_prefix}help for commands).")
+}
+
+fn push_hidden_turns_banner(
+    lines: &mut Vec<Line<'static>>,
+    hidden_turns: usize,
+    has_entries: bool,
+    ctx: TranscriptCtx<'_>,
+) {
+    if hidden_turns == 0 {
+        return;
+    }
+    let bar = if ctx.ascii { "--" } else { "──" };
+    let turn_word = crate::pluralize(hidden_turns, "turn", "turns");
+    let label = format!("{bar} {hidden_turns} earlier {turn_word} hidden {bar}");
+    lines.push(Line::from(Span::styled(
+        label,
+        ctx.render.theme.chrome.muted,
+    )));
+    if has_entries {
+        lines.push(Line::default());
+    }
 }
 
 fn build_focus_summary_lines(
@@ -510,7 +685,18 @@ fn build_focus_summary_lines(
 
     wrap_owned_line(
         line,
-        &WrapOptions::new(usize::from(ctx.inner_width)).hanging_indent(true),
+        &WrapOptions::new(usize::from(ctx.render.width)).hanging_indent(true),
+    )
+}
+
+pub(crate) const fn is_focus_collapsible(entry: &TranscriptEntry) -> bool {
+    matches!(
+        entry,
+        TranscriptEntry::Thinking(_)
+            | TranscriptEntry::ToolCall {
+                status: ToolCallStatus::Ok(_),
+                ..
+            }
     )
 }
 
@@ -532,7 +718,6 @@ pub(super) fn render_preview_entries(
         },
         config,
         running_glyph: config.glyphs.tool_running_frame(0),
-        inner_width,
         ascii: config.glyphs.is_ascii(),
         copy_label: None,
         copied_label: None,
@@ -566,101 +751,6 @@ fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) 
     match ctx.config.chrome.density {
         Density::Compact => {}
         Density::Normal => lines.push(Line::default()),
-    }
-}
-
-fn build_preamble_lines(
-    entries_empty: bool,
-    hidden_turns: usize,
-    ctx: TranscriptCtx<'_>,
-) -> Vec<Line<'static>> {
-    let mut raw_lines = Vec::new();
-    if entries_empty && hidden_turns == 0 {
-        let prompt = empty_transcript_prompt(ctx.config.input.triggers.command);
-        raw_lines.push(Line::from(Span::styled(
-            prompt,
-            ctx.render.theme.chrome.muted,
-        )));
-    } else {
-        push_hidden_turns_banner(&mut raw_lines, hidden_turns, !entries_empty, ctx);
-    }
-    let options = WrapOptions::new(usize::from(ctx.inner_width)).hanging_indent(true);
-    let mut wrapped = Vec::with_capacity(raw_lines.len());
-    for line in raw_lines {
-        wrapped.extend(wrap_owned_line(line, &options));
-    }
-    wrapped
-}
-
-fn push_hidden_turns_banner(
-    lines: &mut Vec<Line<'static>>,
-    hidden_turns: usize,
-    has_entries: bool,
-    ctx: TranscriptCtx<'_>,
-) {
-    if hidden_turns == 0 {
-        return;
-    }
-    let bar = if ctx.ascii { "--" } else { "──" };
-    let turn_word = crate::pluralize(hidden_turns, "turn", "turns");
-    let label = format!("{bar} {hidden_turns} earlier {turn_word} hidden {bar}");
-    lines.push(Line::from(Span::styled(
-        label,
-        ctx.render.theme.chrome.muted,
-    )));
-    if has_entries {
-        lines.push(Line::default());
-    }
-}
-
-fn render_entry_for_cache(
-    entry: &TranscriptEntry,
-    abs_idx: usize,
-    expanded: bool,
-    selected: bool,
-    rewind_file_count: usize,
-    cache: &mut MarkdownCache,
-    base_ctx: TranscriptCtx<'_>,
-) -> RenderedCachedEntry {
-    let entry_ctx = TranscriptCtx {
-        render: RenderCtx {
-            expanded,
-            ..base_ctx.render
-        },
-        ..base_ctx
-    };
-    let mut lines = Vec::new();
-    let mut code_hits = Vec::new();
-    let (toggleable, show_all_hit) = render_transcript_entry(
-        &mut lines,
-        &mut code_hits,
-        entry,
-        abs_idx,
-        selected,
-        cache,
-        entry_ctx,
-    );
-    if rewind_file_count > 0
-        && let Some(mut tail_line) = lines.pop()
-    {
-        let file_word = crate::pluralize(rewind_file_count, "file", "files");
-        let badge_style = if selected {
-            base_ctx.render.theme.overlay.selected
-        } else {
-            base_ctx.render.theme.chrome.muted
-        };
-        tail_line.spans.push(Span::styled(
-            format!(" [{rewind_file_count} {file_word}]"),
-            badge_style,
-        ));
-        let options = WrapOptions::new(usize::from(base_ctx.inner_width)).hanging_indent(true);
-        lines.extend(wrap_owned_line(tail_line, &options));
-    }
-    RenderedCachedEntry {
-        lines,
-        code_hits,
-        show_all_hit,
-        toggleable,
     }
 }
 

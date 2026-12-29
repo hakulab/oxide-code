@@ -933,8 +933,11 @@ mod tests {
     use std::time::Instant;
 
     use ox_protocol::tui::TranscriptViewMode;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
     use ratatui::text::Line;
+    use ratatui::widgets::Paragraph;
 
     use super::{
         CachedActionHit, CachedCodeBlockHit, RenderedCachedEntry, TranscriptCacheSync,
@@ -947,7 +950,7 @@ mod tests {
     use crate::render::hit_map::{HitMap, HitTarget};
     use crate::style::config::{Density, TuiConfig};
     use crate::style::theme::Theme;
-    use crate::test_support::line_text;
+    use crate::test_support::{buffer_text, line_text};
 
     #[test]
     fn large_transcript_slices_top_middle_separator_and_bottom_and_records_visible_hits_only() {
@@ -1258,6 +1261,44 @@ mod tests {
             .map(line_text)
             .collect();
         assert_eq!(after_append, vec!["summary:3"]);
+    }
+
+    #[test]
+    fn transcript_render_cache_slices_past_u16_max_without_clamping() {
+        let total = usize::from(u16::MAX) + 50;
+        let entries = TrackedEntries::from_vec(vec![TranscriptEntry::System("synthetic".into())]);
+        let mut cache = TranscriptRenderCache::new();
+        sync_default_cache(&mut cache, &entries, Density::Normal, |_, _, _, _, _| {
+            RenderedCachedEntry {
+                lines: (0..total)
+                    .map(|idx| Line::raw(format!("transcript-row-{idx}")))
+                    .collect(),
+                code_hits: Vec::new(),
+                show_all_hit: None,
+                toggleable: false,
+            }
+        });
+
+        let start = total - 5;
+        assert!(start > usize::from(u16::MAX));
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).expect("test terminal");
+        let mut hits = HitMap::default();
+        let area = Rect::new(0, 0, 40, 5);
+
+        terminal
+            .draw(|frame| {
+                let visible = cache.collect_viewport(start, 5, area, &mut hits);
+                frame.render_widget(Paragraph::new(visible), area);
+            })
+            .expect("draw transcript tail");
+
+        let rendered = buffer_text(terminal.backend().buffer());
+        let rows: Vec<&str> = rendered.lines().map(str::trim_end).collect();
+        let expected: Vec<String> = (start..total)
+            .map(|idx| format!("transcript-row-{idx}"))
+            .collect();
+        assert_eq!(rows, expected);
     }
 
     fn completed_tool_entry(id: &str, name: &str) -> TranscriptEntry {

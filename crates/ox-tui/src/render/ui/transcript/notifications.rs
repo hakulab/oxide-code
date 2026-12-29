@@ -14,8 +14,7 @@ use super::super::disclosure::{BoundedBodySpec, bound_inline_body_lines};
 use super::super::tool_call::{
     GutterCtx, HeaderBadge, HeaderParts, build_header_line, format_duration, push_gutter_line,
 };
-use super::TranscriptCtx;
-use super::entries::{push_gutter_markdown_lines_with_offset, render_entry_markdown_with_offset};
+use super::{GutterMarkdownTarget, TranscriptCtx};
 use crate::render::markdown::MarkdownCache;
 use crate::render::transcript_cache::{CachedActionHit, CachedCodeBlockHit};
 use crate::style::theme::Theme;
@@ -77,7 +76,7 @@ pub(super) fn render_background_notification_entry(
             duration: duration.as_deref(),
         },
         theme,
-        usize::from(ctx.inner_width),
+        usize::from(ctx.render.width),
         ctx.ascii,
     ));
 
@@ -85,7 +84,7 @@ pub(super) fn render_background_notification_entry(
         return None;
     }
 
-    let gutter_ctx = GutterCtx::new(theme, marker, any_failed, ctx.inner_width, ctx.ascii, None);
+    let gutter_ctx = GutterCtx::new(theme, marker, any_failed, ctx.render.width, ctx.ascii, None);
     render_expanded_background_notifications(
         out,
         code_hits,
@@ -223,7 +222,6 @@ fn render_expanded_background_notifications(
     let mut body_code_hits = Vec::new();
     let mut code_block_offset = 0usize;
     let is_batched = notifications.len() > 1;
-    let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
     let mut item_cache = MarkdownCache::new();
 
     _ = push_background_notification_body(
@@ -238,30 +236,17 @@ fn render_expanded_background_notifications(
             } else {
                 &mut *cache
             };
-            let rendered = render_entry_markdown_with_offset(
-                trimmed,
-                (body_width > 0).then_some(body_width),
-                entry_idx,
-                code_block_offset,
-                active_cache,
-                ctx,
-            );
-            let block_count = rendered
-                .copy_anchors
-                .iter()
-                .map(|anchor| anchor.block_idx + 1)
-                .max()
-                .unwrap_or(0);
-            push_gutter_markdown_lines_with_offset(
+            code_block_offset += ctx.push_gutter_markdown(
                 dst,
-                rendered,
-                &gutter_ctx,
-                ctx.surface,
-                entry_idx,
-                code_block_offset,
+                trimmed,
+                active_cache,
                 &mut body_code_hits,
+                GutterMarkdownTarget {
+                    gutter_ctx: &gutter_ctx,
+                    entry_idx,
+                    block_idx_offset: code_block_offset,
+                },
             );
-            code_block_offset += block_count;
             0
         },
     );
@@ -274,7 +259,7 @@ fn render_expanded_background_notifications(
         &BoundedBodySpec {
             prefix: gutter_ctx.gutter,
             prefix_width,
-            inner_width: ctx.inner_width,
+            inner_width: ctx.render.width,
             pre_omitted: 0,
             theme,
             ascii: ctx.ascii,
@@ -327,6 +312,44 @@ pub(in crate::render::ui) fn push_background_notification_body(
     }
 
     omitted
+}
+
+fn estimate_notification_lines(item: &BackgroundNotification, theme: &Theme) -> usize {
+    match item {
+        BackgroundNotification::Subagent(subagent) => match subagent.status {
+            SubagentNotificationStatus::Completed => subagent.detail.trim().lines().count().max(1),
+            SubagentNotificationStatus::Failed => {
+                crate::transcript::subagent_notification_body(subagent)
+                    .lines()
+                    .count()
+                    .max(1)
+            }
+        },
+        BackgroundNotification::Task(task) => task_notification_lines(task, theme).count().max(1),
+    }
+}
+
+fn background_notification_subheader(
+    item: &BackgroundNotification,
+    theme: &Theme,
+) -> Line<'static> {
+    let style = if notification_is_failed(item) {
+        theme.tool.error
+    } else if notification_is_cancelled(item) {
+        theme.chrome.muted
+    } else {
+        theme.tool.ok
+    };
+    Line::from(Span::styled(notification_label(item), style))
+}
+
+pub(in crate::render::ui) fn notification_label(item: &BackgroundNotification) -> String {
+    let name = notification_short_name(item);
+    let badge = match item {
+        BackgroundNotification::Subagent(agent) => agent.status.as_str().to_owned(),
+        BackgroundNotification::Task(task) => task.status_label(),
+    };
+    format!("{name} ({badge})")
 }
 
 fn push_single_notification_body(
@@ -400,44 +423,6 @@ fn push_bounded_gutter_lines(
         push_gutter_line(out, line, gutter_ctx);
     }
     0
-}
-
-fn estimate_notification_lines(item: &BackgroundNotification, theme: &Theme) -> usize {
-    match item {
-        BackgroundNotification::Subagent(subagent) => match subagent.status {
-            SubagentNotificationStatus::Completed => subagent.detail.trim().lines().count().max(1),
-            SubagentNotificationStatus::Failed => {
-                crate::transcript::subagent_notification_body(subagent)
-                    .lines()
-                    .count()
-                    .max(1)
-            }
-        },
-        BackgroundNotification::Task(task) => task_notification_lines(task, theme).count().max(1),
-    }
-}
-
-fn background_notification_subheader(
-    item: &BackgroundNotification,
-    theme: &Theme,
-) -> Line<'static> {
-    let style = if notification_is_failed(item) {
-        theme.tool.error
-    } else if notification_is_cancelled(item) {
-        theme.chrome.muted
-    } else {
-        theme.tool.ok
-    };
-    Line::from(Span::styled(notification_label(item), style))
-}
-
-pub(in crate::render::ui) fn notification_label(item: &BackgroundNotification) -> String {
-    let name = notification_short_name(item);
-    let badge = match item {
-        BackgroundNotification::Subagent(agent) => agent.status.as_str().to_owned(),
-        BackgroundNotification::Task(task) => task.status_label(),
-    };
-    format!("{name} ({badge})")
 }
 
 fn task_notification_lines<'a>(
