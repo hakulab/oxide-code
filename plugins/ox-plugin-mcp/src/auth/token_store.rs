@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_parent_dir, lock_path_for, open_private_lock_file,
+    acquire_private_lock_until, atomic_write_private, ensure_private_parent_dir, lock_path_for,
     read_optional,
 };
 use ox_sys::xdg;
@@ -21,7 +22,6 @@ use tokio_util::sync::CancellationToken;
 pub(crate) const TOKEN_STORE_PATH_ENV: &str = "OX_MCP_TOKEN_STORE";
 
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const TOKEN_STORE_VERSION: u32 = 1;
 
 /// Errors returned while reading, writing, or locking the OAuth token store.
@@ -290,36 +290,18 @@ fn acquire_exclusive_lock(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<File, TokenStoreError> {
-    if cancel.is_cancelled() {
-        return Err(TokenStoreError::Cancelled);
-    }
-    let file = open_private_lock_file(lock_path).map_err(|source| TokenStoreError::Io {
-        path: lock_path.to_path_buf(),
-        source,
-    })?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(TokenStoreError::Cancelled);
+    acquire_private_lock_until(lock_path, timeout, || cancel.is_cancelled()).map_err(|source| {
+        match source.kind() {
+            ErrorKind::Interrupted => TokenStoreError::Cancelled,
+            ErrorKind::TimedOut => TokenStoreError::LockTimeout {
+                path: lock_path.to_path_buf(),
+            },
+            _ => TokenStoreError::Io {
+                path: lock_path.to_path_buf(),
+                source,
+            },
         }
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(TokenStoreError::LockTimeout {
-                        path: lock_path.to_path_buf(),
-                    });
-                }
-                std::thread::sleep(LOCK_POLL_INTERVAL);
-            }
-            Err(TryLockError::Error(source)) => {
-                return Err(TokenStoreError::Io {
-                    path: lock_path.to_path_buf(),
-                    source,
-                });
-            }
-        }
-    }
+    })
 }
 
 fn read_store_file(path: &Path) -> Result<TokenStoreFile, TokenStoreError> {
