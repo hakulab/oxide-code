@@ -156,6 +156,7 @@
             pkgs.runCommand "ox-bundled-resources-check"
               {
                 OX_BIN = "${self.packages.${system}.default}/bin/ox";
+                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
                 nativeBuildInputs = [ pkgs.jq ];
               }
               ''
