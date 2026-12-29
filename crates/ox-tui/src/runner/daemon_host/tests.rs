@@ -8,6 +8,7 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{PermissionCacheTarget, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
+use ox_core::test_support::TEST_MODEL;
 use ox_daemon::DaemonSessionInfo;
 use ox_jsonrpc::Request as RpcRequest;
 use ratatui::Terminal;
@@ -21,9 +22,11 @@ use super::translate::{
 use crate::app::{App, AppAction, ResumeState, SessionTarget, TranscriptEntry};
 use crate::input::command::DaemonCommandSpec;
 use crate::permissions::PendingPermissionRequest;
+use crate::runner::actions::apply_compact_outcome;
 use crate::runner::events::apply_daemon_host_event;
+use crate::runner::host::CompactPrepared;
 use crate::runner::tests::TestHost;
-use crate::runner::{LoopContext, LoopControl, LoopState, handle_app_action};
+use crate::runner::{CompactOutcome, LoopContext, LoopControl, LoopState, handle_app_action};
 
 #[test]
 fn translate_session_update_handles_chunks_and_tools() {
@@ -636,7 +639,7 @@ async fn detach_in_standalone_mode_stays_in_tui_and_reports_hint() {
     assert_eq!(action, Some(AppAction::DetachSession));
 
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-    let mut host = TestHost::default();
+    let mut host: TestHost<'_, TestBackend> = TestHost::default();
     let mut state = LoopState::new((80, 24), &mut app, &host);
     let mut ctx = LoopContext {
         terminal: &mut terminal,
@@ -1181,6 +1184,88 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
         entry,
         TranscriptEntry::System(msg) if msg.contains("unknown command") && msg.contains("/audit")
     )));
+}
+
+#[tokio::test]
+async fn daemon_compact_outcome_does_not_duplicate_compaction_entry() {
+    for (manual, trigger, expected_entry) in [
+        (
+            true,
+            CompactionTrigger::Manual,
+            "Compacted context (manual): 20 -> 4 messages (500 chars summary)",
+        ),
+        (
+            false,
+            CompactionTrigger::Auto,
+            "Compacted context (auto): 20 -> 4 messages (500 chars summary)",
+        ),
+    ] {
+        let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+        app.submit_user_message("hello".to_owned(), Vec::new());
+        if manual {
+            app.begin_manual_compaction();
+        } else {
+            app.apply_agent_event(AgentEvent::Done {
+                messages: Vec::new(),
+                reason: ox_core::agent::AgentStopReason::Completed(
+                    ox_core::client::StopReason::EndTurn,
+                ),
+                turns: 1,
+            });
+        }
+        _ = apply_daemon_host_event(
+            DaemonHostEvent::OutOfBandAgentEvent {
+                event: AgentEvent::Compacted {
+                    before_messages: 20,
+                    after_messages: 4,
+                    summary_chars: 500,
+                    trigger,
+                    messages: Vec::new(),
+                },
+            },
+            &mut app,
+        );
+        let mut host: TestHost<'_, TestBackend> = TestHost::default();
+        let mut state = LoopState::new((80, 24), &mut app, &host);
+        state.turn_persistence.reset(5);
+        let entries_before = app.entries().len();
+        let (generation, _cancel) = if manual {
+            state.active_manual_compact.start()
+        } else {
+            state.active_idle_compact.start()
+        };
+
+        apply_compact_outcome(
+            &mut app,
+            CompactOutcome {
+                generation,
+                manual,
+                result: Ok(CompactPrepared::Daemon),
+            },
+            &mut state,
+            &mut host,
+        )
+        .await;
+
+        assert!(!app.is_busy(), "manual={manual}");
+        assert_eq!(app.entries().len(), entries_before, "manual={manual}");
+        assert_eq!(
+            state.turn_persistence.prefix_len(),
+            app.root_messages().len(),
+            "manual={manual}"
+        );
+        let compact_msgs: Vec<&str> = app
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::System(msg) if msg.contains("Compacted context") => {
+                    Some(msg.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(compact_msgs, vec![expected_entry], "manual={manual}");
+    }
 }
 
 fn agent_update(event: AgentEvent) -> TranslatedSessionUpdate {

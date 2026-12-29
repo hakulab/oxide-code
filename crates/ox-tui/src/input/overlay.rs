@@ -382,7 +382,7 @@ impl Overlay {
         }
     }
 
-    /// Defaults to [`PermissionChoice::AllowOnce`].
+    /// Defaults to `PermissionChoice::AllowOnce`.
     pub fn permission(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -392,7 +392,7 @@ impl Overlay {
         Self::permission_with_arguments(title, message, None, allow_session, session_rule)
     }
 
-    /// Defaults to [`PermissionChoice::AllowOnce`] and renders `arguments` as literal inline code
+    /// Defaults to `PermissionChoice::AllowOnce` and renders `arguments` as literal inline code
     /// separately from Markdown `message`.
     pub fn permission_with_arguments(
         title: impl Into<String>,

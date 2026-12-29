@@ -14,6 +14,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::ForkPoint;
+use ox_core::test_support::TEST_MODEL;
 use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonClient, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
@@ -32,10 +33,14 @@ use tokio::net::UnixListener;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 
-use super::super::{DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions};
-use crate::app::App;
-use crate::runner::host::{DaemonPluginCommandRequest, RunnerHost};
-use crate::runner::state::BackgroundEvent;
+use super::super::{
+    DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions, EffortUpdate,
+};
+use crate::app::{App, AppAction};
+use crate::runner::events::apply_daemon_host_event;
+use crate::runner::host::{CompactPrepared, DaemonPluginCommandRequest, RunnerHost};
+use crate::runner::state::{BackgroundEvent, LoopState};
+use crate::runner::{LoopContext, handle_app_action};
 
 struct MockDaemon {
     _dir: TempDir,
@@ -515,13 +520,7 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
         .expect("compact fut");
         let outcome = fut.await.expect("compact result");
         if expect_ok {
-            let prepared = outcome.expect("compacted");
-            let mut msgs = Vec::new();
-            let committed =
-                RunnerHost::<TestBackend>::commit_compact(&mut res.host, prepared, &mut msgs)
-                    .await
-                    .expect("commit");
-            assert_eq!(committed.before_messages, 10);
+            assert!(matches!(outcome, Ok(CompactPrepared::Daemon)));
         } else {
             assert!(matches!(
                 outcome,
@@ -1934,4 +1933,286 @@ fn spawn_plugin_command_daemon() -> MockDaemon {
             true
         })
     })
+}
+
+#[tokio::test]
+async fn interrupt_turn_cancels_attached_busy_daemon_session_unless_read_only() {
+    for (mode, expect_cancel) in [
+        (DaemonAttachMode::Interactive, true),
+        (DaemonAttachMode::Observer, false),
+    ] {
+        let daemon = MockDaemon::spawn(move |req, w| {
+            Box::pin(async move {
+                if req.method == DAEMON_ATTACH_METHOD {
+                    let mode_str = if mode == DaemonAttachMode::Observer {
+                        "observer"
+                    } else {
+                        "interactive"
+                    };
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "sessionId": "s-busy",
+                            "mode": mode_str,
+                            "state": "running",
+                            "latestSeq": 1,
+                            "replayedFrom": "snapshot",
+                            "modes": { "currentModeId": "auto" },
+                            "configOptions": []
+                        }),
+                    )
+                    .await;
+                    return true;
+                }
+                standard_handler(req, w).await
+            })
+        });
+        let client = daemon.connect().await;
+        let mut res = DaemonRunnerHost::connect(
+            client,
+            default_daemon_opts(DaemonSessionStartup::Attach {
+                session_id: "s-busy".to_owned(),
+                mode,
+            }),
+            None,
+            false,
+        )
+        .await
+        .expect("connect");
+
+        let mut app = App::new(TEST_MODEL)
+            .with_daemon_mode(true)
+            .with_read_only(res.initial_read_only);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+        let mut ctx = LoopContext {
+            terminal: &mut terminal,
+            app: &mut app,
+            state: &mut state,
+            host: &mut res.host,
+        };
+
+        _ = handle_app_action(&mut ctx, AppAction::InterruptTurn)
+            .await
+            .expect("interrupt");
+        _ = res.host.finish().await;
+
+        let cancel_sent = daemon
+            .recorded
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(m, p)| m == "session/cancel" && p["sessionId"] == "s-busy");
+        assert_eq!(cancel_sent, expect_cancel, "mode={mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn clear_action_under_no_session_detaches_daemon_session() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    app.set_session_id("s-new");
+    app.append_replayed_user_message(Message::user("hello"));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+
+    _ = handle_app_action(&mut ctx, AppAction::Clear)
+        .await
+        .expect("clear");
+
+    assert!(app.session_id().is_none());
+    assert_eq!(app.messages(), []);
+
+    let (_steer_tx, steer_rx) = steering_channel();
+    let mut stream = RunnerHost::<TestBackend>::start_turn(
+        &mut res.host,
+        vec![Message::user("after clear")],
+        steer_rx,
+        CancellationToken::new(),
+        DetachHandle::new(),
+        SteeringOrigin::User,
+    );
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+
+    let new_session_count = daemon
+        .methods()
+        .iter()
+        .filter(|m| m.as_str() == "session/new")
+        .count();
+    assert_eq!(new_session_count, 2, "methods: {:?}", daemon.methods());
+    let detached_before_finish = daemon
+        .recorded
+        .lock()
+        .expect("lock")
+        .iter()
+        .any(|(m, p)| m == DAEMON_DETACH_METHOD && p["sessionId"] == "s-new");
+    assert!(detached_before_finish, "methods: {:?}", daemon.methods());
+
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    _ = handle_app_action(&mut ctx, AppAction::Clear)
+        .await
+        .expect("second clear");
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id, None);
+}
+
+#[tokio::test]
+async fn lazy_session_new_emits_config_options_and_queries_context_metadata() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::Pick),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
+
+    let (_steer_tx, steer_rx) = steering_channel();
+    let mut stream = RunnerHost::<TestBackend>::start_turn(
+        &mut res.host,
+        vec![Message::user("hi")],
+        steer_rx,
+        CancellationToken::new(),
+        DetachHandle::new(),
+        SteeringOrigin::User,
+    );
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+
+    let mut bound = None;
+    let mut config = None;
+    let mut got_metadata = false;
+    while bound.is_none() || config.is_none() || !got_metadata {
+        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+            .await
+            .expect("daemon event timeout")
+            .expect("daemon channel open");
+        match ev {
+            DaemonHostEvent::SessionBound { session_id } => bound = Some(session_id),
+            DaemonHostEvent::ConfigOptionsUpdated(update) => config = Some(update),
+            DaemonHostEvent::ContextMetadata(_) => got_metadata = true,
+            _ => {}
+        }
+    }
+
+    assert_eq!(bound.as_deref(), Some("s-new"));
+    let cfg = config.expect("config");
+    assert_eq!(cfg.mode, Some(SessionMode::Plan));
+    assert_eq!(cfg.model.as_deref(), Some("mock-model"));
+    assert_eq!(cfg.effort, EffortUpdate::Set(ReasoningEffort::High));
+    assert!(got_metadata);
+
+    _ = res.host.finish().await;
+    assert!(
+        daemon
+            .methods()
+            .contains(&SESSION_CONTEXT_METADATA_METHOD.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
+
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
+
+    let mut first = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "first".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("first side turn");
+    while let Some(ev) = first.stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+            .await
+            .expect("side bound timeout")
+            .expect("daemon channel open");
+        let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
+        _ = apply_daemon_host_event(ev, &mut app);
+        if is_bound {
+            break;
+        }
+    }
+
+    let bound_sid = app
+        .side_chat()
+        .and_then(|side| side.session_id.clone())
+        .expect("side session id bound");
+    assert_eq!(bound_sid, "s-side-fork");
+
+    let mut second = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "second".to_owned(),
+        Some(bound_sid),
+        CancellationToken::new(),
+    )
+    .await
+    .expect("second side turn");
+    while let Some(ev) = second.stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+
+    _ = res.host.finish().await;
+
+    let fork_count = daemon
+        .methods()
+        .iter()
+        .filter(|m| m.as_str() == SESSION_FORK_METHOD)
+        .count();
+    assert_eq!(fork_count, 1, "methods: {:?}", daemon.methods());
 }

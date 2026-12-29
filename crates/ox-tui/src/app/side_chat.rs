@@ -309,6 +309,14 @@ impl App {
         }
     }
 
+    pub fn set_side_chat_session_id(&mut self, session_id: impl Into<String>) {
+        if let Some(side) = self.side_chat.as_mut()
+            && side.session_id.is_none()
+        {
+            side.session_id = Some(session_id.into());
+        }
+    }
+
     /// Falls back to the main transcript when the Side Chat pane is closed.
     pub fn push_side_system_message(&mut self, msg: impl Into<String>) {
         if let Some(side) = self.side_chat.as_mut() {

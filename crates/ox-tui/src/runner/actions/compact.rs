@@ -7,6 +7,7 @@ use super::turns::start_agent_turn;
 use crate::app::{App, FullscreenMode};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::runner::events::flush_pending_injected_shells;
+use crate::runner::host::CompactPrepared;
 use crate::runner::recap::{RECAP_NOTICE_KEY, build_recap_params};
 use crate::runner::{
     ActiveBackgroundOp, BackgroundEvent, CompactOutcome, CompactResult, LoopContext, LoopState,
@@ -136,6 +137,11 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
             return;
         }
         let pending_submit = match outcome.result {
+            Ok(CompactPrepared::Daemon) => {
+                let pending = app.finish_manual_compaction();
+                sync_after_compaction(app, state, host);
+                pending
+            }
             Ok(prepared) => {
                 if prepared.matches_history(app.root_messages()) {
                     let mut messages = app.root_messages().to_vec();
@@ -147,10 +153,7 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
                     apply_compact_result(app, committed, host.compaction_keep_recent_tokens());
                     let pending = app.finish_manual_compaction();
                     if compacted {
-                        if app.session_store().is_none() || app.root_session_id().is_some() {
-                            state.turn_persistence.reset(app.root_messages().len());
-                        }
-                        host.sync_context_metadata(app);
+                        sync_after_compaction(app, state, host);
                     }
                     pending
                 } else {
@@ -187,6 +190,9 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
         return;
     }
     match outcome.result {
+        Ok(CompactPrepared::Daemon) => {
+            sync_after_compaction(app, state, host);
+        }
         Ok(prepared) => {
             if !prepared.matches_history(app.root_messages()) {
                 return;
@@ -199,10 +205,7 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
                         Ok((messages, compaction)),
                         host.compaction_keep_recent_tokens(),
                     );
-                    if app.session_store().is_none() || app.root_session_id().is_some() {
-                        state.turn_persistence.reset(app.root_messages().len());
-                    }
-                    host.sync_context_metadata(app);
+                    sync_after_compaction(app, state, host);
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "failed to commit idle auto-compaction");
@@ -214,6 +217,17 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
             tracing::warn!(error = %err, "idle auto-compaction failed");
         }
     }
+}
+
+fn sync_after_compaction<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    state: &mut LoopState,
+    host: &H,
+) {
+    if app.session_store().is_none() || app.root_session_id().is_some() {
+        state.turn_persistence.reset(app.root_messages().len());
+    }
+    host.sync_context_metadata(app);
 }
 
 pub(super) fn handle_recap_action<B: Backend, H: RunnerHost<B>>(

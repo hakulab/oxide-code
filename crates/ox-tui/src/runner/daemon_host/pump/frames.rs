@@ -321,13 +321,10 @@ impl DaemonPump {
             self.fail_pending_new_session(queued, &err.message);
             return true;
         }
-        let Some(sid) = resp
-            .result
-            .as_ref()
-            .and_then(|r| r.get("sessionId"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        let Some((res, sid)) = resp.result.as_ref().and_then(|res| {
+            let sid = res.get("sessionId").and_then(Value::as_str)?;
+            Some((res, sid.to_owned()))
+        }) else {
             self.fail_pending_new_session(queued, "session/new response missing sessionId");
             return true;
         };
@@ -335,6 +332,13 @@ impl DaemonPump {
         _ = self.daemon_tx.send(DaemonHostEvent::SessionBound {
             session_id: sid.clone(),
         });
+        let extracted = extract_modes_and_config_from_value(res);
+        _ = self
+            .daemon_tx
+            .send(DaemonHostEvent::ConfigOptionsUpdated(extracted));
+        if !self.query_context_metadata(sid.clone()).await {
+            return false;
+        }
         for item in queued {
             let ok = match item {
                 PendingAfterNewSession::Prompt { prompt, event_tx } => {
@@ -387,6 +391,12 @@ impl DaemonPump {
             ));
             return true;
         };
+        if event_tx.is_closed() {
+            return true;
+        }
+        _ = self.daemon_tx.send(DaemonHostEvent::SideSessionBound {
+            session_id: sid.clone(),
+        });
         self.send_side_prompt(sid, prompt, event_tx).await
     }
 

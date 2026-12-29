@@ -204,6 +204,10 @@ fn parse_tab_lines(raw_lines: &[String], remaining_bytes: &mut usize) -> Vec<Lin
         let byte_limit = MAX_VIEW_LINE_BYTES.min(*remaining_bytes);
         let bounded = if cleaned.len() > byte_limit {
             let cut = cleaned.floor_char_boundary(byte_limit);
+            if cut == 0 {
+                *remaining_bytes = 0;
+                break;
+            }
             &cleaned[..cut]
         } else {
             cleaned.as_ref()
@@ -340,6 +344,21 @@ mod tests {
             .map(|line| line.to_string().len())
             .sum();
         assert!(total_rendered_bytes <= MAX_VIEW_TOTAL_BYTES);
+    }
+
+    #[test]
+    fn parse_tab_lines_stops_when_remaining_budget_cannot_fit_multibyte_char() {
+        let mut remaining_bytes = 1;
+        let raw_lines = vec![
+            "éé".to_owned(),
+            "éé".to_owned(),
+            "trailing-ascii".to_owned(),
+        ];
+
+        let parsed = parse_tab_lines(&raw_lines, &mut remaining_bytes);
+
+        assert_eq!(parsed, Vec::<Line<'static>>::new());
+        assert_eq!(remaining_bytes, 0);
     }
 
     #[test]

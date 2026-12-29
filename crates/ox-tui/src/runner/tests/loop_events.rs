@@ -2722,7 +2722,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
                                 ..ox_core::compaction::CompactionMetadata::default()
                             }),
                     ],
-                    outcome: ox_core::compaction::CompactionOutcome {
+                    outcome: Box::new(ox_core::compaction::CompactionOutcome {
                         summary: "brief".into(),
                         metadata: ox_core::compaction::CompactionMetadata {
                             summary: "brief".into(),
@@ -2733,7 +2733,7 @@ async fn run_loop_dispatches_queued_compact_when_turn_finishes() {
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
                         active_skills: Vec::new(),
-                    },
+                    }),
                 }))
             }))
         }),
@@ -2921,7 +2921,7 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
                                 ..ox_core::compaction::CompactionMetadata::default()
                             }),
                     ],
-                    outcome: ox_core::compaction::CompactionOutcome {
+                    outcome: Box::new(ox_core::compaction::CompactionOutcome {
                         summary: "compacted".into(),
                         metadata: ox_core::compaction::CompactionMetadata {
                             summary: "compacted".into(),
@@ -2932,7 +2932,7 @@ async fn run_loop_manual_compact_queues_prompt_and_ignores_duplicate_compact() {
                         compacted_prefix_len: before,
                         trigger: ox_core::compaction::CompactionTrigger::Manual,
                         active_skills: Vec::new(),
-                    },
+                    }),
                 }))
             }))
         }),
@@ -3623,7 +3623,7 @@ async fn injected_shell_completing_during_manual_compact_flushes_after_compactio
             result: Ok(CompactPrepared::Mock {
                 original_messages: original,
                 next_messages: compacted_messages,
-                outcome,
+                outcome: Box::new(outcome),
             }),
         })),
         &mut app,

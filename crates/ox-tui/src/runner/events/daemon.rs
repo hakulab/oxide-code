@@ -124,6 +124,10 @@ pub(in crate::runner) fn apply_daemon_host_event(
             app.set_session_id(session_id);
         }
 
+        DaemonHostEvent::SideSessionBound { session_id } => {
+            app.set_side_chat_session_id(session_id);
+        }
+
         DaemonHostEvent::Disconnected(reason) => {
             app.push_notice(
                 DAEMON_DISCONNECT_NOTICE_KEY,

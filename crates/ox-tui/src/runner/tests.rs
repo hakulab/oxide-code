@@ -422,10 +422,11 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
                 ..
             } => {
                 *messages = next_messages;
-                Ok(outcome)
+                Ok(*outcome)
             }
-            CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
-            CompactPrepared::Daemon { outcome } => Ok(outcome),
+            CompactPrepared::Agent(_) | CompactPrepared::Daemon => {
+                Err(CompactionError::NothingToCompact)
+            }
         };
         Box::pin(std::future::ready(result))
     }

@@ -161,15 +161,13 @@ pub(super) type CompactResult =
     std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 
 pub(super) enum CompactPrepared {
-    Agent(PreparedCompaction),
-    Daemon {
-        outcome: CompactionOutcome,
-    },
+    Agent(Box<PreparedCompaction>),
+    Daemon,
     #[cfg(test)]
     Mock {
         original_messages: Vec<Message>,
         next_messages: Vec<Message>,
-        outcome: CompactionOutcome,
+        outcome: Box<CompactionOutcome>,
     },
 }
 
@@ -177,7 +175,7 @@ impl CompactPrepared {
     pub(super) fn matches_history(&self, messages: &[Message]) -> bool {
         match self {
             Self::Agent(prepared) => prepared.matches_history(messages),
-            Self::Daemon { .. } => true,
+            Self::Daemon => true,
             #[cfg(test)]
             Self::Mock {
                 original_messages, ..
@@ -315,6 +313,10 @@ pub(super) trait RunnerHost<B: Backend> {
     ) -> bool {
         false
     }
+
+    /// Requests cancellation of an in-progress turn on the host when no local turn cancellation
+    /// token is active (for example after attaching to or resuming a busy daemon session).
+    fn cancel_active_turn(&mut self) {}
 
     /// Requests foreground-to-background task detachment on a daemon-hosted turn.
     fn detach_daemon_task(&mut self) -> bool {
@@ -687,7 +689,8 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             .agent
             .compact_detached(messages, trigger, focus, cancel);
         Some(Box::pin(async move {
-            fut.await.map(|result| result.map(CompactPrepared::Agent))
+            fut.await
+                .map(|result| result.map(|prepared| CompactPrepared::Agent(Box::new(prepared))))
         }))
     }
 
@@ -699,9 +702,11 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         Box::pin(async move {
             match prepared {
                 CompactPrepared::Agent(prepared) => {
-                    self.agent.commit_compaction_async(prepared, messages).await
+                    self.agent
+                        .commit_compaction_async(*prepared, messages)
+                        .await
                 }
-                CompactPrepared::Daemon { outcome } => Ok(outcome),
+                CompactPrepared::Daemon => Err(CompactionError::NothingToCompact),
                 #[cfg(test)]
                 CompactPrepared::Mock {
                     next_messages,
@@ -709,7 +714,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
                     ..
                 } => {
                     *messages = next_messages;
-                    Ok(outcome)
+                    Ok(*outcome)
                 }
             }
         })

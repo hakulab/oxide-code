@@ -16,9 +16,7 @@ use ox_core::agent::{
     SteeringOrigin, SteeringReceiver,
 };
 use ox_core::client::ReasoningEffort;
-use ox_core::compaction::{
-    CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
-};
+use ox_core::compaction::{CompactionError, CompactionTrigger};
 use ox_core::context::AgentContextMetadata;
 use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::HookInput;
@@ -44,9 +42,9 @@ use self::pump::{DaemonPump, DaemonPumpInit};
 pub(crate) use self::translate::{DaemonConfigUpdate, EffortUpdate};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
-    CommitCompactFuture, CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture,
-    EditorOutcome, ForkSessionFuture, PersistMessagesFuture, RewindFuture, RunnerHost,
-    StartSideTurnFuture, SwitchSessionFuture,
+    CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture, EditorOutcome,
+    ForkSessionFuture, PersistMessagesFuture, RewindFuture, RunnerHost, StartSideTurnFuture,
+    SwitchSessionFuture,
 };
 use super::state::{BackgroundEvent, PluginCommandOutcome};
 use super::terminal::{
@@ -171,6 +169,8 @@ pub(super) enum DaemonHostEvent {
     CancelPermissionRequest { request_id: String },
     /// Active session ID changed after `session/new` or `session/fork`.
     SessionBound { session_id: String },
+    /// Side chat session ID bound after a lazy daemon `session/fork`.
+    SideSessionBound { session_id: String },
     /// Daemon socket closed or errored.
     Disconnected(String),
 }
@@ -511,11 +511,26 @@ where
         self.quit_inner()
     }
 
+    fn reset_session_state(&mut self) {
+        <Self as RunnerHost<B>>::detach_session(self);
+    }
+
     fn detach_session(&mut self) {
         let old_id = lock_unpoisoned(&self.session_id).take();
         _ = self
             .cmd_tx
             .send(DaemonCommand::DetachSession { session_id: old_id });
+    }
+
+    fn cancel_active_turn(&mut self) {
+        if self.read_only {
+            return;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self.cmd_tx.send(DaemonCommand::CancelTurn {
+                session_id: Some(session_id),
+            });
+        }
     }
 
     fn send_daemon_steering(&mut self, message: SteeringMessage, mode: SteeringMode) -> bool {
@@ -918,7 +933,7 @@ where
     fn start_compact(
         &mut self,
         _messages: Vec<Message>,
-        trigger: CompactionTrigger,
+        _trigger: CompactionTrigger,
         focus: Option<String>,
         _cancel: CancellationToken,
     ) -> Option<DetachedCompactFuture> {
@@ -936,37 +951,13 @@ where
             .ok()?;
         Some(Box::pin(async move {
             let outcome = match reply_rx.await {
-                Ok(Ok(res)) if res.compacted => Ok(CompactPrepared::Daemon {
-                    outcome: CompactionOutcome {
-                        before_messages: res.before_messages.unwrap_or(0),
-                        after_messages: res.after_messages.unwrap_or(0),
-                        summary: String::new(),
-                        metadata: CompactionMetadata::default(),
-                        trigger,
-                        compacted_prefix_len: 0,
-                        active_skills: Vec::new(),
-                    },
-                }),
+                Ok(Ok(res)) if res.compacted => Ok(CompactPrepared::Daemon),
                 Ok(Ok(_)) => Err(CompactionError::NothingToCompact),
                 Ok(Err(_)) => Err(CompactionError::Unavailable),
                 Err(_) => return None,
             };
             Some(outcome)
         }))
-    }
-
-    fn commit_compact<'a>(
-        &'a mut self,
-        prepared: CompactPrepared,
-        _messages: &'a mut Vec<Message>,
-    ) -> CommitCompactFuture<'a> {
-        let result = match prepared {
-            CompactPrepared::Daemon { outcome } => Ok(outcome),
-            CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
-            #[cfg(test)]
-            CompactPrepared::Mock { .. } => Err(CompactionError::NothingToCompact),
-        };
-        Box::pin(std::future::ready(result))
     }
 
     fn set_reasoning_effort(
