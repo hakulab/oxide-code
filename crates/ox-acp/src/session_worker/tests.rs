@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
@@ -130,6 +130,7 @@ fn make_worker(
         session_store,
         session_lease: None,
         client_session_caps: session_caps,
+        auto_close_when_idle_detached: Arc::new(AtomicBool::new(false)),
         cleaned_up: false,
         on_exit: None,
     };

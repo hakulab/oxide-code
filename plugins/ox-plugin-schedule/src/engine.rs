@@ -241,11 +241,15 @@ impl ScheduleEngine {
 
         self.mutate_and_persist(|schedules, workspace| {
             let id = next_schedule_id(schedules);
+            let schedule_workspace = cwd
+                .as_deref()
+                .map(canonicalize_or_keep_string)
+                .or_else(|| workspace.map(str::to_owned));
             let schedule = Schedule {
                 id,
                 session_id,
                 cwd,
-                workspace: workspace.map(str::to_owned),
+                workspace: schedule_workspace,
                 prompt,
                 trigger,
                 enabled: true,
@@ -409,11 +413,28 @@ impl ScheduleEngine {
                 if cancel.is_cancelled() {
                     return;
                 }
-                if let Err(err) = self.sink.enqueue_prompt(params, cancel.clone()).await {
-                    self.sink.log(
-                        HostLogLevel::Warn,
-                        format!("failed to enqueue scheduled prompt: {}", err.message),
-                    );
+                let source = params.source.clone();
+                let session_id = params.session_id.clone();
+                match self.sink.enqueue_prompt(params, cancel.clone()).await {
+                    Ok(res) if !res.accepted => {
+                        self.sink.log(
+                            HostLogLevel::Warn,
+                            format!(
+                                "scheduled prompt was not accepted by host \
+                                 (source={}, session_id={}, delivery={:?})",
+                                source.as_deref().unwrap_or("schedule"),
+                                session_id.as_deref().unwrap_or("<none>"),
+                                res.delivery,
+                            ),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        self.sink.log(
+                            HostLogLevel::Warn,
+                            format!("failed to enqueue scheduled prompt: {}", err.message),
+                        );
+                    }
                 }
             }
         }
@@ -479,6 +500,14 @@ impl ScheduleEngine {
             _ = self.sink.standing_state(active);
         }
     }
+}
+
+/// Canonicalizes `path` when possible, falling back to its raw string form.
+pub(crate) fn canonicalize_or_keep_string(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Adds `secs` (converted to milliseconds) to `base_ms` with overflow checking.
@@ -675,6 +704,7 @@ pub(crate) mod test_support {
         standing_states: Mutex<Vec<usize>>,
         logs: Mutex<Vec<(HostLogLevel, String)>>,
         enqueue_error: Mutex<Option<String>>,
+        enqueue_result: Mutex<Option<HostEnqueuePromptResult>>,
     }
 
     impl MockSink {
@@ -693,6 +723,10 @@ pub(crate) mod test_support {
         pub(crate) fn set_enqueue_error(&self, message: Option<String>) {
             *lock_unpoisoned(&self.enqueue_error) = message;
         }
+
+        pub(crate) fn set_enqueue_result(&self, result: Option<HostEnqueuePromptResult>) {
+            *lock_unpoisoned(&self.enqueue_result) = result;
+        }
     }
 
     impl HostSink for MockSink {
@@ -706,12 +740,12 @@ pub(crate) mod test_support {
                 return Box::pin(async move { Err(RpcError::internal_error(err)) });
             }
             lock_unpoisoned(&self.enqueued).push(params);
-            Box::pin(async {
-                Ok(HostEnqueuePromptResult {
+            let result =
+                (*lock_unpoisoned(&self.enqueue_result)).unwrap_or(HostEnqueuePromptResult {
                     accepted: true,
                     delivery: EnqueueDelivery::StartedTurn,
-                })
-            })
+                });
+            Box::pin(async move { Ok(result) })
         }
 
         fn standing_state(&self, active_count: usize) -> Result<()> {
@@ -731,12 +765,14 @@ mod tests {
     use std::time::Duration;
 
     use jiff::Timestamp;
-    use ox_protocol::plugin::HostLogLevel;
+    use ox_protocol::plugin::{EnqueueDelivery, HostEnqueuePromptResult, HostLogLevel};
     use tempfile::TempDir;
     use tokio_util::sync::CancellationToken;
 
     use super::test_support::{MockSink, TestClock};
-    use super::{Clock as _, ONE_SHOT_GRACE_WINDOW_MS, ScheduleEngine};
+    use super::{
+        Clock as _, ONE_SHOT_GRACE_WINDOW_MS, ScheduleEngine, canonicalize_or_keep_string,
+    };
     use crate::store::{Trigger, load_store};
 
     async fn wait_for(cond: impl Fn() -> bool) {
@@ -1358,5 +1394,118 @@ mod tests {
 
         cancel2.cancel();
         handle2.await.expect("join enqueue loop");
+
+        // Verify a rejected (accepted: false) enqueue_prompt response logs a Warn notification.
+        let store_path3 = dir.path().join("schedules-rejected.json");
+        let sink3 = Arc::new(MockSink::default());
+        sink3.set_enqueue_result(Some(HostEnqueuePromptResult {
+            accepted: false,
+            delivery: EnqueueDelivery::SessionNotFound,
+        }));
+        let engine3 =
+            ScheduleEngine::load(store_path3, clock.clone(), sink3.clone(), 0).expect("load 3");
+        let fire_at_ms3 = clock.now_ms() + 5_000;
+        _ = engine3
+            .add(
+                Trigger::OneShot {
+                    fire_at_ms: fire_at_ms3,
+                },
+                "Rejected enqueue job",
+                Some("missing-session".into()),
+                None,
+            )
+            .expect("add 3");
+
+        let cancel3 = CancellationToken::new();
+        let handle3 = engine3.spawn_loop(cancel3.clone());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        wait_for(|| !sink3.logs().is_empty()).await;
+
+        let logs3 = sink3.logs();
+        assert_eq!(logs3.len(), 1);
+        assert_eq!(logs3[0].0, HostLogLevel::Warn);
+        assert!(logs3[0].1.contains("missing-session"));
+        assert!(logs3[0].1.contains("SessionNotFound"));
+
+        cancel3.cancel();
+        handle3.await.expect("join rejected loop");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn add_records_canonical_session_cwd_and_global_engine_serves_all_workspaces() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("schedules.json");
+        let ws_a = dir.path().join("ws_a");
+        let ws_b = dir.path().join("ws_b");
+        std::fs::create_dir_all(&ws_a).expect("create ws_a");
+        std::fs::create_dir_all(&ws_b).expect("create ws_b");
+        let ws_a_link = dir.path().join("ws_a_link");
+        std::os::unix::fs::symlink(&ws_a, &ws_a_link).expect("symlink ws_a");
+
+        let clock = TestClock::new("2026-06-01T10:00:00Z");
+        let sink_global = Arc::new(MockSink::default());
+        let global_engine = ScheduleEngine::load_with_workspace(
+            store_path.clone(),
+            None,
+            clock.clone(),
+            sink_global.clone(),
+            0,
+        )
+        .expect("load global");
+
+        let fire_a = clock.now_ms() + 10_000;
+        let fire_b = clock.now_ms() + 10_000;
+        let schedule_a = global_engine
+            .add(
+                Trigger::OneShot { fire_at_ms: fire_a },
+                "Job in A",
+                Some("session-a".into()),
+                Some(ws_a_link),
+            )
+            .expect("add a");
+        let schedule_b = global_engine
+            .add(
+                Trigger::OneShot { fire_at_ms: fire_b },
+                "Job in B",
+                Some("session-b".into()),
+                Some(ws_b.clone()),
+            )
+            .expect("add b");
+
+        assert_eq!(
+            schedule_a.workspace.as_deref(),
+            Some(canonicalize_or_keep_string(&ws_a).as_str())
+        );
+        assert_eq!(
+            schedule_b.workspace.as_deref(),
+            Some(canonicalize_or_keep_string(&ws_b).as_str())
+        );
+        assert_eq!(sink_global.standing_states(), vec![1, 2]);
+        assert_eq!(global_engine.list(true).len(), 2);
+
+        // A freshly started global engine sees both workspaces' schedules on startup and fires
+        // both when due.
+        let sink_restarted = Arc::new(MockSink::default());
+        let restarted_global =
+            ScheduleEngine::load_with_workspace(store_path, None, clock, sink_restarted.clone(), 0)
+                .expect("load restarted global");
+        assert_eq!(sink_restarted.standing_states(), vec![2]);
+        assert_eq!(restarted_global.list(true).len(), 2);
+
+        let cancel = CancellationToken::new();
+        let handle = restarted_global.spawn_loop(cancel.clone());
+        tokio::time::advance(Duration::from_secs(10)).await;
+        wait_for(|| sink_restarted.enqueued().len() == 2).await;
+
+        let prompts: Vec<String> = sink_restarted
+            .enqueued()
+            .into_iter()
+            .map(|p| p.prompt)
+            .collect();
+        assert_eq!(prompts, vec!["Job in A", "Job in B"]);
+        assert_eq!(sink_restarted.standing_states(), vec![2, 0]);
+
+        cancel.cancel();
+        handle.await.expect("join restarted global");
     }
 }

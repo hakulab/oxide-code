@@ -35,8 +35,8 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionMode, open_shared_session_store};
 use crate::workspace::{
-    PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionPluginLease, WorkspaceRuntime,
-    start_peer_session_handle,
+    GlobalPluginMode, PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionPluginLease,
+    WorkspaceRuntime, start_peer_session_handle,
 };
 use crate::{DaemonFlags, ProviderArgs, RunArgs, SessionStorageArgs, WorkspaceArgs};
 
@@ -950,8 +950,10 @@ async fn run_daemon_foreground(
     let session_store = open_shared_session_store(!no_session, session_db.clone())?;
 
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
-    let pooled_plugins =
-        Arc::new(PooledWorkspacePlugins::start(&base_ws, plugin_lifecycle_tx).await?);
+    let pooled_plugins = Arc::new(
+        PooledWorkspacePlugins::start(&base_ws, GlobalPluginMode::Daemon, plugin_lifecycle_tx)
+            .await?,
+    );
 
     let factory = Arc::new(DaemonSessionFactory {
         base_config_path: config_path,

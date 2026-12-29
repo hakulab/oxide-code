@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -55,8 +55,8 @@ use crate::server::protocol::{
 };
 use crate::server::replay::replay_session_history;
 use crate::session_worker::{
-    InvokePluginCommandRequest, QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta,
-    SessionWorkerInit, spawn_session_worker,
+    ClientSessionCapabilities, InvokePluginCommandRequest, QueuedPrompt, SessionCommand,
+    SessionHandle, SessionRuntimeMeta, SessionWorkerInit, spawn_session_worker,
 };
 use crate::writer::{
     OutboundWriter, WriteStatus, parse_optional_params, parse_required_params,
@@ -242,6 +242,7 @@ struct HostedSession {
     capability_router: Arc<CapabilityRouter>,
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
     untrusted: bool,
+    auto_close_when_idle_detached: Arc<AtomicBool>,
 }
 
 impl HostedSession {
@@ -411,61 +412,279 @@ impl SessionHost {
         }
     }
 
-    /// Enqueues a prompt onto a live hosted session from a plugin callback.
+    /// Enqueues a prompt onto a live or persisted hosted session from a plugin callback.
     ///
     /// Starts a new turn (broadcasting `session/update` notifications to attached clients) when
     /// the session is idle and `wake_if_idle` is `true`, queues mid-turn steering when a turn is
-    /// already active, or returns [`EnqueueDelivery::SessionNotFound`] when `session_id` is
-    /// unknown or unavailable.
+    /// already active, hydrates stopped persisted sessions on demand in multi-client daemon mode
+    /// (auto-closing once idle and detached), or returns [`EnqueueDelivery::SessionNotFound`] when
+    /// `session_id` is unknown, archived, or unavailable.
     pub async fn enqueue_prompt(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         prompt: String,
         source: Option<String>,
         wake_if_idle: bool,
     ) -> EnqueueDelivery {
-        let cmd_tx = {
+        let existing_tx = {
             let guard = lock_unpoisoned(&self.state);
             guard
                 .sessions
                 .get(session_id)
                 .map(|hosted| hosted.handle.cmd_tx.clone())
         };
-        let Some(cmd_tx) = cmd_tx else {
-            return EnqueueDelivery::SessionNotFound;
-        };
 
         tracing::debug!(
             session_id,
             source = source.as_deref().unwrap_or("plugin"),
             wake_if_idle,
+            hydrated = existing_tx.is_none(),
             "enqueuing plugin prompt"
         );
 
-        let (delivery_tx, delivery_rx) = oneshot::channel();
-        let (reply_to, _rx, _closed) = OutboundWriter::channel_with_capacity(1);
-        let queued = QueuedPrompt {
-            client_id: 0,
-            id: None,
-            reply_to,
-            user_message: Message::user(prompt),
-        };
-        if cmd_tx
-            .send(SessionCommand::EnqueuePrompt {
-                queued,
-                cancel: CancellationToken::new(),
-                steer_if_busy: true,
-                wake_if_idle,
-                delivery_tx: Some(delivery_tx),
-            })
-            .is_err()
+        if let Some(cmd_tx) = existing_tx
+            && let Some(delivery) = send_enqueue_prompt(&cmd_tx, prompt.clone(), wake_if_idle).await
+        {
+            return delivery;
+        }
+
+        if !wake_if_idle
+            || self.config.single_connection_mode
+            || self.config.session_store.is_none()
         {
             return EnqueueDelivery::SessionNotFound;
         }
 
-        delivery_rx
+        let Some(cmd_tx) = self.hydrate_persisted_session_for_enqueue(session_id).await else {
+            return EnqueueDelivery::SessionNotFound;
+        };
+        send_enqueue_prompt(&cmd_tx, prompt, true)
             .await
             .unwrap_or(EnqueueDelivery::SessionNotFound)
+    }
+
+    async fn hydrate_persisted_session_for_enqueue(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Option<mpsc::UnboundedSender<SessionCommand>> {
+        let store = self.config.session_store.clone()?;
+        let activation_lock = self.session_activation_lock(session_id);
+        let activation_guard = activation_lock.lock().await;
+        let result = self
+            .hydrate_persisted_session_for_enqueue_locked(&store, session_id)
+            .await;
+        drop(activation_guard);
+        drop(activation_lock);
+        self.prune_unused_activation_locks();
+        result
+    }
+
+    async fn hydrate_persisted_session_for_enqueue_locked(
+        self: &Arc<Self>,
+        store: &Arc<Mutex<SessionStore>>,
+        session_id: &str,
+    ) -> Option<mpsc::UnboundedSender<SessionCommand>> {
+        self.await_closing_session(session_id).await;
+        if let Some(cmd_tx) = lock_unpoisoned(&self.state)
+            .sessions
+            .get(session_id)
+            .map(|hosted| hosted.handle.cmd_tx.clone())
+        {
+            return Some(cmd_tx);
+        }
+
+        let (record, messages, workdir) = load_hydratable_session(store, session_id).await?;
+        let built = self.build_hydrated_session_request(session_id, workdir);
+
+        let mut session = match self.factory.create_session(built.req).await {
+            Ok(session) => session,
+            Err(err) => {
+                tracing::warn!(
+                    session_id,
+                    error = %format_args!("{err:#}"),
+                    "failed to create session during plugin prompt hydration"
+                );
+                return None;
+            }
+        };
+        attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
+
+        let sid = session_id.to_owned();
+        let session_lease =
+            match with_session_store(store, move |guard| guard.acquire_lease(&sid)).await {
+                Ok(lease) => lease,
+                Err(err) => {
+                    session.run_shutdown().await;
+                    tracing::warn!(
+                        session_id,
+                        error = %err,
+                        "failed to acquire session lease during plugin prompt hydration"
+                    );
+                    return None;
+                }
+            };
+        session
+            .agent_mut()
+            .set_session_async(Arc::clone(store), session_id)
+            .await;
+
+        Some(
+            self.spawn_hydrated_session(HydratedSessionInputs {
+                store,
+                session_id,
+                record,
+                messages,
+                session,
+                session_lease,
+                permission_rx: built.permission_rx,
+                client_router: built.client_router,
+                capability_router: built.capability_router,
+            })
+            .await,
+        )
+    }
+
+    fn build_hydrated_session_request(
+        &self,
+        session_id: &str,
+        workdir: PathBuf,
+    ) -> BuiltSessionRequest {
+        let client_router = Arc::new(
+            AttachedClientRouter::new(
+                session_id.to_owned(),
+                self.config.detached_permission_policy,
+                Arc::clone(&self.perm_id_counter),
+                Arc::clone(&self.elicit_id_counter),
+            )
+            .with_cancel_on_deny(true)
+            .with_drop_on_full(true),
+        );
+        let capability_router = Arc::new(CapabilityRouter::new(
+            session_id.to_owned(),
+            self.config.proxy_client_capabilities,
+        ));
+        let (permission_handler, permission_rx) =
+            permission_channel_with_router(Arc::downgrade(&capability_router));
+        let subagent_permission_handler = permission_handler.for_subagent();
+
+        let mask = if self.config.proxy_client_capabilities {
+            DynamicToolsMask::ALL
+        } else {
+            DynamicToolsMask::from_capabilities(AcpClientCapabilities::default())
+        };
+        let (tool_overrides, _terminal_registry) = capability_router.build_dynamic_tools(mask);
+        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> = Some(Arc::new(
+            SessionElicitationHandler::new(Arc::clone(&client_router), false, false),
+        )
+            as Arc<dyn ElicitationHandler>);
+
+        let req = AcpSessionRequest {
+            session_id: session_id.to_owned(),
+            cwd: Some(workdir),
+            permission_handler,
+            subagent_permission_handler,
+            tool_overrides,
+            elicitation_handler,
+            mcp_servers: Vec::new(),
+            capability_router: Arc::clone(&capability_router),
+            read_only: false,
+            untrusted: false,
+        };
+        BuiltSessionRequest {
+            req,
+            permission_rx,
+            client_router,
+            capability_router,
+        }
+    }
+
+    async fn spawn_hydrated_session(
+        self: &Arc<Self>,
+        inputs: HydratedSessionInputs<'_>,
+    ) -> mpsc::UnboundedSender<SessionCommand> {
+        let HydratedSessionInputs {
+            store,
+            session_id,
+            record,
+            messages,
+            mut session,
+            session_lease,
+            permission_rx,
+            client_router,
+            capability_router,
+        } = inputs;
+        let modes_json =
+            serde_json::to_value(build_mode_state(session.agent())).unwrap_or(Value::Null);
+        let config_options_json =
+            serde_json::to_value(build_config_options(&session)).unwrap_or(Value::Null);
+        let (command_catalog, _available_commands) = build_session_commands(&session).await;
+
+        let event_bus = Arc::new(SessionEventBus::new(self.config.emit_seq_meta, false));
+        if !messages.is_empty() {
+            event_bus.set_committed_messages(messages.clone());
+        }
+
+        let now_ms = Timestamp::now().as_millisecond();
+        let title = (!record.title.is_empty()).then_some(record.title.clone());
+        let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
+            workdir: session.agent().workdir().to_path_buf(),
+            tools: Arc::clone(session.agent().tools()),
+            title,
+            model: session.agent().config().model.clone(),
+            mode: session.agent().session_mode(),
+            is_running: false,
+            created_at_ms: record.created_at,
+            updated_at_ms: now_ms,
+            modes_json,
+            config_options_json,
+        }));
+
+        let (team, team_event_rx) = session.take_team();
+        let auto_close_when_idle_detached = Arc::new(AtomicBool::new(true));
+        let on_exit = make_session_exit_hook(self, session_id.to_owned(), Arc::clone(&event_bus));
+
+        let handle = spawn_session_worker(SessionWorkerInit {
+            session_id: session_id.to_owned(),
+            session,
+            messages,
+            permission_rx,
+            team,
+            team_event_rx,
+            needs_title_update,
+            command_catalog,
+            event_bus: Arc::clone(&event_bus),
+            client_router: Arc::clone(&client_router),
+            output_closed: None,
+            runtime_meta: Arc::clone(&runtime_meta),
+            client_rpc: None,
+            session_store: Some(Arc::clone(store)),
+            session_lease,
+            initial_cost_micros: record.cost_micros,
+            client_session_caps: ClientSessionCapabilities::default(),
+            auto_close_when_idle_detached: Arc::clone(&auto_close_when_idle_detached),
+            on_exit: Some(on_exit),
+        });
+        let cmd_tx = handle.cmd_tx.clone();
+
+        let old = lock_unpoisoned(&self.state).sessions.insert(
+            session_id.to_owned(),
+            HostedSession {
+                handle,
+                event_bus,
+                client_router,
+                capability_router,
+                runtime_meta,
+                untrusted: false,
+                auto_close_when_idle_detached,
+            },
+        );
+        if let Some(old) = old {
+            _ = old.handle.cmd_tx.send(SessionCommand::Shutdown);
+            self.retire_task(session_id.to_owned(), old.handle.join);
+        }
+
+        cmd_tx
     }
 
     /// Broadcasts a plugin `host/notice` update or clear to target live sessions (or all active
@@ -742,16 +961,19 @@ impl SessionHost {
         event_bus: &Arc<SessionEventBus>,
     ) -> std::result::Result<(), RpcError> {
         let mut guard = lock_unpoisoned(&self.state);
-        let still_live = guard
+        let Some(hosted) = guard
             .sessions
             .get(session_id)
-            .is_some_and(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus));
-        if !still_live {
+            .filter(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus))
+        else {
             event_bus.unsubscribe(client_id);
             return Err(RpcError::invalid_params(format!(
                 "session `{session_id}` closed during attach"
             )));
-        }
+        };
+        hosted
+            .auto_close_when_idle_detached
+            .store(false, Ordering::Release);
         guard
             .client_attachments
             .entry(client_id)
@@ -2312,6 +2534,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             .single_connection_mode
             .then(|| Arc::clone(&self.client_rpc));
 
+        let auto_close_when_idle_detached = Arc::new(AtomicBool::new(false));
         let on_exit =
             make_session_exit_hook(&self.host, session_id.clone(), Arc::clone(&event_bus));
 
@@ -2333,6 +2556,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             session_lease,
             initial_cost_micros,
             client_session_caps: self.client_caps.session,
+            auto_close_when_idle_detached: Arc::clone(&auto_close_when_idle_detached),
             on_exit: Some(on_exit),
         });
 
@@ -2352,6 +2576,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                     capability_router,
                     runtime_meta,
                     untrusted,
+                    auto_close_when_idle_detached,
                 },
             )
         };
@@ -2547,6 +2772,99 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     ) -> Result<Option<T>> {
         parse_required_params(&self.writer, id, params).await
     }
+}
+
+struct HydratedSessionInputs<'a> {
+    store: &'a Arc<Mutex<SessionStore>>,
+    session_id: &'a str,
+    record: SessionRecord,
+    messages: Vec<Message>,
+    session: AcpSession,
+    session_lease: Option<SessionLease>,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+}
+
+enum HydrationLookup {
+    Ready(Box<SessionRecord>, Vec<Message>),
+    NotFound,
+    Archived,
+}
+
+async fn load_hydratable_session(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> Option<(SessionRecord, Vec<Message>, PathBuf)> {
+    let sid = session_id.to_owned();
+    let lookup = with_session_store(store, move |guard| {
+        let Some(record) = guard.get_session(&sid)? else {
+            return Ok(HydrationLookup::NotFound);
+        };
+        if record.archived_at.is_some() || guard.archived_ancestor_id(&sid)?.is_some() {
+            return Ok(HydrationLookup::Archived);
+        }
+        let messages = guard.load_hydrated_active_messages(&sid)?;
+        Ok::<_, SessionError>(HydrationLookup::Ready(Box::new(record), messages))
+    })
+    .await;
+
+    let (record, messages) = match lookup {
+        Ok(HydrationLookup::Ready(record, messages)) => (*record, messages),
+        Ok(HydrationLookup::NotFound) => return None,
+        Ok(HydrationLookup::Archived) => {
+            tracing::info!(
+                session_id,
+                "refusing to hydrate archived persisted session for plugin prompt"
+            );
+            return None;
+        }
+        Err(err) => {
+            tracing::warn!(
+                session_id,
+                error = %err,
+                "failed to load persisted session for plugin prompt hydration"
+            );
+            return None;
+        }
+    };
+
+    let workdir = PathBuf::from(&record.working_dir);
+    if !workdir.is_dir() {
+        tracing::warn!(
+            session_id,
+            working_dir = %record.working_dir,
+            "refusing to hydrate persisted session with missing working directory"
+        );
+        return None;
+    }
+
+    Some((record, messages, workdir))
+}
+
+async fn send_enqueue_prompt(
+    cmd_tx: &mpsc::UnboundedSender<SessionCommand>,
+    prompt: String,
+    wake_if_idle: bool,
+) -> Option<EnqueueDelivery> {
+    let (delivery_tx, delivery_rx) = oneshot::channel();
+    let (reply_to, _rx, _closed) = OutboundWriter::channel_with_capacity(1);
+    let queued = QueuedPrompt {
+        client_id: 0,
+        id: None,
+        reply_to,
+        user_message: Message::user(prompt),
+    };
+    cmd_tx
+        .send(SessionCommand::EnqueuePrompt {
+            queued,
+            cancel: CancellationToken::new(),
+            steer_if_busy: true,
+            wake_if_idle,
+            delivery_tx: Some(delivery_tx),
+        })
+        .ok()?;
+    delivery_rx.await.ok()
 }
 
 struct PersistedSessionOpen {
@@ -3771,6 +4089,331 @@ mod tests {
         drop(reader);
         host.shutdown_all().await;
         _ = host_task.await;
+    }
+
+    #[tokio::test]
+    async fn enqueue_prompt_hydrates_stopped_session_persists_turn_and_auto_closes() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("project");
+        std::fs::create_dir_all(&workdir).expect("create project dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+
+        let session_id = "hydrated-auto-close";
+        {
+            let guard = lock_unpoisoned(&store);
+            guard
+                .create_session(
+                    session_id,
+                    "Prior session",
+                    TEST_MODEL,
+                    &workdir.display().to_string(),
+                )
+                .expect("create session");
+            guard
+                .append_message(
+                    session_id,
+                    &ox_core::message::Message::user("prior question"),
+                )
+                .expect("append user");
+            guard
+                .append_message(
+                    session_id,
+                    &ox_core::message::Message::assistant("prior answer"),
+                )
+                .expect("append assistant");
+        }
+
+        let captured_requests = Arc::new(Mutex::new(Vec::<Request>::new()));
+        let captured_for_factory = Arc::clone(&captured_requests);
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let shutdown_for_factory = Arc::clone(&shutdown_called);
+
+        let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.expect("hydrated session receives persisted cwd");
+            let wire = Arc::new(RecordingWire {
+                captured: Arc::clone(&captured_for_factory),
+                reply: "hydrated reply".to_owned(),
+            });
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            let flag = Arc::clone(&shutdown_for_factory);
+            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+                flag.store(true, Ordering::SeqCst);
+            }))
+        }));
+
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(cfg, factory);
+        assert_eq!(host.live_session_count(), 0);
+
+        let closed_notify = host.session_closed_notify();
+        let closed_wait = closed_notify.notified();
+        tokio::pin!(closed_wait);
+        closed_wait.as_mut().enable();
+
+        assert_eq!(
+            host.enqueue_prompt(
+                session_id,
+                "scheduled wake-up".to_owned(),
+                Some("schedule:schedule-1".to_owned()),
+                true,
+            )
+            .await,
+            EnqueueDelivery::StartedTurn
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), closed_wait)
+            .await
+            .expect("hydrated detached session should auto-close after idle");
+        assert_eq!(host.live_session_count(), 0);
+        assert!(
+            shutdown_called.load(Ordering::SeqCst),
+            "hydrated session shutdown hook must run before exiting"
+        );
+
+        let requests = lock_unpoisoned(&captured_requests);
+        assert_eq!(requests.len(), 1);
+        let texts: Vec<String> = requests[0].messages.iter().map(message_text).collect();
+        assert_eq!(
+            texts,
+            vec!["prior question", "prior answer", "scheduled wake-up"]
+        );
+
+        let persisted = lock_unpoisoned(&store)
+            .load_hydrated_active_messages(session_id)
+            .expect("load persisted messages");
+        let persisted_texts: Vec<String> = persisted.iter().map(message_text).collect();
+        assert_eq!(
+            persisted_texts,
+            vec![
+                "prior question",
+                "prior answer",
+                "scheduled wake-up",
+                "hydrated reply",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_attaches_mid_turn()
+    {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("project");
+        std::fs::create_dir_all(&workdir).expect("create project dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+
+        let session_id = "hydrated-promoted";
+        lock_unpoisoned(&store)
+            .create_session(
+                session_id,
+                "Promoted session",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create session");
+
+        let first_entered = Arc::new(Notify::new());
+        let first_release = Arc::new(Notify::new());
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(EnqueueTestFactory {
+                workdir: workdir.clone(),
+                first_entered: Arc::clone(&first_entered),
+                first_release: Arc::clone(&first_release),
+            }),
+        );
+
+        let entered_wait = first_entered.notified();
+        tokio::pin!(entered_wait);
+        entered_wait.as_mut().enable();
+
+        assert_eq!(
+            host.enqueue_prompt(
+                session_id,
+                "scheduled wake".to_owned(),
+                Some("schedule:schedule-1".to_owned()),
+                true,
+            )
+            .await,
+            EnqueueDelivery::StartedTurn
+        );
+        entered_wait.await;
+        assert_eq!(host.live_session_count(), 1);
+
+        // Attach a client mid-turn, then detach before the turn finishes. Promotion must persist
+        // so the session stays live after the turn completes.
+        let (writer, _rx, _closed) = OutboundWriter::channel_with_capacity(32);
+        let client_rpc = Arc::new(PendingClientRpcRegistry::new());
+        let attached = host
+            .attach_client(AttachClientArgs {
+                client_id: 99,
+                session_id,
+                mode: AttachMode::Interactive,
+                replay: ReplayMode::Snapshot,
+                writer: &writer,
+                caps: AcpClientCapabilities::default(),
+                client_rpc: &client_rpc,
+            })
+            .await
+            .expect("attach to hydrated session");
+        assert_eq!(attached.session_id, session_id);
+        host.detach_client(99, session_id).expect("detach client");
+
+        first_release.notify_one();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let messages = lock_unpoisoned(&store)
+                .load_hydrated_active_messages(session_id)
+                .expect("load messages");
+            if messages.len() == 2 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for promoted hydrated turn to persist"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        // Allow any post-turn bookkeeping to settle and assert the session stayed live.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(host.live_session_count(), 1);
+
+        host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mode() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("project");
+        let deleted_dir = dir.path().join("deleted");
+        std::fs::create_dir_all(&workdir).expect("create project dir");
+        std::fs::create_dir_all(&deleted_dir).expect("create deleted dir");
+
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+        let archived_child_id = {
+            let guard = lock_unpoisoned(&store);
+            guard
+                .create_session(
+                    "stopped-ok",
+                    "Stopped",
+                    TEST_MODEL,
+                    &workdir.display().to_string(),
+                )
+                .expect("create stopped-ok");
+            guard
+                .create_session(
+                    "archived-root",
+                    "Archived root",
+                    TEST_MODEL,
+                    &workdir.display().to_string(),
+                )
+                .expect("create archived-root");
+            let child = guard
+                .fork_session("archived-root", ox_core::session::ForkPoint::Head)
+                .expect("fork child");
+            guard
+                .archive_session("archived-root")
+                .expect("archive root");
+            guard
+                .create_session(
+                    "missing-cwd",
+                    "Missing cwd",
+                    TEST_MODEL,
+                    &deleted_dir.display().to_string(),
+                )
+                .expect("create missing-cwd");
+            child.id
+        };
+        std::fs::remove_dir(&deleted_dir).expect("remove deleted dir");
+
+        let mut daemon_cfg = SessionHostConfig::daemon(1024 * 1024);
+        daemon_cfg.session_store = Some(Arc::clone(&store));
+        let daemon_host = SessionHost::new(
+            daemon_cfg,
+            Arc::new(SimpleFactory {
+                workdir: workdir.clone(),
+            }),
+        );
+
+        assert_eq!(
+            daemon_host
+                .enqueue_prompt("stopped-ok", "skip".to_owned(), None, false)
+                .await,
+            EnqueueDelivery::SessionNotFound
+        );
+        assert_eq!(
+            daemon_host
+                .enqueue_prompt("archived-root", "wake".to_owned(), None, true)
+                .await,
+            EnqueueDelivery::SessionNotFound
+        );
+        assert_eq!(
+            daemon_host
+                .enqueue_prompt(&archived_child_id, "wake".to_owned(), None, true)
+                .await,
+            EnqueueDelivery::SessionNotFound
+        );
+        assert_eq!(
+            daemon_host
+                .enqueue_prompt("missing-cwd", "wake".to_owned(), None, true)
+                .await,
+            EnqueueDelivery::SessionNotFound
+        );
+        assert_eq!(daemon_host.live_session_count(), 0);
+
+        let mut stdio_cfg = SessionHostConfig::stdio(1024 * 1024);
+        stdio_cfg.session_store = Some(Arc::clone(&store));
+        let stdio_host = SessionHost::new(stdio_cfg, Arc::new(SimpleFactory { workdir }));
+        assert_eq!(
+            stdio_host
+                .enqueue_prompt("stopped-ok", "wake".to_owned(), None, true)
+                .await,
+            EnqueueDelivery::SessionNotFound
+        );
+        assert_eq!(stdio_host.live_session_count(), 0);
+    }
+
+    fn message_text(msg: &ox_core::message::Message) -> String {
+        msg.content
+            .iter()
+            .filter_map(|block| match block {
+                ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    }
+
+    struct RecordingWire {
+        captured: Arc<Mutex<Vec<Request>>>,
+        reply: String,
+    }
+
+    #[async_trait]
+    impl Wire for RecordingWire {
+        async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
+            lock_unpoisoned(&self.captured).push(req);
+            let reply = self.reply.clone();
+            Ok(Box::pin(futures_util::stream::iter(vec![
+                Ok(ResponseEvent::TextDelta(reply)),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ])))
+        }
     }
 
     struct EnqueueGatedWire {

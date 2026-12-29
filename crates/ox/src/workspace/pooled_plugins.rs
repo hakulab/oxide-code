@@ -27,6 +27,18 @@ use super::{
 
 const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
 const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
+const SCHEDULE_PLUGIN_NAME: &str = "schedule";
+const ENV_SCHEDULE_SCOPE: &str = "OX_SCHEDULE_SCOPE";
+const SCHEDULE_SCOPE_GLOBAL: &str = "global";
+
+/// Host runtime mode controlling process-global plugin scoping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GlobalPluginMode {
+    /// Long-lived shared `ox daemon` serving sessions across workspaces.
+    Daemon,
+    /// Standalone `ox acp` process scoped to a single client connection.
+    StandaloneAcp,
+}
 
 pub(crate) struct PooledWorkspace {
     workspace_clients: Vec<Arc<PluginClient>>,
@@ -55,6 +67,7 @@ impl PooledWorkspacePlugins {
     /// Spawns enabled process-global plugins once for the lifetime of the host process.
     pub(crate) async fn start(
         base_ws: &WorkspaceRuntime,
+        mode: GlobalPluginMode,
         lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
     ) -> Result<Self> {
         let referenced_auth = &base_ws.runtime.extensions.referenced_auth_plugins;
@@ -70,10 +83,12 @@ impl PooledWorkspacePlugins {
             })
             .cloned()
             .collect();
+        let spawn_global_configs = prepare_global_spawn_configs(&global_plugin_configs, mode);
         let (global_cb, _global_hooks, global_clients) =
             spawn_plugins_and_hooks(PluginSpawnInputs {
                 workdir: &base_ws.workdir,
-                plugins: &global_plugin_configs,
+                plugin_workdir: None,
+                plugins: &spawn_global_configs,
                 hooks: Vec::new(),
                 wire: &base_ws.wire,
                 wire_model: &base_ws.runtime.model.wire_model,
@@ -87,6 +102,8 @@ impl PooledWorkspacePlugins {
             .runtime
             .auth_registry
             .sync_from_clients(&global_clients);
+        // Keep the unmodified `PluginConfig` as the equality key so `partition_session_plugins`
+        // matches every workspace's `"schedule"` config without spawning per-workspace duplicates.
         let base_global_plugins = global_plugin_configs
             .into_iter()
             .zip(global_clients)
@@ -242,6 +259,7 @@ impl PooledWorkspacePlugins {
                 let (host_callback, _hook_runner, workspace_clients) =
                     spawn_plugins_and_hooks(PluginSpawnInputs {
                         workdir: &workdir_for_pool,
+                        plugin_workdir: Some(&workdir_for_pool),
                         plugins: &pooled_plugin_configs,
                         hooks,
                         wire: &wire_for_pool,
@@ -352,6 +370,25 @@ pub(super) fn spawn_session_host_notice_forwarder(
     tx
 }
 
+fn prepare_global_spawn_configs(
+    configs: &[PluginConfig],
+    mode: GlobalPluginMode,
+) -> Vec<PluginConfig> {
+    configs
+        .iter()
+        .map(|cfg| {
+            let mut spawned = cfg.clone();
+            if mode == GlobalPluginMode::Daemon && spawned.name == SCHEDULE_PLUGIN_NAME {
+                _ = spawned
+                    .env
+                    .entry(ENV_SCHEDULE_SCOPE.to_owned())
+                    .or_insert_with(|| SCHEDULE_SCOPE_GLOBAL.to_owned());
+            }
+            spawned
+        })
+        .collect()
+}
+
 /// Splits effective workspace plugins into unchanged process-global singletons and workspace-pooled
 /// plugin configs. Disabled plugins are omitted, and global plugins whose config differs from
 /// startup are pooled per workspace config hash.
@@ -383,7 +420,68 @@ mod tests {
     use ox_core::plugin::PluginConfig;
     use serde_json::{Value, json};
 
-    use super::partition_session_plugins;
+    use super::{
+        ENV_SCHEDULE_SCOPE, GlobalPluginMode, SCHEDULE_SCOPE_GLOBAL, partition_session_plugins,
+        prepare_global_spawn_configs,
+    };
+
+    #[test]
+    fn prepare_global_spawn_configs_scopes_schedule_globally_in_daemon_without_breaking_matching() {
+        let schedule = PluginConfig {
+            name: "schedule".to_owned(),
+            command: vec!["ox-plugin-schedule".to_owned()],
+            enabled: Some(true),
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        let custom_schedule = PluginConfig {
+            env: BTreeMap::from([(ENV_SCHEDULE_SCOPE.to_owned(), "workspace".to_owned())]),
+            ..schedule.clone()
+        };
+        let stats = PluginConfig {
+            name: "stats".to_owned(),
+            command: vec!["ox-plugin-stats".to_owned()],
+            enabled: Some(true),
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+
+        let daemon_spawns = prepare_global_spawn_configs(
+            &[schedule.clone(), custom_schedule.clone(), stats.clone()],
+            GlobalPluginMode::Daemon,
+        );
+        assert_eq!(
+            daemon_spawns[0]
+                .env
+                .get(ENV_SCHEDULE_SCOPE)
+                .map(String::as_str),
+            Some(SCHEDULE_SCOPE_GLOBAL)
+        );
+        assert_eq!(
+            daemon_spawns[1]
+                .env
+                .get(ENV_SCHEDULE_SCOPE)
+                .map(String::as_str),
+            Some("workspace")
+        );
+        assert!(!daemon_spawns[2].env.contains_key(ENV_SCHEDULE_SCOPE));
+
+        let acp_spawns = prepare_global_spawn_configs(
+            std::slice::from_ref(&schedule),
+            GlobalPluginMode::StandaloneAcp,
+        );
+        assert!(!acp_spawns[0].env.contains_key(ENV_SCHEDULE_SCOPE));
+
+        // Retaining the unmodified config in `base_global_plugins` lets workspace configs match.
+        let base_globals = vec![(schedule.clone(), "global-schedule")];
+        let (shared, pooled) = partition_session_plugins(&[schedule], &base_globals);
+        assert_eq!(shared, vec!["global-schedule"]);
+        assert_eq!(pooled, Vec::new());
+    }
 
     #[test]
     fn partition_session_plugins_respects_disabled_and_overridden_global_plugins() {

@@ -22,7 +22,7 @@ async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
         enabled: Some(false),
         ..plugin_entry("disabled-plugin")
     }];
-    let clients = spawn_plugins(&disabled, callback, None)
+    let clients = spawn_plugins(&disabled, None, callback, None)
         .await
         .expect("disabled plugin should be skipped");
     assert!(clients.is_empty());
@@ -69,7 +69,7 @@ async fn spawn_plugins_spawns_enabled_plugins_concurrently_in_config_order() {
 
     let clients = tokio::time::timeout(
         Duration::from_secs(5),
-        spawn_plugins(&plugins, callback, None),
+        spawn_plugins(&plugins, None, callback, None),
     )
     .await
     .expect("concurrent plugin spawns should unblock each other")
@@ -88,7 +88,7 @@ async fn spawn_plugins_reports_plugin_name_context_on_failure() {
     let dir = TempDir::new().expect("create temp dir");
     let callback = test_callback(dir.path());
     let bad = vec![plugin_entry("broken-plugin")];
-    let err = spawn_plugins(&bad, callback, None)
+    let err = spawn_plugins(&bad, None, callback, None)
         .await
         .expect_err("empty command should fail");
     assert!(
@@ -147,7 +147,7 @@ async fn spawn_plugins_shuts_down_started_plugins_and_cancels_siblings_on_partia
 
     let err = tokio::time::timeout(
         Duration::from_secs(5),
-        spawn_plugins(&plugins, callback, None),
+        spawn_plugins(&plugins, None, callback, None),
     )
     .await
     .expect("sibling failure should cancel slow initializing plugin promptly")
@@ -220,7 +220,7 @@ async fn spawn_plugins_returns_first_error_in_config_order_when_later_plugin_fai
 
     let err = tokio::time::timeout(
         Duration::from_secs(5),
-        spawn_plugins(&plugins, callback, None),
+        spawn_plugins(&plugins, None, callback, None),
     )
     .await
     .expect("failing plugins should finish promptly")
@@ -302,7 +302,7 @@ async fn spawn_plugins_best_effort_isolates_failures_and_preserves_config_order(
         },
     ];
 
-    let (clients, failed) = spawn_plugins_best_effort(&plugins, callback, None).await;
+    let (clients, failed) = spawn_plugins_best_effort(&plugins, None, callback, None).await;
     assert_eq!(clients.len(), 2);
     assert_eq!(clients[0].0, "first-healthy");
     assert_eq!(clients[1].0, "last-healthy");

@@ -39,7 +39,7 @@ Run `/schedule` interactively to inspect and manage scheduled prompts:
 - **Single timer loop**: One background task sleeps until the earliest due schedule and wakes immediately on store mutations or shutdown.
 - **Misfire policy**: Recurring interval and cron schedules skip missed occurrences after host sleep and advance `next_fire_at_ms` strictly past the current wall clock to avoid catch-up storms. One-shot timers fire once if within the 5-minute grace window and auto-disable immediately afterward.
 - **Standing state**: Emits `host/standing_state` whenever the count of enabled schedules changes (and on startup when non-zero) so hosts keep the [daemon][Daemon] alive while schedules are armed.
-- **Daemon singleton**: Registered as a daemon-global official plugin so a single scheduler instance serves all workspaces without duplicate cron firing (see [Daemon]).
+- **Daemon singleton**: Registered as a daemon-global official plugin so a single scheduler instance serves all workspaces without duplicate cron firing (see [Daemon]). `ox daemon` spawns `ox-plugin-schedule` with `OX_SCHEDULE_SCOPE=global` so it lists, reports standing state, and fires schedules across all workspaces regardless of the daemon's startup directory, while each created schedule records the creating session's canonical working directory on disk. When a schedule fires for a stopped persisted session, the daemon hydrates it on demand and closes it again once idle and detached.
 
 ## Store Resolution
 
@@ -63,7 +63,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Reads optional `config.store_path`, loads the schedule store, starts the timer engine, emits `host/standing_state` if enabled schedules exist, and returns a manifest advertising `capabilities.standing_hooks`, the `/schedule` command, and the deferred scheduling tools.
+- **`initialize`**: Reads optional `config.store_path` and `OX_SCHEDULE_SCOPE` (`global` disables workspace filtering, while any other or unset value scopes to the canonicalized working directory), loads the schedule store, starts the timer engine, emits `host/standing_state` if enabled schedules exist, and returns a manifest advertising `capabilities.standing_hooks`, the `/schedule` command, and the deferred scheduling tools.
 - **`command/list`**: Returns `{ commands }` listing `/schedule`.
 - **`command/invoke`**: Executes `/schedule` subcommands and returns Markdown output.
 - **`tool/call`**: Executes `schedule_create`, `schedule_list`, and `schedule_cancel`.

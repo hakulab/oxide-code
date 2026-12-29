@@ -73,7 +73,7 @@ Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (defa
 attached_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
 ```
 
-Plugins with active standing hooks (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals in live sessions) report active work to the daemon so an auto-started daemon stays alive while background work is armed. `ox-plugin-goal` pauses active goals on session close and starts with zero standing state on restart so stale goal files never block idle shutdown. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
+Plugins with active standing hooks (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals in live sessions) report active work to the daemon so an auto-started daemon stays alive while background work is armed. When a scheduled prompt targets a stopped persisted session, the daemon hydrates that session on demand, runs and persists the turn, and automatically closes the worker once idle and detached so the daemon can still idle-exit afterward (promoting it to a persistent live session if a client attaches before it exits). Archived sessions and sessions whose working directory no longer exists are skipped. `ox-plugin-goal` pauses active goals on session close and starts with zero standing state on restart so stale goal files never block idle shutdown. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
 
 ## Detached Permission Policy
 
@@ -90,8 +90,8 @@ When a live daemon session has zero interactive clients attached (for example af
 
 The daemon splits out-of-process plugins into two hosting tiers:
 
-- **Daemon-global singletons**: Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins (defined in [`discovery.rs`][plugin-discovery]) start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
-- **Workspace-scoped plugin pool**: All other official and custom plugins (see [Official Plugins]) are pooled and reference-counted per workspace ([`workspace_pool.rs`][workspace-pool]). Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
+- **Daemon-global singletons**: Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins (defined in [`discovery.rs`][plugin-discovery]) start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes. The daemon sets `OX_SCHEDULE_SCOPE=global` when spawning `schedule` so one timer loop tracks and fires schedules across all workspaces regardless of the daemon's startup directory.
+- **Workspace-scoped plugin pool**: All other official and custom plugins (see [Official Plugins]) are pooled and reference-counted per workspace ([`workspace_pool.rs`][workspace-pool]) and run with their canonical workspace directory as their child working directory. Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
 
 ## Client-Side `/login`
 

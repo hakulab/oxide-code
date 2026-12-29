@@ -6,6 +6,7 @@ mod wire;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -276,6 +277,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
+    pub(crate) auto_close_when_idle_detached: Arc<AtomicBool>,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -307,6 +309,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
+        auto_close_when_idle_detached: init.auto_close_when_idle_detached,
         cleaned_up: false,
         on_exit: init.on_exit,
     };
@@ -339,6 +342,7 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
+    auto_close_when_idle_detached: Arc<AtomicBool>,
     cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -742,7 +746,30 @@ impl SessionWorker {
             meta.is_running = false;
             meta.updated_at_ms = Timestamp::now().as_millisecond();
         }
-        should_exit
+        if should_exit {
+            return true;
+        }
+        self.maybe_auto_close_idle_detached(session_close_count_before)
+            .await
+    }
+
+    async fn maybe_auto_close_idle_detached(&mut self, session_close_count_before: u64) -> bool {
+        if self.drain_ready_commands().await {
+            return true;
+        }
+        if !self.auto_close_when_idle_detached.load(Ordering::Acquire)
+            || !self.prompt_queue.is_empty()
+            || self.client_router.attached_client_count() > 0
+        {
+            return false;
+        }
+        self.session_cancel.cancel();
+        self.cleanup_session().await;
+        if self.session.agent().session_close_hook_count() == session_close_count_before {
+            self.session.agent().run_session_close_hooks().await;
+        }
+        self.session_lease = None;
+        true
     }
 
     async fn drive_prompt_stream(

@@ -1,6 +1,7 @@
 //! Low-level NDJSON JSON-RPC 2.0 transport for plugin subprocesses and async streams.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -124,6 +125,7 @@ impl Drop for PluginTransport {
 impl PluginTransport {
     pub(super) fn spawn(
         config: &PluginConfig,
+        workdir: Option<&Path>,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
         let (program, args) = config
@@ -131,11 +133,16 @@ impl PluginTransport {
             .split_first()
             .ok_or(PluginError::EmptyCommand)?;
 
-        let mut command = Command::new(program);
+        let effective_workdir = workdir.filter(|dir| dir.is_dir());
+        let resolved_program = resolve_spawn_program(program, effective_workdir);
+        let mut command = Command::new(&resolved_program);
         command
             .args(args)
             .env(OX_VERSION_ENV, env!("CARGO_PKG_VERSION"))
             .envs(&config.env);
+        if let Some(dir) = effective_workdir {
+            command.current_dir(dir);
+        }
 
         command
             .stdin(Stdio::piped())
@@ -400,6 +407,16 @@ impl PluginTransport {
         }
         exit_status
     }
+}
+
+fn resolve_spawn_program(program: &str, workdir: Option<&Path>) -> PathBuf {
+    let program_path = Path::new(program);
+    if workdir.is_some() && !program_path.is_absolute() && program.contains(std::path::is_separator)
+    {
+        return std::env::current_dir()
+            .map_or_else(|_| program_path.to_path_buf(), |cwd| cwd.join(program_path));
+    }
+    program_path.to_path_buf()
 }
 
 struct PendingGuard<'a> {
@@ -822,6 +839,7 @@ where
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::fmt::{self, Write as _};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -829,6 +847,7 @@ mod tests {
     use async_trait::async_trait;
     use ox_jsonrpc::{Notification, REQUEST_CANCELLED, Request, Response};
     use serde_json::{Value, json};
+    use tempfile::TempDir;
     use tokio::io::{AsyncWriteExt as _, BufReader};
     use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
@@ -839,6 +858,7 @@ mod tests {
     use super::{
         MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
         PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
+        resolve_spawn_program,
     };
 
     #[tokio::test]
@@ -977,7 +997,7 @@ mod tests {
             config: Value::Null,
         };
 
-        let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
+        let _transport = PluginTransport::spawn(&config, None, Arc::new(NoopHostCallback))
             .expect("spawn plugin transport");
 
         wait_for_captured_events(&events, &notify, 2, "piped plugin stderr events").await;
@@ -1061,7 +1081,7 @@ mod tests {
                 config: Value::Null,
             };
 
-            let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
+            let _transport = PluginTransport::spawn(&config, None, Arc::new(NoopHostCallback))
                 .expect("spawn plugin transport");
 
             wait_for_captured_events(&events, &notify, 1, &format!("OX_VERSION event ({label})"))
@@ -1074,6 +1094,72 @@ mod tests {
                 "OX_VERSION propagation case: {label}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_spawn_program_anchors_relative_paths_only_when_workdir_is_set() {
+        let cwd = std::env::current_dir().expect("current dir");
+        let target_dir = Path::new("/tmp/other");
+
+        assert_eq!(
+            resolve_spawn_program("./bin/my-plugin", Some(target_dir)),
+            cwd.join("./bin/my-plugin")
+        );
+        assert_eq!(
+            resolve_spawn_program("./bin/my-plugin", None),
+            Path::new("./bin/my-plugin")
+        );
+        assert_eq!(
+            resolve_spawn_program("ox-plugin-tools", Some(target_dir)),
+            Path::new("ox-plugin-tools")
+        );
+        assert_eq!(
+            resolve_spawn_program("/usr/local/bin/plugin", Some(target_dir)),
+            Path::new("/usr/local/bin/plugin")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_in_dir_sets_child_workdir_and_preserves_it_across_reload() {
+        let dir = TempDir::new().expect("tempdir");
+        let canonical = std::fs::canonicalize(dir.path()).expect("canonicalize workdir");
+        let pwd_log = dir.path().join("pwd.log");
+
+        let script = format!(
+            "pwd -P >> '{log}'; \
+             while IFS= read -r line; do \
+               case \"$line\" in \
+                 *'\"method\":\"initialize\"'*) printf '%s\\n' \
+                   '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"name\":\"pwd-plugin\",\"version\":\"0.1.0\",\"protocol_version\":1,\"capabilities\":{{}}}}}}' ;; \
+                 *'\"method\":\"shutdown\"'*) printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'; exit 0 ;; \
+               esac; \
+             done",
+            log = pwd_log.display()
+        );
+        let config = PluginConfig {
+            name: "pwd-plugin".to_owned(),
+            command: vec!["sh".to_owned(), "-c".to_owned(), script],
+            enabled: None,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+
+        let client =
+            PluginClient::spawn_in_dir(&config, Some(dir.path()), Arc::new(NoopHostCallback))
+                .await
+                .expect("spawn_in_dir");
+        client.reload().await.expect("reload preserves workdir");
+        client.shutdown().await.expect("shutdown");
+
+        let recorded: Vec<String> = std::fs::read_to_string(&pwd_log)
+            .expect("read pwd log")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let expected = canonical.display().to_string();
+        assert_eq!(recorded, vec![expected.clone(), expected]);
     }
 
     fn stderr_plugin(mode: &str) -> Vec<String> {

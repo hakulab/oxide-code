@@ -21,12 +21,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::{SCHEDULE_COMMAND_NAME, handle_command, schedule_command};
-use crate::engine::{Clock, ScheduleEngine, SystemClock};
+use crate::engine::{Clock, ScheduleEngine, SystemClock, canonicalize_or_keep_string};
 use crate::store::resolve_store_path;
 use crate::tools::{handle_tool_call, schedule_tools};
 
 const PLUGIN_NAME: &str = "ox-plugin-schedule";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const ENV_SCHEDULE_SCOPE: &str = "OX_SCHEDULE_SCOPE";
+const SCHEDULE_SCOPE_GLOBAL: &str = "global";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +68,21 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let scope_env = std::env::var(ENV_SCHEDULE_SCOPE).ok();
+    let workspace = resolve_engine_workspace(scope_env.as_deref(), std::env::current_dir().ok());
+    serve_with_clock_and_workspace(reader, writer, clock, workspace).await
+}
+
+pub(crate) async fn serve_with_clock_and_workspace<R, W>(
+    reader: R,
+    writer: W,
+    clock: Arc<dyn Clock>,
+    workspace: Option<String>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let runtime: Arc<Mutex<Option<RunningEngine>>> = Arc::new(Mutex::new(None));
     let runtime_dispatch = Arc::clone(&runtime);
 
@@ -81,7 +98,13 @@ where
             let params = req.params.unwrap_or(Value::Null);
 
             match req.method.as_str() {
-                "initialize" => match handle_initialize(params, &runtime_dispatch, &clock, peer) {
+                "initialize" => match handle_initialize(
+                    params,
+                    workspace.clone(),
+                    &runtime_dispatch,
+                    &clock,
+                    peer,
+                ) {
                     Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
                     Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
                 },
@@ -127,8 +150,16 @@ where
     result
 }
 
+fn resolve_engine_workspace(scope_env: Option<&str>, cwd: Option<PathBuf>) -> Option<String> {
+    if scope_env.is_some_and(|val| val.trim().eq_ignore_ascii_case(SCHEDULE_SCOPE_GLOBAL)) {
+        return None;
+    }
+    cwd.map(|dir| canonicalize_or_keep_string(&dir))
+}
+
 fn handle_initialize(
     params: Value,
+    workspace: Option<String>,
     runtime: &Mutex<Option<RunningEngine>>,
     clock: &Arc<dyn Clock>,
     peer: &PeerHandle,
@@ -152,9 +183,6 @@ fn handle_initialize(
         }
     };
 
-    let workspace = std::env::current_dir()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned());
     let engine = ScheduleEngine::load_with_workspace(
         store_path,
         workspace,
@@ -223,6 +251,7 @@ fn plugin_manifest() -> PluginManifest {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use ox_jsonrpc::{
@@ -237,8 +266,39 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::serve_with_clock;
+    use super::{resolve_engine_workspace, serve_with_clock, serve_with_clock_and_workspace};
+    use crate::engine::canonicalize_or_keep_string;
     use crate::engine::test_support::TestClock;
+
+    #[test]
+    fn resolve_engine_workspace_honors_global_scope_and_canonicalizes_cwd() {
+        let dir = TempDir::new().expect("tempdir");
+        let link = dir.path().join("alias");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).expect("create real");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+
+        for global_val in ["global", "GLOBAL", " Global "] {
+            assert_eq!(
+                resolve_engine_workspace(Some(global_val), Some(link.clone())),
+                None,
+                "scope={global_val}"
+            );
+        }
+
+        assert_eq!(
+            resolve_engine_workspace(None, Some(link.clone())),
+            Some(canonicalize_or_keep_string(&real))
+        );
+        assert_eq!(
+            resolve_engine_workspace(Some("workspace"), Some(link)),
+            Some(canonicalize_or_keep_string(&real))
+        );
+        assert_eq!(
+            resolve_engine_workspace(None, Some(PathBuf::from("/nonexistent/ox-schedule-path"))),
+            Some("/nonexistent/ox-schedule-path".to_owned())
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn jsonrpc_round_trip_commands_standing_state_and_enqueue() {
@@ -250,13 +310,14 @@ mod tests {
         assert_eq!(manifest.tools.len(), 3);
         assert!(manifest.tools.iter().all(|tool| tool.deferred));
 
+        let cwd = std::env::current_dir().expect("current dir");
         let (add_resp, add_notifs) = h
             .call(
                 "command/invoke",
                 json!({
                     "name": "schedule",
                     "args": "add in 15s Check build",
-                    "context": { "session_id": "session-42", "cwd": "/repo" }
+                    "context": { "session_id": "session-42", "cwd": cwd }
                 }),
             )
             .await;
@@ -464,6 +525,97 @@ mod tests {
         h.shutdown().await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn global_scope_lists_reports_standing_state_and_fires_across_workspaces() {
+        let (mut h, _) = TestHarness::start_global().await;
+
+        let (_, notifs_a) = h
+            .call(
+                "command/invoke",
+                json!({
+                    "name": "schedule",
+                    "args": "add in 10s Workspace A check",
+                    "context": { "session_id": "session-a", "cwd": "/ws/alpha" }
+                }),
+            )
+            .await;
+        assert_standing_state(&notifs_a, 1);
+
+        let (_, notifs_b) = h
+            .call(
+                "command/invoke",
+                json!({
+                    "name": "schedule",
+                    "args": "add in 10s Workspace B check",
+                    "context": { "session_id": "session-b", "cwd": "/ws/beta" }
+                }),
+            )
+            .await;
+        assert_standing_state(&notifs_b, 2);
+
+        let (list_resp, _) = h
+            .call(
+                "command/invoke",
+                json!({ "name": "schedule", "args": "list" }),
+            )
+            .await;
+        let list_out: PluginCommandOutput =
+            serde_json::from_value(list_resp.into_result().expect("list ok")).expect("decode list");
+        assert!(list_out.content.contains("Workspace A check"));
+        assert!(list_out.content.contains("Workspace B check"));
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let mut enqueued = Vec::new();
+        let mut saw_standing_zero = false;
+        while enqueued.len() < 2 || !saw_standing_zero {
+            let line = h
+                .reader
+                .read_line()
+                .await
+                .expect("read line")
+                .expect("unexpected EOF");
+            let ParsedFrame::Request(frame) = parse_frame(&line).expect("parse frame") else {
+                panic!("expected request/notification frame");
+            };
+            match frame.method.as_str() {
+                HOST_METHOD_STANDING_STATE => {
+                    let st: HostStandingStateParams =
+                        serde_json::from_value(frame.params.expect("standing params"))
+                            .expect("decode standing");
+                    assert_eq!(st.active_count, 0);
+                    saw_standing_zero = true;
+                }
+                HOST_METHOD_ENQUEUE_PROMPT => {
+                    let req_id = frame.id.expect("enqueue request id");
+                    let params: HostEnqueuePromptParams =
+                        serde_json::from_value(frame.params.expect("enqueue params"))
+                            .expect("decode enqueue");
+                    enqueued.push((params.session_id, params.prompt));
+                    let reply = Response::ok_serialize(
+                        req_id,
+                        &HostEnqueuePromptResult {
+                            accepted: true,
+                            delivery: EnqueueDelivery::StartedTurn,
+                        },
+                    );
+                    write_message(&mut h.writer, &reply)
+                        .await
+                        .expect("write enqueue reply");
+                }
+                unexpected => panic!("unexpected outbound method `{unexpected}`"),
+            }
+        }
+        assert_eq!(
+            enqueued,
+            vec![
+                (Some("session-a".to_owned()), "Workspace A check".to_owned()),
+                (Some("session-b".to_owned()), "Workspace B check".to_owned()),
+            ]
+        );
+
+        h.shutdown().await;
+    }
+
     struct TestHarness {
         dir: TempDir,
         writer: tokio::io::DuplexStream,
@@ -490,6 +642,35 @@ mod tests {
 
         async fn start() -> (Self, PluginManifest) {
             let mut harness = Self::start_uninitialized();
+            let store_path = harness.dir.path().join("schedules.json");
+            let (resp, notifs) = harness
+                .call(
+                    "initialize",
+                    json!({ "protocol_version": 1, "config": { "store_path": store_path } }),
+                )
+                .await;
+            assert_eq!(notifs, Vec::new());
+            let manifest: PluginManifest =
+                serde_json::from_value(resp.into_result().expect("init ok"))
+                    .expect("decode manifest");
+            (harness, manifest)
+        }
+
+        async fn start_global() -> (Self, PluginManifest) {
+            let dir = TempDir::new().expect("tempdir");
+            let clock = TestClock::new("2026-06-01T10:00:00Z");
+            let (writer, server_r) = tokio::io::duplex(16 * 1024);
+            let (server_w, client_r) = tokio::io::duplex(16 * 1024);
+            let server = tokio::spawn(serve_with_clock_and_workspace(
+                server_r, server_w, clock, None,
+            ));
+            let mut harness = Self {
+                dir,
+                writer,
+                reader: LineReader::new(client_r),
+                server,
+                next_id: 1,
+            };
             let store_path = harness.dir.path().join("schedules.json");
             let (resp, notifs) = harness
                 .call(

@@ -373,7 +373,11 @@ impl PluginClient {
         source: &SpawnSource,
         cancel: Option<&CancellationToken>,
     ) -> Result<(PluginTransport, PluginManifest, NegotiatedProtocol), PluginError> {
-        let transport = PluginTransport::spawn(&source.config, Arc::clone(&source.callback))?;
+        let transport = PluginTransport::spawn(
+            &source.config,
+            source.workdir.as_deref(),
+            Arc::clone(&source.callback),
+        )?;
         let options = PluginInitOptions {
             plugin_config: source.config.config.clone(),
             timeout: self.timeout,
