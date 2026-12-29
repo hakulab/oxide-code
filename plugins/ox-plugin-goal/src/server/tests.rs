@@ -94,6 +94,25 @@ impl TestHarness {
         .await
     }
 
+    async fn invoke_session_end(
+        &mut self,
+        session_id: &str,
+        reason: Option<&str>,
+        is_subagent: Option<bool>,
+    ) -> PluginHookResult {
+        let mut input = HookInput::session_end("/tmp")
+            .with_session_id(Some(session_id.to_owned()))
+            .with_reason(reason.map(str::to_owned));
+        if let Some(subagent) = is_subagent {
+            input = input.with_is_subagent(subagent);
+        }
+        self.call(
+            "hook/invoke",
+            serde_json::to_value(input).expect("serialize"),
+        )
+        .await
+    }
+
     async fn invoke_stop_with(
         &mut self,
         input: HookInput,
@@ -314,6 +333,14 @@ async fn initialize_does_not_emit_disk_standing_state_and_enforces_overlay_and_v
     );
 
     let _: PluginManifest = harness.call("initialize", json!({})).await;
+    let cleared_notice = harness.notices.last().expect("cleared notice on re-init");
+    assert_eq!(cleared_notice.key, "goal:session-clamped");
+    assert_eq!(cleared_notice.message, None);
+    assert_eq!(cleared_notice.started_at_ms, None);
+    assert_eq!(
+        cleared_notice.session_id.as_deref(),
+        Some("session-clamped")
+    );
     assert_eq!(
         harness.standing_states.last().map(|s| s.active_count),
         Some(0),
@@ -968,35 +995,64 @@ async fn verifier_errors_reset_on_recovery_and_block_at_cap() {
 }
 
 #[tokio::test]
-async fn session_end_pauses_active_goal_clears_notice_and_drops_standing_state() {
+async fn session_end_only_pauses_root_session_close_and_preserves_other_sessions() {
     let dir = TempDir::new().expect("tempdir");
     let store = GoalStore::new(dir.path().to_path_buf());
     let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
     let _: PluginManifest = harness.call("initialize", json!({})).await;
 
     _ = harness.invoke_goal("session-end-a", "Finish task A").await;
+    _ = harness.invoke_goal("session-end-b", "Finish task B").await;
     assert_eq!(
         harness.standing_states.last().map(|s| s.active_count),
-        Some(1)
+        Some(2)
     );
 
-    let res: PluginHookResult = harness
-        .call(
-            "hook/invoke",
-            serde_json::to_value(
-                HookInput::session_end("/tmp").with_session_id(Some("session-end-a".to_owned())),
-            )
-            .expect("serialize session_end"),
-        )
-        .await;
-    assert!(!res.block);
+    // Non-close and subagent SessionEnd hooks must leave active goals untouched.
+    let notices_before = harness.notices.len();
+    let standing_before = harness.standing_states.len();
+    for (reason, is_subagent) in [
+        (None, Some(false)),
+        (None, None),
+        (Some("close"), Some(true)),
+        (None, Some(true)),
+    ] {
+        let res = harness
+            .invoke_session_end("session-end-a", reason, is_subagent)
+            .await;
+        assert!(!res.block);
+    }
+    assert_eq!(harness.notices.len(), notices_before);
+    assert_eq!(harness.standing_states.len(), standing_before);
     assert_eq!(
         store
             .load("session-end-a")
             .expect("load")
             .expect("state")
             .status,
+        GoalStatus::Active
+    );
+
+    // Explicit root session close pauses only the closing session and drops standing_state 2 -> 1.
+    let close_res = harness
+        .invoke_session_end("session-end-a", Some("close"), Some(false))
+        .await;
+    assert!(!close_res.block);
+    assert_eq!(
+        store
+            .load("session-end-a")
+            .expect("load a")
+            .expect("state a")
+            .status,
         GoalStatus::Paused
+    );
+    assert_eq!(
+        store
+            .load("session-end-b")
+            .expect("load b")
+            .expect("state b")
+            .status,
+        GoalStatus::Active
     );
     let last_notice = harness.notices.last().expect("cleared notice");
     assert_eq!(last_notice.key, "goal:session-end-a");
@@ -1004,22 +1060,133 @@ async fn session_end_pauses_active_goal_clears_notice_and_drops_standing_state()
     assert_eq!(last_notice.session_id.as_deref(), Some("session-end-a"));
     assert_eq!(
         harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+
+    // Repeat close on already-paused session emits no extra notifications.
+    let notices_after_pause = harness.notices.len();
+    let standing_after_pause = harness.standing_states.len();
+    _ = harness
+        .invoke_session_end("session-end-a", Some("close"), Some(false))
+        .await;
+    assert_eq!(harness.notices.len(), notices_after_pause);
+    assert_eq!(harness.standing_states.len(), standing_after_pause);
+
+    // Closing the remaining active session drops standing_state 1 -> 0.
+    _ = harness
+        .invoke_session_end("session-end-b", Some("close"), Some(false))
+        .await;
+    assert_eq!(
+        store
+            .load("session-end-b")
+            .expect("load b")
+            .expect("state b")
+            .status,
+        GoalStatus::Paused
+    );
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
         Some(0)
     );
 
-    let notice_count_before = harness.notices.len();
-    let standing_count_before = harness.standing_states.len();
-    let _: PluginHookResult = harness
-        .call(
-            "hook/invoke",
-            serde_json::to_value(
-                HookInput::session_end("/tmp").with_session_id(Some("session-end-a".to_owned())),
-            )
-            .expect("serialize repeat session_end"),
-        )
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_end_handles_terminal_untracked_and_disk_missing_sessions() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = GoalStore::new(dir.path().to_path_buf());
+    let config = config_with_temp_store(&dir);
+
+    for (sid, terminal) in [
+        ("session-completed", GoalStatus::Completed),
+        ("session-blocked", GoalStatus::Blocked),
+        ("session-impossible", GoalStatus::Impossible),
+    ] {
+        let mut state = GoalState::new(
+            format!("Terminal {terminal}"),
+            &config,
+            GoalBudgetOverrides::default(),
+            now_epoch_ms(),
+        );
+        state.status = terminal;
+        store.save(sid, &state).expect("save terminal");
+    }
+
+    // Seed an active disk goal that is NOT tracked in `active_sessions` after fresh `initialize`.
+    let untracked = GoalState::new(
+        "Untracked after restart".to_owned(),
+        &config,
+        GoalBudgetOverrides::default(),
+        now_epoch_ms(),
+    );
+    store
+        .save("session-untracked", &untracked)
+        .expect("save untracked");
+
+    let mut harness = TestHarness::spawn(config);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+
+    // Terminal goals remain unchanged with no notifications.
+    for (sid, terminal) in [
+        ("session-completed", GoalStatus::Completed),
+        ("session-blocked", GoalStatus::Blocked),
+        ("session-impossible", GoalStatus::Impossible),
+    ] {
+        _ = harness
+            .invoke_session_end(sid, Some("close"), Some(false))
+            .await;
+        assert_eq!(
+            store.load(sid).expect("load").expect("state").status,
+            terminal
+        );
+    }
+    assert_eq!(harness.notices, Vec::<HostNoticeParams>::new());
+    assert_eq!(
+        harness.standing_states,
+        Vec::<HostStandingStateParams>::new()
+    );
+
+    // `was_active && !was_tracked`: pauses disk state and emits deactivation.
+    _ = harness
+        .invoke_session_end("session-untracked", Some("close"), Some(false))
         .await;
-    assert_eq!(harness.notices.len(), notice_count_before);
-    assert_eq!(harness.standing_states.len(), standing_count_before);
+    assert_eq!(
+        store
+            .load("session-untracked")
+            .expect("load untracked")
+            .expect("state")
+            .status,
+        GoalStatus::Paused
+    );
+    let untracked_notice = harness.notices.last().expect("untracked clear notice");
+    assert_eq!(untracked_notice.key, "goal:session-untracked");
+    assert_eq!(untracked_notice.message, None);
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
+
+    // `!was_active && was_tracked`: tracked session whose disk file was deleted still deactivates.
+    _ = harness
+        .invoke_goal("session-deleted", "Track then delete")
+        .await;
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+    assert!(store.delete("session-deleted").expect("delete disk file"));
+
+    _ = harness
+        .invoke_session_end("session-deleted", Some("close"), Some(false))
+        .await;
+    let deleted_notice = harness.notices.last().expect("deleted clear notice");
+    assert_eq!(deleted_notice.key, "goal:session-deleted");
+    assert_eq!(deleted_notice.message, None);
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
 
     harness.shutdown().await;
 }

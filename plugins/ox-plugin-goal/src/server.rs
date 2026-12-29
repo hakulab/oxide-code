@@ -42,7 +42,6 @@ pub const MAX_CONSECUTIVE_VERIFIER_ERRORS: u32 = 5;
 struct RuntimeState {
     config: GoalConfig,
     store: GoalStore,
-    workspace: Option<String>,
     active_sessions: HashSet<String>,
 }
 
@@ -102,15 +101,11 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let workspace = std::env::current_dir()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned());
     let initial = compose_effective(&base_config, &overlay_configs)?;
     let store = GoalStore::resolve(initial.state_dir.as_deref())?;
     let runtime = Arc::new(Mutex::new(RuntimeState {
         config: initial,
         store,
-        workspace,
         active_sessions: HashSet::new(),
     }));
 
@@ -208,12 +203,15 @@ fn handle_initialize(
         .map_err(|err| RpcError::internal_error(err.to_string()))?;
 
     let mut state = lock_unpoisoned(runtime);
-    let had_active = !state.active_sessions.is_empty();
+    let mut cleared: Vec<String> = state.active_sessions.drain().collect();
+    cleared.sort();
     state.config = effective;
     state.store = store;
-    state.active_sessions.clear();
 
-    if had_active {
+    if !cleared.is_empty() {
+        for session_id in &cleared {
+            clear_goal_notice(peer, session_id);
+        }
         _ = peer.send_notification_serialize(
             HOST_METHOD_STANDING_STATE,
             &HostStandingStateParams { active_count: 0 },
@@ -270,13 +268,8 @@ fn handle_command_invoke(
     }
 
     let mut guard = lock_unpoisoned(runtime);
-    let (output, effect) = execute_goal_command(
-        &invoke,
-        &guard.config,
-        &guard.store,
-        guard.workspace.as_deref(),
-    )
-    .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+    let (output, effect) = execute_goal_command(&invoke, &guard.config, &guard.store)
+        .map_err(|err| RpcError::invalid_params(err.to_string()))?;
     apply_lifecycle_effect(&mut guard, peer, &effect);
     Ok(output)
 }
@@ -754,17 +747,17 @@ fn handle_session_end(
     runtime: &Mutex<RuntimeState>,
     peer: &PeerHandle,
 ) -> PluginHookResult {
+    if input.reason.as_deref() != Some("close") || input.is_subagent == Some(true) {
+        return PluginHookResult::default();
+    }
     let Some(session_id) = trim_non_empty(input.session_id.as_deref()) else {
         return PluginHookResult::default();
     };
 
     let mut guard = lock_unpoisoned(runtime);
     let was_tracked = guard.active_sessions.contains(session_id);
-    let mut was_active = false;
-
-    match guard.store.load(session_id) {
+    let was_active = match guard.store.load(session_id) {
         Ok(Some(mut state)) if state.status.is_active() => {
-            was_active = true;
             state.status = GoalStatus::Paused;
             if let Err(err) = guard.store.save(session_id, &state) {
                 emit_log(
@@ -773,16 +766,18 @@ fn handle_session_end(
                     format!("failed to pause goal state on SessionEnd for `{session_id}`: {err:#}"),
                 );
             }
+            true
         }
-        Ok(_) => {}
+        Ok(_) => false,
         Err(err) => {
             emit_log(
                 peer,
                 HostLogLevel::Warn,
                 format!("failed to load goal state on SessionEnd for `{session_id}`: {err:#}"),
             );
+            false
         }
-    }
+    };
 
     if was_active || was_tracked {
         let effect = GoalLifecycleEffect::Deactivated {
@@ -799,26 +794,15 @@ fn apply_lifecycle_effect(
     peer: &PeerHandle,
     effect: &GoalLifecycleEffect,
 ) {
-    let active_count = match effect {
-        GoalLifecycleEffect::None => return,
-        GoalLifecycleEffect::Activated { session_id, .. } => {
-            _ = state.active_sessions.insert(session_id.clone());
-            state.active_sessions.len()
-        }
-        GoalLifecycleEffect::Deactivated { session_id } => {
-            _ = state.active_sessions.remove(session_id);
-            state.active_sessions.len()
-        }
-    };
-
     match effect {
-        GoalLifecycleEffect::None => {}
+        GoalLifecycleEffect::None => return,
         GoalLifecycleEffect::Activated {
             session_id,
             started_at_ms,
             rounds_started,
             max_rounds,
         } => {
+            _ = state.active_sessions.insert(session_id.clone());
             _ = peer.send_notification_serialize(
                 HOST_METHOD_NOTICE,
                 &HostNoticeParams {
@@ -831,22 +815,29 @@ fn apply_lifecycle_effect(
             );
         }
         GoalLifecycleEffect::Deactivated { session_id } => {
-            _ = peer.send_notification_serialize(
-                HOST_METHOD_NOTICE,
-                &HostNoticeParams {
-                    key: notice_key(session_id),
-                    message: None,
-                    started_at_ms: None,
-                    severity: PluginNoticeSeverity::Accent,
-                    session_id: Some(session_id.clone()),
-                },
-            );
+            _ = state.active_sessions.remove(session_id);
+            clear_goal_notice(peer, session_id);
         }
     }
 
     _ = peer.send_notification_serialize(
         HOST_METHOD_STANDING_STATE,
-        &HostStandingStateParams { active_count },
+        &HostStandingStateParams {
+            active_count: state.active_sessions.len(),
+        },
+    );
+}
+
+fn clear_goal_notice(peer: &PeerHandle, session_id: &str) {
+    _ = peer.send_notification_serialize(
+        HOST_METHOD_NOTICE,
+        &HostNoticeParams {
+            key: notice_key(session_id),
+            message: None,
+            started_at_ms: None,
+            severity: PluginNoticeSeverity::Accent,
+            session_id: Some(session_id.to_owned()),
+        },
     );
 }
 

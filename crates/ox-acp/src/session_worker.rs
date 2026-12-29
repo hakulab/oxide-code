@@ -556,7 +556,7 @@ impl SessionWorker {
         self.session_cancel.cancel();
         _ = self.cancel_queued_prompts().await;
         self.cleanup_session().await;
-        self.session.agent().run_session_end_hooks().await;
+        self.session.agent().run_session_close_hooks().await;
         self.session_lease = None;
         if let Some(id) = id {
             let result = serde_json::to_value(SessionCloseResult {
@@ -667,7 +667,7 @@ impl SessionWorker {
             team.mailbox()
                 .rebind_and_replay(ROOT_PEER_ID, steering_tx.clone());
         }
-        let session_end_count_before = self.session.agent().session_end_hook_count();
+        let session_close_count_before = self.session.agent().session_close_hook_count();
         let tools = Arc::clone(self.session.agent().tools());
         let stream = self.session.agent().run(
             turn_messages,
@@ -726,7 +726,7 @@ impl SessionWorker {
                     id,
                     &reply_to,
                     pre_turn_len,
-                    session_end_count_before,
+                    session_close_count_before,
                     user_message,
                     done,
                 )
@@ -838,6 +838,9 @@ impl SessionWorker {
         control: WorkerControl,
     ) -> PromptOutcome {
         self.deny_active_permissions(active_perm_ids).await;
+        if matches!(control, WorkerControl::Close(..)) {
+            self.session.agent().mark_closing();
+        }
         cancel.cancel();
 
         let mut final_messages = None;
@@ -1152,7 +1155,7 @@ impl SessionWorker {
         id: Option<Value>,
         reply_to: &OutboundWriter,
         pre_turn_len: usize,
-        session_end_count_before: u64,
+        session_close_count_before: u64,
         user_message: Message,
         done: CompletedPromptTurn,
     ) -> bool {
@@ -1195,7 +1198,7 @@ impl SessionWorker {
                         return true;
                     }
                     return self
-                        .finish_worker_control(session_end_count_before, control)
+                        .finish_worker_control(session_close_count_before, control)
                         .await;
                 }
             }
@@ -1221,13 +1224,13 @@ impl SessionWorker {
             }
         }
 
-        self.finish_worker_control(session_end_count_before, control)
+        self.finish_worker_control(session_close_count_before, control)
             .await
     }
 
     async fn finish_worker_control(
         &mut self,
-        session_end_count_before: u64,
+        session_close_count_before: u64,
         control: WorkerControl,
     ) -> bool {
         match control {
@@ -1248,8 +1251,8 @@ impl SessionWorker {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 self.cleanup_session().await;
-                if self.session.agent().session_end_hook_count() == session_end_count_before {
-                    self.session.agent().run_session_end_hooks().await;
+                if self.session.agent().session_close_hook_count() == session_close_count_before {
+                    self.session.agent().run_session_close_hooks().await;
                 }
                 self.session_lease = None;
                 if let Some(cid) = close_id {

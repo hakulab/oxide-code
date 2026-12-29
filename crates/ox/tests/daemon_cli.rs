@@ -689,7 +689,6 @@ async fn daemon_detached_goal_loop_completes_across_rounds_without_client() {
     let dir = TempDir::new().expect("tempdir");
     let workdir = dir.path().join("project");
     std::fs::create_dir_all(&workdir).expect("create project dir");
-    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonical workdir");
     write_xdg_goal_config(
         dir.path(),
         indoc! {"
@@ -701,7 +700,7 @@ async fn daemon_detached_goal_loop_completes_across_rounds_without_client() {
     let round1_started = Arc::new(Notify::new());
     let (release_tx, release_rx) = mpsc::channel();
     let responder = DetachedGoalResponder {
-        call_count: Arc::new(AtomicUsize::new(0)),
+        call_count: AtomicUsize::new(0),
         round1_started: Arc::clone(&round1_started),
         release_round1: Mutex::new(Some(release_rx)),
     };
@@ -779,10 +778,6 @@ async fn daemon_detached_goal_loop_completes_across_rounds_without_client() {
     let final_state = read_goal_state_json(&goal_path).expect("persisted goal JSON");
     assert_eq!(final_state["status"], json!("completed"));
     assert_eq!(final_state["rounds_started"], json!(1));
-    assert_eq!(
-        final_state["workspace"],
-        json!(canonical_workdir.display().to_string())
-    );
 
     assert_detached_goal_requests(&server).await;
     stop_isolated_daemon_gracefully(dir.path(), &socket_path).await;
@@ -795,7 +790,6 @@ async fn daemon_session_close_pauses_goal_and_restarted_daemon_idles_out_with_st
     let dir = TempDir::new().expect("tempdir");
     let workdir = dir.path().join("project");
     std::fs::create_dir_all(&workdir).expect("create project dir");
-    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonical workdir");
     write_xdg_goal_config(
         dir.path(),
         indoc! {"
@@ -824,7 +818,6 @@ async fn daemon_session_close_pauses_goal_and_restarted_daemon_idles_out_with_st
     exercise_restarted_daemon_idles_with_stale_goal(
         dir.path(),
         &workdir,
-        &canonical_workdir,
         &socket_path,
         &config_path,
     )
@@ -1156,6 +1149,128 @@ async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
     .expect("acp task ok");
 }
 
+fn ensure_goal_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| build_sibling_plugin("ox-plugin-goal"));
+}
+
+fn write_xdg_goal_config(root: &Path, contents: &str) {
+    let ox_config_dir = root.join("xdg_config").join("ox");
+    std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
+    std::fs::write(ox_config_dir.join("goal.toml"), contents).expect("write goal.toml");
+}
+
+struct DetachedGoalResponder {
+    call_count: AtomicUsize,
+    round1_started: Arc<Notify>,
+    release_round1: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl Respond for DetachedGoalResponder {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let idx = self.call_count.fetch_add(1, Ordering::AcqRel);
+        match idx {
+            0 => {
+                self.round1_started.notify_one();
+                if let Some(rx) = self.release_round1.lock().expect("lock gate").take() {
+                    _ = rx.recv_timeout(Duration::from_secs(15));
+                }
+                sse_response(anthropic_text_sse("Completed round 1 implementation."))
+            }
+            1 => sse_response(anthropic_text_sse(
+                r#"{"verdict": "continue", "reason": "Verification suite has not run yet.", "next_step": "Run the verification suite now."}"#,
+            )),
+            2 => sse_response(anthropic_text_sse("Verification suite passed.")),
+            3 => sse_response(anthropic_text_sse(
+                r#"{"verdict": "completed", "reason": "All checks verified complete."}"#,
+            )),
+            _ => ResponseTemplate::new(500).set_body_string("unexpected extra LLM request"),
+        }
+    }
+}
+
+async fn open_session_in_workdir(client: &mut ox_daemon::DaemonClient, workdir: &Path) -> String {
+    let created = client
+        .call(
+            "session/new",
+            json!({ "cwd": workdir.display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    created["sessionId"].as_str().expect("sessionId").to_owned()
+}
+
+async fn invoke_goal_command(
+    client: &mut ox_daemon::DaemonClient,
+    session_id: &str,
+    args: &str,
+) -> SessionInvokePluginCommandResult {
+    client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.to_owned(),
+            plugin: "ox-plugin-goal".to_owned(),
+            command: "goal".to_owned(),
+            args: args.to_owned(),
+            render: None,
+        })
+        .await
+        .expect("invoke /goal")
+}
+
+async fn wait_until<F, Fut>(timeout: Duration, label: &str, mut predicate: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if predicate().await {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {label}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn goal_state_path(root: &Path, session_id: &str) -> PathBuf {
+    root.join("xdg_state")
+        .join("ox")
+        .join("goals")
+        .join(format!("{session_id}.json"))
+}
+
+async fn wait_for_goal_status_and_idle_hooks(
+    root: &Path,
+    socket_path: &Path,
+    goal_path: &Path,
+    expected_status: &str,
+    timeout_secs: u64,
+) {
+    wait_until(
+        Duration::from_secs(timeout_secs),
+        "goal status transition and activeStandingHooks == 0",
+        || async {
+            let Some(state) = read_goal_state_json(goal_path) else {
+                return false;
+            };
+            if state["status"] != json!(expected_status) {
+                return false;
+            }
+            let status = fetch_daemon_status(root, socket_path).await;
+            status["status"]["activeStandingHooks"] == json!(0)
+        },
+    )
+    .await;
+}
+
+fn read_goal_state_json(path: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 async fn assert_detached_goal_requests(server: &MockServer) {
     let requests = server.received_requests().await.expect("received requests");
     assert_eq!(
@@ -1174,6 +1289,22 @@ async fn assert_detached_goal_requests(server: &MockServer) {
     assert!(
         verifier_2.contains("<goal>") && verifier_2.contains("Verification suite passed."),
         "unexpected verifier 2 body: {verifier_2}"
+    );
+}
+
+async fn stop_isolated_daemon_gracefully(workdir: &Path, socket_path: &Path) {
+    let mut stop_cmd = isolated_ox_cmd(workdir);
+    stop_cmd.args([
+        "daemon",
+        "stop",
+        "--socket",
+        &socket_path.display().to_string(),
+    ]);
+    let out = run_blocking_output(stop_cmd, "ox daemon stop").await;
+    assert!(
+        out.status.success(),
+        "graceful daemon stop failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -1219,18 +1350,13 @@ async fn exercise_session_close_pauses_goal(
 async fn exercise_restarted_daemon_idles_with_stale_goal(
     root: &Path,
     workdir: &Path,
-    canonical_workdir: &Path,
     socket_path: &Path,
     config_path: &Path,
 ) {
-    // Seed a stale active goal file on disk (simulating a hard daemon crash), then start an
-    // auto-started daemon with `idle_timeout_secs = 1`. Opening and closing a session initializes
-    // `ox-plugin-goal` without pinning `activeStandingHooks`, so the daemon exits cleanly on idle.
     let stale_path = goal_state_path(root, "stale-crashed-session");
     std::fs::create_dir_all(stale_path.parent().expect("goals dir")).expect("create goals dir");
     let stale_goal = json!({
         "objective": "Stale goal left behind by a crashed daemon",
-        "workspace": canonical_workdir.display().to_string(),
         "status": "active",
         "started_at_ms": jiff::Timestamp::now().as_millisecond(),
         "rounds_started": 1,
@@ -1260,22 +1386,25 @@ async fn exercise_restarted_daemon_idles_with_stale_goal(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut daemon_child = tokio::process::Command::from(auto_cmd)
-        .spawn()
-        .expect("spawn auto-started daemon");
+        .stderr(Stdio::null());
+    let daemon_guard = ForegroundDaemonGuard::new(
+        tokio::process::Command::from(auto_cmd)
+            .spawn()
+            .expect("spawn auto-started daemon"),
+    );
 
     let mut client = ox_daemon::wait_for_daemon_connect(socket_path, Duration::from_secs(10))
         .await
         .expect("connect auto-started daemon");
     _ = client.initialize(None).await.expect("initialize client");
 
+    // Workspace-scoped plugins initialize lazily on the first session in `workdir`.
     let sid = open_session_in_workdir(&mut client, workdir).await;
     let status_cmd = invoke_goal_command(&mut client, &sid, "status").await;
+    let status_output = &status_cmd.content;
     assert!(
-        status_cmd.content.contains("No goal is configured"),
-        "unexpected /goal status output: {}",
-        status_cmd.content
+        status_output.contains("No goal is configured"),
+        "unexpected /goal status output: {status_output}"
     );
 
     let daemon_status = client.status().await.expect("daemon/status");
@@ -1291,159 +1420,59 @@ async fn exercise_restarted_daemon_idles_with_stale_goal(
         .await
         .expect("close client connection");
 
-    match tokio::time::timeout(Duration::from_secs(10), daemon_child.wait()).await {
-        Ok(Ok(exit_status)) => {
-            assert!(
-                exit_status.success(),
-                "auto-started daemon exited with non-zero status: {exit_status}"
-            );
-        }
-        Ok(Err(err)) => panic!("failed waiting for auto-started daemon: {err}"),
-        Err(_) => {
-            stop_isolated_daemon_gracefully(root, socket_path).await;
-            _ = daemon_child.wait().await;
-            panic!("auto-started daemon did not exit within idle_timeout_secs");
-        }
-    }
+    let exit_status = daemon_guard
+        .wait_for_clean_exit(Duration::from_secs(10))
+        .await;
+    assert!(
+        exit_status.success(),
+        "auto-started daemon exited with non-zero status: {exit_status}"
+    );
 
     let stale_after = read_goal_state_json(&stale_path).expect("stale goal remains on disk");
     assert_eq!(stale_after["status"], json!("active"));
 }
 
-async fn open_session_in_workdir(client: &mut ox_daemon::DaemonClient, workdir: &Path) -> String {
-    let created = client
-        .call(
-            "session/new",
-            json!({ "cwd": workdir.display().to_string() }),
-        )
-        .await
-        .expect("session/new");
-    created["sessionId"].as_str().expect("sessionId").to_owned()
+struct ForegroundDaemonGuard {
+    child: Option<tokio::process::Child>,
 }
 
-async fn invoke_goal_command(
-    client: &mut ox_daemon::DaemonClient,
-    session_id: &str,
-    args: &str,
-) -> SessionInvokePluginCommandResult {
-    client
-        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-            session_id: session_id.to_owned(),
-            plugin: "ox-plugin-goal".to_owned(),
-            command: "goal".to_owned(),
-            args: args.to_owned(),
-            render: None,
-        })
-        .await
-        .expect("invoke /goal")
-}
+impl ForegroundDaemonGuard {
+    fn new(child: tokio::process::Child) -> Self {
+        Self { child: Some(child) }
+    }
 
-async fn wait_for_goal_status_and_idle_hooks(
-    root: &Path,
-    socket_path: &Path,
-    goal_path: &Path,
-    expected_status: &str,
-    timeout_secs: u64,
-) {
-    wait_until(
-        Duration::from_secs(timeout_secs),
-        "goal status transition and activeStandingHooks == 0",
-        || async {
-            let Some(state) = read_goal_state_json(goal_path) else {
-                return false;
-            };
-            if state["status"] != json!(expected_status) {
-                return false;
+    async fn wait_for_clean_exit(mut self, timeout: Duration) -> std::process::ExitStatus {
+        let mut child = self.child.take().expect("daemon child present");
+        match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(err)) => panic!("failed waiting for auto-started daemon: {err}"),
+            Err(_) => {
+                self.child = Some(child);
+                panic!("auto-started daemon did not exit within idle_timeout_secs");
             }
-            let status = fetch_daemon_status(root, socket_path).await;
-            status["status"]["activeStandingHooks"] == json!(0)
-        },
-    )
-    .await;
-}
-
-struct DetachedGoalResponder {
-    call_count: Arc<AtomicUsize>,
-    round1_started: Arc<Notify>,
-    release_round1: Mutex<Option<mpsc::Receiver<()>>>,
-}
-
-impl Respond for DetachedGoalResponder {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        let idx = self.call_count.fetch_add(1, Ordering::AcqRel);
-        match idx {
-            0 => {
-                self.round1_started.notify_one();
-                if let Some(rx) = self.release_round1.lock().expect("lock gate").take() {
-                    _ = rx.recv_timeout(Duration::from_secs(15));
-                }
-                sse_response(anthropic_text_sse("Completed round 1 implementation."))
-            }
-            1 => sse_response(anthropic_text_sse(
-                r#"{"verdict": "continue", "reason": "Verification suite has not run yet.", "next_step": "Run the verification suite now."}"#,
-            )),
-            2 => sse_response(anthropic_text_sse("Verification suite passed.")),
-            3 => sse_response(anthropic_text_sse(
-                r#"{"verdict": "completed", "reason": "All checks verified complete."}"#,
-            )),
-            _ => ResponseTemplate::new(500).set_body_string("unexpected extra LLM request"),
         }
     }
 }
 
-fn ensure_goal_plugin_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| build_sibling_plugin("ox-plugin-goal"));
-}
-
-fn write_xdg_goal_config(root: &Path, contents: &str) {
-    let ox_config_dir = root.join("xdg_config").join("ox");
-    std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
-    std::fs::write(ox_config_dir.join("goal.toml"), contents).expect("write goal.toml");
-}
-
-fn goal_state_path(root: &Path, session_id: &str) -> PathBuf {
-    root.join("xdg_state")
-        .join("ox")
-        .join("goals")
-        .join(format!("{session_id}.json"))
-}
-
-fn read_goal_state_json(path: &Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-async fn stop_isolated_daemon_gracefully(workdir: &Path, socket_path: &Path) {
-    let mut stop_cmd = isolated_ox_cmd(workdir);
-    stop_cmd.args([
-        "daemon",
-        "stop",
-        "--socket",
-        &socket_path.display().to_string(),
-    ]);
-    let out = run_blocking_output(stop_cmd, "ox daemon stop").await;
-    assert!(
-        out.status.success(),
-        "graceful daemon stop failed: stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-async fn wait_until<F, Fut>(timeout: Duration, label: &str, mut predicate: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if predicate().await {
+impl Drop for ForegroundDaemonGuard {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if child.try_wait().ok().flatten().is_some() {
             return;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for: {label}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        if let Some(pid) = child.id() {
+            _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }

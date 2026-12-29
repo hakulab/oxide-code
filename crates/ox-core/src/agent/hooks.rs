@@ -212,18 +212,28 @@ pub(super) async fn run_stop_hook(
 }
 
 pub(super) async fn run_session_end_hook(ctx: &RunContext) {
-    run_session_end_for_runtime(&ctx.runtime).await;
+    let reason = ctx
+        .runtime
+        .closing
+        .load(Ordering::Acquire)
+        .then_some("close");
+    run_session_end_for_runtime(&ctx.runtime, reason).await;
 }
 
-pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime) {
+pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime, reason: Option<&str>) {
     runtime.session_end_count.fetch_add(1, Ordering::AcqRel);
+    if reason == Some("close") {
+        runtime.session_close_count.fetch_add(1, Ordering::AcqRel);
+    }
     if runtime.hooks.has_hooks_for(HookEvent::SessionEnd) {
         _ = runtime
             .hooks
             .run(
                 &HookInput::session_end(&runtime.tool_ctx.cwd)
                     .with_trusted(runtime.tool_ctx.trusted)
-                    .with_session_id(runtime.session_id()),
+                    .with_session_id(runtime.session_id())
+                    .with_is_subagent(!runtime.is_root_agent())
+                    .with_reason(reason.map(str::to_owned)),
             )
             .await;
     }

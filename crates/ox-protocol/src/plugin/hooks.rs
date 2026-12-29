@@ -324,8 +324,19 @@ impl HookInput {
     }
 
     /// Constructs a [`HookEvent::SessionEnd`] payload.
+    ///
+    /// Hosts attach `with_reason(Some("close".into()))` on explicit session closure and
+    /// `with_is_subagent(true)` when firing from a spawned subagent or teammate.
     pub fn session_end(cwd: impl Into<PathBuf>) -> Self {
         Self::bare(HookEvent::SessionEnd, cwd)
+    }
+
+    /// Attaches an optional reason or context string (such as `"close"` on [`HookEvent::SessionEnd`])
+    /// to this hook payload.
+    #[must_use]
+    pub fn with_reason(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
+        self
     }
 
     /// Attaches workspace trust state for `cwd` to this hook payload.

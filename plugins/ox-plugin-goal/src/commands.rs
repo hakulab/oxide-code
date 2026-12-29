@@ -144,24 +144,13 @@ fn take_flag_value<'a>(
 }
 
 /// Executes a `/goal` command invocation against `store` and `config`.
-pub fn execute_goal_command(
+pub(crate) fn execute_goal_command(
     params: &CommandInvokeParams,
     config: &GoalConfig,
     store: &GoalStore,
-    workspace: Option<&str>,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
     let session_id = trim_non_empty(params.context.session_id.as_deref())
         .ok_or_else(|| anyhow!("cannot manage a goal without an active session_id"))?;
-    let effective_workspace = params
-        .context
-        .cwd
-        .as_ref()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| {
-            let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-            resolved.to_string_lossy().into_owned()
-        })
-        .or_else(|| workspace.map(str::to_owned));
 
     match parse_goal_command(&params.args)? {
         GoalCommand::Status => cmd_status(session_id, store),
@@ -171,14 +160,7 @@ pub fn execute_goal_command(
         GoalCommand::Start {
             objective,
             overrides,
-        } => cmd_start(
-            session_id,
-            &objective,
-            config,
-            store,
-            overrides,
-            effective_workspace,
-        ),
+        } => cmd_start(session_id, &objective, config, store, overrides),
     }
 }
 
@@ -316,10 +298,8 @@ fn cmd_start(
     config: &GoalConfig,
     store: &GoalStore,
     overrides: GoalBudgetOverrides,
-    workspace: Option<String>,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
-    let mut state = GoalState::new(objective.to_owned(), config, overrides, now_epoch_ms());
-    state.workspace = workspace;
+    let state = GoalState::new(objective.to_owned(), config, overrides, now_epoch_ms());
     store.save(session_id, &state)?;
 
     let effect = GoalLifecycleEffect::Activated {
@@ -522,7 +502,7 @@ mod tests {
         let config = GoalConfig::default();
 
         let (_, empty_clear_effect) =
-            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store)
                 .expect("clear when absent");
         assert_eq!(empty_clear_effect, GoalLifecycleEffect::None);
 
@@ -533,7 +513,6 @@ mod tests {
             ),
             &config,
             &store,
-            None,
         )
         .expect("start");
         assert_eq!(start_out.mode, PluginCommandOutputMode::Prompt);
@@ -544,14 +523,14 @@ mod tests {
         ));
 
         let (status_out, _) =
-            execute_goal_command(&invoke("status", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("status", Some("session-1")), &config, &store)
                 .expect("status");
         assert_eq!(status_out.mode, PluginCommandOutputMode::Markdown);
         assert!(status_out.content.contains("Ship feature X"));
         assert!(status_out.content.contains("`active`"));
 
         let (pause_out, pause_effect) =
-            execute_goal_command(&invoke("pause", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("pause", Some("session-1")), &config, &store)
                 .expect("pause");
         assert_eq!(pause_out.mode, PluginCommandOutputMode::System);
         assert!(matches!(
@@ -568,7 +547,7 @@ mod tests {
         );
 
         let (resume_out, resume_effect) =
-            execute_goal_command(&invoke("resume", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("resume", Some("session-1")), &config, &store)
                 .expect("resume");
         assert_eq!(resume_out.mode, PluginCommandOutputMode::Prompt);
         assert!(matches!(
@@ -585,7 +564,7 @@ mod tests {
         );
 
         let (clear_out, clear_effect) =
-            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store)
                 .expect("clear");
         assert_eq!(clear_out.mode, PluginCommandOutputMode::System);
         assert!(matches!(
@@ -615,13 +594,9 @@ mod tests {
             state.status = terminal;
             store.save("session-term", &state).expect("save terminal");
 
-            let (out, effect) = execute_goal_command(
-                &invoke("resume", Some("session-term")),
-                &config,
-                &store,
-                None,
-            )
-            .expect("resume terminal");
+            let (out, effect) =
+                execute_goal_command(&invoke("resume", Some("session-term")), &config, &store)
+                    .expect("resume terminal");
             assert_eq!(out.mode, PluginCommandOutputMode::System);
             assert!(out.content.contains("cannot be resumed"));
             assert_eq!(effect, GoalLifecycleEffect::None);
@@ -645,60 +620,14 @@ mod tests {
         paused.consecutive_errors = 4;
         store.save("session-paused", &paused).expect("save paused");
 
-        let (out, effect) = execute_goal_command(
-            &invoke("resume", Some("session-paused")),
-            &config,
-            &store,
-            None,
-        )
-        .expect("resume paused");
+        let (out, effect) =
+            execute_goal_command(&invoke("resume", Some("session-paused")), &config, &store)
+                .expect("resume paused");
         assert_eq!(out.mode, PluginCommandOutputMode::Prompt);
         assert!(matches!(effect, GoalLifecycleEffect::Activated { .. }));
 
         let resumed = store.load("session-paused").expect("load").expect("state");
         assert_eq!(resumed.status, GoalStatus::Active);
         assert_eq!(resumed.consecutive_errors, 0);
-    }
-
-    #[test]
-    fn start_prefers_canonicalized_context_cwd_over_workspace_fallback() {
-        let dir = TempDir::new().expect("tempdir");
-        let real_workspace = dir.path().join("real-workspace");
-        std::fs::create_dir_all(&real_workspace).expect("create workspace");
-        let symlink_workspace = dir.path().join("workspace-link");
-        std::os::unix::fs::symlink(&real_workspace, &symlink_workspace).expect("symlink workspace");
-
-        let store = GoalStore::new(dir.path().join("goals"));
-        let config = GoalConfig::default();
-
-        let mut with_cwd = invoke("Use cwd workspace", Some("session-cwd"));
-        with_cwd.context.cwd = Some(symlink_workspace);
-        _ = execute_goal_command(&with_cwd, &config, &store, Some("/fallback/workspace"))
-            .expect("start with cwd");
-
-        let expected_canonical = std::fs::canonicalize(&real_workspace)
-            .expect("canonicalize")
-            .to_string_lossy()
-            .into_owned();
-        let saved_with_cwd = store
-            .load("session-cwd")
-            .expect("load")
-            .expect("saved state");
-        assert_eq!(
-            saved_with_cwd.workspace.as_deref(),
-            Some(expected_canonical.as_str())
-        );
-
-        let without_cwd = invoke("Use fallback workspace", Some("session-fallback"));
-        _ = execute_goal_command(&without_cwd, &config, &store, Some("/fallback/workspace"))
-            .expect("start without cwd");
-        let saved_fallback = store
-            .load("session-fallback")
-            .expect("load")
-            .expect("saved fallback state");
-        assert_eq!(
-            saved_fallback.workspace.as_deref(),
-            Some("/fallback/workspace")
-        );
     }
 }
