@@ -171,6 +171,8 @@ pub(super) enum DaemonHostEvent {
     CancelPermissionRequest { request_id: String },
     /// Active session ID changed after `session/new` or `session/fork`.
     SessionBound { session_id: String },
+    /// Side chat session ID bound after a lazy daemon `session/fork`.
+    SideSessionBound { session_id: String },
     /// Daemon socket closed or errored.
     Disconnected(String),
 }
@@ -511,11 +513,26 @@ where
         self.quit_inner()
     }
 
+    fn reset_session_state(&mut self) {
+        <Self as RunnerHost<B>>::detach_session(self);
+    }
+
     fn detach_session(&mut self) {
         let old_id = lock_unpoisoned(&self.session_id).take();
         _ = self
             .cmd_tx
             .send(DaemonCommand::DetachSession { session_id: old_id });
+    }
+
+    fn cancel_active_turn(&mut self) {
+        if self.read_only {
+            return;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self.cmd_tx.send(DaemonCommand::CancelTurn {
+                session_id: Some(session_id),
+            });
+        }
     }
 
     fn send_daemon_steering(&mut self, message: SteeringMessage, mode: SteeringMode) -> bool {

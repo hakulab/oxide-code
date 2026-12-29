@@ -316,6 +316,10 @@ pub(super) trait RunnerHost<B: Backend> {
         false
     }
 
+    /// Requests cancellation of an in-progress turn on the host when no local turn cancellation
+    /// token is active (for example after attaching to or resuming a busy daemon session).
+    fn cancel_active_turn(&mut self) {}
+
     /// Requests foreground-to-background task detachment on a daemon-hosted turn.
     fn detach_daemon_task(&mut self) -> bool {
         false

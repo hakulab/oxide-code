@@ -259,7 +259,11 @@ fn handle_fetch_daemon_sessions<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCont
 
 async fn handle_interrupt_turn<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
     prune_injected_peer_mail(ctx.app, &mut ctx.state.active_turn);
+    let had_local_cancel = ctx.state.active_turn.cancel.is_some();
     ctx.state.active_turn.cancel_and_clear();
+    if !had_local_cancel {
+        ctx.host.cancel_active_turn();
+    }
     ctx.app.set_active_detach(None);
     ctx.state.active_manual_compact.cancel_and_clear();
     ctx.app.clear_restarting_plugins();

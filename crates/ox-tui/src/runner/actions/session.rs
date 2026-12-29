@@ -340,6 +340,7 @@ pub(super) async fn handle_clear_action<B: Backend, H: RunnerHost<B>>(
         );
     } else {
         ctx.app.clear_permission_cache();
+        ctx.app.clear_session_id();
         ctx.state.turn_persistence.reset(0);
         ctx.app.clear_transcript();
         ctx.host.reset_session_state();

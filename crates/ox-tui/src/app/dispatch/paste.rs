@@ -13,9 +13,9 @@ use crate::input::paste::{
 };
 
 impl App {
-    /// Folds long composer pastes into placeholder chips, flattens newlines in `TaskPreview`
-    /// drafts, extends an active permission guard on non-empty overlay pastes while ignoring the
-    /// text, and ignores pastes in other fullscreen modes, `TaskStrip`, and `DiffPane`.
+    /// Folds long composer pastes into placeholder chips, extends an active permission guard on
+    /// non-empty overlay pastes while ignoring the text, and ignores pastes in fullscreen modes,
+    /// `TaskStrip`, and `DiffPane`.
     pub fn handle_paste(&mut self, text: String) {
         let now = self.task_clock_now();
         self.handle_paste_at(text, now);
