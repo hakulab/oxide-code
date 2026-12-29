@@ -2150,56 +2150,6 @@ async fn lazy_session_new_emits_config_options_and_queries_context_metadata() {
     );
 }
 
-async fn connect_with_forked_side_chat(
-    apply_bound_event: bool,
-) -> (MockDaemon, DaemonRunnerHost, App) {
-    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
-    let client = daemon.connect().await;
-    let mut res = DaemonRunnerHost::connect(
-        client,
-        default_daemon_opts(DaemonSessionStartup::New),
-        None,
-        false,
-    )
-    .await
-    .expect("connect");
-    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
-
-    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
-    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
-
-    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
-        &mut res.host,
-        Vec::new(),
-        "first".to_owned(),
-        None,
-        CancellationToken::new(),
-    )
-    .await
-    .expect("first side turn");
-    while let Some(ev) = turn.stream.next().await {
-        if matches!(ev, AgentEvent::Done { .. }) {
-            break;
-        }
-    }
-
-    if apply_bound_event {
-        loop {
-            let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
-                .await
-                .expect("side bound timeout")
-                .expect("daemon channel open");
-            let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
-            _ = apply_daemon_host_event(ev, &mut app);
-            if is_bound {
-                break;
-            }
-        }
-    }
-
-    (daemon, res.host, app)
-}
-
 #[tokio::test]
 async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
     let (daemon, mut host, app) = connect_with_forked_side_chat(true).await;
@@ -2415,4 +2365,54 @@ async fn observer_close_side_session_does_not_send_session_close() {
         "observer must not send session/close, got: {:?}",
         daemon.methods()
     );
+}
+
+async fn connect_with_forked_side_chat(
+    apply_bound_event: bool,
+) -> (MockDaemon, DaemonRunnerHost, App) {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
+
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
+
+    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "first".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("first side turn");
+    while let Some(ev) = turn.stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+
+    if apply_bound_event {
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+                .await
+                .expect("side bound timeout")
+                .expect("daemon channel open");
+            let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
+            _ = apply_daemon_host_event(ev, &mut app);
+            if is_bound {
+                break;
+            }
+        }
+    }
+
+    (daemon, res.host, app)
 }
