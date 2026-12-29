@@ -152,6 +152,16 @@
         # ------------------------------------------------------------------------------------------
         checks = {
           package = self.packages.${system}.default;
+          bundled-resources =
+            pkgs.runCommand "ox-bundled-resources-check"
+              {
+                OX_BIN = "${self.packages.${system}.default}/bin/ox";
+                nativeBuildInputs = [ pkgs.jq ];
+              }
+              ''
+                bash ${./nix/check-bundled-resources.sh}
+                touch "$out"
+              '';
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           linux-bwrap-wrapper = pkgs.runCommand "ox-linux-bwrap-wrapper-check" {
