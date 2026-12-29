@@ -1,14 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
 use indoc::indoc;
+use ox_core::client::ReasoningEffort;
 use ox_core::permissions::SessionMode as PermissionMode;
 use ox_core::test_support::TEST_MODEL;
-use ox_daemon::{DaemonClient, DaemonMode};
+use ox_daemon::{DaemonClient, DaemonFrame, DaemonMode};
 use ox_jsonrpc::unix::bind_private_unix_listener;
-use ox_jsonrpc::{LineReader, Response, write_message};
-use serde_json::json;
+use ox_jsonrpc::{LineReader, Notification, Request, Response, write_message};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
@@ -17,12 +18,14 @@ use super::client_target::{
     DaemonClientTarget, DaemonClientTargetRequest, DaemonOverrideMode,
     resolve_daemon_client_target_with, validate_daemon_client_overrides,
 };
-use super::headless::bridge_stdio_to_unix;
+use super::headless::{DaemonStreamOutput, bridge_stdio_to_unix, run_headless_via_daemon};
 use super::{
     format_uptime, load_daemon_and_attachment_config_from, resolve_attach_session_id,
     stop_daemon_with_timeout,
 };
-use crate::{DaemonFlags, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
+use crate::{
+    DaemonFlags, ProviderArgs, RunArgs, RunSessionArgs, SessionStorageArgs, WorkspaceArgs,
+};
 
 #[tokio::test]
 async fn stop_daemon_with_timeout_waits_for_pid_exit_after_socket_disconnect() {
@@ -540,6 +543,217 @@ fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
 }
 
 #[tokio::test]
+async fn run_headless_via_daemon_applies_options_streams_output_and_supports_session_modes() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("headless-mock.sock");
+    let note_path = dir.path().join("note.txt");
+    std::fs::write(&note_path, "attached context").expect("write attachment");
+
+    let (seen_methods_tx, mut seen_methods_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = spawn_mock_headless_daemon(&sock_path, seen_methods_tx);
+
+    let run = |args| {
+        let sock_path = sock_path.clone();
+        async move {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            run_headless_via_daemon(args, &sock_path, 4096, &mut stdout, &mut stderr)
+                .await
+                .expect("headless daemon run succeeds");
+            (
+                String::from_utf8(stdout).expect("utf8 stdout"),
+                String::from_utf8(stderr).expect("utf8 stderr"),
+            )
+        }
+    };
+
+    // 1. New session with model / effort / mode overrides and an attachment streams text.
+    let (out, err) = run(RunArgs {
+        prompt: "summarize".to_owned(),
+        workspace: WorkspaceArgs {
+            provider: ProviderArgs {
+                model: Some(TEST_MODEL.to_owned()),
+                reasoning_effort: Some(ReasoningEffort::High),
+                ..ProviderArgs::default()
+            },
+            cwd: Some(dir.path().to_path_buf()),
+            max_turns: None,
+            trust: false,
+            mode: Some(PermissionMode::Plan),
+        },
+        attach: vec![note_path],
+        session: RunSessionArgs::default(),
+        daemon: DaemonFlags::default(),
+        detach: false,
+    })
+    .await;
+    assert_eq!(out, "hello world\n");
+    assert!(err.contains("[session] session-new"));
+
+    // 2. `--continue --fork --detach` looks up latest session, forks it, and detaches immediately.
+    let (out, err) = run(RunArgs {
+        prompt: "follow up".to_owned(),
+        workspace: WorkspaceArgs {
+            cwd: Some(dir.path().to_path_buf()),
+            ..WorkspaceArgs::default()
+        },
+        attach: Vec::new(),
+        session: RunSessionArgs {
+            continue_session: true,
+            fork: true,
+            ..RunSessionArgs::default()
+        },
+        daemon: DaemonFlags::default(),
+        detach: true,
+    })
+    .await;
+    assert_eq!(out, "session-forked\n");
+    assert!(err.contains("[session] session-forked (detached)"));
+
+    // 3. `--continue` resumes the latest session without creating a new one.
+    let (_, err) = run(RunArgs {
+        prompt: "continue".to_owned(),
+        workspace: WorkspaceArgs {
+            cwd: Some(dir.path().to_path_buf()),
+            ..WorkspaceArgs::default()
+        },
+        attach: Vec::new(),
+        session: RunSessionArgs {
+            continue_session: true,
+            ..RunSessionArgs::default()
+        },
+        daemon: DaemonFlags::default(),
+        detach: false,
+    })
+    .await;
+    assert!(err.contains("[session] resumed session-latest"));
+
+    server.abort();
+    let mut methods = Vec::new();
+    while let Ok(method) = seen_methods_rx.try_recv() {
+        methods.push(method);
+    }
+    for expected in [
+        "initialize",
+        "session/new",
+        "session/set_config_option",
+        "session/set_mode",
+        "session/prompt",
+        "daemon/detach",
+        "session/list",
+        "session/fork",
+        "session/resume",
+    ] {
+        assert!(
+            methods.iter().any(|m| m == expected),
+            "expected RPC `{expected}` in {methods:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn daemon_stream_output_formats_frames_newlines_and_permission_policy() {
+    let (client_stream, server_stream) = UnixStream::pair().expect("unix stream pair");
+    let mut client = DaemonClient::from_stream(client_stream);
+    let mut server_reader = LineReader::new(server_stream);
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut stream = DaemonStreamOutput::new(&mut stdout, &mut stderr);
+
+    // Chunk without trailing newline, followed by tool_call (which inserts the newline first),
+    // failed tool_call_update, another chunk without newline, and explicit finish_line().
+    let frames = [
+        DaemonFrame::Notification(Notification::new(
+            "session/update",
+            json!({
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "text": "partial" }
+                }
+            }),
+        )),
+        DaemonFrame::Notification(Notification::new(
+            "session/update",
+            json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "name": "bash"
+                }
+            }),
+        )),
+        DaemonFrame::Notification(Notification::new(
+            "session/update",
+            json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "status": "failed",
+                    "title": "bash",
+                    "rawOutput": "exit 1"
+                }
+            }),
+        )),
+        DaemonFrame::Notification(Notification::new(
+            "session/update",
+            json!({
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "text": "done" }
+                }
+            }),
+        )),
+    ];
+    for frame in frames {
+        stream
+            .handle_frame(&mut client, frame, false)
+            .await
+            .expect("handle notification frame");
+    }
+
+    // Non-observer auto-denies permission requests with `reject_once`.
+    let perm_req = Request::new(
+        json!(7),
+        "session/request_permission",
+        json!({ "toolCall": { "title": "write file" } }),
+    );
+    stream
+        .handle_frame(&mut client, DaemonFrame::Request(perm_req.clone()), false)
+        .await
+        .expect("handle interactive permission");
+
+    // Observer mode ignores permission requests without writing a response or stderr line.
+    stream
+        .handle_frame(&mut client, DaemonFrame::Request(perm_req), true)
+        .await
+        .expect("handle observer permission");
+
+    stream.finish_line().expect("finish trailing line");
+    // Repeated finish_line() is a no-op once terminated by a newline.
+    stream.finish_line().expect("idempotent finish_line");
+    drop(client);
+
+    assert_eq!(String::from_utf8(stdout).expect("utf8"), "partial\ndone\n");
+    let err_out = String::from_utf8(stderr).expect("utf8");
+    assert_eq!(
+        err_out,
+        "[tool] bash\n[tool:error] bash: exit 1\n[permission] auto-denying non-interactive prompt: write file\n"
+    );
+
+    let line = server_reader
+        .read_line()
+        .await
+        .expect("read permission response")
+        .expect("non-observer response sent");
+    let resp: Value = serde_json::from_str(&line).expect("parse response json");
+    assert_eq!(resp["id"], json!(7));
+    assert_eq!(resp["result"]["outcome"]["optionId"], "reject_once");
+    assert!(
+        server_reader.read_line().await.expect("read eof").is_none(),
+        "observer mode must not emit a second permission response"
+    );
+}
+
+#[tokio::test]
 async fn bridge_stdio_to_unix_exits_when_daemon_closes_while_stdin_stays_open() {
     const PAYLOAD: &str = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
 
@@ -670,4 +884,51 @@ fn resolve_target(
         default_config_path,
         |var| env_pair.and_then(|(k, v)| (k == var).then(|| v.to_owned())),
     )
+}
+
+fn spawn_mock_headless_daemon(
+    sock_path: &Path,
+    seen_methods: tokio::sync::mpsc::UnboundedSender<String>,
+) -> tokio::task::JoinHandle<()> {
+    let (listener, guard) = bind_private_unix_listener(sock_path).expect("bind mock daemon");
+    tokio::spawn(async move {
+        let _socket_guard = guard;
+        while let Ok((stream, _)) = listener.accept().await {
+            let tx = seen_methods.clone();
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = LineReader::new(read_half);
+                while let Ok(Some(line)) = reader.read_line().await {
+                    let Ok(req) = ox_jsonrpc::parse_request(&line) else {
+                        continue;
+                    };
+                    _ = tx.send(req.method.clone());
+                    let Some(id) = req.id else {
+                        continue;
+                    };
+                    if req.method == "session/prompt" {
+                        let chunk = Notification::new(
+                            "session/update",
+                            json!({
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "text": "hello world" }
+                                }
+                            }),
+                        );
+                        _ = write_message(&mut write_half, &chunk).await;
+                    }
+                    let result = match req.method.as_str() {
+                        "session/new" => json!({ "sessionId": "session-new" }),
+                        "session/list" => {
+                            json!({ "sessions": [{ "sessionId": "session-latest" }] })
+                        }
+                        "session/fork" => json!({ "sessionId": "session-forked" }),
+                        _ => json!({}),
+                    };
+                    _ = write_message(&mut write_half, &Response::ok(id, result)).await;
+                }
+            });
+        }
+    })
 }
