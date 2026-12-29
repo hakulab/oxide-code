@@ -9,11 +9,11 @@ use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Default idle shutdown timeout in seconds for auto-started daemons.
-pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 1_800;
 
 /// Default timeout in seconds for parked permission and elicitation prompts when zero interactive
 /// clients are attached (`0` waits indefinitely).
-pub const DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS: u64 = 0;
 
 const fn default_idle_timeout_secs() -> u64 {
     DEFAULT_IDLE_TIMEOUT_SECS
@@ -193,7 +193,7 @@ mod tests {
     use ox_acp::DetachedPermissionPolicy;
 
     #[cfg(feature = "server")]
-    use super::{DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DetachedPermissionPolicyConfig};
+    use super::DetachedPermissionPolicyConfig;
     use super::{DaemonConfig, DaemonMode};
 
     #[test]
@@ -261,19 +261,17 @@ mod tests {
         let default_cfg = DaemonConfig::default();
         assert_eq!(
             default_cfg.to_acp_detached_policy(),
-            DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(
-                DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS
-            )))
+            DetachedPermissionPolicy::ParkWithTimeout(None)
         );
 
-        let indefinite_park = DaemonConfig {
+        let bounded_park = DaemonConfig {
             detached_permission_policy: DetachedPermissionPolicyConfig::Park,
-            detached_permission_timeout_secs: 0,
+            detached_permission_timeout_secs: 60,
             ..DaemonConfig::default()
         };
         assert_eq!(
-            indefinite_park.to_acp_detached_policy(),
-            DetachedPermissionPolicy::ParkWithTimeout(None)
+            bounded_park.to_acp_detached_policy(),
+            DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(60)))
         );
 
         let deny = DaemonConfig {

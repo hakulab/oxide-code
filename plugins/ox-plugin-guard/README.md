@@ -109,7 +109,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries, in `config.toml` as `[[gua
 | `reasoning_effort` | `string`   | None           | Reasoning effort override (see [`reasoning_effort` levels][Configuration])                       |
 | `max_tokens`       | `integer`  | None           | Maximum output token limit for `prompt` rules                                                    |
 | `allowed_tools`    | `string[]` | None           | Tool allowlist for `agent` rules                                                                 |
-| `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                                        |
+| `max_turns`        | `integer`  | `10`           | Maximum turn cap for `agent` rules (must be at least `1`)                                        |
 | `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)                     |
 
 ### Workspace File-Edit Policy (`[file_edits]`)
@@ -170,7 +170,7 @@ profile = "fast"
 # Optional overrides (values below are the defaults):
 # reasoning_effort = "low"
 # max_tokens = 4096
-# timeout_ms = 15000
+# timeout_ms = 30000
 # on_error = "ask"          # "ask", "block", or "allow"
 # system = "..."
 # prompt = "..."

@@ -204,10 +204,24 @@ async fn cancelling_parent_token_after_adopt_terminates_adopted_task() {
     _ = fs::remove_file(&started.output_path);
 }
 
+#[test]
+fn default_task_store_allows_unbounded_concurrent_slots() {
+    let store = BackgroundTaskStore::new();
+    let mut slots = Vec::new();
+    for _ in 0..32 {
+        slots.push(store.reserve_slot().expect("unbounded slot reservation"));
+    }
+    drop(slots);
+}
+
 #[tokio::test]
 async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
+    const TEST_CAP: usize = 3;
+
     let dir = tempdir().expect("tempdir");
-    let store = Arc::new(BackgroundTaskStore::new());
+    let store = Arc::new(BackgroundTaskStore::with_max_concurrent_tasks(Some(
+        TEST_CAP,
+    )));
     let spawn = || {
         store.spawn(SpawnTaskRequest {
             command: CLOSE_STDOUT,
@@ -223,7 +237,7 @@ async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
     };
 
     let mut tasks = Vec::new();
-    for _ in 0..MAX_CONCURRENT_TASKS {
+    for _ in 0..TEST_CAP {
         tasks.push(spawn().await.expect("spawn within cap"));
     }
     let err = spawn().await.expect_err("reject task at capacity");

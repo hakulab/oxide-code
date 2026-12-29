@@ -584,10 +584,13 @@ async fn bash_default_timeout_auto_promotes_while_explicit_timeout_hard_kills() 
 
 #[tokio::test]
 async fn bash_default_timeout_hard_kills_when_background_slots_exhausted() {
+    const TEST_CAP: usize = 2;
+
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = ToolContext::new(dir.path());
+    ctx.tasks.set_max_concurrent_tasks(Some(TEST_CAP));
     let mut slots = Vec::new();
-    for _ in 0..crate::tasks::MAX_CONCURRENT_TASKS {
+    for _ in 0..TEST_CAP {
         slots.push(ctx.tasks.reserve_slot().expect("reserve background slot"));
     }
 

@@ -37,7 +37,7 @@ Run `/schedule` interactively to inspect and manage scheduled prompts:
 ## Scheduling and Misfire Semantics
 
 - **Single timer loop**: One background task sleeps until the earliest due schedule and wakes immediately on store mutations or shutdown.
-- **Misfire policy**: Recurring interval and cron schedules skip missed occurrences after host sleep and advance `next_fire_at_ms` strictly past the current wall clock to avoid catch-up storms. One-shot timers fire once if within the 5-minute grace window and auto-disable immediately afterward.
+- **Misfire policy**: Recurring interval and cron schedules fire within a 5-minute misfire grace window, then skip older missed occurrences after host sleep and advance `next_fire_at_ms` strictly past the current wall clock to avoid catch-up storms. One-shot timers fire once if within the 1-hour grace window and auto-disable immediately afterward.
 - **Standing state**: Emits `host/standing_state` whenever the count of enabled schedules changes (and on startup when non-zero) so hosts keep the [daemon][Daemon] alive while schedules are armed.
 - **Daemon singleton**: Registered as a daemon-global official plugin so a single scheduler instance serves all workspaces without duplicate cron firing (see [Daemon]). `ox daemon` sets `OX_SCHEDULE_SCOPE=global` by default (unless overridden in `[[plugins]].env`) so it lists, reports standing state, and fires schedules across all workspaces regardless of the daemon's startup directory, while each created schedule records the creating session's canonical working directory on disk. When a schedule fires for a stopped persisted session, the daemon hydrates it on demand and closes it again once idle and detached.
 

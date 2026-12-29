@@ -3,6 +3,7 @@
 use std::env;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::Arc;
 
 use ox_protocol::sandbox::SandboxSpec;
@@ -46,6 +47,17 @@ const MAX_DENIAL_PATTERN_BYTES: usize = max_pattern_bytes(SANDBOX_ERROR_PATTERNS
 pub(crate) struct ToolsPluginConfig {
     pub(crate) sandbox: Option<SandboxSpec>,
     pub(crate) ox_bin: Option<PathBuf>,
+    pub(crate) max_concurrent_tasks: Option<usize>,
+}
+
+impl ToolsPluginConfig {
+    /// Parses [`ToolsPluginConfig`] from `initialize.params.config`.
+    pub(crate) fn from_config_value(value: Value) -> Result<Self, String> {
+        if value.is_null() {
+            return Ok(Self::default());
+        }
+        serde_json::from_value(value).map_err(|err| format!("invalid tools config: {err}"))
+    }
 }
 
 /// Active sandbox runtime shared across tool invocations in the plugin server.
@@ -75,12 +87,9 @@ impl SandboxRuntime {
 
     /// Parses [`ToolsPluginConfig`] from `initialize.params.config`, returning `Ok(None)` when
     /// no sandbox specification is configured.
+    #[cfg(test)]
     pub(crate) fn from_config_value(value: Value) -> Result<Option<Arc<Self>>, String> {
-        if value.is_null() {
-            return Ok(None);
-        }
-        let parsed: ToolsPluginConfig =
-            serde_json::from_value(value).map_err(|err| format!("invalid tools config: {err}"))?;
+        let parsed = ToolsPluginConfig::from_config_value(value)?;
         Ok(parsed
             .sandbox
             .map(|spec| Arc::new(Self::new(spec, parsed.ox_bin))))

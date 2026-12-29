@@ -5,9 +5,10 @@ use ox_jsonrpc::{
     parse_frame, read_line, write_message,
 };
 use ox_protocol::plugin::{
-    CommandInvokeParams, CommandListResult, HOST_METHOD_COMPLETE, HOST_METHOD_LOG,
-    HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookEvent, HookInput, HookUsage,
-    HostCompleteParams, HostCompleteResult, HostNoticeParams, HostStandingStateParams,
+    CommandInvokeParams, CommandListResult, EnqueueDelivery, HOST_METHOD_COMPLETE,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE,
+    HookEvent, HookInput, HookUsage, HostCompleteParams, HostCompleteResult,
+    HostEnqueuePromptParams, HostEnqueuePromptResult, HostNoticeParams, HostStandingStateParams,
     PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginHookResult,
     PluginManifest, PluginNoticeSeverity, SESSION_END_REASON_CLOSE, ToolCallParams, ToolCallResult,
     WireContentBlock, WireMessage, WireRole,
@@ -28,6 +29,8 @@ struct TestHarness {
     notices: Vec<HostNoticeParams>,
     standing_states: Vec<HostStandingStateParams>,
     logs: Vec<Value>,
+    enqueued: Vec<HostEnqueuePromptParams>,
+    enqueue_outcome: Result<HostEnqueuePromptResult, String>,
 }
 
 impl TestHarness {
@@ -50,6 +53,11 @@ impl TestHarness {
             notices: Vec::new(),
             standing_states: Vec::new(),
             logs: Vec::new(),
+            enqueued: Vec::new(),
+            enqueue_outcome: Ok(HostEnqueuePromptResult {
+                accepted: true,
+                delivery: EnqueueDelivery::StartedTurn,
+            }),
         }
     }
 
@@ -138,7 +146,7 @@ impl TestHarness {
         >,
     ) -> Response {
         loop {
-            let line = tokio::time::timeout(Duration::from_secs(5), read_line(&mut self.reader))
+            let line = tokio::time::timeout(Duration::from_secs(30), read_line(&mut self.reader))
                 .await
                 .expect("timed out reading frame")
                 .expect("read line")
@@ -156,22 +164,38 @@ impl TestHarness {
                         continue;
                     }
                     let req_id = req.id.expect("request id");
-                    if req.method == HOST_METHOD_COMPLETE {
-                        let params: HostCompleteParams =
-                            serde_json::from_value(req.params.unwrap_or(Value::Null))
-                                .expect("decode host/complete params");
-                        let handler = on_complete
-                            .as_mut()
-                            .expect("unexpected host/complete callback");
-                        let resp = match handler(params) {
-                            Ok(res) => Response::ok_serialize(req_id, &res),
-                            Err(msg) => Response::err(req_id, RpcError::internal_error(msg)),
-                        };
-                        write_message(&mut self.writer, &resp)
-                            .await
-                            .expect("write host/complete response");
-                    } else {
-                        panic!("unexpected host callback method: {}", req.method);
+                    match req.method.as_str() {
+                        HOST_METHOD_COMPLETE => {
+                            let params: HostCompleteParams =
+                                serde_json::from_value(req.params.unwrap_or(Value::Null))
+                                    .expect("decode host/complete params");
+                            let handler = on_complete
+                                .as_mut()
+                                .expect("unexpected host/complete callback");
+                            let resp = match handler(params) {
+                                Ok(res) => Response::ok_serialize(req_id, &res),
+                                Err(msg) => Response::err(req_id, RpcError::internal_error(msg)),
+                            };
+                            write_message(&mut self.writer, &resp)
+                                .await
+                                .expect("write host/complete response");
+                        }
+                        HOST_METHOD_ENQUEUE_PROMPT => {
+                            let params: HostEnqueuePromptParams =
+                                serde_json::from_value(req.params.unwrap_or(Value::Null))
+                                    .expect("decode host/enqueue_prompt params");
+                            self.enqueued.push(params);
+                            let resp = match &self.enqueue_outcome {
+                                Ok(res) => Response::ok_serialize(req_id, res),
+                                Err(msg) => {
+                                    Response::err(req_id, RpcError::internal_error(msg.clone()))
+                                }
+                            };
+                            write_message(&mut self.writer, &resp)
+                                .await
+                                .expect("write host/enqueue_prompt response");
+                        }
+                        other => panic!("unexpected host callback method: {other}"),
                     }
                 }
             }
@@ -233,6 +257,11 @@ async fn initialize_advertises_standing_hooks_deferred_tools_and_goal_command() 
         notices: Vec::new(),
         standing_states: Vec::new(),
         logs: Vec::new(),
+        enqueued: Vec::new(),
+        enqueue_outcome: Ok(HostEnqueuePromptResult {
+            accepted: true,
+            delivery: EnqueueDelivery::StartedTurn,
+        }),
     };
 
     let manifest: PluginManifest = harness.call("initialize", json!({})).await;
@@ -351,7 +380,7 @@ async fn initialize_does_not_emit_disk_standing_state_and_enforces_overlay_and_v
 }
 
 #[tokio::test]
-async fn goal_command_and_stop_loop_block_on_continue_and_terminate_on_verdicts() {
+async fn goal_command_and_stop_loop_enqueue_on_continue_and_terminate_on_verdicts() {
     let dir = TempDir::new().expect("tempdir");
     let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
     let _: PluginManifest = harness.call("initialize", json!({})).await;
@@ -389,8 +418,19 @@ async fn goal_command_and_stop_loop_block_on_continue_and_terminate_on_verdicts(
             Some(&mut on_continue),
         )
         .await;
-    assert!(hook_res.block);
-    assert_eq!(hook_res.reason.as_deref(), Some("Run cargo test."));
+    assert!(!hook_res.block);
+    assert_eq!(hook_res.reason, None);
+    assert_eq!(harness.enqueued.len(), 1);
+    assert_eq!(harness.enqueued[0].prompt, "Run cargo test.");
+    assert_eq!(
+        harness.enqueued[0].session_id.as_deref(),
+        Some("session-loop")
+    );
+    assert_eq!(
+        harness.enqueued[0].source.as_deref(),
+        Some("goal:session-loop")
+    );
+    assert!(harness.enqueued[0].wake_if_idle);
     let sent = captured_params.expect("host/complete params");
     assert_eq!(sent.model.as_deref(), Some("test-model"));
     assert_eq!(sent.session_id.as_deref(), Some("session-loop"));
@@ -615,8 +655,12 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
             Some(&mut on_continue),
         )
         .await;
-    assert!(res.block);
-    assert_eq!(res.reason.as_deref(), Some("keep going"));
+    assert!(!res.block);
+    assert_eq!(res.reason, None);
+    assert_eq!(
+        harness.enqueued.last().map(|p| p.prompt.as_str()),
+        Some("keep going")
+    );
     let notice = harness.notices.last().expect("uncapped goal notice");
     assert_eq!(notice.message.as_deref(), Some("Goal active (round 101)"));
 
@@ -912,99 +956,163 @@ async fn deferred_goal_tools_update_and_deactivate_standing_state() {
 }
 
 #[tokio::test]
-async fn verifier_errors_reset_on_recovery_and_block_at_cap() {
+async fn continue_enqueue_failure_deactivates_goal_without_stale_standing_state() {
+    for (label, outcome) in [
+        (
+            "rejected",
+            Ok(HostEnqueuePromptResult {
+                accepted: false,
+                delivery: EnqueueDelivery::SessionNotFound,
+            }),
+        ),
+        ("rpc-error", Err("enqueue unsupported".to_owned())),
+    ] {
+        let dir = TempDir::new().expect("tempdir");
+        let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+        harness.enqueue_outcome = outcome;
+        let _: PluginManifest = harness.call("initialize", json!({})).await;
+        _ = harness.invoke_goal("session-enq-fail", "Run loop").await;
+
+        let mut on_continue = |_params: HostCompleteParams| {
+            Ok(HostCompleteResult {
+                content:
+                    r#"{"verdict": "continue", "reason": "More work.", "next_step": "Keep going."}"#
+                        .to_owned(),
+                stop_reason: Some("end_turn".to_owned()),
+            })
+        };
+        let res = harness
+            .invoke_stop_with(
+                HookInput::stop("/tmp").with_session_id(Some("session-enq-fail".to_owned())),
+                Some(&mut on_continue),
+            )
+            .await;
+        assert!(!res.block, "case={label}");
+        assert!(
+            res.system_message
+                .as_deref()
+                .is_some_and(|m| m.contains("Goal stopped")),
+            "case={label}, msg={:?}",
+            res.system_message
+        );
+        assert_eq!(
+            harness.notices.last().and_then(|n| n.message.as_ref()),
+            None,
+            "case={label}"
+        );
+        assert_eq!(
+            harness.standing_states.last().map(|s| s.active_count),
+            Some(0),
+            "case={label}"
+        );
+
+        let store = GoalStore::new(dir.path().to_path_buf());
+        let persisted = store
+            .load("session-enq-fail")
+            .expect("load")
+            .expect("state");
+        assert_eq!(persisted.status, GoalStatus::Blocked, "case={label}");
+        assert_eq!(persisted.rounds_started, 0, "case={label}");
+
+        harness.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn verifier_errors_retry_with_backoff_and_reset_on_recovery() {
     let dir = TempDir::new().expect("tempdir");
-    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let mut cfg = config_with_temp_store(&dir);
+    cfg.cooldown_secs = Some(2);
+    cfg.max_backoff_secs = Some(60);
+    let mut harness = TestHarness::spawn(cfg);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-retry", "Recover from transient verifier errors")
+        .await;
+
+    let started = tokio::time::Instant::now();
+    let mut attempts = 0_u32;
+    let mut on_complete = |_params: HostCompleteParams| {
+        attempts += 1;
+        match attempts {
+            1 => Ok(HostCompleteResult {
+                content: "not valid json at all".to_owned(),
+                stop_reason: Some("end_turn".to_owned()),
+            }),
+            2 => Err("transient upstream timeout".to_owned()),
+            _ => Ok(HostCompleteResult {
+                content:
+                    r#"{"verdict": "continue", "reason": "Recovered.", "next_step": "Keep going."}"#
+                        .to_owned(),
+                stop_reason: Some("end_turn".to_owned()),
+            }),
+        }
+    };
+
+    let res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some("session-retry".to_owned())),
+            Some(&mut on_complete),
+        )
+        .await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(attempts, 3);
+    // Initial cooldown (2s) + error #1 backoff (2s) + error #2 backoff (4s) = 8s.
+    assert_eq!(elapsed, Duration::from_secs(8));
+    assert!(!res.block);
+    assert_eq!(res.reason, None);
+    assert_eq!(harness.enqueued.len(), 1);
+    assert_eq!(harness.enqueued[0].prompt, "Keep going.");
+    assert_eq!(harness.logs.len(), 2);
+
+    let store = GoalStore::new(dir.path().to_path_buf());
+    let persisted = store.load("session-retry").expect("load").expect("state");
+    assert_eq!(persisted.status, GoalStatus::Active);
+    assert_eq!(persisted.consecutive_errors, 0);
+    assert_eq!(persisted.rounds_started, 1);
+
+    harness.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn verifier_errors_block_at_cap_within_single_stop() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut cfg = config_with_temp_store(&dir);
+    cfg.cooldown_secs = Some(1);
+    cfg.max_backoff_secs = Some(60);
+    let mut harness = TestHarness::spawn(cfg);
     let _: PluginManifest = harness.call("initialize", json!({})).await;
     _ = harness
         .invoke_goal("session-err", "Handle verifier errors")
         .await;
 
-    let stop_bad = harness
-        .send_request(
-            "hook/invoke",
-            serde_json::to_value(
-                HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
-            )
-            .expect("serialize"),
+    let started = tokio::time::Instant::now();
+    let mut attempts = 0_u32;
+    let mut on_fail = |_params: HostCompleteParams| {
+        attempts += 1;
+        Err("timeout".to_owned())
+    };
+    let res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
+            Some(&mut on_fail),
         )
         .await;
-    let mut on_bad = |_params: HostCompleteParams| {
-        Ok(HostCompleteResult {
-            content: "not valid json at all".to_owned(),
-            stop_reason: Some("end_turn".to_owned()),
-        })
-    };
-    let bad_res: PluginHookResult = serde_json::from_value(
-        harness
-            .read_response_for(stop_bad, Some(&mut on_bad))
-            .await
-            .into_result()
-            .expect("ok"),
-    )
-    .expect("decode");
-    assert!(!bad_res.block);
+    let elapsed = started.elapsed();
+
+    assert_eq!(attempts, MAX_CONSECUTIVE_VERIFIER_ERRORS);
+    // Delays: initial 1s + error #1 (1s) + error #2 (2s) + error #3 (4s) + error #4 (8s) = 16s.
+    assert_eq!(elapsed, Duration::from_secs(16));
+    assert!(!res.block);
     assert!(
-        bad_res
-            .system_message
+        res.system_message
             .as_deref()
-            .is_some_and(|m| m.contains("Goal verifier failed"))
+            .is_some_and(|m| m.contains("Goal blocked after"))
     );
-    assert_eq!(harness.logs.len(), 1);
+    assert_eq!(harness.enqueued, Vec::<HostEnqueuePromptParams>::new());
 
     let store = GoalStore::new(dir.path().to_path_buf());
-    assert_eq!(
-        store
-            .load("session-err")
-            .expect("load")
-            .expect("state")
-            .consecutive_errors,
-        1
-    );
-
-    let stop_recover = harness
-        .send_request(
-            "hook/invoke",
-            serde_json::to_value(
-                HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
-            )
-            .expect("serialize"),
-        )
-        .await;
-    let mut on_recover = |_params: HostCompleteParams| {
-        Ok(HostCompleteResult {
-            content:
-                r#"{"verdict": "continue", "reason": "Recovered.", "next_step": "Keep going."}"#
-                    .to_owned(),
-            stop_reason: Some("end_turn".to_owned()),
-        })
-    };
-    _ = harness
-        .read_response_for(stop_recover, Some(&mut on_recover))
-        .await;
-    assert_eq!(
-        store
-            .load("session-err")
-            .expect("load")
-            .expect("state")
-            .consecutive_errors,
-        0
-    );
-
-    for _ in 0..MAX_CONSECUTIVE_VERIFIER_ERRORS {
-        let stop_id = harness
-            .send_request(
-                "hook/invoke",
-                serde_json::to_value(
-                    HookInput::stop("/tmp").with_session_id(Some("session-err".to_owned())),
-                )
-                .expect("serialize"),
-            )
-            .await;
-        let mut on_fail = |_params: HostCompleteParams| Err("timeout".to_owned());
-        _ = harness.read_response_for(stop_id, Some(&mut on_fail)).await;
-    }
-
     let capped = store.load("session-err").expect("load").expect("state");
     assert_eq!(capped.status, GoalStatus::Blocked);
     assert_eq!(capped.consecutive_errors, MAX_CONSECUTIVE_VERIFIER_ERRORS);
@@ -1258,8 +1366,12 @@ async fn crash_restart_stop_hook_resumes_active_goal_and_restores_standing_state
             Some(&mut on_continue),
         )
         .await;
-    assert!(hook_res.block);
-    assert_eq!(hook_res.reason.as_deref(), Some("Run remaining tests."));
+    assert!(!hook_res.block);
+    assert_eq!(hook_res.reason, None);
+    assert_eq!(
+        harness.enqueued.last().map(|p| p.prompt.as_str()),
+        Some("Run remaining tests.")
+    );
     assert_eq!(
         harness.standing_states,
         vec![HostStandingStateParams { active_count: 1 }]
