@@ -803,6 +803,43 @@ async fn auto_compaction_without_refresher_does_not_suppress_unreadable_pinned_s
     assert!(tool_results[1].0.contains("Follow clippy lints."));
 }
 
+#[tokio::test]
+async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_active_skills() {
+    let requests = run_restored_pinned_skill_compaction(&["rust-files", "read-tool"], None).await;
+    for req in &requests {
+        let system = req.system.as_deref().expect("system prompt");
+        assert!(system.contains("initial-sys"));
+        assert!(system.contains(r#"<skill name="read-tool">"#));
+        assert!(!system.contains(r#"<skill name="rust-files">"#));
+    }
+
+    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
+        panic!("expected single text block in post-compaction summary");
+    };
+    assert!(
+        summary.contains(r#"<skill name="rust-files">"#),
+        "expected rust-files in summary, got:\n{summary}"
+    );
+    assert!(summary.contains("Follow clippy lints."));
+    assert!(!summary.contains(r#"<skill name="read-tool">"#));
+}
+
+#[tokio::test]
+async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skills() {
+    let requests =
+        run_restored_pinned_skill_compaction(&["rust-files"], Some("refreshed-sys")).await;
+    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
+    let refreshed_system = requests[1].system.as_deref().expect("refreshed system");
+    assert!(refreshed_system.contains("refreshed-sys"));
+    assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
+    assert!(refreshed_system.contains("Follow clippy lints."));
+
+    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
+        panic!("expected single text block in post-compaction summary");
+    };
+    assert!(!summary.contains(r#"<skill name="rust-files">"#));
+}
+
 async fn run_restored_pinned_skill_compaction(
     pinned_skills: &[&str],
     refreshed_system: Option<&'static str>,
@@ -867,43 +904,6 @@ async fn run_restored_pinned_skill_compaction(
     assert_eq!(requests.len(), 2);
     assert!(has_leading_compaction_summary(&requests[1].messages));
     requests
-}
-
-#[tokio::test]
-async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_active_skills() {
-    let requests = run_restored_pinned_skill_compaction(&["rust-files", "read-tool"], None).await;
-    for req in &requests {
-        let system = req.system.as_deref().expect("system prompt");
-        assert!(system.contains("initial-sys"));
-        assert!(system.contains(r#"<skill name="read-tool">"#));
-        assert!(!system.contains(r#"<skill name="rust-files">"#));
-    }
-
-    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
-        panic!("expected single text block in post-compaction summary");
-    };
-    assert!(
-        summary.contains(r#"<skill name="rust-files">"#),
-        "expected rust-files in summary, got:\n{summary}"
-    );
-    assert!(summary.contains("Follow clippy lints."));
-    assert!(!summary.contains(r#"<skill name="read-tool">"#));
-}
-
-#[tokio::test]
-async fn auto_compaction_with_refresher_pins_restored_skill_outside_active_skills() {
-    let requests =
-        run_restored_pinned_skill_compaction(&["rust-files"], Some("refreshed-sys")).await;
-    assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
-    let refreshed_system = requests[1].system.as_deref().expect("refreshed system");
-    assert!(refreshed_system.contains("refreshed-sys"));
-    assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
-    assert!(refreshed_system.contains("Follow clippy lints."));
-
-    let [ContentBlock::Text { text: summary }] = requests[1].messages[0].content.as_slice() else {
-        panic!("expected single text block in post-compaction summary");
-    };
-    assert!(!summary.contains(r#"<skill name="rust-files">"#));
 }
 
 #[tokio::test]

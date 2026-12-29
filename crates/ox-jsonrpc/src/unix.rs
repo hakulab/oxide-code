@@ -42,7 +42,15 @@ impl Drop for LockGuard {
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
-    // Held until `Drop` so the companion `.lock` file stays exclusively locked for the socket's lifetime.
+    // Held until `Drop` so the companion `.lock` file stays exclusively locked for the socket's
+    // lifetime.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "held for its Drop impl to keep the companion lock file locked"
+        )
+    )]
     lock_file: LockGuard,
 }
 
@@ -56,8 +64,6 @@ impl SocketGuard {
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.socket_path);
-        // Keep `lock_file` live until after unlink; its own `Drop` unlocks the companion `.lock`.
-        _ = &self.lock_file;
     }
 }
 

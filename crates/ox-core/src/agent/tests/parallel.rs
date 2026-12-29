@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -1344,7 +1343,7 @@ async fn assert_partial_wave_block(
 }
 
 async fn wait_for_ok_tool_result(
-    stream: &mut Pin<Box<dyn futures_util::Stream<Item = AgentEvent> + Send>>,
+    stream: &mut (impl futures_util::Stream<Item = AgentEvent> + Unpin),
     expected_call_id: &str,
 ) {
     let mut saw = false;
@@ -1352,7 +1351,11 @@ async fn wait_for_ok_tool_result(
         while let Some(event) = stream.next().await {
             if matches!(
                 event,
-                AgentEvent::ToolResult { ref call_id, is_error: false, .. } if call_id == expected_call_id
+                AgentEvent::ToolResult {
+                    ref call_id,
+                    is_error: false,
+                    ..
+                } if call_id == expected_call_id
             ) {
                 saw = true;
                 break;
@@ -1602,14 +1605,13 @@ fn pending_parallel_tool(
     )
 }
 
-type PermissionFuture = Pin<Box<dyn Future<Output = PermissionDecision> + Send>>;
-
 struct FnPermissionHandler<F>(F);
 
 #[async_trait]
-impl<F> PermissionHandler for FnPermissionHandler<F>
+impl<F, Fut> PermissionHandler for FnPermissionHandler<F>
 where
-    F: Fn(&PermissionRequest<'_>) -> PermissionFuture + Send + Sync,
+    F: Fn(&PermissionRequest<'_>) -> Fut + Send + Sync,
+    Fut: Future<Output = PermissionDecision> + Send,
 {
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
         (self.0)(request).await
@@ -1621,9 +1623,7 @@ where
     F: Fn(&PermissionRequest<'_>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = PermissionDecision> + Send + 'static,
 {
-    Arc::new(FnPermissionHandler(move |req: &PermissionRequest<'_>| {
-        Box::pin(f(req)) as PermissionFuture
-    }))
+    Arc::new(FnPermissionHandler(f))
 }
 
 struct DynamicModeTool {

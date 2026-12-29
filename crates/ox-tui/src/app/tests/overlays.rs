@@ -514,55 +514,6 @@ async fn permission_bypass_session_cache_prompts_on_enqueue_and_queue_promotion(
     assert!(!app.has_active_permission_overlay());
 }
 
-struct GuardHarness {
-    app: App,
-    now: Instant,
-}
-
-impl GuardHarness {
-    fn new() -> Self {
-        Self::from_app(test_app())
-    }
-
-    fn from_app(mut app: App) -> Self {
-        let now = Instant::now();
-        app.set_task_clock_override(Some(now));
-        Self { app, now }
-    }
-
-    fn advance(&mut self, delta: Duration) -> Instant {
-        self.now += delta;
-        self.app.set_task_clock_override(Some(self.now));
-        self.now
-    }
-
-    fn advance_ms(&mut self, ms: u64) -> Instant {
-        self.advance(Duration::from_millis(ms))
-    }
-
-    fn key(&mut self, ev: KeyEvent) -> Option<AppAction> {
-        self.app.handle_key_at(ev, self.now)
-    }
-
-    fn type_str(&mut self, text: &str) {
-        for ch in text.chars() {
-            _ = self.key(key(ch));
-        }
-    }
-
-    fn paste(&mut self, text: &str) {
-        self.app.handle_paste_at(text.to_owned(), self.now);
-    }
-
-    fn open_bash_perm(&mut self, cmd: &str) -> tokio::sync::oneshot::Receiver<PermissionDecision> {
-        enqueue_bash_permission(&mut self.app, cmd)
-    }
-
-    fn is_guarded(&self) -> bool {
-        self.app.is_permission_guard_active(self.now)
-    }
-}
-
 #[test]
 fn permission_typing_guard_arming_and_clearing_rules() {
     // Idle, submitted, and stale typing do not arm the guard.
@@ -730,7 +681,7 @@ fn permission_typing_guard_steer_shell_and_trigger_submits() {
 }
 
 #[test]
-fn permission_typing_guard_absorbs_extends_unlocks_and_consults_keymap() {
+fn permission_typing_guard_absorbs_decision_and_nav_keys_then_unlocks_at_expiry() {
     // Decision and navigation keys are absorbed without extending the guard window.
     let mut h = GuardHarness::new();
     _ = h.key(key('a'));
@@ -981,7 +932,7 @@ fn permission_typing_guard_paste_arms_extends_and_clears_after_expiry() {
 }
 
 #[test]
-fn permission_typing_guard_covers_side_chat_subagent_and_resume_surfaces() {
+fn permission_typing_guard_covers_side_chat_surface() {
     // Side Chat: typing arms, mutating key arms, non-mutating key ignores, submit clears,
     // streaming Enter preserves recency.
     let mut side = GuardHarness::new();
@@ -1217,6 +1168,55 @@ fn permission_typing_guard_queue_promotion_and_non_leak() {
     assert!(!pair.is_guarded());
     assert_eq!(pair.key(key('y')), None);
     assert_eq!(rx2.try_recv().ok(), Some(PermissionDecision::Allow));
+}
+
+struct GuardHarness {
+    app: App,
+    now: Instant,
+}
+
+impl GuardHarness {
+    fn new() -> Self {
+        Self::from_app(test_app())
+    }
+
+    fn from_app(mut app: App) -> Self {
+        let now = Instant::now();
+        app.set_task_clock_override(Some(now));
+        Self { app, now }
+    }
+
+    fn advance(&mut self, delta: Duration) -> Instant {
+        self.now += delta;
+        self.app.set_task_clock_override(Some(self.now));
+        self.now
+    }
+
+    fn advance_ms(&mut self, ms: u64) -> Instant {
+        self.advance(Duration::from_millis(ms))
+    }
+
+    fn key(&mut self, ev: KeyEvent) -> Option<AppAction> {
+        self.app.handle_key_at(ev, self.now)
+    }
+
+    fn type_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            _ = self.key(key(ch));
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.app.handle_paste_at(text.to_owned(), self.now);
+    }
+
+    fn open_bash_perm(&mut self, cmd: &str) -> tokio::sync::oneshot::Receiver<PermissionDecision> {
+        enqueue_bash_permission(&mut self.app, cmd)
+    }
+
+    fn is_guarded(&self) -> bool {
+        self.app.is_permission_guard_active(self.now)
+    }
 }
 
 #[test]

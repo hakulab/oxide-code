@@ -59,26 +59,6 @@ fn simple_factory(workdir: PathBuf) -> Arc<dyn SessionFactory> {
     }))
 }
 
-fn enqueue_test_factory(
-    workdir: PathBuf,
-    first_entered: Arc<Notify>,
-    first_release: Arc<Notify>,
-) -> Arc<dyn SessionFactory> {
-    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
-        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
-        let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
-            calls: AtomicUsize::new(0),
-            first_entered: Arc::clone(&first_entered),
-            first_release: Arc::clone(&first_release),
-        });
-        let agent = AgentTestBuilder::new(cwd)
-            .wire(wire)
-            .build()
-            .with_permission_handler(req.permission_handler);
-        Ok(AcpSession::new(agent))
-    }))
-}
-
 #[tokio::test]
 async fn session_new_rejects_nonexistent_cwd_and_pipelined_close_resume_cleans_up() {
     let dir = TempDir::new().expect("tempdir");
@@ -1605,6 +1585,26 @@ impl Wire for EnqueueGatedWire {
     }
 }
 
+fn enqueue_test_factory(
+    workdir: PathBuf,
+    first_entered: Arc<Notify>,
+    first_release: Arc<Notify>,
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+        let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
+            calls: AtomicUsize::new(0),
+            first_entered: Arc::clone(&first_entered),
+            first_release: Arc::clone(&first_release),
+        });
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    }))
+}
+
 async fn wait_for_broadcast_texts(
     reader: &mut BufReader<tokio::io::DuplexStream>,
     expected: &[&str],
@@ -1954,26 +1954,6 @@ async fn session_close_without_if_last_client_closes_unconditionally() {
     host.shutdown_all().await;
 }
 
-fn scripted_wire_host(
-    dir: &TempDir,
-    store: &Arc<Mutex<SessionStore>>,
-    wire: &Arc<ScriptedWire>,
-) -> Arc<SessionHost> {
-    let wire_for_factory = Arc::clone(wire);
-    let workdir = dir.path().to_path_buf();
-    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
-    cfg.session_store = Some(Arc::clone(store));
-    SessionHost::new(
-        cfg,
-        Arc::new(ClosureSessionFactory(move |_req| {
-            let agent = AgentTestBuilder::new(workdir.clone())
-                .wire(Arc::clone(&wire_for_factory) as Arc<dyn Wire>)
-                .build();
-            Ok(AcpSession::new(agent))
-        })),
-    )
-}
-
 #[tokio::test]
 async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
     let dir = TempDir::new().expect("tempdir");
@@ -2082,6 +2062,26 @@ async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
     drop(c1_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
     host.shutdown_all().await;
+}
+
+fn scripted_wire_host(
+    dir: &TempDir,
+    store: &Arc<Mutex<SessionStore>>,
+    wire: &Arc<ScriptedWire>,
+) -> Arc<SessionHost> {
+    let wire_for_factory = Arc::clone(wire);
+    let workdir = dir.path().to_path_buf();
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(store));
+    SessionHost::new(
+        cfg,
+        Arc::new(ClosureSessionFactory(move |_req| {
+            let agent = AgentTestBuilder::new(workdir.clone())
+                .wire(Arc::clone(&wire_for_factory) as Arc<dyn Wire>)
+                .build();
+            Ok(AcpSession::new(agent))
+        })),
+    )
 }
 
 fn rpc_req(id: u64, method: &str, params: &Value) -> Value {

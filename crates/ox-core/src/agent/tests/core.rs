@@ -974,24 +974,6 @@ async fn apply_model_target_enforces_error_attachment_policy_without_catalog_mod
     assert_eq!(wire.recorded_requests().len(), 0);
 }
 
-async fn pdf_converter_plugin(label: &'static str) -> Arc<PluginClient> {
-    let manifest = PluginManifest {
-        attachment_converters: vec!["application/pdf".into()],
-        ..test_manifest(label)
-    };
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("attachment/convert", move |_| {
-                ScriptedReply::Result(json!({
-                    "blocks": [{ "type": "text", "text": label }],
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect scripted plugin"),
-    )
-}
-
 #[tokio::test]
 async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_model_switch() {
     let dir = tempdir().expect("create tempdir");
@@ -1097,6 +1079,24 @@ async fn set_plugins_updates_active_attachment_resolver() {
     );
 
     _ = p2.shutdown().await;
+}
+
+async fn pdf_converter_plugin(label: &'static str) -> Arc<PluginClient> {
+    let manifest = PluginManifest {
+        attachment_converters: vec!["application/pdf".into()],
+        ..test_manifest(label)
+    };
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("attachment/convert", move |_| {
+                ScriptedReply::Result(json!({
+                    "blocks": [{ "type": "text", "text": label }],
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    )
 }
 
 #[tokio::test]

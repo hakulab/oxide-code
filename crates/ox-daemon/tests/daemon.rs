@@ -15,7 +15,6 @@ use ox_acp::{
 };
 use ox_core::agent::AgentConfig;
 use ox_core::config::CompactionConfig;
-use ox_core::message::ToolSpec;
 use ox_core::plugin::{
     PluginCommand, PluginCommandOutputMode, PluginLifecycleEvent, PluginManager, PluginManifest,
 };
@@ -24,7 +23,7 @@ use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool, TEST_MODEL, text_turn,
     tool_call_turn,
 };
-use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+use ox_core::tools::{Tool, ToolOutput, ToolRegistry};
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig,
     SessionCloseResult, SessionForkParams, SessionInjectContextResult,
@@ -36,86 +35,16 @@ use tokio::net::UnixListener;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-struct GatedTool {
-    started: Arc<Notify>,
-    release: Arc<Notify>,
-    name: &'static str,
-    read_only: bool,
-}
-
-#[async_trait]
-impl Tool for GatedTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.to_owned(),
-            description: "gated test tool".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: self.read_only,
-            parallel_safe: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
+fn gated_tool(name: &'static str, started: Arc<Notify>, release: Arc<Notify>) -> Arc<StubTool> {
+    Arc::new(StubTool::new(name).read_only().on_execute(move |_| {
+        let started = Arc::clone(&started);
+        let release = Arc::clone(&release);
+        async move {
+            started.notify_one();
+            release.notified().await;
+            Ok(ToolOutput::ok("gated-ok"))
         }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        self.started.notify_one();
-        self.release.notified().await;
-        Ok(ToolOutput::ok("gated-ok"))
-    }
-}
-
-struct DangerTool {
-    executions: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Tool for DangerTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "danger_tool".to_owned(),
-            description: "requires approval".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            parallel_safe: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        self.executions.fetch_add(1, Ordering::AcqRel);
-        Ok(ToolOutput::ok("ran"))
-    }
-}
-
-struct FallbackTool {
-    name: &'static str,
-    reply: &'static str,
-}
-
-#[async_trait]
-impl Tool for FallbackTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.to_owned(),
-            description: "fallback workspace tool".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            parallel_safe: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::ok(self.reply))
-    }
+    }))
 }
 
 struct TestSessionFactory {
@@ -201,12 +130,11 @@ async fn multi_client_detach_survives_in_flight_turn_and_replays_monotonic_seq()
                 text_turn("completed while detached"),
             ]));
             let mut tools = ToolRegistry::new();
-            tools.register(Arc::new(GatedTool {
-                started: Arc::clone(&started_clone),
-                release: Arc::clone(&release_clone),
-                name: "wait_tool",
-                read_only: true,
-            }));
+            tools.register(gated_tool(
+                "wait_tool",
+                Arc::clone(&started_clone),
+                Arc::clone(&release_clone),
+            ));
             let sid = "session_detach_replay";
             {
                 let guard = store_clone.lock().expect("lock store");
@@ -294,8 +222,8 @@ async fn multi_client_detach_survives_in_flight_turn_and_replays_monotonic_seq()
 #[tokio::test]
 async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
     let dir = TempDir::new().expect("tempdir");
-    let executions = Arc::new(AtomicUsize::new(0));
-    let exec_clone = Arc::clone(&executions);
+    let danger_tool = Arc::new(StubTool::new("danger_tool").with_output("ran"));
+    let danger_for_factory = Arc::clone(&danger_tool);
     let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
         &dir,
         None,
@@ -310,9 +238,7 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
                 text_turn("after tool 2"),
             ]));
             let mut tools = ToolRegistry::new();
-            tools.register(Arc::new(DangerTool {
-                executions: Arc::clone(&exec_clone),
-            }));
+            tools.register(Arc::clone(&danger_for_factory) as Arc<dyn Tool>);
             let agent = AgentTestBuilder::new(&workdir)
                 .wire(wire)
                 .tools(tools)
@@ -392,9 +318,9 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
 
     assert_replayed_text(&mut c_obs, "after tool 2").await;
     assert_eq!(
-        executions.load(Ordering::Acquire),
+        danger_tool.call_count(),
         1,
-        "detached timeout must deny call_2 without executing DangerTool"
+        "detached timeout must deny call_2 without executing danger_tool"
     );
     c_obs.shutdown(false).await.expect("shutdown");
     tokio::time::timeout(Duration::from_secs(3), server_task)
@@ -417,10 +343,11 @@ async fn dynamic_capability_router_falls_back_when_capable_client_disconnects() 
         move |req, workdir| {
             req.capability_router.set_fallback_tool(
                 "read",
-                Arc::new(FallbackTool {
-                    name: "read",
-                    reply: "from-workspace-fallback",
-                }),
+                Arc::new(
+                    StubTool::new("read")
+                        .read_only()
+                        .with_output("from-workspace-fallback"),
+                ),
             );
             let wire = Arc::new(ScriptedWire::from_turns([
                 tool_call_turn("call_1", "read", json!({ "path": "a.txt" })),
@@ -597,12 +524,11 @@ async fn cross_client_cancel_request_isolation_and_ahead_seq_snapshot_fallback()
                 text_turn("survived foreign cancel"),
             ]));
             let mut tools = ToolRegistry::new();
-            tools.register(Arc::new(GatedTool {
-                started: Arc::clone(&started_clone),
-                release: Arc::clone(&release_clone),
-                name: "wait_tool",
-                read_only: true,
-            }));
+            tools.register(gated_tool(
+                "wait_tool",
+                Arc::clone(&started_clone),
+                Arc::clone(&release_clone),
+            ));
             let agent = AgentTestBuilder::new(&workdir)
                 .wire(wire)
                 .tools(tools)
@@ -780,12 +706,11 @@ async fn list_sessions_filters_by_cwd_and_force_shutdown_aborts_blocked_turn() {
                 text_turn("unreachable"),
             ]));
             let mut tools = ToolRegistry::new();
-            tools.register(Arc::new(GatedTool {
-                started: Arc::clone(&started_clone),
-                release: Arc::clone(&release_clone),
-                name: "wait_tool",
-                read_only: true,
-            }));
+            tools.register(gated_tool(
+                "wait_tool",
+                Arc::clone(&started_clone),
+                Arc::clone(&release_clone),
+            ));
             let agent = AgentTestBuilder::new(cwd).wire(wire).tools(tools).build();
             Ok(AcpSession::new(agent))
         },
@@ -1092,17 +1017,21 @@ async fn assert_inject_invoke_and_close_helpers(
     assert_eq!(cmd.content, "# Usage");
     assert_eq!(cmd.view.as_ref().expect("view")["render"], render_ctx);
     assert!(!cmd.manifest_refreshed);
+    let missing_err = client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.to_owned(),
+            plugin: "missing-plugin".to_owned(),
+            command: "stats".to_owned(),
+            args: String::new(),
+            render: None,
+        })
+        .await
+        .expect_err("missing plugin should error");
     assert!(
-        client
-            .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-                session_id: session_id.to_owned(),
-                plugin: "missing-plugin".to_owned(),
-                command: "stats".to_owned(),
-                args: String::new(),
-                render: None,
-            })
-            .await
-            .is_err()
+        missing_err
+            .to_string()
+            .contains("plugin `missing-plugin` is not available"),
+        "unexpected error: {missing_err}"
     );
 
     assert_observer_session_extension_access(socket_path, session_id).await?;

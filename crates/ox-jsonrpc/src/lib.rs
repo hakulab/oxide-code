@@ -907,7 +907,8 @@ mod async_tests {
             .await
             .expect("write first half");
 
-        // Poll read_line_into once so it buffers the partial bytes and returns Pending, then drop it.
+        // Poll read_line_into once so it buffers the partial bytes and returns Pending, then drop
+        // it.
         {
             let mut fut = std::pin::pin!(read_line_into(&mut reader, &mut buf));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

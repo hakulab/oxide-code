@@ -1151,6 +1151,40 @@ async fn exercise_run_and_attach(workdir: &Path, socket_path: &Path) {
     .expect("attach task ok");
 }
 
+async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path) {
+    let socket = socket_path.display().to_string();
+    let responses = run_acp_rpc_roundtrip(
+        workdir,
+        &["acp", "--daemon", "--socket", &socket],
+        vec![
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": 1 }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {} }),
+        ],
+    )
+    .await;
+    assert_eq!(responses[0]["id"], json!(1));
+    assert_eq!(responses[0]["result"]["protocolVersion"], json!(1));
+    assert_eq!(responses[1]["id"], json!(2));
+}
+
+async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
+    let socket = socket_path.display().to_string();
+    let responses = run_acp_rpc_roundtrip(
+        workdir,
+        &["acp", "--socket", &socket],
+        vec![json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })],
+    )
+    .await;
+    let resp = &responses[0];
+    assert_eq!(resp["id"], json!(1));
+    assert!(resp.get("error").is_none(), "unexpected error: {resp}");
+}
+
 async fn run_acp_rpc_roundtrip(workdir: &Path, args: &[&str], requests: Vec<Value>) -> Vec<Value> {
     let mut acp_cmd = isolated_ox_cmd(workdir);
     acp_cmd
@@ -1181,38 +1215,6 @@ async fn run_acp_rpc_roundtrip(workdir: &Path, args: &[&str], requests: Vec<Valu
     })
     .await
     .expect("acp roundtrip task ok")
-}
-
-async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path) {
-    let socket = socket_path.display().to_string();
-    let responses = run_acp_rpc_roundtrip(
-        workdir,
-        &["acp", "--daemon", "--socket", &socket],
-        vec![
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {} }),
-        ],
-    )
-    .await;
-    assert_eq!(responses[0]["id"], json!(1));
-    assert_eq!(responses[0]["result"]["protocolVersion"], json!(1));
-    assert_eq!(responses[1]["id"], json!(2));
-}
-
-async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
-    let socket = socket_path.display().to_string();
-    let responses = run_acp_rpc_roundtrip(
-        workdir,
-        &["acp", "--socket", &socket],
-        vec![json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": {} })],
-    )
-    .await;
-    assert_eq!(responses[0]["id"], json!(1));
-    assert!(
-        responses[0].get("error").is_none(),
-        "unexpected error: {}",
-        responses[0]
-    );
 }
 
 fn ensure_goal_plugin_built() {

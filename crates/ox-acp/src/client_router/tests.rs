@@ -24,62 +24,6 @@ use crate::server::protocol::{AcpClientCapabilities, ClientElicitationCapabiliti
 use crate::session_worker::ClientSessionCapabilities;
 use crate::writer::OutboundWriter;
 
-fn new_router(policy: DetachedPermissionPolicy) -> Arc<AttachedClientRouter> {
-    Arc::new(AttachedClientRouter::new(
-        "session-1".to_owned(),
-        policy,
-        Arc::new(AtomicU64::new(1)),
-        Arc::new(AtomicU64::new(1)),
-    ))
-}
-
-fn form_caps() -> AcpClientCapabilities {
-    AcpClientCapabilities {
-        elicitation: ClientElicitationCapabilities {
-            form: true,
-            url: false,
-        },
-        ..AcpClientCapabilities::default()
-    }
-}
-
-fn allow_once_response(req_id: &str) -> RpcResponse {
-    RpcResponse::ok(
-        json!(req_id),
-        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
-    )
-}
-
-fn form_elicit_request(message: &str) -> ElicitationRequest {
-    ElicitationRequest {
-        message: message.to_owned(),
-        mode: ElicitationMode::Form {
-            requested_schema: json!({
-                "type": "object",
-                "properties": { "ok": { "type": "boolean" } },
-                "required": ["ok"]
-            }),
-        },
-    }
-}
-
-async fn recv_json(rx: &mut mpsc::Receiver<String>, label: &str) -> Value {
-    let raw = rx.recv().await.expect(label);
-    serde_json::from_str(&raw).expect("json")
-}
-
-async fn spawn_permission_request(
-    command: &'static str,
-) -> (JoinHandle<PermissionDecision>, PendingAcpPermission) {
-    let (handler, mut perm_rx) = permission_channel();
-    let task = tokio::spawn(async move {
-        let args = json!({ "command": command });
-        handler.check(&PermissionRequest::new("bash", &args)).await
-    });
-    let pending = perm_rx.recv().await.expect("pending perm");
-    (task, pending)
-}
-
 #[tokio::test]
 async fn permission_broadcasts_to_interactive_skips_observer_and_cancels_loser() {
     let router = new_router(DetachedPermissionPolicy::Deny);
@@ -754,4 +698,60 @@ async fn attached_session_capabilities_unions_live_clients_and_skips_closed() {
             team: false,
         })
     );
+}
+
+fn new_router(policy: DetachedPermissionPolicy) -> Arc<AttachedClientRouter> {
+    Arc::new(AttachedClientRouter::new(
+        "session-1".to_owned(),
+        policy,
+        Arc::new(AtomicU64::new(1)),
+        Arc::new(AtomicU64::new(1)),
+    ))
+}
+
+async fn spawn_permission_request(
+    command: &'static str,
+) -> (JoinHandle<PermissionDecision>, PendingAcpPermission) {
+    let (handler, mut perm_rx) = permission_channel();
+    let task = tokio::spawn(async move {
+        let args = json!({ "command": command });
+        handler.check(&PermissionRequest::new("bash", &args)).await
+    });
+    let pending = perm_rx.recv().await.expect("pending perm");
+    (task, pending)
+}
+
+async fn recv_json(rx: &mut mpsc::Receiver<String>, label: &str) -> Value {
+    let raw = rx.recv().await.expect(label);
+    serde_json::from_str(&raw).expect("json")
+}
+
+fn allow_once_response(req_id: &str) -> RpcResponse {
+    RpcResponse::ok(
+        json!(req_id),
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    )
+}
+
+fn form_caps() -> AcpClientCapabilities {
+    AcpClientCapabilities {
+        elicitation: ClientElicitationCapabilities {
+            form: true,
+            url: false,
+        },
+        ..AcpClientCapabilities::default()
+    }
+}
+
+fn form_elicit_request(message: &str) -> ElicitationRequest {
+    ElicitationRequest {
+        message: message.to_owned(),
+        mode: ElicitationMode::Form {
+            requested_schema: json!({
+                "type": "object",
+                "properties": { "ok": { "type": "boolean" } },
+                "required": ["ok"]
+            }),
+        },
+    }
 }
