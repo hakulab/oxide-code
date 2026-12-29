@@ -120,6 +120,8 @@ struct EngineState {
 pub(crate) struct ScheduleEngine {
     state: Mutex<EngineState>,
     notify: Notify,
+    #[cfg(test)]
+    tick_notify: Notify,
     clock: Arc<dyn Clock>,
     sink: Arc<dyn HostSink>,
 }
@@ -183,9 +185,16 @@ impl ScheduleEngine {
                 generation: 0,
             }),
             notify: Notify::new(),
+            #[cfg(test)]
+            tick_notify: Notify::new(),
             clock,
             sink,
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_notify(&self) -> &Notify {
+        &self.tick_notify
     }
 
     /// Returns the most recently reported active standing schedule count.
@@ -491,6 +500,9 @@ impl ScheduleEngine {
                 }
             }
         }
+        drop(state);
+        #[cfg(test)]
+        self.tick_notify.notify_waiters();
         Ok(to_fire)
     }
 
@@ -662,6 +674,7 @@ pub(crate) mod test_support {
         EnqueueDelivery, HostEnqueuePromptParams, HostEnqueuePromptResult, HostLogLevel,
     };
     use ox_sys::sync::lock_unpoisoned;
+    use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
 
     use super::{Clock, HostSink};
@@ -706,6 +719,7 @@ pub(crate) mod test_support {
         logs: Mutex<Vec<(HostLogLevel, String)>>,
         enqueue_error: Mutex<Option<String>>,
         enqueue_result: Mutex<Option<HostEnqueuePromptResult>>,
+        notify: Notify,
     }
 
     impl MockSink {
@@ -728,6 +742,10 @@ pub(crate) mod test_support {
         pub(crate) fn set_enqueue_result(&self, result: Option<HostEnqueuePromptResult>) {
             *lock_unpoisoned(&self.enqueue_result) = result;
         }
+
+        pub(crate) fn notify(&self) -> &Notify {
+            &self.notify
+        }
     }
 
     impl HostSink for MockSink {
@@ -738,6 +756,7 @@ pub(crate) mod test_support {
         ) -> Pin<Box<dyn Future<Output = Result<HostEnqueuePromptResult, RpcError>> + Send + '_>>
         {
             if let Some(err) = lock_unpoisoned(&self.enqueue_error).clone() {
+                self.notify.notify_waiters();
                 return Box::pin(async move { Err(RpcError::internal_error(err)) });
             }
             lock_unpoisoned(&self.enqueued).push(params);
@@ -746,16 +765,19 @@ pub(crate) mod test_support {
                     accepted: true,
                     delivery: EnqueueDelivery::StartedTurn,
                 });
+            self.notify.notify_waiters();
             Box::pin(async move { Ok(result) })
         }
 
         fn standing_state(&self, active_count: usize) -> Result<()> {
             lock_unpoisoned(&self.standing_states).push(active_count);
+            self.notify.notify_waiters();
             Ok(())
         }
 
         fn log(&self, level: HostLogLevel, message: String) {
             lock_unpoisoned(&self.logs).push((level, message));
+            self.notify.notify_waiters();
         }
     }
 }
@@ -768,6 +790,7 @@ mod tests {
     use jiff::Timestamp;
     use ox_protocol::plugin::{EnqueueDelivery, HostEnqueuePromptResult, HostLogLevel};
     use tempfile::TempDir;
+    use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
 
     use super::test_support::{MockSink, TestClock};
@@ -776,14 +799,43 @@ mod tests {
     };
     use crate::store::{Trigger, load_store};
 
-    async fn wait_for(cond: impl Fn() -> bool) {
-        for _ in 0..200 {
-            if cond() {
-                return;
+    const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn wait_for(notify: &Notify, cond: impl Fn() -> bool) {
+        let wait = async {
+            loop {
+                let mut notified = std::pin::pin!(notify.notified());
+                _ = notified.as_mut().enable();
+                if cond() {
+                    return;
+                }
+                notified.await;
             }
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        };
+        tokio::time::timeout(WAIT_TIMEOUT, wait)
+            .await
+            .expect("timed out waiting for schedule notification");
+    }
+
+    async fn wait_for_either(first: &Notify, second: &Notify, cond: impl Fn() -> bool) {
+        let wait = async {
+            loop {
+                let mut n1 = std::pin::pin!(first.notified());
+                let mut n2 = std::pin::pin!(second.notified());
+                _ = n1.as_mut().enable();
+                _ = n2.as_mut().enable();
+                if cond() {
+                    return;
+                }
+                tokio::select! {
+                    () = n1 => {}
+                    () = n2 => {}
+                }
+            }
+        };
+        tokio::time::timeout(WAIT_TIMEOUT, wait)
+            .await
+            .expect("timed out waiting for schedule notification");
     }
 
     #[tokio::test(start_paused = true)]
@@ -812,7 +864,10 @@ mod tests {
         assert_eq!(sink.standing_states(), vec![1]);
 
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| !sink.enqueued().is_empty() && sink.standing_states().len() == 2).await;
+        wait_for(sink.notify(), || {
+            !sink.enqueued().is_empty() && sink.standing_states().len() == 2
+        })
+        .await;
 
         let enqueued = sink.enqueued();
         assert_eq!(enqueued.len(), 1);
@@ -865,7 +920,10 @@ mod tests {
             .expect("add within grace");
         clock.jump_wall_clock(3 * 60 * 1_000);
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| !sink.enqueued().is_empty() && sink.standing_states().len() == 2).await;
+        wait_for(sink.notify(), || {
+            !sink.enqueued().is_empty() && sink.standing_states().len() == 2
+        })
+        .await;
         assert_eq!(sink.enqueued().len(), 1);
         assert_eq!(sink.enqueued()[0].prompt, "Late but within grace");
 
@@ -883,7 +941,7 @@ mod tests {
             .expect("add expired");
         clock.jump_wall_clock(ONE_SHOT_GRACE_WINDOW_MS + 60_000);
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| {
+        wait_for(engine.tick_notify(), || {
             load_store(&store_path)
                 .ok()
                 .and_then(|f| f.schedules.into_iter().find(|s| s.id == expired.id))
@@ -944,7 +1002,7 @@ mod tests {
             tokio::time::advance(Duration::from_secs(60)).await;
             tokio::task::yield_now().await;
         }
-        wait_for(|| !sink.enqueued().is_empty()).await;
+        wait_for(sink.notify(), || !sink.enqueued().is_empty()).await;
 
         assert_eq!(sink.enqueued().len(), 1);
         assert_eq!(sink.enqueued()[0].prompt, "Every 5 min");
@@ -1003,7 +1061,7 @@ mod tests {
             .expect("add soon");
 
         tokio::time::advance(Duration::from_secs(5)).await;
-        wait_for(|| !sink.enqueued().is_empty()).await;
+        wait_for(sink.notify(), || !sink.enqueued().is_empty()).await;
 
         let enqueued = sink.enqueued();
         assert_eq!(enqueued.len(), 1);
@@ -1048,7 +1106,7 @@ mod tests {
         clock.jump_wall_clock(2 * 60 * 60 * 1_000);
         tokio::time::advance(Duration::from_secs(30)).await;
         let now = clock.now_ms();
-        wait_for(|| {
+        wait_for(engine.tick_notify(), || {
             load_store(&store_path).is_ok_and(|f| {
                 f.schedules
                     .iter()
@@ -1074,7 +1132,7 @@ mod tests {
         }
 
         tokio::time::advance(Duration::from_secs(30)).await;
-        wait_for(|| !sink.enqueued().is_empty()).await;
+        wait_for(sink.notify(), || !sink.enqueued().is_empty()).await;
         assert_eq!(sink.enqueued().len(), 1);
         assert_eq!(sink.enqueued()[0].prompt, "Heartbeat");
 
@@ -1177,8 +1235,11 @@ mod tests {
         let handle_c = engine_c.spawn_loop(cancel.clone());
 
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| sink_a.enqueued().len() + sink_c.enqueued().len() > 0).await;
-        wait_for(|| {
+        wait_for_either(sink_a.notify(), sink_c.notify(), || {
+            sink_a.enqueued().len() + sink_c.enqueued().len() > 0
+        })
+        .await;
+        wait_for_either(engine_a.tick_notify(), engine_c.tick_notify(), || {
             load_store(&store_path)
                 .ok()
                 .and_then(|f| f.schedules.into_iter().find(|s| s.id == schedule_a.id))
@@ -1307,7 +1368,7 @@ mod tests {
         let cancel_ws3 = CancellationToken::new();
         let handle_ws3 = engine_ws3.spawn_loop(cancel_ws3.clone());
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| !sink_ws3.enqueued().is_empty()).await;
+        wait_for(sink_ws3.notify(), || !sink_ws3.enqueued().is_empty()).await;
         assert_eq!(sink_ws3.enqueued().len(), 1);
         assert_eq!(sink_ws3.enqueued()[0].prompt, "Legacy unscoped job");
 
@@ -1341,7 +1402,7 @@ mod tests {
         let handle = engine.spawn_loop(cancel.clone());
 
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| !sink.logs().is_empty()).await;
+        wait_for(sink.notify(), || !sink.logs().is_empty()).await;
 
         // One warning is logged without enqueuing, and advancing 2s stays in backoff.
         assert_eq!(sink.enqueued(), Vec::new());
@@ -1386,7 +1447,7 @@ mod tests {
         let cancel2 = CancellationToken::new();
         let handle2 = engine2.spawn_loop(cancel2.clone());
         tokio::time::advance(Duration::from_secs(5)).await;
-        wait_for(|| !sink2.logs().is_empty()).await;
+        wait_for(sink2.notify(), || !sink2.logs().is_empty()).await;
 
         let logs2 = sink2.logs();
         assert_eq!(logs2.len(), 1);
@@ -1420,7 +1481,7 @@ mod tests {
         let cancel3 = CancellationToken::new();
         let handle3 = engine3.spawn_loop(cancel3.clone());
         tokio::time::advance(Duration::from_secs(5)).await;
-        wait_for(|| !sink3.logs().is_empty()).await;
+        wait_for(sink3.notify(), || !sink3.logs().is_empty()).await;
 
         let logs3 = sink3.logs();
         assert_eq!(logs3.len(), 1);
@@ -1522,7 +1583,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let handle = restarted_global.spawn_loop(cancel.clone());
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| {
+        wait_for(sink_restarted.notify(), || {
             sink_restarted.enqueued().len() == 2 && sink_restarted.standing_states().len() == 2
         })
         .await;
