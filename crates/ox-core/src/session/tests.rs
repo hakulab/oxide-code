@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use indoc::indoc;
 use tempfile::tempdir;
 
@@ -3949,4 +3951,93 @@ async fn with_session_store_propagates_panics() {
     .await
     .expect("follow-up with_session_store call must recover from poisoned mutex");
     assert_eq!(created.id, "after-panic");
+}
+
+#[test]
+fn deleting_or_pruning_archived_parent_keeps_retained_children_archived() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("grandparent", "Grandparent", TEST_MODEL, "/work")
+        .expect("create grandparent");
+    store
+        .create_child_session("parent", "Parent", TEST_MODEL, "/work", "grandparent")
+        .expect("create parent");
+    store
+        .create_child_session("child", "Child", TEST_MODEL, "/work", "parent")
+        .expect("create child");
+    store
+        .archive_session("grandparent")
+        .expect("archive grandparent");
+    let gp_archived_at = store
+        .get_session("grandparent")
+        .expect("get grandparent")
+        .expect("grandparent exists")
+        .archived_at
+        .expect("grandparent archived_at");
+
+    // Deleting an intermediate session inherits its archived ancestor's timestamp onto direct
+    // children so detaching via ON DELETE SET NULL never silently unarchives them.
+    assert!(store.delete_session("parent").expect("delete parent"));
+    let child = store
+        .get_session("child")
+        .expect("get child")
+        .expect("child retained");
+    assert_eq!(child.parent_session_id, None);
+    assert_eq!(child.archived_at, Some(gp_archived_at));
+    assert_eq!(
+        store
+            .list_session_summaries(SessionArchiveFilter::Active)
+            .expect("list active"),
+        Vec::new()
+    );
+
+    // Pruning an archived parent while excluding its retained child also preserves archive status.
+    store
+        .create_session("prune-parent", "Prune parent", TEST_MODEL, "/work")
+        .expect("create prune-parent");
+    store
+        .create_child_session(
+            "prune-child",
+            "Prune child",
+            TEST_MODEL,
+            "/work",
+            "prune-parent",
+        )
+        .expect("create prune-child");
+    store
+        .archive_session("prune-parent")
+        .expect("archive prune-parent");
+    let parent_archived_at = store
+        .get_session("prune-parent")
+        .expect("get prune-parent")
+        .expect("prune-parent exists")
+        .archived_at
+        .expect("prune-parent archived_at");
+
+    let report = store
+        .prune_sessions(&PrunePolicy {
+            archived_only: true,
+            exclude_session_ids: HashSet::from(["prune-child".to_owned()]),
+            ..Default::default()
+        })
+        .expect("prune archived sessions");
+    assert!(
+        report
+            .pruned_sessions
+            .iter()
+            .any(|s| s.id == "prune-parent")
+    );
+
+    let retained = store
+        .get_session("prune-child")
+        .expect("get prune-child")
+        .expect("prune-child retained");
+    assert_eq!(retained.parent_session_id, None);
+    assert_eq!(retained.archived_at, Some(parent_archived_at));
+    assert_eq!(
+        store
+            .list_session_summaries(SessionArchiveFilter::Active)
+            .expect("list active after prune"),
+        Vec::new()
+    );
 }

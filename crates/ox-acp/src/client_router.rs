@@ -105,6 +105,12 @@ struct RouterState {
     pending_elicitations: HashMap<String, PendingElicitationEntry>,
 }
 
+#[derive(Clone, Copy)]
+enum BroadcastKind {
+    Permission,
+    Elicitation,
+}
+
 /// Per-session router arbitrating `session/request_permission` and `elicitation/create` across
 /// zero, one, or many attached clients.
 pub struct AttachedClientRouter {
@@ -309,6 +315,77 @@ impl AttachedClientRouter {
         };
 
         resolve_detached_transitions(denied_perms, cancelled_elicits);
+    }
+
+    async fn broadcast_and_reconcile(
+        self: &Arc<Self>,
+        kind: BroadcastKind,
+        req_id: &str,
+        rpc_req: &RpcRequest,
+        targets: Vec<(ClientId, OutboundWriter)>,
+        spawn_timeout: impl FnOnce(Duration) -> JoinHandle<()>,
+    ) -> bool {
+        let (any_written, failed_clients, evicted_clients) =
+            broadcast_to_targets(rpc_req, targets, self.drop_on_full).await;
+        let (denied_perms, cancelled_elicits, resolved_by_transition, should_deny) = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let was_present = match kind {
+                BroadcastKind::Permission => guard.pending_permissions.contains_key(req_id),
+                BroadcastKind::Elicitation => guard.pending_elicitations.contains_key(req_id),
+            };
+            let (denied_perms, cancelled_elicits) = if evicted_clients.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                remove_clients(&mut guard, &evicted_clients);
+                self.apply_detached_policy_transitions(&mut guard)
+            };
+            let entry = match kind {
+                BroadcastKind::Permission => guard
+                    .pending_permissions
+                    .get_mut(req_id)
+                    .map(PendingPermissionEntry::broadcast_parts_mut),
+                BroadcastKind::Elicitation => guard
+                    .pending_elicitations
+                    .get_mut(req_id)
+                    .map(PendingElicitationEntry::broadcast_parts_mut),
+            };
+            if let Some((delivered_to, timeout_task)) = entry {
+                for cid in failed_clients {
+                    delivered_to.remove(&cid);
+                }
+                let should_deny = !any_written
+                    && resolve_detached_after_broadcast(
+                        self.detached_policy,
+                        delivered_to,
+                        timeout_task,
+                        spawn_timeout,
+                    );
+                (denied_perms, cancelled_elicits, false, should_deny)
+            } else {
+                let transitioned = match kind {
+                    BroadcastKind::Permission => !denied_perms.is_empty(),
+                    BroadcastKind::Elicitation => !cancelled_elicits.is_empty(),
+                };
+                (
+                    denied_perms,
+                    cancelled_elicits,
+                    was_present && transitioned,
+                    false,
+                )
+            }
+        };
+        resolve_detached_transitions(denied_perms, cancelled_elicits);
+        if resolved_by_transition {
+            return false;
+        }
+        if should_deny {
+            match kind {
+                BroadcastKind::Permission => self.deny_permission(req_id).await,
+                BroadcastKind::Elicitation => self.cancel_elicitation(req_id).await,
+            }
+            return false;
+        }
+        true
     }
 
     fn apply_detached_policy_transitions(

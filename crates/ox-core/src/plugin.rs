@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ox_sys::sync::lock_unpoisoned;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as TokioMutex, mpsc};
@@ -431,31 +433,30 @@ impl PluginClient {
         arguments: Value,
         options: ToolCallOptions<'_>,
     ) -> Result<ToolOutput, PluginError> {
-        let params = serde_json::to_value(ToolCallParams {
+        let params = ToolCallParams {
             name: name.to_owned(),
             arguments,
             cwd: options.cwd.map(Path::to_path_buf),
             trusted: options.trusted,
             session_id: options.session_id.map(str::to_owned),
             agent_id: options.agent_id.map(str::to_owned),
-        })?;
+        };
 
         let replay = if self.is_read_only_tool(name) {
             CrashReplay::AllowIfReadOnlyTool(name)
         } else {
             CrashReplay::ForbidTool(name)
         };
-        let result = self
-            .request_with_controls(
+        let parsed: ToolCallResult = self
+            .request_typed_with_controls(
                 "tool/call",
-                params,
+                &params,
                 self.timeout,
                 options.cancel,
                 options.detach,
                 replay,
             )
             .await?;
-        let parsed: ToolCallResult = serde_json::from_value(result)?;
         Ok(ToolOutput {
             content: parsed.content,
             is_error: parsed.is_error,
@@ -483,13 +484,10 @@ impl PluginClient {
     /// commands advertised in [`PluginManifest::commands`].
     pub async fn list_commands(&self) -> Result<Vec<PluginCommand>, PluginError> {
         match self
-            .request("command/list", json!({}), CrashReplay::Allow)
+            .request_typed::<_, CommandListResult>("command/list", &json!({}), CrashReplay::Allow)
             .await
         {
-            Ok(result) => {
-                let parsed: CommandListResult = serde_json::from_value(result)?;
-                Ok(parsed.commands)
-            }
+            Ok(parsed) => Ok(parsed.commands),
 
             Err(PluginError::Rpc {
                 code: RPC_METHOD_NOT_FOUND,
@@ -509,16 +507,15 @@ impl PluginClient {
         context: &PluginCommandContext,
         trusted: Option<bool>,
     ) -> Result<PluginCommandOutput, PluginError> {
-        let params = serde_json::to_value(CommandInvokeParams {
+        let params = CommandInvokeParams {
             name: name.to_owned(),
             args: args.to_owned(),
             context: context.clone(),
             trusted,
-        })?;
-        let result = self
-            .request("command/invoke", params, CrashReplay::Forbid)
+        };
+        let output: PluginCommandOutput = self
+            .request_typed("command/invoke", &params, CrashReplay::Forbid)
             .await?;
-        let output: PluginCommandOutput = serde_json::from_value(result)?;
         if let Some(refreshed) = &output.manifest {
             let mut guard = lock_unpoisoned(&self.state);
             guard.manifest = Arc::new(refreshed.clone());
@@ -540,11 +537,15 @@ impl PluginClient {
         input: &HookInput,
         cancel: Option<&CancellationToken>,
     ) -> Result<PluginHookResult, PluginError> {
-        let params = serde_json::to_value(input)?;
-        let result = self
-            .request_with_cancel("hook/invoke", params, cancel, CrashReplay::Forbid)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed_with_controls(
+            "hook/invoke",
+            input,
+            self.timeout,
+            cancel,
+            None,
+            CrashReplay::Forbid,
+        )
+        .await
     }
 
     /// Queries the plugin's dynamic system prompt sections via optional `prompt/sections`.
@@ -555,15 +556,11 @@ impl PluginClient {
         &self,
         params: &PromptSectionsParams,
     ) -> Result<Vec<PromptSection>, PluginError> {
-        let raw_params = serde_json::to_value(params)?;
         match self
-            .request("prompt/sections", raw_params, CrashReplay::Allow)
+            .request_typed::<_, PromptSectionsResult>("prompt/sections", params, CrashReplay::Allow)
             .await
         {
-            Ok(result) => {
-                let parsed: PromptSectionsResult = serde_json::from_value(result)?;
-                Ok(parsed.sections)
-            }
+            Ok(parsed) => Ok(parsed.sections),
 
             Err(PluginError::Rpc {
                 code: RPC_METHOD_NOT_FOUND,
@@ -579,11 +576,9 @@ impl PluginClient {
         &self,
         params: &AttachmentConvertParams,
     ) -> Result<Vec<ContentBlock>, PluginError> {
-        let raw_params = serde_json::to_value(params)?;
-        let result = self
-            .request("attachment/convert", raw_params, CrashReplay::Allow)
+        let parsed: AttachmentConvertResult = self
+            .request_typed("attachment/convert", params, CrashReplay::Allow)
             .await?;
-        let parsed: AttachmentConvertResult = serde_json::from_value(result)?;
         parsed
             .blocks
             .into_iter()
@@ -596,23 +591,18 @@ impl PluginClient {
         &self,
         params: &CompactionRpcParams,
     ) -> Result<CompactionRpcResult, PluginError> {
-        let raw_params = serde_json::to_value(params)?;
-        let result = self
-            .request("compaction/compact", raw_params, CrashReplay::Forbid)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed("compaction/compact", params, CrashReplay::Forbid)
+            .await
     }
 
     /// Requests cancellation of an active background task via `task/cancel`.
     pub async fn cancel_task(&self, task_id: &str) -> Result<TaskCancelResult, PluginError> {
-        let params = serde_json::to_value(TaskCancelParams {
+        let params = TaskCancelParams {
             task_id: task_id.to_owned(),
             session_id: None,
-        })?;
-        let result = self
-            .request(METHOD_TASK_CANCEL, params, CrashReplay::Forbid)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        };
+        self.request_typed(METHOD_TASK_CANCEL, &params, CrashReplay::Forbid)
+            .await
     }
 
     /// Requests restarting a single managed sub-service via `service/restart` and refreshes the
@@ -621,13 +611,12 @@ impl PluginClient {
         &self,
         service: &str,
     ) -> Result<ServiceRestartResult, PluginError> {
-        let params = serde_json::to_value(ServiceRestartParams {
+        let params = ServiceRestartParams {
             name: service.to_owned(),
-        })?;
-        let result = self
-            .request(METHOD_SERVICE_RESTART, params, CrashReplay::Forbid)
+        };
+        let parsed: ServiceRestartResult = self
+            .request_typed(METHOD_SERVICE_RESTART, &params, CrashReplay::Forbid)
             .await?;
-        let parsed: ServiceRestartResult = serde_json::from_value(result)?;
         {
             let mut guard = lock_unpoisoned(&self.state);
             if let Some(refreshed) = &parsed.manifest {
@@ -654,11 +643,8 @@ impl PluginClient {
         &self,
         params: &StatsSummaryParams,
     ) -> Result<StatsSummaryResult, PluginError> {
-        let params = serde_json::to_value(params)?;
-        let result = self
-            .request(METHOD_STATS_SUMMARY, params, CrashReplay::Allow)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed(METHOD_STATS_SUMMARY, params, CrashReplay::Allow)
+            .await
     }
 
     /// Resolves provider credentials and transport overrides via `auth/resolve`.
@@ -674,11 +660,8 @@ impl PluginClient {
         } else {
             CrashReplay::Allow
         };
-        let raw_params = serde_json::to_value(params)?;
-        let result = self
-            .request(METHOD_AUTH_RESOLVE, raw_params, replay)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed(METHOD_AUTH_RESOLVE, params, replay)
+            .await
     }
 
     /// Starts an interactive provider authentication flow via `auth/login`.
@@ -696,18 +679,15 @@ impl PluginClient {
         params: &AuthLoginParams,
         cancel: Option<&CancellationToken>,
     ) -> Result<AuthLoginResult, PluginError> {
-        let raw_params = serde_json::to_value(params)?;
-        let result = self
-            .request_with_controls(
-                METHOD_AUTH_LOGIN,
-                raw_params,
-                None,
-                cancel,
-                None,
-                CrashReplay::Forbid,
-            )
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed_with_controls(
+            METHOD_AUTH_LOGIN,
+            params,
+            None,
+            cancel,
+            None,
+            CrashReplay::Forbid,
+        )
+        .await
     }
 
     /// Inspects stored provider authentication status via `auth/status`.
@@ -715,11 +695,8 @@ impl PluginClient {
         &self,
         params: &AuthAccountParams,
     ) -> Result<AuthStatusResult, PluginError> {
-        let raw_params = serde_json::to_value(params)?;
-        let result = self
-            .request(METHOD_AUTH_STATUS, raw_params, CrashReplay::Allow)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed(METHOD_AUTH_STATUS, params, CrashReplay::Allow)
+            .await
     }
 
     /// Clears stored provider credentials via `auth/logout`.
@@ -727,11 +704,8 @@ impl PluginClient {
         &self,
         params: &AuthAccountParams,
     ) -> Result<AuthLogoutResult, PluginError> {
-        let raw_params = serde_json::to_value(params)?;
-        let result = self
-            .request(METHOD_AUTH_LOGOUT, raw_params, CrashReplay::Forbid)
-            .await?;
-        Ok(serde_json::from_value(result)?)
+        self.request_typed(METHOD_AUTH_LOGOUT, params, CrashReplay::Forbid)
+            .await
     }
 
     /// Sends a graceful `shutdown` request to the plugin, closes stdin, and escalates to
@@ -823,24 +797,38 @@ impl PluginClient {
             .map(f)
     }
 
-    async fn request(
+    async fn request_typed<P, R>(
         &self,
         method: &str,
-        params: Value,
+        params: &P,
         replay: CrashReplay<'_>,
-    ) -> Result<Value, PluginError> {
-        self.request_with_cancel(method, params, None, replay).await
+    ) -> Result<R, PluginError>
+    where
+        P: Serialize + Sync + ?Sized,
+        R: DeserializeOwned,
+    {
+        self.request_typed_with_controls(method, params, self.timeout, None, None, replay)
+            .await
     }
 
-    async fn request_with_cancel(
+    async fn request_typed_with_controls<P, R>(
         &self,
         method: &str,
-        params: Value,
+        params: &P,
+        timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
+        detach: Option<&CancellationToken>,
         replay: CrashReplay<'_>,
-    ) -> Result<Value, PluginError> {
-        self.request_with_controls(method, params, self.timeout, cancel, None, replay)
-            .await
+    ) -> Result<R, PluginError>
+    where
+        P: Serialize + Sync + ?Sized,
+        R: DeserializeOwned,
+    {
+        let raw_params = serde_json::to_value(params)?;
+        let result = self
+            .request_with_controls(method, raw_params, timeout, cancel, detach, replay)
+            .await?;
+        Ok(serde_json::from_value(result)?)
     }
 
     async fn request_with_controls(
@@ -878,7 +866,7 @@ impl PluginClient {
             if self.spawn_source.is_none() {
                 return Err(PluginError::Closed);
             }
-            let new_transport = self.ensure_restarted(generation, cancel).await?;
+            let new_transport = Box::pin(self.ensure_restarted(generation, cancel)).await?;
             self.validate_post_restart(replay)?;
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             return new_transport
@@ -912,7 +900,7 @@ impl PluginClient {
                 if self.spawn_source.is_none() {
                     return Err(failure.error);
                 }
-                let new_transport = self.ensure_restarted(generation, cancel).await?;
+                let new_transport = Box::pin(self.ensure_restarted(generation, cancel)).await?;
                 self.validate_post_restart(replay)?;
                 if failure.sent && !replay.allows_replay() {
                     return Err(failure.error);

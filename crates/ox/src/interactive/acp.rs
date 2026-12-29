@@ -196,7 +196,7 @@ impl StandaloneAcpSessionFactory {
             Some(dir) => resolve_workdir(Some(dir.clone()))?,
             None => self.base_ws.workdir.clone(),
         };
-        let untrusted_ws = if req.untrusted {
+        let resolved_ws = if req.untrusted || workdir != self.base_ws.workdir {
             let mut ws_args = self.workspace_args.clone();
             ws_args.cwd = Some(workdir.clone());
             Some(
@@ -206,7 +206,7 @@ impl StandaloneAcpSessionFactory {
                     ResolveWorkspaceOptions {
                         clear_reasoning_effort: true,
                         bundled_package_dirs: None,
-                        force_untrusted: true,
+                        force_untrusted: req.untrusted,
                     },
                 )
                 .await?,
@@ -214,7 +214,7 @@ impl StandaloneAcpSessionFactory {
         } else {
             None
         };
-        let session_ws = untrusted_ws.as_ref().unwrap_or(&self.base_ws);
+        let session_ws = resolved_ws.as_ref().unwrap_or(&self.base_ws);
         let trust = resolve_session_trust(&workdir, self.trust_flag, req.untrusted);
         let leased = self
             .acquire_session_plugins(session_ws, &workdir, trust)

@@ -8,7 +8,7 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use super::schema::SchemaCaps;
 use super::{
     EFFECTIVE_ARCHIVED_CTE, SessionArchiveFilter, SessionError, SessionStore,
-    decode_message_display,
+    decode_message_display, delete_session_tx,
 };
 use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite::{now_millis, sqlite_file_sizes};
@@ -167,11 +167,8 @@ impl SessionStore {
         let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids, &self.schema)?;
 
         if !policy.dry_run {
-            {
-                let mut delete_session = tx.prepare("DELETE FROM sessions WHERE id = ?1")?;
-                for session in &candidates {
-                    delete_session.execute(params![&session.id])?;
-                }
+            for session in &candidates {
+                _ = delete_session_tx(&tx, &session.id, &self.schema)?;
             }
             {
                 let mut delete_blob = tx.prepare("DELETE FROM blobs WHERE sha256 = ?1")?;

@@ -547,7 +547,7 @@ fn format_numbered_lines(content: &str, start_line: usize, max_lines: usize) -> 
             truncated = true;
             break;
         }
-        let line_no = start_line + idx;
+        let line_no = start_line.saturating_add(idx);
         let formatted = format!("{line_no:>6}\t{line}\n");
         if out.len() + formatted.len() > MAX_OUTPUT_BYTES {
             truncated = true;
@@ -1060,5 +1060,12 @@ mod tests {
             .contains(DynamicToolsMask::WRITE),
             "DynamicToolsMask::WRITE must require both read_text_file and write_text_file"
         );
+    }
+
+    #[test]
+    fn format_numbered_lines_saturates_at_usize_max() {
+        let formatted = super::format_numbered_lines("a\nb\n", usize::MAX, 10);
+        let max = usize::MAX;
+        assert_eq!(formatted, format!("{max:>6}\ta\n{max:>6}\tb\n"));
     }
 }
