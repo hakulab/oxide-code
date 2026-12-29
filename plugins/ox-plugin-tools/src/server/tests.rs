@@ -1379,7 +1379,7 @@ fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
     assert!(manifest.capabilities.background_tasks);
     assert!(manifest.capabilities.task_detach);
 
-    let actual: Vec<(&str, bool, bool, bool, Option<&str>)> = manifest
+    let actual: Vec<_> = manifest
         .tools
         .iter()
         .map(|t| {
@@ -1387,6 +1387,7 @@ fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
                 t.name.as_str(),
                 t.deferred,
                 t.read_only,
+                t.parallel_safe,
                 t.backgroundable,
                 t.display_arg.as_deref(),
             )
@@ -1395,14 +1396,14 @@ fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
     assert_eq!(
         actual,
         vec![
-            ("read", false, true, false, Some("path")),
-            ("write", false, false, false, Some("path")),
-            ("edit", false, false, false, Some("path")),
-            ("glob", false, true, false, Some("pattern")),
-            ("grep", false, true, false, Some("pattern")),
-            ("bash", false, false, true, Some("command")),
-            ("bash_output", true, true, false, Some("task_id")),
-            ("bash_stop", true, false, false, Some("task_id")),
+            ("read", false, true, true, false, Some("path")),
+            ("write", false, false, false, false, Some("path")),
+            ("edit", false, false, false, false, Some("path")),
+            ("glob", false, true, true, false, Some("pattern")),
+            ("grep", false, true, true, false, Some("pattern")),
+            ("bash", false, false, false, true, Some("command")),
+            ("bash_output", true, true, true, false, Some("task_id")),
+            ("bash_stop", true, false, false, false, Some("task_id")),
         ]
     );
 }

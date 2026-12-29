@@ -9,7 +9,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::config::ProviderWire;
 use crate::message::AttachmentSource;
-use crate::test_support::{TEST_MODEL, test_provider_config};
+use crate::test_support::{StubTool, TEST_MODEL, test_provider_config};
+use crate::tools::Tool as _;
 
 #[tokio::test]
 async fn streams_reasoning_text_tool_call_and_usage() {
@@ -48,16 +49,11 @@ async fn streams_reasoning_text_tool_call_and_usage() {
         model: "gemini-helium".into(),
         system: Some("You are concise.".into()),
         messages: vec![Message::user("Hi")],
-        tools: vec![ToolSpec {
-            name: "read_file".into(),
-            description: "Read a file.".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            deferred: false,
-            read_only: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }],
+        tools: vec![
+            StubTool::new("read_file")
+                .with_description("Read a file.")
+                .spec(),
+        ],
         max_output_tokens: Some(256),
         reasoning_effort: Some(ReasoningEffort::Medium),
         prompt_cache_key: None,

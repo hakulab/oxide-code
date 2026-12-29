@@ -431,6 +431,7 @@ impl Tool for LoadSkillTool {
             }),
             deferred: false,
             read_only: true,
+            parallel_safe: true,
             backgroundable: false,
             subagent_only: false,
             display_arg: Some("name".into()),

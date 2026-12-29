@@ -82,6 +82,7 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        parallel_safe: false,
         backgroundable: false,
         subagent_only: false,
         display_arg: None,
@@ -321,6 +322,7 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        parallel_safe: false,
         backgroundable: false,
         subagent_only: false,
         display_arg: Some("target".into()),
@@ -455,6 +457,7 @@ async fn invoke_command_updates_cached_manifest_when_output_carries_manifest() {
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: true,
+        parallel_safe: false,
         backgroundable: false,
         subagent_only: false,
         display_arg: None,
@@ -1415,6 +1418,7 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        parallel_safe: false,
         backgroundable: false,
         subagent_only: false,
         display_arg: None,
@@ -2175,7 +2179,9 @@ async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
             .await
             .expect("spawn remove-tool fixture"),
     );
-    let tool = PluginTool::new(Arc::clone(&client), client.manifest().tools[0].clone());
+    let mut fallback = client.manifest().tools[0].clone();
+    fallback.parallel_safe = true;
+    let tool = PluginTool::new(Arc::clone(&client), fallback);
     let mut registry = ToolRegistry::new();
     register_plugin_tools(&mut registry, &client);
     assert!(tool.spec().read_only);
@@ -2184,6 +2190,7 @@ async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
 
     client.reload().await.expect("restart plugin");
     assert!(!tool.spec().read_only);
+    assert!(!tool.spec().parallel_safe);
     assert!(!tool.is_available());
     assert!(registry.get("ping").is_none());
     assert_eq!(registry.specs(), Vec::<ToolSpec>::new());
@@ -2692,6 +2699,7 @@ async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: true,
             subagent_only: false,
             display_arg: None,
@@ -2702,6 +2710,7 @@ async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: None,
@@ -3090,6 +3099,7 @@ async fn plugin_client_and_plugin_tool_propagate_file_changes() {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: None,

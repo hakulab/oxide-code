@@ -8,7 +8,7 @@ mod tool_output;
 mod tools;
 mod turn;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -1478,29 +1478,31 @@ impl LoopState {
     fn append_cancelled_tool_results(
         &mut self,
         tool_call_ids: &[String],
-        mut tool_results: Vec<ContentBlock>,
+        tool_results: Vec<ContentBlock>,
         batch_loaded_skills: Vec<String>,
     ) {
-        let completed_ids: HashSet<String> = tool_results
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::ToolResult { call_id, .. } => Some(call_id.clone()),
+        let mut by_call_id: HashMap<String, ContentBlock> = tool_results
+            .into_iter()
+            .filter_map(|block| match &block {
+                ContentBlock::ToolResult { call_id, .. } => Some((call_id.clone(), block)),
                 _ => None,
             })
             .collect();
-        for call_id in tool_call_ids {
-            if !completed_ids.contains(call_id) {
-                tool_results.push(ContentBlock::ToolResult {
-                    call_id: call_id.clone(),
-                    content: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
-                    is_error: true,
-                });
-            }
-        }
-        if !tool_results.is_empty() {
-            self.messages.push(
-                Message::new(Role::User, tool_results).with_loaded_skills(batch_loaded_skills),
-            );
+        let ordered: Vec<ContentBlock> = tool_call_ids
+            .iter()
+            .map(|call_id| {
+                by_call_id
+                    .remove(call_id)
+                    .unwrap_or_else(|| ContentBlock::ToolResult {
+                        call_id: call_id.clone(),
+                        content: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+                        is_error: true,
+                    })
+            })
+            .collect();
+        if !ordered.is_empty() {
+            self.messages
+                .push(Message::new(Role::User, ordered).with_loaded_skills(batch_loaded_skills));
         }
     }
 }

@@ -229,6 +229,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Returns `true` when this invocation may run concurrently with other parallel-safe tool
+    /// calls in the same assistant turn. Defaults to `spec.parallel_safe`.
+    fn is_parallel_safe(&self, spec: &ToolSpec, _arguments: &Value) -> bool {
+        spec.parallel_safe
+    }
+
     /// Returns a concise single-line summary for `arguments` shown in tool call headers and
     /// permission prompts.
     fn display_summary(&self, spec: &ToolSpec, arguments: &Value) -> Option<String> {
@@ -356,6 +362,19 @@ impl ToolRegistry {
         }
     }
 
+    /// Returns whether invoking `name` with `arguments` may run concurrently with other
+    /// parallel-safe tool calls in the same assistant turn.
+    #[must_use]
+    pub(crate) fn is_parallel_safe(&self, name: &str, arguments: &Value) -> bool {
+        match name {
+            LOAD_TOOL_SCHEMAS_NAME => true,
+            EXIT_PLAN_MODE_TOOL_NAME => false,
+            _ => self
+                .get_with_spec(name)
+                .is_some_and(|(tool, spec)| tool.is_parallel_safe(&spec, arguments)),
+        }
+    }
+
     /// Returns the [`ToolSpec`] for every registered tool in deterministic name order.
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.available_specs_for_mode(false).collect()
@@ -433,6 +452,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
         }),
         deferred: false,
         read_only: true,
+        parallel_safe: true,
         backgroundable: false,
         subagent_only: false,
         display_arg: Some("names".to_owned()),
@@ -485,6 +505,7 @@ pub fn exit_plan_mode_spec() -> ToolSpec {
         }),
         deferred: false,
         read_only: true,
+        parallel_safe: false,
         backgroundable: false,
         subagent_only: false,
         display_arg: Some("summary".to_owned()),

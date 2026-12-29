@@ -6,7 +6,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::config::ProviderWire;
-use crate::test_support::test_provider_config;
+use crate::test_support::{StubTool, test_provider_config};
+use crate::tools::Tool as _;
 
 fn test_config(base_url: String) -> ProviderConfig {
     ProviderConfig {
@@ -59,16 +60,11 @@ async fn streams_reasoning_text_tool_call_and_usage() {
         model: "gpt-6.2".into(),
         system: Some("You are concise.".into()),
         messages: vec![Message::user("Hi")],
-        tools: vec![ToolSpec {
-            name: "read_file".into(),
-            description: "Read a file.".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            deferred: false,
-            read_only: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }],
+        tools: vec![
+            StubTool::new("read_file")
+                .with_description("Read a file.")
+                .spec(),
+        ],
         max_output_tokens: Some(256),
         reasoning_effort: Some(ReasoningEffort::High),
         prompt_cache_key: None,
@@ -347,6 +343,7 @@ fn replay_request() -> Request {
             }),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: None,

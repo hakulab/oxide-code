@@ -818,12 +818,8 @@ pub fn test_catalog_model(
 
 /// Minimal [`Tool`] stub returning configurable output and counting executions for tests.
 pub struct StubTool {
-    name: String,
-    description: String,
+    spec: ToolSpec,
     output: String,
-    deferred: bool,
-    read_only: bool,
-    subagent_only: bool,
     available: AtomicBool,
     calls: AtomicUsize,
 }
@@ -832,12 +828,18 @@ impl StubTool {
     /// Creates an eager stub tool named `name` that returns `"ok"`.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
-            description: "stub tool".into(),
+            spec: ToolSpec {
+                name: name.into(),
+                description: "stub tool".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: false,
+                parallel_safe: false,
+                backgroundable: false,
+                subagent_only: false,
+                display_arg: None,
+            },
             output: "ok".to_owned(),
-            deferred: false,
-            read_only: false,
-            subagent_only: false,
             available: AtomicBool::new(true),
             calls: AtomicUsize::new(0),
         }
@@ -846,7 +848,7 @@ impl StubTool {
     /// Overrides the tool description.
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
-        self.description = description.into();
+        self.spec.description = description.into();
         self
     }
 
@@ -860,21 +862,28 @@ impl StubTool {
     /// Marks the stub tool as deferred so its schema is loaded on demand.
     #[must_use]
     pub fn deferred(mut self) -> Self {
-        self.deferred = true;
+        self.spec.deferred = true;
         self
     }
 
     /// Marks the stub tool as read-only so it passes `read_only` tool filtering.
     #[must_use]
     pub fn read_only(mut self) -> Self {
-        self.read_only = true;
+        self.spec.read_only = true;
+        self
+    }
+
+    /// Marks the stub tool as safe to execute concurrently with other parallel-safe tool calls.
+    #[must_use]
+    pub fn parallel_safe(mut self) -> Self {
+        self.spec.parallel_safe = true;
         self
     }
 
     /// Marks the stub tool as subagent-only so it is hidden from the root agent.
     #[must_use]
     pub fn subagent_only(mut self) -> Self {
-        self.subagent_only = true;
+        self.spec.subagent_only = true;
         self
     }
 
@@ -892,16 +901,7 @@ impl StubTool {
 #[async_trait]
 impl Tool for StubTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            input_schema: json!({ "type": "object" }),
-            deferred: self.deferred,
-            read_only: self.read_only,
-            backgroundable: false,
-            subagent_only: self.subagent_only,
-            display_arg: None,
-        }
+        self.spec.clone()
     }
 
     fn is_available(&self) -> bool {

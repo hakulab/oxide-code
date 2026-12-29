@@ -251,6 +251,7 @@ mod tests {
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
                 read_only: true,
+                parallel_safe: true,
                 backgroundable: false,
                 subagent_only: false,
                 display_arg: None,

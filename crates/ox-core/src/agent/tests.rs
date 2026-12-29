@@ -1,6 +1,7 @@
 mod compaction;
 mod core;
 mod hooks;
+mod parallel;
 mod prompt_cache;
 mod skills;
 mod steering;
@@ -175,6 +176,7 @@ impl Tool for StubReadTool {
             }),
             deferred: false,
             read_only: true,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: Some("path".into()),
@@ -209,6 +211,7 @@ impl Tool for StubWriteTool {
             }),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: Some("path".into()),

@@ -488,6 +488,7 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: None,

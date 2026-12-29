@@ -3912,6 +3912,10 @@
             "description": "Unique tool name.",
             "type": "string"
           },
+          "parallel_safe": {
+            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
+            "type": "boolean"
+          },
           "read_only": {
             "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
             "type": "boolean"
@@ -4593,6 +4597,10 @@
           "name": {
             "description": "Unique tool name.",
             "type": "string"
+          },
+          "parallel_safe": {
+            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
+            "type": "boolean"
           },
           "read_only": {
             "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
@@ -5935,6 +5943,10 @@
           "name": {
             "description": "Unique tool name.",
             "type": "string"
+          },
+          "parallel_safe": {
+            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
+            "type": "boolean"
           },
           "read_only": {
             "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
@@ -7446,6 +7458,10 @@
       "name": {
         "description": "Unique tool name.",
         "type": "string"
+      },
+      "parallel_safe": {
+        "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
+        "type": "boolean"
       },
       "read_only": {
         "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",

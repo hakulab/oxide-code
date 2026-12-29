@@ -357,6 +357,7 @@ impl Tool for InvokeSubagentTool {
             }),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: Some("description".to_owned()),
@@ -365,6 +366,11 @@ impl Tool for InvokeSubagentTool {
 
     fn supports_background(&self) -> bool {
         self.team.is_some()
+    }
+
+    fn is_parallel_safe(&self, _spec: &ToolSpec, arguments: &Value) -> bool {
+        self.spawner
+            .is_read_only_invocation(arguments, &self.spawner.tools)
     }
 
     fn display_summary(&self, _spec: &ToolSpec, arguments: &Value) -> Option<String> {

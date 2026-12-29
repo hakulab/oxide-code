@@ -141,6 +141,7 @@ impl Tool for AskUserTool {
             }),
             deferred: false,
             read_only: true,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: Some("message".to_owned()),
