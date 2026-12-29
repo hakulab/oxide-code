@@ -1,0 +1,708 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use indoc::indoc;
+use ox_core::permissions::SessionMode as PermissionMode;
+use ox_core::test_support::TEST_MODEL;
+use ox_daemon::{DaemonClient, DaemonMode};
+use ox_jsonrpc::unix::bind_private_unix_listener;
+use ox_jsonrpc::{LineReader, Response, write_message};
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::UnixStream;
+
+use super::client_target::{
+    DaemonClientTargetRequest, DaemonOverrideMode, resolve_daemon_client_target_with,
+    validate_daemon_client_overrides,
+};
+use super::headless::bridge_stdio_to_unix;
+use super::{
+    format_uptime, load_daemon_and_attachment_config_from, resolve_attach_session_id,
+    stop_daemon_with_timeout,
+};
+use crate::{DaemonFlags, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
+
+#[test]
+fn load_daemon_and_attachment_config_reads_config_d_without_config_toml() {
+    let dir = TempDir::new().expect("tempdir");
+    let config_d = dir.path().join("config.d");
+    std::fs::create_dir_all(&config_d).expect("create config.d");
+    std::fs::write(
+        config_d.join("10-daemon.toml"),
+        indoc! {r#"
+            [daemon]
+            enabled = true
+            socket_path = "/tmp/custom-ox.sock"
+
+            [attachments]
+            max_bytes = 2048
+        "#},
+    )
+    .expect("write drop-in config");
+
+    let missing_config_toml = dir.path().join("config.toml");
+    let (daemon_cfg, max_bytes) =
+        load_daemon_and_attachment_config_from(None, Some(missing_config_toml))
+            .expect("load config.d drop-in");
+    assert_eq!(daemon_cfg.enabled, DaemonMode::Enabled);
+    assert_eq!(
+        daemon_cfg.socket_path,
+        Some(PathBuf::from("/tmp/custom-ox.sock"))
+    );
+    assert_eq!(max_bytes, 2048);
+}
+
+#[test]
+fn resolve_daemon_client_target_auto_mode_handles_local_ci_env_acp_and_overrides() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock = dir.path().join("d.sock");
+    let flags = DaemonFlags {
+        socket: Some(sock.clone()),
+        ..DaemonFlags::default()
+    };
+    let ws = WorkspaceArgs::default();
+    let storage = SessionStorageArgs::default();
+
+    let resolve = |mode, workspace: &WorkspaceArgs, env_pair: Option<(&str, &str)>| {
+        resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &flags,
+                detach: false,
+                workspace,
+                storage: &storage,
+                config_from_cli: false,
+                mode,
+            },
+            None,
+            |var| env_pair.and_then(|(k, v)| (k == var).then(|| v.to_owned())),
+        )
+        .expect("auto mode resolves")
+    };
+
+    assert_eq!(
+        resolve(DaemonOverrideMode::Chat, &ws, None)
+            .expect("chat auto enables daemon")
+            .socket_path,
+        sock
+    );
+    assert_eq!(
+        resolve(DaemonOverrideMode::Run, &ws, None)
+            .expect("run auto enables daemon")
+            .socket_path,
+        sock
+    );
+    assert!(resolve(DaemonOverrideMode::AcpBridge, &ws, None).is_none());
+    assert!(resolve(DaemonOverrideMode::Run, &ws, Some(("CI", "true"))).is_none());
+    assert!(resolve(DaemonOverrideMode::Run, &ws, Some(("OX_NO_DAEMON", "1"))).is_none());
+    assert!(resolve(DaemonOverrideMode::Run, &ws, Some(("OX_NO_DAEMON", "0"))).is_some());
+
+    let standalone_ws = WorkspaceArgs {
+        trust: true,
+        ..WorkspaceArgs::default()
+    };
+    assert!(resolve(DaemonOverrideMode::Run, &standalone_ws, None).is_none());
+}
+
+#[test]
+fn resolve_daemon_client_target_enforces_explicit_flags_and_disabled_config_precedence() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock = dir.path().join("d.sock");
+    let base_flags = DaemonFlags {
+        socket: Some(sock.clone()),
+        ..DaemonFlags::default()
+    };
+    let force_flags = DaemonFlags {
+        daemon: true,
+        no_daemon: false,
+        socket: Some(sock),
+    };
+    let ws = WorkspaceArgs::default();
+    let standalone_ws = WorkspaceArgs {
+        trust: true,
+        ..WorkspaceArgs::default()
+    };
+    let storage = SessionStorageArgs::default();
+
+    // Explicit `--daemon` overrides `OX_NO_DAEMON=1` and errors strictly on incompatible
+    // overrides.
+    let forced = resolve_daemon_client_target_with(
+        DaemonClientTargetRequest {
+            flags: &force_flags,
+            detach: false,
+            workspace: &ws,
+            storage: &storage,
+            config_from_cli: false,
+            mode: DaemonOverrideMode::AcpBridge,
+        },
+        None,
+        |var| (var == "OX_NO_DAEMON").then(|| "1".to_owned()),
+    )
+    .expect("explicit --daemon overrides OX_NO_DAEMON");
+    assert!(forced.is_some());
+
+    assert!(
+        resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &force_flags,
+                detach: false,
+                workspace: &standalone_ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            None,
+            |_| None,
+        )
+        .is_err()
+    );
+
+    // Explicit `[daemon].enabled = false` stays standalone, while `--detach` still forces the
+    // daemon.
+    let disabled_cfg = dir.path().join("disabled.toml");
+    std::fs::write(
+        &disabled_cfg,
+        indoc! {"
+            [daemon]
+            enabled = false
+        "},
+    )
+    .expect("write disabled cfg");
+    let disabled_res = resolve_daemon_client_target_with(
+        DaemonClientTargetRequest {
+            flags: &base_flags,
+            detach: false,
+            workspace: &ws,
+            storage: &storage,
+            config_from_cli: false,
+            mode: DaemonOverrideMode::Run,
+        },
+        Some(disabled_cfg.clone()),
+        |_| None,
+    )
+    .expect("disabled cfg resolves");
+    assert!(disabled_res.is_none());
+
+    let detach_forced = resolve_daemon_client_target_with(
+        DaemonClientTargetRequest {
+            flags: &base_flags,
+            detach: true,
+            workspace: &ws,
+            storage: &storage,
+            config_from_cli: false,
+            mode: DaemonOverrideMode::Run,
+        },
+        Some(disabled_cfg),
+        |_| None,
+    )
+    .expect("--detach forces daemon");
+    assert!(detach_forced.is_some());
+}
+
+#[test]
+fn resolve_daemon_client_target_enabled_mode_and_no_daemon_flag_precedence() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock = dir.path().join("d.sock");
+    let enabled_cfg = dir.path().join("enabled.toml");
+    std::fs::write(
+        &enabled_cfg,
+        indoc! {"
+            [daemon]
+            enabled = true
+        "},
+    )
+    .expect("write enabled cfg");
+    let base_flags = DaemonFlags {
+        socket: Some(sock.clone()),
+        ..DaemonFlags::default()
+    };
+    let no_daemon_flags = DaemonFlags {
+        no_daemon: true,
+        socket: Some(sock),
+        ..DaemonFlags::default()
+    };
+    let ws = WorkspaceArgs::default();
+    let standalone_ws = WorkspaceArgs {
+        trust: true,
+        ..WorkspaceArgs::default()
+    };
+    let storage = SessionStorageArgs::default();
+
+    // Explicit `[daemon].enabled = true` keeps daemon enabled in CI and ACP bridge mode, and
+    // rejects incompatible overrides strictly.
+    let ci_enabled = resolve_daemon_client_target_with(
+        DaemonClientTargetRequest {
+            flags: &base_flags,
+            detach: false,
+            workspace: &ws,
+            storage: &storage,
+            config_from_cli: false,
+            mode: DaemonOverrideMode::Run,
+        },
+        Some(enabled_cfg.clone()),
+        |var| (var == "CI").then(|| "true".to_owned()),
+    )
+    .expect("enabled mode in CI resolves");
+    assert!(ci_enabled.is_some());
+
+    let acp_enabled = resolve_daemon_client_target_with(
+        DaemonClientTargetRequest {
+            flags: &base_flags,
+            detach: false,
+            workspace: &ws,
+            storage: &storage,
+            config_from_cli: false,
+            mode: DaemonOverrideMode::AcpBridge,
+        },
+        Some(enabled_cfg.clone()),
+        |_| None,
+    )
+    .expect("enabled mode for ACP resolves");
+    assert!(acp_enabled.is_some());
+
+    assert!(
+        resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &base_flags,
+                detach: false,
+                workspace: &standalone_ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            Some(enabled_cfg.clone()),
+            |_| None,
+        )
+        .is_err()
+    );
+
+    // Explicit `--no-daemon` disables daemon under both Auto and Enabled.
+    for cfg in [None, Some(enabled_cfg)] {
+        let opted_out = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &no_daemon_flags,
+                detach: false,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            cfg,
+            |_| None,
+        )
+        .expect("--no-daemon resolves");
+        assert!(opted_out.is_none());
+    }
+}
+
+#[test]
+fn resolve_daemon_client_target_reports_distinct_detach_errors_for_flag_and_env() {
+    let ws = WorkspaceArgs::default();
+    let storage = SessionStorageArgs::default();
+
+    let cases = [
+        (
+            "--no-daemon only",
+            true,
+            None,
+            "--detach cannot be used with --no-daemon",
+            "OX_NO_DAEMON",
+        ),
+        (
+            "OX_NO_DAEMON only",
+            false,
+            Some("1"),
+            "OX_NO_DAEMON",
+            "--detach cannot be used with --no-daemon",
+        ),
+        (
+            "--no-daemon overrides OX_NO_DAEMON",
+            true,
+            Some("1"),
+            "--detach cannot be used with --no-daemon",
+            "OX_NO_DAEMON",
+        ),
+    ];
+
+    for (label, no_daemon, env_val, expected, forbidden) in cases {
+        let flags = DaemonFlags {
+            no_daemon,
+            ..DaemonFlags::default()
+        };
+        let Err(err) = resolve_daemon_client_target_with(
+            DaemonClientTargetRequest {
+                flags: &flags,
+                detach: true,
+                workspace: &ws,
+                storage: &storage,
+                config_from_cli: false,
+                mode: DaemonOverrideMode::Run,
+            },
+            None,
+            |var| {
+                (var == "OX_NO_DAEMON")
+                    .then_some(env_val)
+                    .flatten()
+                    .map(str::to_owned)
+            },
+        ) else {
+            panic!("case `{label}`: --detach with disabled daemon must error");
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected),
+            "case `{label}`: expected `{expected}` in `{msg}`"
+        );
+        assert!(
+            !msg.contains(forbidden),
+            "case `{label}`: unexpected `{forbidden}` in `{msg}`"
+        );
+    }
+}
+
+#[test]
+fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
+    let storage = SessionStorageArgs::default();
+    let mut ws = WorkspaceArgs {
+        provider: ProviderArgs {
+            model: Some("fast".to_owned()),
+            ..ProviderArgs::default()
+        },
+        cwd: Some(PathBuf::from("/tmp")),
+        max_turns: None,
+        trust: false,
+        mode: Some(PermissionMode::Plan),
+    };
+    validate_daemon_client_overrides(&ws, &storage, false, DaemonOverrideMode::Run)
+        .expect("run mode allows cwd, model, and mode");
+
+    let acp_err =
+        validate_daemon_client_overrides(&ws, &storage, false, DaemonOverrideMode::AcpBridge)
+            .expect_err("acp bridge rejects cwd, model, and mode");
+    let acp_msg = acp_err.to_string();
+    assert!(acp_msg.contains("--cwd"));
+    assert!(acp_msg.contains("--model"));
+    assert!(acp_msg.contains("--mode"));
+
+    // `--trust` is rejected in run, chat, and ACP bridge modes to avoid widening daemon trust.
+    ws.trust = true;
+    for mode in [
+        DaemonOverrideMode::Run,
+        DaemonOverrideMode::Chat,
+        DaemonOverrideMode::AcpBridge,
+    ] {
+        let err = validate_daemon_client_overrides(&ws, &storage, false, mode)
+            .expect_err("daemon client mode must reject --trust");
+        let msg = err.to_string();
+        assert!(msg.contains("--trust"), "{msg}");
+        assert!(msg.contains("trusted.toml"), "{msg}");
+        assert!(msg.contains("--no-daemon"), "{msg}");
+    }
+    ws.trust = false;
+
+    // `OX_CONFIG` (`config_from_cli == false`) is allowed while CLI `--config`, `--session-db`,
+    // and `--no-session` are daemon-startup-only flags.
+    let mut cfg_ws = WorkspaceArgs::default();
+    cfg_ws.provider.config = Some(PathBuf::from("/tmp/ox.toml"));
+    for mode in [
+        DaemonOverrideMode::Run,
+        DaemonOverrideMode::Chat,
+        DaemonOverrideMode::AcpBridge,
+    ] {
+        validate_daemon_client_overrides(&cfg_ws, &storage, false, mode)
+            .expect("OX_CONFIG env var must be allowed in daemon client mode");
+    }
+
+    let custom_storage = SessionStorageArgs {
+        no_session: true,
+        session_db: Some(PathBuf::from("/tmp/sessions.db")),
+    };
+    for mode in [
+        DaemonOverrideMode::Run,
+        DaemonOverrideMode::Chat,
+        DaemonOverrideMode::AcpBridge,
+    ] {
+        let err = validate_daemon_client_overrides(&cfg_ws, &custom_storage, true, mode)
+            .expect_err("daemon client mode must reject startup-only overrides");
+        let msg = err.to_string();
+        assert!(msg.contains("--config"), "{msg}");
+        assert!(msg.contains("--session-db"), "{msg}");
+        assert!(msg.contains("--no-session"), "{msg}");
+        assert!(msg.contains("ox daemon start"), "{msg}");
+    }
+
+    ws.provider.profile = Some("reviewer".to_owned());
+    ws.max_turns = Some(5);
+    let run_err = validate_daemon_client_overrides(&ws, &storage, false, DaemonOverrideMode::Run)
+        .expect_err("run mode rejects profile and max-turns");
+    let run_msg = run_err.to_string();
+    assert!(run_msg.contains("--profile"));
+    assert!(run_msg.contains("--max-turns"));
+}
+
+#[tokio::test]
+async fn bridge_stdio_to_unix_exits_when_daemon_closes_while_stdin_stays_open() {
+    const PAYLOAD: &str = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+
+    let (client_stream, server_stream) = UnixStream::pair().expect("unix stream pair");
+    let (_stdin_tx, stdin_rx) = tokio::io::duplex(64);
+    let (mut stdout_rx, stdout_tx) = tokio::io::duplex(64);
+
+    let server = tokio::spawn(async move {
+        let mut writer = server_stream;
+        writer
+            .write_all(format!("{PAYLOAD}\n").as_bytes())
+            .await
+            .expect("write daemon line");
+        writer.shutdown().await.expect("shutdown daemon write");
+        drop(writer);
+    });
+
+    let bridge = bridge_stdio_to_unix(stdin_rx, stdout_tx, client_stream);
+    tokio::time::timeout(Duration::from_secs(2), bridge)
+        .await
+        .expect("bridge should exit promptly when daemon closes")
+        .expect("bridge ok");
+    server.await.expect("server join");
+
+    let mut reader = LineReader::new(&mut stdout_rx);
+    let line = reader
+        .read_line()
+        .await
+        .expect("read stdout")
+        .expect("daemon line forwarded");
+    assert_eq!(line, PAYLOAD);
+}
+
+#[tokio::test]
+async fn stop_daemon_with_timeout_errors_when_socket_remains_live() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("stuck.sock");
+    let server = spawn_mock_stop_daemon(sock_path.clone(), std::process::id(), true, None);
+
+    let mut out = Vec::new();
+    let err = stop_daemon_with_timeout(&sock_path, false, Duration::from_millis(80), &mut out)
+        .await
+        .expect_err("stuck daemon must time out");
+    assert!(err.to_string().contains("timed out waiting for ox daemon"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn stop_daemon_with_timeout_waits_for_pid_exit_after_socket_disconnect() {
+    // 1. Passing case: socket closes immediately, then the stdin-gated child exits after the
+    // disconnect signal.
+    let dir = TempDir::new().expect("tempdir");
+    let sock_pass = dir.path().join("pass.sock");
+    let mut short_child = tokio::process::Command::new("cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn short child");
+    let short_stdin = short_child.stdin.take().expect("short child stdin");
+    let short_pid = short_child.id().expect("short child pid");
+    let (disconnect_tx, disconnect_rx) = tokio::sync::oneshot::channel();
+    let reaper = tokio::spawn(async move {
+        _ = disconnect_rx.await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(short_stdin);
+        _ = short_child.wait().await;
+    });
+
+    let server = spawn_mock_stop_daemon(sock_pass.clone(), short_pid, false, Some(disconnect_tx));
+    let mut out = Vec::new();
+    stop_daemon_with_timeout(&sock_pass, false, Duration::from_secs(2), &mut out)
+        .await
+        .expect("stop should succeed once PID exits");
+    assert!(
+        !ox_sys::process::is_pid_alive(short_pid),
+        "reported PID {short_pid} must be dead when stop_daemon_with_timeout returns"
+    );
+    _ = server.await;
+    _ = reaper.await;
+
+    // 2. Timeout case: socket closes immediately, but the reported PID outlives the timeout.
+    let sock_timeout = dir.path().join("timeout.sock");
+    let mut long_child = tokio::process::Command::new("sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn long child");
+    let long_pid = long_child.id().expect("long child pid");
+
+    let server = spawn_mock_stop_daemon(sock_timeout.clone(), long_pid, false, None);
+    let mut out = Vec::new();
+    let err = stop_daemon_with_timeout(&sock_timeout, false, Duration::from_millis(100), &mut out)
+        .await
+        .expect_err("stop must time out while PID remains alive");
+    assert!(err.to_string().contains("timed out waiting for ox daemon"));
+    _ = server.await;
+    _ = long_child.start_kill();
+    _ = long_child.wait().await;
+}
+
+fn spawn_mock_stop_daemon(
+    sock_path: PathBuf,
+    reported_pid: u32,
+    keep_alive: bool,
+    on_disconnect: Option<tokio::sync::oneshot::Sender<()>>,
+) -> tokio::task::JoinHandle<()> {
+    let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
+    tokio::spawn(async move {
+        let _socket_guard = guard;
+        if let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = LineReader::new(read_half);
+            while let Ok(Some(line)) = reader.read_line().await {
+                if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                    && let Some(id) = req.id
+                {
+                    let result = if req.method == "daemon/status" {
+                        json!({
+                            "pid": reported_pid,
+                            "version": "0.0.0",
+                            "socketPath": sock_path.display().to_string(),
+                            "startedAt": "2026-01-01T00:00:00Z",
+                            "uptimeSecs": 0,
+                            "autoStarted": false,
+                            "attachedClients": 1,
+                            "liveSessions": 0,
+                            "activeStandingHooks": 0,
+                        })
+                    } else {
+                        json!({ "ok": true })
+                    };
+                    _ = write_message(&mut write_half, &Response::ok(id, result)).await;
+                    if req.method == "daemon/shutdown" {
+                        break;
+                    }
+                }
+            }
+        }
+        if keep_alive {
+            while listener.accept().await.is_ok() {}
+        } else {
+            drop(listener);
+            if let Some(tx) = on_disconnect {
+                _ = tx.send(());
+            }
+        }
+    })
+}
+
+#[test]
+fn format_uptime_renders_human_readable_units() {
+    assert_eq!(format_uptime(0), "0s");
+    assert_eq!(format_uptime(45), "45s");
+    assert_eq!(format_uptime(60), "1m");
+    assert_eq!(format_uptime(192), "3m 12s");
+    assert_eq!(format_uptime(3_600), "1h");
+    assert_eq!(format_uptime(8_100), "2h 15m");
+    assert_eq!(format_uptime(86_400), "1d");
+    assert_eq!(format_uptime(187_200), "2d 4h");
+}
+
+#[tokio::test]
+async fn resolve_attach_session_id_handles_explicit_zero_one_and_multiple_sessions() {
+    async fn mock_daemon_with_sessions(
+        sessions: serde_json::Value,
+    ) -> (TempDir, DaemonClient, tokio::task::JoinHandle<()>) {
+        let dir = TempDir::new().expect("tempdir");
+        let sock_path = dir.path().join("attach-mock.sock");
+        let (listener, guard) = bind_private_unix_listener(&sock_path).expect("bind mock daemon");
+        let server = tokio::spawn(async move {
+            let _socket_guard = guard;
+            if let Ok((stream, _)) = listener.accept().await {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = LineReader::new(read_half);
+                while let Ok(Some(line)) = reader.read_line().await {
+                    if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                        && let Some(id) = req.id
+                    {
+                        let reply = Response::ok(id, json!({ "sessions": sessions }));
+                        _ = write_message(&mut write_half, &reply).await;
+                    }
+                }
+            }
+        });
+        let client = DaemonClient::connect(&sock_path)
+            .await
+            .expect("connect mock daemon");
+        (dir, client, server)
+    }
+
+    // Explicit session ID returns immediately without querying the daemon.
+    let (_dir, mut client, server) = mock_daemon_with_sessions(json!([])).await;
+    let explicit = resolve_attach_session_id(&mut client, Some("explicit-id".into()))
+        .await
+        .expect("explicit session id");
+    assert_eq!(explicit, "explicit-id");
+    server.abort();
+
+    // Zero live sessions fails with actionable guidance.
+    let (_dir, mut client, server) = mock_daemon_with_sessions(json!([])).await;
+    let empty_err = resolve_attach_session_id(&mut client, None)
+        .await
+        .expect_err("zero live sessions must fail");
+    assert!(empty_err.to_string().contains("no live daemon sessions"));
+    server.abort();
+
+    // Single live session auto-selects its session ID.
+    let one_session = json!([{
+        "sessionId": "solo-session",
+        "state": "idle",
+        "cwd": "/tmp/work",
+        "model": TEST_MODEL,
+        "mode": "manual",
+        "attachedClients": 0,
+        "title": "Solo task",
+        "latestSeq": 1
+    }]);
+    let (_dir, mut client, server) = mock_daemon_with_sessions(one_session).await;
+    let selected = resolve_attach_session_id(&mut client, None)
+        .await
+        .expect("single live session auto-selects");
+    assert_eq!(selected, "solo-session");
+    server.abort();
+
+    // Multiple live sessions fails and lists each candidate with instructions.
+    let many_sessions = json!([
+        {
+            "sessionId": "session-1",
+            "state": "idle",
+            "cwd": "/tmp/alpha",
+            "model": TEST_MODEL,
+            "mode": "manual",
+            "attachedClients": 0,
+            "title": "First",
+            "latestSeq": 2
+        },
+        {
+            "sessionId": "session-2",
+            "state": "running",
+            "cwd": "/tmp/beta",
+            "model": TEST_MODEL,
+            "mode": "plan",
+            "attachedClients": 1,
+            "title": null,
+            "latestSeq": 5
+        }
+    ]);
+    let (_dir, mut client, server) = mock_daemon_with_sessions(many_sessions).await;
+    let many_err = resolve_attach_session_id(&mut client, None)
+        .await
+        .expect_err("multiple live sessions must fail");
+    let msg = many_err.to_string();
+    assert!(msg.contains("ox attach <session-id>"), "{msg}");
+    assert!(msg.contains("session-1 [idle] /tmp/alpha (First)"), "{msg}");
+    assert!(
+        msg.contains("session-2 [running] /tmp/beta ((untitled))"),
+        "{msg}"
+    );
+    server.abort();
+}
