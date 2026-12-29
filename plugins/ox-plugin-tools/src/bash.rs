@@ -82,6 +82,7 @@ pub(crate) fn spec() -> ToolDefinition {
         }),
         deferred: false,
         read_only: false,
+        parallel_safe: false,
         backgroundable: true,
         subagent_only: false,
         display_arg: Some("command".to_owned()),

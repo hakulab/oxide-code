@@ -40,6 +40,7 @@ impl Tool for PluginTool {
             .unwrap_or_else(|| {
                 let mut removed = self.fallback_spec.clone();
                 removed.read_only = false;
+                removed.parallel_safe = false;
                 removed
             })
     }

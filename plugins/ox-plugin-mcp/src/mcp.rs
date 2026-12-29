@@ -281,6 +281,7 @@ impl McpClient {
                     .as_ref()
                     .and_then(|annotations| annotations.read_only_hint)
                     .unwrap_or(false),
+                parallel_safe: false,
                 backgroundable: false,
                 subagent_only,
                 display_arg: None,

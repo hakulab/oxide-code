@@ -7,7 +7,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::config::ProviderWire;
 use crate::message::AttachmentSource;
-use crate::test_support::test_provider_config;
+use crate::test_support::{StubTool, test_provider_config};
+use crate::tools::Tool as _;
 
 fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
     ProviderConfig {
@@ -92,16 +93,11 @@ async fn streams_thinking_signature_text_tool_use_and_usage() {
         model: "claude-sonnet-5-5".into(),
         system: Some("Be concise.".into()),
         messages: vec![Message::user("Read README.md")],
-        tools: vec![ToolSpec {
-            name: "read_file".into(),
-            description: "Read a file.".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            deferred: false,
-            read_only: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }],
+        tools: vec![
+            StubTool::new("read_file")
+                .with_description("Read a file.")
+                .spec(),
+        ],
         max_output_tokens: Some(1024),
         reasoning_effort: Some(ReasoningEffort::High),
         prompt_cache_key: None,
@@ -483,16 +479,11 @@ fn replay_request() -> Request {
                 }],
             ),
         ],
-        tools: vec![ToolSpec {
-            name: "read_file".into(),
-            description: "Read a file.".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            deferred: false,
-            read_only: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }],
+        tools: vec![
+            StubTool::new("read_file")
+                .with_description("Read a file.")
+                .spec(),
+        ],
         max_output_tokens: None,
         reasoning_effort: Some(ReasoningEffort::Max),
         prompt_cache_key: None,

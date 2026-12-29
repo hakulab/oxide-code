@@ -46,6 +46,7 @@ impl Tool for EchoTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: None,

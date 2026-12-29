@@ -335,6 +335,10 @@ pub struct ToolDefinition {
     /// When `true`, the tool does not modify state and stays available under `read_only` filtering.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// When `true`, invocations of this tool may run concurrently with other `parallel_safe`
+    /// tools within the same assistant turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel_safe: bool,
     /// When `true`, foreground invocations of this tool can be promoted to background execution
     /// via `task/detach`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

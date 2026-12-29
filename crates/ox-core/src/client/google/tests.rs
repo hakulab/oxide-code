@@ -54,6 +54,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
             input_schema: serde_json::json!({"type": "object"}),
             deferred: false,
             read_only: false,
+            parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
             display_arg: None,

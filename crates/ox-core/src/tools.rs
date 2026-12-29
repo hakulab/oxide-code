@@ -229,6 +229,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Returns `true` when this invocation may run concurrently with other parallel-safe tool
+    /// calls in the same assistant turn. Defaults to `spec.parallel_safe`.
+    fn is_parallel_safe(&self, spec: &ToolSpec, _arguments: &Value) -> bool {
+        spec.parallel_safe
+    }
+
     /// Returns a concise single-line summary for `arguments` shown in tool call headers and
     /// permission prompts.
     fn display_summary(&self, spec: &ToolSpec, arguments: &Value) -> Option<String> {
@@ -433,6 +439,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
         }),
         deferred: false,
         read_only: true,
+        parallel_safe: true,
         backgroundable: false,
         subagent_only: false,
         display_arg: Some("names".to_owned()),
@@ -485,6 +492,7 @@ pub fn exit_plan_mode_spec() -> ToolSpec {
         }),
         deferred: false,
         read_only: true,
+        parallel_safe: false,
         backgroundable: false,
         subagent_only: false,
         display_arg: Some("summary".to_owned()),

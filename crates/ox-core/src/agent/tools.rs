@@ -1,10 +1,11 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use futures_util::StreamExt as _;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
@@ -29,6 +30,8 @@ use crate::tools::{
 };
 use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
 
+const MAX_PARALLEL_TOOL_CALLS: usize = 8;
+
 struct ProgressGuard(Arc<Mutex<Option<WeakUnboundedSender<AgentEvent>>>>);
 
 impl Drop for ProgressGuard {
@@ -37,20 +40,20 @@ impl Drop for ProgressGuard {
     }
 }
 
-struct PreparedToolCall<'a> {
-    id: &'a str,
-    name: &'a str,
+struct PreparedToolCall {
+    id: String,
+    name: String,
     tool: Option<Arc<dyn Tool>>,
     spec: Option<ToolSpec>,
 }
 
-impl<'a> PreparedToolCall<'a> {
-    fn resolve(ctx: &RunContext, id: &'a str, name: &'a str) -> Self {
+impl PreparedToolCall {
+    fn resolve(ctx: &RunContext, id: String, name: String) -> Self {
         let (tool, spec) = if name == LOAD_TOOL_SCHEMAS_NAME {
             (None, Some(load_tool_schemas_spec()))
         } else if name == EXIT_PLAN_MODE_TOOL_NAME {
             (None, Some(exit_plan_mode_spec()))
-        } else if let Some((tool, spec)) = ctx.runtime.tools.get_with_spec(name) {
+        } else if let Some((tool, spec)) = ctx.runtime.tools.get_with_spec(&name) {
             (Some(tool), Some(spec))
         } else {
             (None, None)
@@ -71,6 +74,13 @@ impl<'a> PreparedToolCall<'a> {
         self.spec.as_ref().is_some_and(|spec| spec.deferred)
     }
 
+    fn is_parallel_safe(&self, arguments: &Value) -> bool {
+        if let (Some(tool), Some(spec)) = (&self.tool, &self.spec) {
+            return tool.is_parallel_safe(spec, arguments);
+        }
+        self.spec.as_ref().is_some_and(|spec| spec.parallel_safe)
+    }
+
     fn display_summary(&self, arguments: &Value) -> Option<String> {
         if let (Some(tool), Some(spec)) = (&self.tool, &self.spec) {
             return tool.display_summary(spec, arguments);
@@ -81,6 +91,36 @@ impl<'a> PreparedToolCall<'a> {
             .and_then(|spec| spec.display_arg.as_deref());
         ox_protocol::display::extract_display_summary(display_arg, arguments)
     }
+}
+
+struct ReadyCall {
+    idx: usize,
+    call: PreparedToolCall,
+    arguments: Value,
+    pre_context: Option<String>,
+}
+
+struct CompletedCall {
+    idx: usize,
+    call: PreparedToolCall,
+    arguments: Value,
+    pre_context: Option<String>,
+    output: ToolOutput,
+    activated_deferred: Vec<String>,
+    duration_ms: u64,
+}
+
+struct DowngradedCall {
+    call: PreparedToolCall,
+    arguments: Value,
+    pre_context: Option<String>,
+}
+
+struct WavePreFlight {
+    slots: Vec<Option<ContentBlock>>,
+    ready_calls: Vec<ReadyCall>,
+    downgraded: Option<DowngradedCall>,
+    closed: bool,
 }
 
 struct ToolBatchState<'a> {
@@ -145,9 +185,13 @@ pub(super) async fn execute_tools(
         detach,
     };
     let mut tool_results = Vec::with_capacity(tool_calls.len());
+    let mut pending: VecDeque<(String, String, Value)> = tool_calls.into();
 
-    for (id, name, mut arguments) in tool_calls {
+    while !pending.is_empty() {
         if state.cancel.is_some_and(CancellationToken::is_cancelled) {
+            let Some((id, name, _)) = pending.pop_front() else {
+                break;
+            };
             let output = ToolOutput::error(CANCELLED_BY_USER_MESSAGE);
             if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
                 return ToolBatchResult {
@@ -159,45 +203,29 @@ pub(super) async fn execute_tools(
             continue;
         }
 
-        let (call, pre_blocked, pre_context) =
-            prepare_tool_call(ctx, &state, &id, &name, &mut arguments).await;
-        let summary = call.display_summary(&arguments);
+        let is_parallel_wave = pending.len() >= 2
+            && is_call_parallel_safe(ctx, &pending[0].1, &pending[0].2)
+            && is_call_parallel_safe(ctx, &pending[1].1, &pending[1].2);
 
-        if ctx
-            .tx
-            .send(AgentEvent::ToolCallStart {
-                id: id.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-                summary: summary.clone(),
-            })
-            .is_err()
-        {
-            return ToolBatchResult {
-                tool_results,
-                batch_loaded_skills: state.batch_loaded_skills,
-                closed: true,
-            };
-        }
-
-        let output = if let Some(out) = pre_blocked {
-            out
-        } else {
-            tokio::select! {
-                biased;
-                () = cancelled_or_pending(state.cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
-                output = run_single_tool(
-                    ctx,
-                    &mut state,
-                    &call,
-                    &arguments,
-                    summary.as_deref(),
-                    pre_context,
-                ) => output,
+        let keep_open = if is_parallel_wave {
+            let mut wave = Vec::with_capacity(pending.len());
+            while pending
+                .front()
+                .is_some_and(|(_, name, args)| is_call_parallel_safe(ctx, name, args))
+            {
+                if let Some(call) = pending.pop_front() {
+                    wave.push(call);
+                }
             }
+            execute_parallel_wave(ctx, &mut state, &mut tool_results, &mut pending, wave).await
+        } else {
+            let Some((id, name, arguments)) = pending.pop_front() else {
+                break;
+            };
+            execute_sequential_call(ctx, &mut state, &mut tool_results, id, name, arguments).await
         };
 
-        if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
+        if !keep_open {
             return ToolBatchResult {
                 tool_results,
                 batch_loaded_skills: state.batch_loaded_skills,
@@ -251,6 +279,418 @@ pub(super) fn load_pinned_skills(
     CachedPinnedSkills { names, block }
 }
 
+fn is_call_parallel_safe(ctx: &RunContext, name: &str, arguments: &Value) -> bool {
+    if name == LOAD_TOOL_SCHEMAS_NAME {
+        return load_tool_schemas_spec().parallel_safe;
+    }
+    if name == EXIT_PLAN_MODE_TOOL_NAME {
+        return exit_plan_mode_spec().parallel_safe;
+    }
+    ctx.runtime
+        .tools
+        .get_with_spec(name)
+        .is_some_and(|(tool, spec)| tool.is_parallel_safe(&spec, arguments))
+}
+
+async fn execute_sequential_call(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    tool_results: &mut Vec<ContentBlock>,
+    id: String,
+    name: String,
+    mut arguments: Value,
+) -> bool {
+    let (call, pre_blocked, pre_context) =
+        prepare_tool_call(ctx, state, id, name, &mut arguments).await;
+    finish_sequential_call(
+        ctx,
+        state,
+        tool_results,
+        call,
+        arguments,
+        pre_blocked,
+        pre_context,
+    )
+    .await
+}
+
+async fn finish_sequential_call(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    tool_results: &mut Vec<ContentBlock>,
+    call: PreparedToolCall,
+    arguments: Value,
+    pre_blocked: Option<ToolOutput>,
+    pre_context: Option<String>,
+) -> bool {
+    let summary = call.display_summary(&arguments);
+    if ctx
+        .tx
+        .send(AgentEvent::ToolCallStart {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: arguments.clone(),
+            summary: summary.clone(),
+        })
+        .is_err()
+    {
+        return false;
+    }
+
+    let output = if let Some(out) = pre_blocked {
+        out
+    } else {
+        tokio::select! {
+            biased;
+            () = cancelled_or_pending(state.cancel) => {
+                ToolOutput::error(CANCELLED_BY_USER_MESSAGE)
+            }
+            output = run_single_tool(
+                ctx,
+                state,
+                &call,
+                &arguments,
+                summary.as_deref(),
+                pre_context,
+            ) => output,
+        }
+    };
+
+    emit_tool_result(ctx, tool_results, call.id, call.name, output)
+}
+
+async fn execute_parallel_wave(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    tool_results: &mut Vec<ContentBlock>,
+    pending: &mut VecDeque<(String, String, Value)>,
+    mut wave: Vec<(String, String, Value)>,
+) -> bool {
+    let mut pre = preflight_parallel_wave(ctx, state, pending, &mut wave).await;
+    let mut activated_deferred = vec![Vec::new(); wave.len()];
+
+    if !pre.closed && !state.cancel.is_some_and(CancellationToken::is_cancelled) {
+        let mut launchable = Vec::with_capacity(pre.ready_calls.len());
+        for ready in pre.ready_calls {
+            if let Some(blocked) =
+                plan_mode_blocked_output(ctx, &ready.call.name, ready.call.read_only())
+            {
+                if !store_wave_result(
+                    ctx,
+                    &mut pre.slots[ready.idx],
+                    ready.call.id,
+                    ready.call.name,
+                    blocked,
+                ) {
+                    pre.closed = true;
+                    break;
+                }
+            } else {
+                launchable.push(ready);
+            }
+        }
+
+        if !pre.closed && !launchable.is_empty() {
+            pre.closed = run_parallel_wave_phase_b(
+                ctx,
+                state,
+                launchable,
+                &mut pre.slots,
+                &mut activated_deferred,
+            )
+            .await;
+        }
+    }
+
+    let closed = commit_parallel_wave(
+        ctx,
+        tool_results,
+        wave,
+        pre.slots,
+        activated_deferred,
+        pre.closed,
+    );
+    if closed {
+        return false;
+    }
+
+    if let Some(downgraded) = pre.downgraded {
+        if state.cancel.is_some_and(CancellationToken::is_cancelled) {
+            return emit_tool_result(
+                ctx,
+                tool_results,
+                downgraded.call.id,
+                downgraded.call.name,
+                ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
+            );
+        }
+        return finish_sequential_call(
+            ctx,
+            state,
+            tool_results,
+            downgraded.call,
+            downgraded.arguments,
+            None,
+            downgraded.pre_context,
+        )
+        .await;
+    }
+
+    true
+}
+
+async fn preflight_parallel_wave(
+    ctx: &RunContext,
+    state: &ToolBatchState<'_>,
+    pending: &mut VecDeque<(String, String, Value)>,
+    wave: &mut Vec<(String, String, Value)>,
+) -> WavePreFlight {
+    let wave_len = wave.len();
+    let mut slots = vec![None; wave_len];
+    let mut ready_calls = Vec::with_capacity(wave_len);
+    let mut downgraded = None;
+    let mut closed = false;
+
+    for idx in 0..wave_len {
+        if state.cancel.is_some_and(CancellationToken::is_cancelled) {
+            break;
+        }
+
+        let id = wave[idx].0.clone();
+        let name = wave[idx].1.clone();
+        let (call, pre_blocked, pre_context) =
+            prepare_tool_call(ctx, state, id, name, &mut wave[idx].2).await;
+
+        if pre_blocked.is_none() && !call.is_parallel_safe(&wave[idx].2) {
+            let tail: Vec<_> = wave.drain(idx + 1..).collect();
+            for item in tail.into_iter().rev() {
+                pending.push_front(item);
+            }
+            let (_, _, downgraded_args) = wave.pop().expect("downgraded element at idx");
+            slots.truncate(idx);
+            downgraded = Some(DowngradedCall {
+                call,
+                arguments: downgraded_args,
+                pre_context,
+            });
+            break;
+        }
+
+        let arguments = &wave[idx].2;
+        let summary = call.display_summary(arguments);
+        if ctx
+            .tx
+            .send(AgentEvent::ToolCallStart {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: arguments.clone(),
+                summary: summary.clone(),
+            })
+            .is_err()
+        {
+            closed = true;
+            break;
+        }
+
+        if let Some(output) = pre_blocked {
+            if !store_wave_result(ctx, &mut slots[idx], call.id, call.name, output) {
+                closed = true;
+                break;
+            }
+            continue;
+        }
+
+        let read_only = call.read_only();
+        let perm_blocked = tokio::select! {
+            biased;
+            () = cancelled_or_pending(state.cancel) => break,
+            out = check_tool_permission(
+                ctx,
+                state,
+                &call.id,
+                &call.name,
+                arguments,
+                summary.as_deref(),
+                read_only,
+            ) => out,
+        };
+
+        let blocked = perm_blocked.or_else(|| plan_mode_blocked_output(ctx, &call.name, read_only));
+        if let Some(output) = blocked {
+            if !store_wave_result(ctx, &mut slots[idx], call.id, call.name, output) {
+                closed = true;
+                break;
+            }
+            continue;
+        }
+
+        ready_calls.push(ReadyCall {
+            idx,
+            call,
+            arguments: arguments.clone(),
+            pre_context,
+        });
+    }
+
+    WavePreFlight {
+        slots,
+        ready_calls,
+        downgraded,
+        closed,
+    }
+}
+
+async fn run_parallel_wave_phase_b(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    ready_calls: Vec<ReadyCall>,
+    slots: &mut [Option<ContentBlock>],
+    activated_deferred: &mut [Vec<String>],
+) -> bool {
+    let cancel = state.cancel;
+    let detach = state.detach;
+    let mut in_flight =
+        futures_util::stream::iter(ready_calls.into_iter().map(|ready| async move {
+            let started = Instant::now();
+            let (mut output, activated) =
+                dispatch_allowed_tool(ctx, cancel, detach, &ready.call, &ready.arguments).await;
+            cap_tool_output(ctx, &ready.call.name, &ready.call.id, &mut output).await;
+            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            CompletedCall {
+                idx: ready.idx,
+                call: ready.call,
+                arguments: ready.arguments,
+                pre_context: ready.pre_context,
+                output,
+                activated_deferred: activated,
+                duration_ms,
+            }
+        }))
+        .buffer_unordered(MAX_PARALLEL_TOOL_CALLS);
+
+    let mut closed = false;
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel) => break,
+            () = ctx.tx.closed() => {
+                closed = true;
+                break;
+            }
+            next = in_flight.next() => next,
+        };
+        let Some(mut completed) = next else {
+            break;
+        };
+
+        let read_only = completed.call.read_only();
+        let post_context = tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel) => break,
+            () = ctx.tx.closed() => {
+                closed = true;
+                break;
+            }
+            post = run_post_tool_hooks(
+                ctx,
+                state.last_assistant_message,
+                &completed.call.name,
+                &completed.arguments,
+                &completed.output,
+                read_only,
+                completed.duration_ms,
+            ) => post,
+        };
+
+        finalize_tool_output(
+            ctx,
+            state,
+            &completed.call.name,
+            &completed.arguments,
+            &mut completed.output,
+            completed.pre_context,
+            post_context,
+        );
+        activated_deferred[completed.idx] = completed.activated_deferred;
+        if !store_wave_result(
+            ctx,
+            &mut slots[completed.idx],
+            completed.call.id,
+            completed.call.name,
+            completed.output,
+        ) {
+            closed = true;
+            break;
+        }
+    }
+    drop(in_flight);
+    closed
+}
+
+fn commit_parallel_wave(
+    ctx: &RunContext,
+    tool_results: &mut Vec<ContentBlock>,
+    wave: Vec<(String, String, Value)>,
+    mut slots: Vec<Option<ContentBlock>>,
+    activated_deferred: Vec<Vec<String>>,
+    mut closed: bool,
+) -> bool {
+    if activated_deferred.iter().any(|names| !names.is_empty()) {
+        let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);
+        for names in activated_deferred {
+            for tool_name in names {
+                active.activate(tool_name);
+            }
+        }
+    }
+
+    for (idx, (id, name, _)) in wave.into_iter().enumerate() {
+        if let Some(block) = slots[idx].take() {
+            tool_results.push(block);
+        } else if closed {
+            tool_results.push(ContentBlock::ToolResult {
+                call_id: id,
+                content: CANCELLED_BY_USER_MESSAGE.to_owned(),
+                is_error: true,
+            });
+        } else if !emit_tool_result(
+            ctx,
+            tool_results,
+            id,
+            name,
+            ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
+        ) {
+            closed = true;
+        }
+    }
+    closed
+}
+
+fn store_wave_result(
+    ctx: &RunContext,
+    slot: &mut Option<ContentBlock>,
+    call_id: String,
+    name: String,
+    output: ToolOutput,
+) -> bool {
+    let sent = ctx
+        .tx
+        .send(AgentEvent::ToolResult {
+            call_id: call_id.clone(),
+            name,
+            content: output.content.clone(),
+            is_error: output.is_error,
+            display: output.display,
+        })
+        .is_ok();
+    *slot = Some(ContentBlock::ToolResult {
+        call_id,
+        content: output.content,
+        is_error: output.is_error,
+    });
+    sent
+}
+
 fn emit_tool_result(
     ctx: &RunContext,
     tool_results: &mut Vec<ContentBlock>,
@@ -277,15 +717,15 @@ fn emit_tool_result(
     sent
 }
 
-async fn prepare_tool_call<'a>(
+async fn prepare_tool_call(
     ctx: &RunContext,
     state: &ToolBatchState<'_>,
-    id: &'a str,
-    name: &'a str,
+    id: String,
+    name: String,
     arguments: &mut Value,
-) -> (PreparedToolCall<'a>, Option<ToolOutput>, Option<String>) {
+) -> (PreparedToolCall, Option<ToolOutput>, Option<String>) {
     let mut call = PreparedToolCall::resolve(ctx, id, name);
-    let plan_blocked = plan_mode_blocked_output(ctx, call.name, call.read_only());
+    let plan_blocked = plan_mode_blocked_output(ctx, &call.name, call.read_only());
     let ran_pre_tool_hooks =
         plan_blocked.is_none() && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
     let (pre_blocked, pre_context) = if let Some(blocked) = plan_blocked {
@@ -299,7 +739,7 @@ async fn prepare_tool_call<'a>(
             outcome = run_pre_tool_hooks(
                 ctx,
                 state,
-                call.name,
+                &call.name,
                 arguments,
                 call.read_only(),
             ) => outcome,
@@ -309,7 +749,7 @@ async fn prepare_tool_call<'a>(
     };
 
     if ran_pre_tool_hooks && pre_blocked.is_none() {
-        call = PreparedToolCall::resolve(ctx, id, name);
+        call = PreparedToolCall::resolve(ctx, call.id, call.name);
     }
 
     (call, pre_blocked, pre_context)
@@ -333,13 +773,13 @@ async fn run_pre_tool_hooks(
 async fn run_single_tool(
     ctx: &RunContext,
     state: &mut ToolBatchState<'_>,
-    call: &PreparedToolCall<'_>,
+    call: &PreparedToolCall,
     arguments: &Value,
     summary: Option<&str>,
     pre_context: Option<String>,
 ) -> ToolOutput {
-    let tool_call_id = call.id;
-    let name = call.name;
+    let tool_call_id = call.id.as_str();
+    let name = call.name.as_str();
     if name == EXIT_PLAN_MODE_TOOL_NAME {
         return execute_exit_plan_mode(ctx, tool_call_id, arguments, summary).await;
     }
@@ -370,7 +810,14 @@ async fn run_single_tool(
     }
 
     let started = Instant::now();
-    let mut out = dispatch_allowed_tool(ctx, state, call, arguments).await;
+    let (mut out, activated) =
+        dispatch_allowed_tool(ctx, state.cancel, state.detach, call, arguments).await;
+    if !activated.is_empty() {
+        let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);
+        for tool_name in activated {
+            active.activate(tool_name);
+        }
+    }
     cap_tool_output(ctx, name, tool_call_id, &mut out).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let post_context = run_post_tool_hooks(
@@ -384,7 +831,28 @@ async fn run_single_tool(
     )
     .await;
 
-    record_explicit_skill_load(state, name, arguments, &mut out);
+    finalize_tool_output(
+        ctx,
+        state,
+        name,
+        arguments,
+        &mut out,
+        pre_context,
+        post_context,
+    );
+    out
+}
+
+fn finalize_tool_output(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    name: &str,
+    arguments: &Value,
+    out: &mut ToolOutput,
+    pre_context: Option<String>,
+    post_context: Option<String>,
+) {
+    record_explicit_skill_load(state, name, arguments, out);
     if let Some(pre) = pre_context {
         append_tool_context(&mut out.content, &pre);
     }
@@ -401,36 +869,31 @@ async fn run_single_tool(
             &mut out.content,
         );
     }
-    out
 }
 
 async fn dispatch_allowed_tool(
     ctx: &RunContext,
-    state: &ToolBatchState<'_>,
-    call: &PreparedToolCall<'_>,
+    cancel: Option<&CancellationToken>,
+    detach: Option<&DetachHandle>,
+    call: &PreparedToolCall,
     arguments: &Value,
-) -> ToolOutput {
-    let tool_call_id = call.id;
-    let name = call.name;
+) -> (ToolOutput, Vec<String>) {
+    let tool_call_id = call.id.as_str();
+    let name = call.name.as_str();
     if name == LOAD_TOOL_SCHEMAS_NAME {
-        let (out, activated) = execute_load_tool_schemas_filtered(
+        return execute_load_tool_schemas_filtered(
             arguments,
             &ctx.runtime.tools,
             ctx.session_mode() == SessionMode::Plan,
         );
-        if !activated.is_empty() {
-            let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);
-            for tool_name in activated {
-                active.activate(tool_name);
-            }
-        }
-        return out;
     }
 
-    if call.is_deferred() {
-        lock_unpoisoned(&ctx.runtime.active_deferred_tools).activate(name.to_owned());
-    }
-    let tool_ctx = match state.cancel {
+    let activated = if call.is_deferred() {
+        vec![name.to_owned()]
+    } else {
+        Vec::new()
+    };
+    let tool_ctx = match cancel {
         Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
         None => ctx.runtime.tool_ctx.clone(),
     };
@@ -440,7 +903,7 @@ async fn dispatch_allowed_tool(
                 ctx,
                 tool.as_ref(),
                 tool_ctx,
-                state.detach,
+                detach,
                 tool_call_id,
                 name,
                 arguments.clone(),
@@ -454,7 +917,7 @@ async fn dispatch_allowed_tool(
         Err(err) => ToolOutput::error(err.to_string()),
     };
     ingest_and_cleanup_file_snapshots(ctx, tool_call_id, &mut out).await;
-    out
+    (out, activated)
 }
 
 fn plan_mode_blocked_output(

@@ -125,6 +125,7 @@ Response:
         // Optional
         "deferred": false, // defaults to false
         "read_only": false, // defaults to false
+        "parallel_safe": false, // defaults to false
         "backgroundable": false, // defaults to false
         "subagent_only": false, // defaults to false
         "display_arg": "path"
@@ -185,6 +186,7 @@ Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host includes the tool's full schema in subsequent requests once the model loads it via `load_tool_schemas` or calls the tool directly. Active schemas carry across prompts and may be pruned during compaction.
 - `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when [`read_only` filtering][Subagents] is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
+- `parallel_safe` (`boolean`, default `false`): When `true`, the host may execute invocations of this tool concurrently with other `parallel_safe` tools in the same assistant turn.
 - `backgroundable` (`boolean`, default `false`): When `true` and the plugin advertises `capabilities.task_detach`, the host can promote an active foreground `tool/call` for this tool to a background task via `task/detach`.
 - `subagent_only` (`boolean`, default `false`): When `true`, the host excludes the tool from the root agent's tool registry and exposes it only to spawned subagents (still subject to `read_only` and `allowed_tools` filtering).
 - `display_arg` (`string`, optional): Argument property name whose value summarizes the call in UI headers while running. The host extracts strings, string arrays (joined with `", "`), numbers, or booleans, normalizes to one line (max 120 chars), and omits `display_arg` from model provider requests.
