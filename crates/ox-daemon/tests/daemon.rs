@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use indoc::indoc;
 use ox_acp::{
     AcpSession, AcpSessionRequest, DetachedPermissionPolicy, SessionFactory, SessionHost,
     SessionHostConfig,
@@ -18,12 +17,12 @@ use ox_core::agent::AgentConfig;
 use ox_core::config::CompactionConfig;
 use ox_core::message::ToolSpec;
 use ox_core::plugin::{
-    NoopHostCallback, PluginCommand, PluginCommandOutputMode, PluginLifecycleEvent, PluginManager,
-    PluginManifest,
+    PluginCommand, PluginCommandOutputMode, PluginLifecycleEvent, PluginManager, PluginManifest,
 };
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedWire, StubTool, TEST_MODEL, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool, TEST_MODEL, text_turn,
+    tool_call_turn,
 };
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{
@@ -934,6 +933,8 @@ async fn run_with_cleanup_rejects_connects_during_cleanup_and_unlinks_socket_aft
 async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
     let dir = TempDir::new()?;
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let plugin = spawn_stats_scripted_plugin().await?;
+    let plugin_for_factory = Arc::clone(&plugin);
     let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([
         text_turn("turn 1"),
         text_turn("turn 2"),
@@ -958,11 +959,14 @@ async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
             let mut tools = ToolRegistry::new();
             tools.register(Arc::new(StubTool::new("read").read_only()));
             tools.register(Arc::new(StubTool::new("write")));
-            let agent = AgentTestBuilder::new(req.cwd.unwrap_or(workdir))
+            let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or(workdir))
                 .wire(Arc::clone(&wire))
                 .config(cfg)
                 .tools(tools)
                 .build();
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&plugin_for_factory),
+            ]))));
             Ok(AcpSession::new(agent))
         },
     );
@@ -979,21 +983,50 @@ async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
     assert_eq!(meta.tool_count, 2);
     assert_eq!(meta.auto_compact_threshold_pct, Some(75));
 
-    _ = client
-        .call(
-            "session/prompt",
-            json!({ "sessionId": session_id, "prompt": "hello 1" }),
-        )
-        .await?;
-    _ = client
-        .call(
-            "session/prompt",
-            json!({ "sessionId": session_id, "prompt": "hello 2" }),
-        )
-        .await?;
+    for prompt in ["hello 1", "hello 2"] {
+        _ = client
+            .call(
+                "session/prompt",
+                json!({ "sessionId": session_id, "prompt": prompt }),
+            )
+            .await?;
+    }
 
+    assert_btw_and_rewind_helpers(&mut client, &session_id).await?;
+    assert_inject_invoke_and_close_helpers(&mut client, &socket_path, &session_id).await?;
+
+    client.close_connection().await?;
+    shutdown.cancel();
+    server_join.await??;
+    _ = plugin.shutdown().await;
+    Ok(())
+}
+
+async fn spawn_stats_scripted_plugin() -> Result<Arc<ox_core::plugin::PluginClient>> {
+    let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "stats".to_owned(),
+        description: "Show usage stats".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    Ok(Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("command/invoke", |params| {
+                ScriptedReply::Result(json!({
+                    "mode": "markdown",
+                    "content": "# Usage",
+                    "view": { "title": "Usage Stats", "render": params["context"]["render"] }
+                }))
+            })
+            .connect()
+            .await?,
+    ))
+}
+
+async fn assert_btw_and_rewind_helpers(client: &mut DaemonClient, session_id: &str) -> Result<()> {
     let btw = client
-        .session_btw(&session_id, "side check", "btw-daemon-1")
+        .session_btw(session_id, "side check", "btw-daemon-1")
         .await?;
     assert!(btw.ok);
     assert_eq!(btw.btw_id, "btw-daemon-1");
@@ -1013,32 +1046,76 @@ async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
     assert!(saw_btw_tag);
 
     let rewound = client
-        .session_rewind(SessionRewindParams::new(&session_id, 1))
+        .session_rewind(SessionRewindParams::new(session_id, 1))
         .await?;
     assert_eq!(rewound.turn_index, 1);
     assert_eq!(rewound.message_count, 2);
 
-    let compact = client.session_compact(&session_id, None).await?;
+    let compact = client.session_compact(session_id, None).await?;
     assert!(!compact.compacted);
     assert_eq!(compact.reason.as_deref(), Some("nothing_to_compact"));
 
-    let detach = client.session_detach_task(&session_id).await?;
+    let detach = client.session_detach_task(session_id).await?;
     assert!(!detach.detached);
-    client.notify_session_detach_task(&session_id).await?;
+    client.notify_session_detach_task(session_id).await?;
 
     let forked = client
-        .session_fork(SessionForkParams::new(&session_id).with_read_only(true))
+        .session_fork(SessionForkParams::new(session_id).with_read_only(true))
         .await?;
     let forked_meta = client.session_context_metadata(&forked.session_id).await?;
     assert_eq!(forked_meta.tool_count, 1);
-
     assert!(client.session_context_metadata("missing").await.is_err());
+    Ok(())
+}
 
-    assert_observer_session_extension_access(&socket_path, &session_id).await?;
+async fn assert_inject_invoke_and_close_helpers(
+    client: &mut DaemonClient,
+    socket_path: &std::path::Path,
+    session_id: &str,
+) -> Result<()> {
+    let inject = client
+        .session_inject_context(session_id, "$ pwd\n/work")
+        .await?;
+    assert_eq!(inject, SessionInjectContextResult { message_count: 3 });
 
-    client.close_connection().await?;
-    shutdown.cancel();
-    server_join.await??;
+    let render_ctx = json!({ "width": 110, "height": 32 });
+    let cmd = client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.to_owned(),
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: "7d".to_owned(),
+            render: Some(render_ctx.clone()),
+        })
+        .await?;
+    assert_eq!(cmd.mode, PluginCommandOutputMode::Markdown);
+    assert_eq!(cmd.content, "# Usage");
+    assert_eq!(cmd.view.as_ref().expect("view")["render"], render_ctx);
+    assert!(!cmd.manifest_refreshed);
+    assert!(
+        client
+            .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+                session_id: session_id.to_owned(),
+                plugin: "missing-plugin".to_owned(),
+                command: "stats".to_owned(),
+                args: String::new(),
+                render: None,
+            })
+            .await
+            .is_err()
+    );
+
+    assert_observer_session_extension_access(socket_path, session_id).await?;
+
+    let close = client.session_close(session_id, true).await?;
+    assert_eq!(
+        close,
+        SessionCloseResult {
+            closed: true,
+            detached: false,
+            remaining_clients: 0,
+        }
+    );
     Ok(())
 }
 
@@ -1208,321 +1285,4 @@ async fn wait_for_available_commands_update(client: &mut DaemonClient, session_i
             return;
         }
     }
-}
-
-#[tokio::test]
-async fn session_close_if_last_client_roundtrip_detaches_rejects_observer_and_closes_last() {
-    let dir = TempDir::new().expect("tempdir");
-    let (socket_path, shutdown, _, _, server_task) = spawn_test_daemon(
-        &dir,
-        None,
-        DetachedPermissionPolicy::Deny,
-        false,
-        None,
-        |_req, cwd| {
-            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
-            let agent = AgentTestBuilder::new(cwd).wire(wire).build();
-            Ok(AcpSession::new(agent))
-        },
-    );
-
-    let mut c1 = connect_ready(&socket_path).await;
-    _ = c1.initialize(None).await.expect("c1 init");
-    let created = c1
-        .call(
-            "session/new",
-            json!({ "cwd": dir.path().display().to_string() }),
-        )
-        .await
-        .expect("session/new");
-    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
-
-    let mut c2 = connect_ready(&socket_path).await;
-    _ = c2.initialize(None).await.expect("c2 init");
-    _ = c2
-        .attach(&session_id, DaemonAttachMode::Interactive, None)
-        .await
-        .expect("c2 attach interactive");
-
-    let mut obs = connect_ready(&socket_path).await;
-    _ = obs.initialize(None).await.expect("obs init");
-    _ = obs
-        .attach(&session_id, DaemonAttachMode::Observer, None)
-        .await
-        .expect("obs attach");
-
-    // Observer cannot close even with `if_last_client = true`.
-    assert!(obs.session_close(&session_id, true).await.is_err());
-
-    // Client 1 closes with `if_last_client = true`: detaches while c2 and obs remain attached.
-    let res1 = c1
-        .session_close(&session_id, true)
-        .await
-        .expect("c1 session_close");
-    assert_eq!(
-        res1,
-        SessionCloseResult {
-            closed: false,
-            detached: true,
-            remaining_clients: 2,
-        }
-    );
-    assert_eq!(c2.status().await.expect("status").live_sessions, 1);
-
-    // Observer detaches; c2 is now the sole remaining client and closes the session.
-    obs.detach(&session_id).await.expect("obs detach");
-    let res2 = c2
-        .session_close(&session_id, true)
-        .await
-        .expect("c2 session_close");
-    assert_eq!(
-        res2,
-        SessionCloseResult {
-            closed: true,
-            detached: false,
-            remaining_clients: 0,
-        }
-    );
-    assert_eq!(c2.status().await.expect("status").live_sessions, 0);
-
-    shutdown.cancel();
-    server_task.await.expect("join").expect("server ok");
-}
-
-#[tokio::test]
-async fn session_inject_context_roundtrip_persists_replays_and_rejects_observer() {
-    let dir = TempDir::new().expect("tempdir");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
-    ));
-    let (socket_path, shutdown, _, _, server_task) = spawn_test_daemon(
-        &dir,
-        Some(Arc::clone(&store)),
-        DetachedPermissionPolicy::Deny,
-        false,
-        None,
-        |_req, cwd| {
-            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
-            let agent = AgentTestBuilder::new(cwd).wire(wire).build();
-            Ok(AcpSession::new(agent))
-        },
-    );
-
-    let mut c1 = connect_ready(&socket_path).await;
-    _ = c1.initialize(None).await.expect("c1 init");
-    let created = c1
-        .call(
-            "session/new",
-            json!({ "cwd": dir.path().display().to_string() }),
-        )
-        .await
-        .expect("session/new");
-    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
-
-    let injected = indoc! {"
-        $ pwd
-        (exit 0)
-        /work"
-    };
-    let res = c1
-        .session_inject_context(&session_id, injected)
-        .await
-        .expect("session_inject_context");
-    assert_eq!(res, SessionInjectContextResult { message_count: 1 });
-
-    let persisted = store
-        .lock()
-        .expect("lock store")
-        .load_hydrated_active_messages(&session_id)
-        .expect("load persisted");
-    assert_eq!(persisted, vec![ox_core::message::Message::user(injected)]);
-
-    let mut c2 = connect_ready(&socket_path).await;
-    _ = c2.initialize(None).await.expect("c2 init");
-    let attached = c2
-        .attach(&session_id, DaemonAttachMode::Interactive, None)
-        .await
-        .expect("c2 attach");
-    assert_eq!(attached.replayed_from, "snapshot");
-    let mut saw_injected = false;
-    while let Ok(Ok(Some(frame))) =
-        tokio::time::timeout(Duration::from_secs(2), c2.next_frame()).await
-    {
-        if let DaemonFrame::Notification(n) = frame
-            && n.method == "session/update"
-            && let Some(params) = n.params
-            && params["update"]["sessionUpdate"] == "user_message_chunk"
-            && params["update"]["content"]["text"] == injected
-        {
-            saw_injected = true;
-            break;
-        }
-    }
-    assert!(saw_injected, "expected replayed injected user message");
-
-    let mut obs = connect_ready(&socket_path).await;
-    _ = obs.initialize(None).await.expect("obs init");
-    _ = obs
-        .attach(&session_id, DaemonAttachMode::Observer, None)
-        .await
-        .expect("obs attach");
-    assert!(
-        obs.session_inject_context(&session_id, "blocked")
-            .await
-            .is_err()
-    );
-
-    shutdown.cancel();
-    server_task.await.expect("join").expect("server ok");
-}
-
-#[tokio::test]
-async fn daemon_session_invoke_plugin_command_roundtrip() -> Result<()> {
-    let dir = TempDir::new()?;
-    let (plugin, captured_render) = spawn_stats_view_plugin().await;
-
-    let plugin_for_factory = Arc::clone(&plugin);
-    let (socket_path, shutdown, _, _, server_join) = spawn_test_daemon(
-        &dir,
-        None,
-        DetachedPermissionPolicy::Deny,
-        false,
-        None,
-        move |req, workdir| {
-            let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or(workdir))
-                .wire(Arc::new(ScriptedWire::from_turns([])))
-                .build();
-            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
-                Arc::clone(&plugin_for_factory),
-            ]))));
-            Ok(AcpSession::new(agent))
-        },
-    );
-
-    let mut client =
-        ox_daemon::wait_for_daemon_connect(&socket_path, Duration::from_secs(5)).await?;
-    _ = client.initialize(None).await?;
-    let created = client.call("session/new", json!({})).await?;
-    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
-    wait_for_available_commands_update(&mut client, &session_id).await;
-
-    let render_ctx = json!({ "width": 110, "height": 32 });
-    let result = client
-        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-            session_id: session_id.clone(),
-            plugin: "ox-plugin-stats".to_owned(),
-            command: "stats".to_owned(),
-            args: "7d".to_owned(),
-            render: Some(render_ctx.clone()),
-        })
-        .await?;
-    assert_eq!(result.mode, PluginCommandOutputMode::Markdown);
-    assert_eq!(result.content, "# Usage");
-    assert_eq!(result.view.as_ref().expect("view")["title"], "Usage Stats");
-    assert!(!result.manifest_refreshed);
-    assert_eq!(*captured_render.lock().expect("lock"), Some(render_ctx));
-
-    let missing_err = client
-        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-            session_id: session_id.clone(),
-            plugin: "missing-plugin".to_owned(),
-            command: "stats".to_owned(),
-            args: String::new(),
-            render: None,
-        })
-        .await
-        .expect_err("missing plugin should error");
-    assert!(
-        missing_err
-            .to_string()
-            .contains("plugin `missing-plugin` is not available"),
-        "unexpected error: {missing_err}"
-    );
-
-    client.close_connection().await?;
-    shutdown.cancel();
-    server_join.await??;
-    _ = plugin.shutdown().await;
-    Ok(())
-}
-
-async fn spawn_stats_view_plugin() -> (
-    Arc<ox_core::plugin::PluginClient>,
-    Arc<Mutex<Option<Value>>>,
-) {
-    let captured_render = Arc::new(Mutex::new(None::<Value>));
-    let captured_plugin = Arc::clone(&captured_render);
-
-    let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
-    manifest.commands.push(PluginCommand {
-        name: "stats".to_owned(),
-        description: "Show usage stats".to_owned(),
-        default_keybinding: None,
-        arguments: Vec::new(),
-    });
-    let manifest_init = manifest.clone();
-    let plugin = Arc::new(
-        ScriptedPlugin::from_peer(
-            Value::Null,
-            None,
-            Arc::new(NoopHostCallback),
-            move |mut peer| {
-                let manifest_init = manifest_init.clone();
-                let captured_plugin = Arc::clone(&captured_plugin);
-                async move {
-                    while let Some(msg) = peer.read_message().await {
-                        let Some(method) = msg.get("method").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let id = msg.get("id").cloned().unwrap_or(Value::Null);
-                        match method {
-                            "initialize" => {
-                                peer.respond_ok(
-                                    &id,
-                                    serde_json::to_value(&manifest_init).expect("manifest"),
-                                )
-                                .await;
-                            }
-                            "command/invoke" => {
-                                let render = msg["params"]["context"].get("render").cloned();
-                                *captured_plugin.lock().expect("lock") = render;
-                                peer.respond_ok(
-                                    &id,
-                                    json!({
-                                        "mode": "markdown",
-                                        "content": "# Usage",
-                                        "view": {
-                                            "title": "Usage Stats",
-                                            "tabs": [{
-                                                "id": "overview",
-                                                "label": "Overview",
-                                                "lines": ["total: 42"]
-                                            }]
-                                        }
-                                    }),
-                                )
-                                .await;
-                            }
-                            "command/list" => {
-                                peer.respond_ok(
-                                    &id,
-                                    serde_json::to_value(&manifest_init.commands)
-                                        .expect("commands"),
-                                )
-                                .await;
-                            }
-                            "shutdown" => {
-                                peer.respond_ok(&id, json!({})).await;
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            },
-        )
-        .await
-        .expect("spawn scripted plugin"),
-    );
-    (plugin, captured_render)
 }

@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -47,24 +49,16 @@ async fn parallel_safe_tools_overlap_concurrently_and_respect_concurrency_cap() 
     let (release_tx, _release_rx) = watch::channel(false);
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(BarrierTool {
-        name: "read_a",
-        barrier: Arc::clone(&barrier),
-        log: None,
-    }));
-    tools.register(Arc::new(BarrierTool {
-        name: "read_b",
-        barrier: Arc::clone(&barrier),
-        log: None,
-    }));
-    tools.register(Arc::new(ConcurrencyCapTool {
-        name: "read_cap",
-        cap: EXPECTED_MAX_PARALLEL,
-        active: Arc::clone(&active),
-        max_active: Arc::clone(&max_active),
-        entered: Arc::clone(&entered),
+    tools.register(barrier_tool("read_a", Arc::clone(&barrier), true, None));
+    tools.register(barrier_tool("read_b", Arc::clone(&barrier), true, None));
+    tools.register(concurrency_cap_tool(
+        "read_cap",
+        EXPECTED_MAX_PARALLEL,
+        Arc::clone(&active),
+        Arc::clone(&max_active),
+        Arc::clone(&entered),
         release_tx,
-    }));
+    ));
 
     let mut cap_events = Vec::new();
     let mut cap_ids = Vec::new();
@@ -124,30 +118,31 @@ async fn contiguous_waves_overlap_reads_around_serial_writes_in_order() {
     let wave2_barrier = Arc::new(Barrier::new(2));
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(BarrierTool {
-        name: "r1",
-        barrier: Arc::clone(&wave1_barrier),
-        log: Some(Arc::clone(&log)),
-    }));
-    tools.register(Arc::new(BarrierTool {
-        name: "r2",
-        barrier: Arc::clone(&wave1_barrier),
-        log: Some(Arc::clone(&log)),
-    }));
-    tools.register(Arc::new(LoggedSerialTool {
-        name: "w1",
-        log: Arc::clone(&log),
-    }));
-    tools.register(Arc::new(BarrierTool {
-        name: "r3",
-        barrier: Arc::clone(&wave2_barrier),
-        log: Some(Arc::clone(&log)),
-    }));
-    tools.register(Arc::new(BarrierTool {
-        name: "r4",
-        barrier: Arc::clone(&wave2_barrier),
-        log: Some(Arc::clone(&log)),
-    }));
+    tools.register(barrier_tool(
+        "r1",
+        Arc::clone(&wave1_barrier),
+        true,
+        Some(Arc::clone(&log)),
+    ));
+    tools.register(barrier_tool(
+        "r2",
+        Arc::clone(&wave1_barrier),
+        true,
+        Some(Arc::clone(&log)),
+    ));
+    tools.register(logged_tool("w1", false, false, Arc::clone(&log)));
+    tools.register(barrier_tool(
+        "r3",
+        Arc::clone(&wave2_barrier),
+        true,
+        Some(Arc::clone(&log)),
+    ));
+    tools.register(barrier_tool(
+        "r4",
+        Arc::clone(&wave2_barrier),
+        true,
+        Some(Arc::clone(&log)),
+    ));
 
     let wire = Arc::new(ScriptedWire::from_turns([
         events_turn([
@@ -198,16 +193,12 @@ async fn out_of_order_completion_emits_live_events_and_commits_in_call_order() {
     let r2_done = Arc::new(Notify::new());
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(WaitForNotifyTool {
-        name: "slow_read",
-        deferred: false,
-        wait_for: Arc::clone(&r2_done),
-    }));
-    tools.register(Arc::new(SignalNotifyTool {
-        name: "fast_read",
-        deferred: false,
-        notify: Arc::clone(&r2_done),
-    }));
+    tools.register(wait_for_notify_tool(
+        "slow_read",
+        false,
+        Arc::clone(&r2_done),
+    ));
+    tools.register(signal_notify_tool("fast_read", false, Arc::clone(&r2_done)));
 
     let wire = Arc::new(ScriptedWire::from_turns([
         events_turn([
@@ -346,19 +337,12 @@ async fn pre_tool_use_rewrite_downgrades_to_serial_without_double_firing() {
 async fn parallel_wave_serializes_permission_prompts_and_reuses_session_cache() {
     let dir = tempdir().expect("create tempdir");
     let barrier = Arc::new(Barrier::new(2));
-    let shared_calls = Arc::new(AtomicUsize::new(0));
-    let other_calls = Arc::new(AtomicUsize::new(0));
+    let shared_tool = barrier_tool("shared_tool", Arc::clone(&barrier), false, None);
+    let other_tool = barrier_tool("other_tool", Arc::clone(&barrier), false, None);
+
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "shared_tool",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&shared_calls),
-    }));
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "other_tool",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&other_calls),
-    }));
+    tools.register(Arc::clone(&shared_tool) as Arc<dyn Tool>);
+    tools.register(Arc::clone(&other_tool) as Arc<dyn Tool>);
 
     let cache = Arc::new(SessionPermissionCache::new());
     let prompt_count = Arc::new(AtomicUsize::new(0));
@@ -407,8 +391,8 @@ async fn parallel_wave_serializes_permission_prompts_and_reuses_session_cache() 
             .any(|ev| matches!(ev, AgentEvent::Done { .. }))
     );
     assert_all_tool_results_ok(&events, &["c1", "c2", "c3", "c4"]);
-    assert_eq!(shared_calls.load(Ordering::SeqCst), 3);
-    assert_eq!(other_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(shared_tool.call_count(), 3);
+    assert_eq!(other_tool.call_count(), 1);
     assert_eq!(
         prompt_count.load(Ordering::SeqCst),
         2,
@@ -423,23 +407,6 @@ async fn parallel_wave_serializes_permission_prompts_and_reuses_session_cache() 
 
 #[tokio::test]
 async fn plan_mode_pre_permission_check_blocks_parallel_wave_without_prompting() {
-    let dir = tempdir().expect("create tempdir");
-    let calls_a = Arc::new(AtomicUsize::new(0));
-    let calls_b = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(2));
-
-    let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "mut_a",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&calls_a),
-    }));
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "mut_b",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&calls_b),
-    }));
-
     let mode_handle = Arc::new(RwLock::new(SessionMode::Manual));
     let mode_for_hook = Arc::clone(&mode_handle);
     let mut manifest = test_manifest("plan-switcher");
@@ -461,132 +428,51 @@ async fn plan_mode_pre_permission_check_blocks_parallel_wave_without_prompting()
     );
 
     let prompt_calls = Arc::new(AtomicUsize::new(0));
-    let wire = Arc::new(ScriptedWire::from_turns([
-        events_turn([
-            tool_call("c1", "mut_a", json!({})),
-            tool_call("c2", "mut_b", json!({})),
-            ResponseEvent::Done(StopReason::ToolUse),
-        ]),
-        text_turn("blocked"),
-    ]));
-
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(wire)
-        .tools(tools)
-        .session_mode(SessionMode::Manual)
-        .build()
-        .with_session_mode_handle(mode_handle)
-        .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]))
-        .with_permission_handler(Arc::new(CountingAllowHandler(Arc::clone(&prompt_calls))));
-
-    let events: Vec<AgentEvent> = agent
-        .run(
-            vec![Message::user("switch during pretool")],
-            RunOptions::default(),
-        )
-        .collect()
-        .await;
+    let prompt_calls_ref = Arc::clone(&prompt_calls);
+    assert_plan_mode_blocks_wave(
+        mode_handle,
+        Some(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)])),
+        permission_handler(move |_| {
+            let prompt_calls = Arc::clone(&prompt_calls_ref);
+            async move {
+                prompt_calls.fetch_add(1, Ordering::SeqCst);
+                PermissionDecision::Allow
+            }
+        }),
+        &["disabled in Plan mode", "exit_plan_mode"],
+    )
+    .await;
 
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(calls_a.load(Ordering::SeqCst), 0);
-    assert_eq!(calls_b.load(Ordering::SeqCst), 0);
-    for id in ["c1", "c2"] {
-        assert!(events.iter().any(|ev| matches!(
-            ev,
-            AgentEvent::ToolResult {
-                call_id,
-                is_error: true,
-                content,
-                ..
-            } if call_id == id
-                && content.contains("disabled in Plan mode")
-                && content.contains("exit_plan_mode")
-        )));
-    }
-
     _ = plugin.shutdown().await;
 }
 
 #[tokio::test]
 async fn plan_mode_switch_during_wave_permission_blocks_entire_wave() {
-    let dir = tempdir().expect("create tempdir");
-    let calls_a = Arc::new(AtomicUsize::new(0));
-    let calls_b = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(2));
-
-    let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "mut_a",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&calls_a),
-    }));
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "mut_b",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&calls_b),
-    }));
-
     let mode_handle = Arc::new(RwLock::new(SessionMode::Manual));
-    let handler = Arc::new(SwitchToPlanOnSecondPrompt {
-        mode: Arc::clone(&mode_handle),
-        seen: AtomicUsize::new(0),
-    });
+    let mode_for_perm = Arc::clone(&mode_handle);
+    let seen = Arc::new(AtomicUsize::new(0));
 
-    let wire = Arc::new(ScriptedWire::from_turns([
-        events_turn([
-            tool_call("c1", "mut_a", json!({})),
-            tool_call("c2", "mut_b", json!({})),
-            ResponseEvent::Done(StopReason::ToolUse),
-        ]),
-        text_turn("blocked"),
-    ]));
-
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .tools(tools)
-        .session_mode(SessionMode::Manual)
-        .build()
-        .with_session_mode_handle(Arc::clone(&mode_handle))
-        .with_permission_handler(handler);
-
-    let events: Vec<AgentEvent> = agent
-        .run(vec![Message::user("switch mode")], RunOptions::default())
-        .collect()
-        .await;
-
-    assert_eq!(calls_a.load(Ordering::SeqCst), 0);
-    assert_eq!(calls_b.load(Ordering::SeqCst), 0);
-    for id in ["c1", "c2"] {
-        assert!(events.iter().any(|ev| matches!(
-            ev,
-            AgentEvent::ToolResult {
-                call_id,
-                is_error: true,
-                content,
-                ..
-            } if call_id == id && content.contains("disabled in Plan mode")
-        )));
-    }
+    assert_plan_mode_blocks_wave(
+        mode_handle,
+        None,
+        permission_handler(move |_| {
+            let mode = Arc::clone(&mode_for_perm);
+            let seen = Arc::clone(&seen);
+            async move {
+                if seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                    *mode.write().expect("lock session mode") = SessionMode::Plan;
+                }
+                PermissionDecision::Allow
+            }
+        }),
+        &["disabled in Plan mode"],
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn pre_tool_use_block_in_parallel_wave_runs_siblings_concurrently() {
-    let dir = tempdir().expect("create tempdir");
-    let hook_barrier = Arc::new(Barrier::new(2));
-    let blocked_stub = Arc::new(StubTool::new("blocked_tool").read_only().parallel_safe());
-    let mut hook_tools = ToolRegistry::new();
-    hook_tools.register(Arc::new(BarrierTool {
-        name: "sib_a",
-        barrier: Arc::clone(&hook_barrier),
-        log: None,
-    }));
-    hook_tools.register(Arc::clone(&blocked_stub) as Arc<dyn Tool>);
-    hook_tools.register(Arc::new(BarrierTool {
-        name: "sib_b",
-        barrier: Arc::clone(&hook_barrier),
-        log: None,
-    }));
-
     let mut manifest = test_manifest("partial-blocker");
     manifest.hooks.push(PluginHookSubscription {
         event: HookEvent::PreToolUse,
@@ -604,106 +490,37 @@ async fn pre_tool_use_block_in_parallel_wave_runs_siblings_concurrently() {
             .expect("connect blocker plugin"),
     );
 
-    let hook_wire = Arc::new(ScriptedWire::from_turns([
-        events_turn([
-            tool_call("c0", "sib_a", json!({})),
-            tool_call("c1", "blocked_tool", json!({})),
-            tool_call("c2", "sib_b", json!({})),
-            ResponseEvent::Done(StopReason::ToolUse),
-        ]),
-        text_turn("done"),
-    ]));
+    assert_partial_wave_block(
+        true,
+        SessionMode::Yolo,
+        Some(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)])),
+        None,
+        "blocked by policy",
+    )
+    .await;
 
-    let hook_agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&hook_wire) as Arc<dyn Wire>)
-        .tools(hook_tools)
-        .build()
-        .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
-
-    let hook_events: Vec<AgentEvent> = hook_agent
-        .run(vec![Message::user("partial block")], RunOptions::default())
-        .collect()
-        .await;
-
-    assert_eq!(blocked_stub.call_count(), 0);
-    assert!(hook_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult { call_id, is_error: false, .. } if call_id == "c0"
-    )));
-    assert!(hook_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult { call_id, is_error: true, content, .. }
-            if call_id == "c1" && content.contains("blocked by policy")
-    )));
-    assert!(hook_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult { call_id, is_error: false, .. } if call_id == "c2"
-    )));
-    assert_eq!(
-        committed_tool_result_ids(&hook_wire.recorded_requests()[1]),
-        vec!["c0", "c1", "c2"]
-    );
     _ = plugin.shutdown().await;
 }
 
 #[tokio::test]
 async fn permission_deny_in_parallel_wave_runs_siblings_concurrently() {
-    let dir = tempdir().expect("create tempdir");
-    let perm_barrier = Arc::new(Barrier::new(2));
-    let denied_stub = Arc::new(StubTool::new("denied_tool").parallel_safe());
-    let mut perm_tools = ToolRegistry::new();
-    perm_tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "allow_a",
-        barrier: Arc::clone(&perm_barrier),
-        calls: Arc::new(AtomicUsize::new(0)),
-    }));
-    perm_tools.register(Arc::clone(&denied_stub) as Arc<dyn Tool>);
-    perm_tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "allow_b",
-        barrier: Arc::clone(&perm_barrier),
-        calls: Arc::new(AtomicUsize::new(0)),
-    }));
-
-    let perm_wire = Arc::new(ScriptedWire::from_turns([
-        events_turn([
-            tool_call("d0", "allow_a", json!({})),
-            tool_call("d1", "denied_tool", json!({})),
-            tool_call("d2", "allow_b", json!({})),
-            ResponseEvent::Done(StopReason::ToolUse),
-        ]),
-        text_turn("done"),
-    ]));
-
-    let perm_agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&perm_wire) as Arc<dyn Wire>)
-        .tools(perm_tools)
-        .session_mode(SessionMode::Manual)
-        .build()
-        .with_permission_handler(Arc::new(DenyNamedToolHandler("denied_tool")));
-
-    let perm_events: Vec<AgentEvent> = perm_agent
-        .run(vec![Message::user("partial deny")], RunOptions::default())
-        .collect()
-        .await;
-
-    assert_eq!(denied_stub.call_count(), 0);
-    assert!(perm_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult { call_id, is_error: false, .. } if call_id == "d0"
-    )));
-    assert!(perm_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult { call_id, is_error: true, content, .. }
-            if call_id == "d1" && content.contains("Permission denied")
-    )));
-    assert!(perm_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult { call_id, is_error: false, .. } if call_id == "d2"
-    )));
-    assert_eq!(
-        committed_tool_result_ids(&perm_wire.recorded_requests()[1]),
-        vec!["d0", "d1", "d2"]
-    );
+    assert_partial_wave_block(
+        false,
+        SessionMode::Manual,
+        None,
+        Some(permission_handler(|req| {
+            let deny = req.tool_name == "blocked_tool";
+            async move {
+                if deny {
+                    PermissionDecision::Deny
+                } else {
+                    PermissionDecision::Allow
+                }
+            }
+        })),
+        "Permission denied",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -746,16 +563,8 @@ async fn parallel_wave_propagates_pre_and_post_tool_use_contexts_per_call() {
     );
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(BarrierTool {
-        name: "ctx_a",
-        barrier: Arc::clone(&barrier),
-        log: None,
-    }));
-    tools.register(Arc::new(BarrierTool {
-        name: "ctx_b",
-        barrier: Arc::clone(&barrier),
-        log: None,
-    }));
+    tools.register(barrier_tool("ctx_a", Arc::clone(&barrier), true, None));
+    tools.register(barrier_tool("ctx_b", Arc::clone(&barrier), true, None));
 
     let wire = Arc::new(ScriptedWire::from_turns([
         events_turn([
@@ -805,23 +614,17 @@ async fn parallel_wave_propagates_pre_and_post_tool_use_contexts_per_call() {
 #[tokio::test]
 async fn preflight_cancellation_during_permission_skips_execution_and_preserves_order() {
     let dir = tempdir().expect("create tempdir");
-    let calls_a = Arc::new(AtomicUsize::new(0));
-    let calls_b = Arc::new(AtomicUsize::new(0));
     let barrier = Arc::new(Barrier::new(2));
+    let mut_a = barrier_tool("mut_a", Arc::clone(&barrier), false, None);
+    let mut_b = barrier_tool("mut_b", Arc::clone(&barrier), false, None);
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "mut_a",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&calls_a),
-    }));
-    tools.register(Arc::new(MutatingParallelBarrierTool {
-        name: "mut_b",
-        barrier: Arc::clone(&barrier),
-        calls: Arc::clone(&calls_b),
-    }));
+    tools.register(Arc::clone(&mut_a) as Arc<dyn Tool>);
+    tools.register(Arc::clone(&mut_b) as Arc<dyn Tool>);
 
     let entered_second = Arc::new(Notify::new());
+    let seen = Arc::new(AtomicUsize::new(0));
+    let entered_ref = Arc::clone(&entered_second);
     let wire = Arc::new(ScriptedWire::from_turns([events_turn([
         tool_call("c0", "mut_a", json!({})),
         tool_call("c1", "mut_b", json!({})),
@@ -833,9 +636,17 @@ async fn preflight_cancellation_during_permission_skips_execution_and_preserves_
         .tools(tools)
         .session_mode(SessionMode::Manual)
         .build()
-        .with_permission_handler(Arc::new(PendOnSecondPrompt {
-            seen: AtomicUsize::new(0),
-            entered_second: Arc::clone(&entered_second),
+        .with_permission_handler(permission_handler(move |_| {
+            let seen = Arc::clone(&seen);
+            let entered = Arc::clone(&entered_ref);
+            async move {
+                if seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                    entered.notify_one();
+                    std::future::pending::<PermissionDecision>().await
+                } else {
+                    PermissionDecision::Allow
+                }
+            }
         }));
 
     let cancel = CancellationToken::new();
@@ -863,8 +674,8 @@ async fn preflight_cancellation_during_permission_skips_execution_and_preserves_
         .expect("stream should finish after preflight cancellation");
     trigger.await.expect("join cancel trigger");
 
-    assert_eq!(calls_a.load(Ordering::SeqCst), 0);
-    assert_eq!(calls_b.load(Ordering::SeqCst), 0);
+    assert_eq!(mut_a.call_count(), 0);
+    assert_eq!(mut_b.call_count(), 0);
 
     let messages = sink
         .lock()
@@ -892,11 +703,11 @@ async fn mid_wave_cancellation_aborts_in_flight_tools_and_preserves_replay_order
     let slow_dropped = Arc::new(Notify::new());
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(PendingParallelTool {
-        name: "slow_read",
-        entered: Arc::clone(&slow_entered),
-        dropped: Arc::clone(&slow_dropped),
-    }));
+    tools.register(pending_parallel_tool(
+        "slow_read",
+        Arc::clone(&slow_entered),
+        Arc::clone(&slow_dropped),
+    ));
     tools.register(Arc::new(
         StubTool::new("fast_read")
             .read_only()
@@ -924,21 +735,7 @@ async fn mid_wave_cancellation_aborts_in_flight_tools_and_preserves_replay_order
             .with_cancelled_messages_sink(Arc::clone(&sink)),
     );
 
-    let mut saw_fast_result = false;
-    tokio::time::timeout(TEST_TIMEOUT, async {
-        while let Some(event) = stream.next().await {
-            if matches!(
-                event,
-                AgentEvent::ToolResult { ref call_id, is_error: false, .. } if call_id == "c_fast"
-            ) {
-                saw_fast_result = true;
-                break;
-            }
-        }
-    })
-    .await
-    .expect("timed out waiting for fast_read ToolResult");
-    assert!(saw_fast_result);
+    wait_for_ok_tool_result(&mut stream, "c_fast").await;
 
     tokio::time::timeout(TEST_TIMEOUT, slow_entered.notified())
         .await
@@ -996,21 +793,24 @@ async fn dropping_event_stream_mid_wave_aborts_in_flight_tools_and_preserves_rep
     let task_finished = Arc::new(Notify::new());
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(PendingParallelTool {
-        name: "slow_read",
-        entered: Arc::clone(&slow_entered),
-        dropped: Arc::clone(&slow_dropped),
-    }));
+    tools.register(pending_parallel_tool(
+        "slow_read",
+        Arc::clone(&slow_entered),
+        Arc::clone(&slow_dropped),
+    ));
     tools.register(Arc::new(
         StubTool::new("fast_read")
             .read_only()
             .parallel_safe()
             .with_output("fast ok"),
     ));
-    tools.register(Arc::new(DropSignalTool {
-        name: "serial_tail",
-        on_drop: Arc::clone(&task_finished),
-    }));
+    let drop_guard = DropNotifier(Arc::clone(&task_finished));
+    tools.register(Arc::new(StubTool::new("serial_tail").on_execute(
+        move |_| {
+            let _keep_until_tool_drops = &drop_guard;
+            async { Ok(ToolOutput::ok("second ok")) }
+        },
+    )));
 
     let wire = Arc::new(ScriptedWire::from_turns([events_turn([
         tool_call("c_slow", "slow_read", json!({})),
@@ -1031,21 +831,7 @@ async fn dropping_event_stream_mid_wave_aborts_in_flight_tools_and_preserves_rep
     );
     drop(agent);
 
-    let mut saw_fast_result = false;
-    tokio::time::timeout(TEST_TIMEOUT, async {
-        while let Some(event) = stream.next().await {
-            if matches!(
-                event,
-                AgentEvent::ToolResult { ref call_id, is_error: false, .. } if call_id == "c_fast"
-            ) {
-                saw_fast_result = true;
-                break;
-            }
-        }
-    })
-    .await
-    .expect("timed out waiting for c_fast ToolResult");
-    assert!(saw_fast_result);
+    wait_for_ok_tool_result(&mut stream, "c_fast").await;
 
     tokio::time::timeout(TEST_TIMEOUT, slow_entered.notified())
         .await
@@ -1125,16 +911,16 @@ async fn parallel_wave_deduplicates_matching_skills_and_activates_deferred_tools
 
     let fast_done = Arc::new(Notify::new());
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(WaitForNotifyTool {
-        name: "defer_slow",
-        deferred: true,
-        wait_for: Arc::clone(&fast_done),
-    }));
-    tools.register(Arc::new(SignalNotifyTool {
-        name: "defer_fast",
-        deferred: true,
-        notify: Arc::clone(&fast_done),
-    }));
+    tools.register(wait_for_notify_tool(
+        "defer_slow",
+        true,
+        Arc::clone(&fast_done),
+    ));
+    tools.register(signal_notify_tool(
+        "defer_fast",
+        true,
+        Arc::clone(&fast_done),
+    ));
 
     let wire = Arc::new(ScriptedWire::from_turns([
         events_turn([
@@ -1292,12 +1078,9 @@ async fn invoke_subagent_runs_read_only_concurrently_and_mutating_serially() {
     let child_tools = subagent_test_tools();
 
     // Concurrent foreground read-only invoke_subagent calls genuinely overlap on a barrier.
-    let child_barrier = Arc::new(Barrier::new(2));
-    let ro_child_wire = Arc::new(BarrierWire {
-        barrier: Arc::clone(&child_barrier),
-        active: Arc::new(AtomicUsize::new(0)),
-        max_active: Arc::new(AtomicUsize::new(0)),
-    });
+    let ro_child_wire = Arc::new(ConcurrencyTrackingWire::with_barrier(Arc::new(
+        Barrier::new(2),
+    )));
     let ro_spawner = AgentSpawner::new(
         Arc::clone(&ro_child_wire) as Arc<dyn Wire>,
         Arc::clone(&child_tools),
@@ -1341,14 +1124,7 @@ async fn invoke_subagent_runs_read_only_concurrently_and_mutating_serially() {
     assert_eq!(ro_child_wire.max_active.load(Ordering::SeqCst), 2);
 
     // Mutating invoke_subagent calls stay strictly serial.
-    let serial_active = Arc::new(AtomicUsize::new(0));
-    let serial_max_active = Arc::new(AtomicUsize::new(0));
-    let serial_total = Arc::new(AtomicUsize::new(0));
-    let mut_child_wire = Arc::new(OverlapCheckingWire {
-        active: Arc::clone(&serial_active),
-        max_active: Arc::clone(&serial_max_active),
-        total_calls: Arc::clone(&serial_total),
-    });
+    let mut_child_wire = Arc::new(ConcurrencyTrackingWire::serial());
     let mut_spawner = AgentSpawner::new(
         Arc::clone(&mut_child_wire) as Arc<dyn Wire>,
         child_tools,
@@ -1389,8 +1165,8 @@ async fn invoke_subagent_runs_read_only_concurrently_and_mutating_serially() {
         .collect()
         .await;
     assert_all_tool_results_ok(&mut_events, &["m1", "m2"]);
-    assert_eq!(serial_total.load(Ordering::SeqCst), 2);
-    assert_eq!(serial_max_active.load(Ordering::SeqCst), 1);
+    assert_eq!(mut_child_wire.total_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(mut_child_wire.max_active.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1411,10 +1187,7 @@ async fn exit_plan_mode_and_ask_user_stay_strictly_serial() {
 
     let mut interactive_tools = ToolRegistry::new();
     interactive_tools.register(Arc::new(ask_tool));
-    interactive_tools.register(Arc::new(LoggedParallelTool {
-        name: "read_fast",
-        log: Arc::clone(&ask_log),
-    }));
+    interactive_tools.register(logged_tool("read_fast", true, true, Arc::clone(&ask_log)));
 
     let interactive_wire = Arc::new(ScriptedWire::from_turns([
         events_turn([
@@ -1445,6 +1218,150 @@ async fn exit_plan_mode_and_ask_user_stay_strictly_serial() {
             "end:read_fast",
         ]
     );
+}
+
+async fn assert_plan_mode_blocks_wave(
+    mode_handle: Arc<RwLock<SessionMode>>,
+    hooks: Option<HookRunner>,
+    handler: Arc<dyn PermissionHandler>,
+    expected_substrings: &[&str],
+) {
+    let dir = tempdir().expect("create tempdir");
+    let barrier = Arc::new(Barrier::new(2));
+    let mut_a = barrier_tool("mut_a", Arc::clone(&barrier), false, None);
+    let mut_b = barrier_tool("mut_b", Arc::clone(&barrier), false, None);
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::clone(&mut_a) as Arc<dyn Tool>);
+    tools.register(Arc::clone(&mut_b) as Arc<dyn Tool>);
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            tool_call("c1", "mut_a", json!({})),
+            tool_call("c2", "mut_b", json!({})),
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn("blocked"),
+    ]));
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(tools)
+        .session_mode(SessionMode::Manual)
+        .build()
+        .with_session_mode_handle(mode_handle)
+        .with_permission_handler(handler);
+    if let Some(hooks) = hooks {
+        agent = agent.with_hooks(hooks);
+    }
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("switch mode")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(mut_a.call_count(), 0);
+    assert_eq!(mut_b.call_count(), 0);
+    for id in ["c1", "c2"] {
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::ToolResult {
+                call_id,
+                is_error: true,
+                content,
+                ..
+            } if call_id == id
+                && expected_substrings.iter().all(|needle| content.contains(needle))
+        )));
+    }
+}
+
+async fn assert_partial_wave_block(
+    read_only: bool,
+    session_mode: SessionMode,
+    hooks: Option<HookRunner>,
+    handler: Option<Arc<dyn PermissionHandler>>,
+    expected_error_substring: &str,
+) {
+    let dir = tempdir().expect("create tempdir");
+    let barrier = Arc::new(Barrier::new(2));
+    let mut blocked_stub = StubTool::new("blocked_tool").parallel_safe();
+    if read_only {
+        blocked_stub = blocked_stub.read_only();
+    }
+    let blocked_stub = Arc::new(blocked_stub);
+
+    let mut tools = ToolRegistry::new();
+    tools.register(barrier_tool("sib_a", Arc::clone(&barrier), read_only, None));
+    tools.register(Arc::clone(&blocked_stub) as Arc<dyn Tool>);
+    tools.register(barrier_tool("sib_b", Arc::clone(&barrier), read_only, None));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            tool_call("c0", "sib_a", json!({})),
+            tool_call("c1", "blocked_tool", json!({})),
+            tool_call("c2", "sib_b", json!({})),
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn("done"),
+    ]));
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .session_mode(session_mode)
+        .build();
+    if let Some(hooks) = hooks {
+        agent = agent.with_hooks(hooks);
+    }
+    if let Some(handler) = handler {
+        agent = agent.with_permission_handler(handler);
+    }
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("partial block")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(blocked_stub.call_count(), 0);
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult { call_id, is_error: false, .. } if call_id == "c0"
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult { call_id, is_error: true, content, .. }
+            if call_id == "c1" && content.contains(expected_error_substring)
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult { call_id, is_error: false, .. } if call_id == "c2"
+    )));
+    assert_eq!(
+        committed_tool_result_ids(&wire.recorded_requests()[1]),
+        vec!["c0", "c1", "c2"]
+    );
+}
+
+async fn wait_for_ok_tool_result(
+    stream: &mut Pin<Box<dyn futures_util::Stream<Item = AgentEvent> + Send>>,
+    expected_call_id: &str,
+) {
+    let mut saw = false;
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while let Some(event) = stream.next().await {
+            if matches!(
+                event,
+                AgentEvent::ToolResult { ref call_id, is_error: false, .. } if call_id == expected_call_id
+            ) {
+                saw = true;
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for `{expected_call_id}` ToolResult"));
+    assert!(saw);
 }
 
 fn tool_call(id: &str, name: &str, arguments: Value) -> ResponseEvent {
@@ -1536,183 +1453,177 @@ fn subagent_test_tools() -> Arc<ToolRegistry> {
     Arc::new(child_tools)
 }
 
-struct BarrierTool {
+fn barrier_tool(
     name: &'static str,
     barrier: Arc<Barrier>,
+    read_only: bool,
     log: Option<Arc<Mutex<Vec<String>>>>,
+) -> Arc<StubTool> {
+    let mut tool = StubTool::new(name).parallel_safe();
+    if read_only {
+        tool = tool.read_only();
+    }
+    Arc::new(tool.on_execute(move |_| {
+        let barrier = Arc::clone(&barrier);
+        let log = log.clone();
+        async move {
+            if let Some(log) = &log {
+                log.lock().expect("lock log").push(format!("start:{name}"));
+            }
+            tokio::time::timeout(TEST_TIMEOUT, barrier.wait())
+                .await
+                .map_err(|_| ToolError::PreconditionFailed("barrier timed out".into()))?;
+            if let Some(log) = &log {
+                log.lock().expect("lock log").push(format!("end:{name}"));
+            }
+            Ok(ToolOutput::ok(format!("ok:{name}")))
+        }
+    }))
 }
 
-#[async_trait]
-impl Tool for BarrierTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "barrier tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let name = self.name;
-        if let Some(log) = &self.log {
-            log.lock().expect("lock log").push(format!("start:{name}"));
-        }
-        tokio::time::timeout(TEST_TIMEOUT, self.barrier.wait())
-            .await
-            .map_err(|_| ToolError::PreconditionFailed("barrier timed out".into()))?;
-        if let Some(log) = &self.log {
-            log.lock().expect("lock log").push(format!("end:{name}"));
-        }
-        Ok(ToolOutput::ok(format!("ok:{name}")))
-    }
-}
-
-struct ConcurrencyCapTool {
+fn concurrency_cap_tool(
     name: &'static str,
     cap: usize,
     active: Arc<AtomicUsize>,
     max_active: Arc<AtomicUsize>,
     entered: Arc<AtomicUsize>,
     release_tx: watch::Sender<bool>,
+) -> Arc<StubTool> {
+    Arc::new(
+        StubTool::new(name)
+            .read_only()
+            .parallel_safe()
+            .on_execute(move |_| {
+                let active = Arc::clone(&active);
+                let max_active = Arc::clone(&max_active);
+                let entered = Arc::clone(&entered);
+                let release_tx = release_tx.clone();
+                async move {
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, Ordering::SeqCst);
+                    let count = entered.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == cap {
+                        for _ in 0..4 {
+                            tokio::task::yield_now().await;
+                        }
+                        _ = release_tx.send(true);
+                    } else if count < cap {
+                        let mut rx = release_tx.subscribe();
+                        tokio::time::timeout(TEST_TIMEOUT, rx.wait_for(|released| *released))
+                            .await
+                            .map_err(|_| {
+                                ToolError::PreconditionFailed("cap gate timed out".into())
+                            })?
+                            .map_err(|_| ToolError::PreconditionFailed("cap gate closed".into()))?;
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    Ok(ToolOutput::ok("ok"))
+                }
+            }),
+    )
 }
 
-#[async_trait]
-impl Tool for ConcurrencyCapTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "cap tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-        update_max(&self.max_active, current);
-        let count = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
-        if count == self.cap {
-            for _ in 0..4 {
-                tokio::task::yield_now().await;
-            }
-            _ = self.release_tx.send(true);
-        } else if count < self.cap {
-            let mut rx = self.release_tx.subscribe();
-            tokio::time::timeout(TEST_TIMEOUT, rx.wait_for(|released| *released))
-                .await
-                .map_err(|_| ToolError::PreconditionFailed("cap gate timed out".into()))?
-                .map_err(|_| ToolError::PreconditionFailed("cap gate closed".into()))?;
-        }
-        self.active.fetch_sub(1, Ordering::SeqCst);
-        Ok(ToolOutput::ok("ok"))
-    }
-}
-
-struct LoggedSerialTool {
+fn logged_tool(
     name: &'static str,
+    read_only: bool,
+    parallel_safe: bool,
     log: Arc<Mutex<Vec<String>>>,
-}
-
-#[async_trait]
-impl Tool for LoggedSerialTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "serial tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            parallel_safe: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
+) -> Arc<StubTool> {
+    let mut tool = StubTool::new(name);
+    if read_only {
+        tool = tool.read_only();
+    }
+    if parallel_safe {
+        tool = tool.parallel_safe();
+    }
+    Arc::new(tool.on_execute(move |_| {
+        let log = Arc::clone(&log);
+        async move {
+            log.lock().expect("lock log").push(format!("start:{name}"));
+            tokio::task::yield_now().await;
+            log.lock().expect("lock log").push(format!("end:{name}"));
+            Ok(ToolOutput::ok(format!("ok:{name}")))
         }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let name = self.name;
-        self.log
-            .lock()
-            .expect("lock log")
-            .push(format!("start:{name}"));
-        tokio::task::yield_now().await;
-        self.log
-            .lock()
-            .expect("lock log")
-            .push(format!("end:{name}"));
-        Ok(ToolOutput::ok(format!("ok:{name}")))
-    }
+    }))
 }
 
-struct WaitForNotifyTool {
+fn wait_for_notify_tool(
     name: &'static str,
     deferred: bool,
     wait_for: Arc<Notify>,
-}
-
-#[async_trait]
-impl Tool for WaitForNotifyTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "slow tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: self.deferred,
-            read_only: true,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
+) -> Arc<StubTool> {
+    let mut tool = StubTool::new(name).read_only().parallel_safe();
+    if deferred {
+        tool = tool.deferred();
+    }
+    Arc::new(tool.on_execute(move |_| {
+        let wait_for = Arc::clone(&wait_for);
+        async move {
+            tokio::time::timeout(TEST_TIMEOUT, wait_for.notified())
+                .await
+                .map_err(|_| ToolError::PreconditionFailed("wait_for timed out".into()))?;
+            Ok(ToolOutput::ok(format!("done:{name}")))
         }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let name = self.name;
-        tokio::time::timeout(TEST_TIMEOUT, self.wait_for.notified())
-            .await
-            .map_err(|_| ToolError::PreconditionFailed("wait_for timed out".into()))?;
-        Ok(ToolOutput::ok(format!("done:{name}")))
-    }
+    }))
 }
 
-struct SignalNotifyTool {
+fn signal_notify_tool(name: &'static str, deferred: bool, notify: Arc<Notify>) -> Arc<StubTool> {
+    let mut tool = StubTool::new(name).read_only().parallel_safe();
+    if deferred {
+        tool = tool.deferred();
+    }
+    Arc::new(tool.on_execute(move |_| {
+        let notify = Arc::clone(&notify);
+        async move {
+            notify.notify_one();
+            Ok(ToolOutput::ok(format!("done:{name}")))
+        }
+    }))
+}
+
+fn pending_parallel_tool(
     name: &'static str,
-    deferred: bool,
-    notify: Arc<Notify>,
+    entered: Arc<Notify>,
+    dropped: Arc<Notify>,
+) -> Arc<StubTool> {
+    Arc::new(
+        StubTool::new(name)
+            .read_only()
+            .parallel_safe()
+            .on_execute(move |_| {
+                let entered = Arc::clone(&entered);
+                let dropped = Arc::clone(&dropped);
+                async move {
+                    let _guard = DropNotifier(dropped);
+                    entered.notify_one();
+                    std::future::pending::<Result<ToolOutput, ToolError>>().await
+                }
+            }),
+    )
 }
 
-#[async_trait]
-impl Tool for SignalNotifyTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "fast tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: self.deferred,
-            read_only: true,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
+type PermissionFuture = Pin<Box<dyn Future<Output = PermissionDecision> + Send>>;
 
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let name = self.name;
-        self.notify.notify_one();
-        Ok(ToolOutput::ok(format!("done:{name}")))
+struct FnPermissionHandler<F>(F);
+
+#[async_trait]
+impl<F> PermissionHandler for FnPermissionHandler<F>
+where
+    F: Fn(&PermissionRequest<'_>) -> PermissionFuture + Send + Sync,
+{
+    async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
+        (self.0)(request).await
     }
+}
+
+fn permission_handler<F, Fut>(f: F) -> Arc<dyn PermissionHandler>
+where
+    F: Fn(&PermissionRequest<'_>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = PermissionDecision> + Send + 'static,
+{
+    Arc::new(FnPermissionHandler(move |req: &PermissionRequest<'_>| {
+        Box::pin(f(req)) as PermissionFuture
+    }))
 }
 
 struct DynamicModeTool {
@@ -1762,37 +1673,6 @@ impl Tool for DynamicModeTool {
     }
 }
 
-struct MutatingParallelBarrierTool {
-    name: &'static str,
-    barrier: Arc<Barrier>,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Tool for MutatingParallelBarrierTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "mutating parallel tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        tokio::time::timeout(TEST_TIMEOUT, self.barrier.wait())
-            .await
-            .map_err(|_| ToolError::PreconditionFailed("barrier timed out".into()))?;
-        Ok(ToolOutput::ok("ok"))
-    }
-}
-
 struct SerializedCachingPermissionHandler {
     cache: Arc<SessionPermissionCache>,
     prompt_count: Arc<AtomicUsize>,
@@ -1808,98 +1688,12 @@ impl PermissionHandler for SerializedCachingPermissionHandler {
 
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
         let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-        update_max(&self.max_in_flight, current);
+        self.max_in_flight.fetch_max(current, Ordering::SeqCst);
         self.prompt_count.fetch_add(1, Ordering::SeqCst);
         tokio::task::yield_now().await;
         _ = self.cache.record(request, PermissionDecision::Allow);
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         PermissionDecision::Allow
-    }
-}
-
-struct CountingAllowHandler(Arc<AtomicUsize>);
-
-#[async_trait]
-impl PermissionHandler for CountingAllowHandler {
-    async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        PermissionDecision::Allow
-    }
-}
-
-struct SwitchToPlanOnSecondPrompt {
-    mode: Arc<RwLock<SessionMode>>,
-    seen: AtomicUsize,
-}
-
-#[async_trait]
-impl PermissionHandler for SwitchToPlanOnSecondPrompt {
-    async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
-        let count = self.seen.fetch_add(1, Ordering::SeqCst);
-        if count == 1 {
-            *self.mode.write().expect("lock session mode") = SessionMode::Plan;
-        }
-        PermissionDecision::Allow
-    }
-}
-
-struct DenyNamedToolHandler(&'static str);
-
-#[async_trait]
-impl PermissionHandler for DenyNamedToolHandler {
-    async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
-        if request.tool_name == self.0 {
-            PermissionDecision::Deny
-        } else {
-            PermissionDecision::Allow
-        }
-    }
-}
-
-struct PendOnSecondPrompt {
-    seen: AtomicUsize,
-    entered_second: Arc<Notify>,
-}
-
-#[async_trait]
-impl PermissionHandler for PendOnSecondPrompt {
-    async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
-        let count = self.seen.fetch_add(1, Ordering::SeqCst);
-        if count == 1 {
-            self.entered_second.notify_one();
-            std::future::pending::<PermissionDecision>().await
-        } else {
-            PermissionDecision::Allow
-        }
-    }
-}
-
-struct PendingParallelTool {
-    name: &'static str,
-    entered: Arc<Notify>,
-    dropped: Arc<Notify>,
-}
-
-#[async_trait]
-impl Tool for PendingParallelTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "pending parallel tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let _guard = DropNotifier(Arc::clone(&self.dropped));
-        self.entered.notify_one();
-        std::future::pending::<Result<ToolOutput, ToolError>>().await
     }
 }
 
@@ -1911,114 +1705,51 @@ impl Drop for DropNotifier {
     }
 }
 
-struct DropSignalTool {
-    name: &'static str,
-    on_drop: Arc<Notify>,
+struct ConcurrencyTrackingWire {
+    barrier: Option<Arc<Barrier>>,
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+    total_calls: AtomicUsize,
 }
 
-impl Drop for DropSignalTool {
-    fn drop(&mut self) {
-        self.on_drop.notify_one();
-    }
-}
-
-#[async_trait]
-impl Tool for DropSignalTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "drop signal tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: false,
-            parallel_safe: false,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
+impl ConcurrencyTrackingWire {
+    fn with_barrier(barrier: Arc<Barrier>) -> Self {
+        Self {
+            barrier: Some(barrier),
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            total_calls: AtomicUsize::new(0),
         }
     }
 
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::ok("second ok"))
+    fn serial() -> Self {
+        Self {
+            barrier: None,
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            total_calls: AtomicUsize::new(0),
+        }
     }
 }
 
-struct BarrierWire {
-    barrier: Arc<Barrier>,
-    active: Arc<AtomicUsize>,
-    max_active: Arc<AtomicUsize>,
-}
-
 #[async_trait]
-impl Wire for BarrierWire {
+impl Wire for ConcurrencyTrackingWire {
     async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        self.total_calls.fetch_add(1, Ordering::SeqCst);
         let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-        update_max(&self.max_active, current);
-        tokio::time::timeout(TEST_TIMEOUT, self.barrier.wait())
-            .await
-            .expect("child wire barrier timed out");
+        self.max_active.fetch_max(current, Ordering::SeqCst);
+        if let Some(barrier) = &self.barrier {
+            tokio::time::timeout(TEST_TIMEOUT, barrier.wait())
+                .await
+                .expect("child wire barrier timed out");
+        } else {
+            tokio::task::yield_now().await;
+        }
         self.active.fetch_sub(1, Ordering::SeqCst);
         Ok(Box::pin(futures_util::stream::iter([
             Ok(ResponseEvent::TextDelta("child ok".into())),
             Ok(ResponseEvent::Done(StopReason::EndTurn)),
         ])))
-    }
-}
-
-struct OverlapCheckingWire {
-    active: Arc<AtomicUsize>,
-    max_active: Arc<AtomicUsize>,
-    total_calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Wire for OverlapCheckingWire {
-    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
-        self.total_calls.fetch_add(1, Ordering::SeqCst);
-        let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-        update_max(&self.max_active, current);
-        tokio::task::yield_now().await;
-        self.active.fetch_sub(1, Ordering::SeqCst);
-        Ok(Box::pin(futures_util::stream::iter([
-            Ok(ResponseEvent::TextDelta("serial child ok".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ])))
-    }
-}
-
-struct LoggedParallelTool {
-    name: &'static str,
-    log: Arc<Mutex<Vec<String>>>,
-}
-
-#[async_trait]
-impl Tool for LoggedParallelTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.into(),
-            description: "parallel tool".into(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            parallel_safe: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        let name = self.name;
-        self.log
-            .lock()
-            .expect("lock log")
-            .push(format!("start:{name}"));
-        tokio::task::yield_now().await;
-        self.log
-            .lock()
-            .expect("lock log")
-            .push(format!("end:{name}"));
-        Ok(ToolOutput::ok(format!("ok:{name}")))
     }
 }
 
@@ -2051,15 +1782,5 @@ impl ElicitationHandler for LoggingElicitationHandler {
         Ok(ElicitationOutcome::Accept {
             content: Some(content),
         })
-    }
-}
-
-fn update_max(max_active: &AtomicUsize, current: usize) {
-    let mut observed = max_active.load(Ordering::SeqCst);
-    while current > observed {
-        match max_active.compare_exchange(observed, current, Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(_) => break,
-            Err(actual) => observed = actual,
-        }
     }
 }

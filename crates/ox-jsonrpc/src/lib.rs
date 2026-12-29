@@ -907,17 +907,15 @@ mod async_tests {
             .await
             .expect("write first half");
 
-        // Poll read_line_into, then cancel it via select! once partial bytes have been buffered.
-        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            _ = cancel_tx.send(());
-        });
-        let cancelled = tokio::select! {
-            _ = read_line_into(&mut reader, &mut buf) => false,
-            _ = cancel_rx => true,
-        };
-        assert!(cancelled, "read_line_into should be cancelled mid-line");
+        // Poll read_line_into once so it buffers the partial bytes and returns Pending, then drop it.
+        {
+            let mut fut = std::pin::pin!(read_line_into(&mut reader, &mut buf));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(
+                std::future::Future::poll(fut.as_mut(), &mut cx).is_pending(),
+                "read_line_into should be pending mid-line"
+            );
+        }
         assert!(
             !buf.is_empty(),
             "partial bytes should remain in caller buffer"
