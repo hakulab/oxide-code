@@ -2,8 +2,6 @@
 
 mod elicitation;
 mod permissions;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
@@ -449,3 +447,6 @@ async fn send_cancel_notifications(req_id: &str, writers: &[OutboundWriter], dro
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

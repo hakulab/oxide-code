@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use ox_core::agent::{CancellationToken, SteeringMode};
 use ox_core::message::Message;
 use ox_core::session::{
-    SessionArchiveFilter, SessionLease, SessionListCursor, SessionStore, generate_session_id,
-    with_session_store,
+    ForkPoint, SessionArchiveFilter, SessionError, SessionLease, SessionListCursor, SessionRecord,
+    SessionStore, generate_session_id, with_session_store,
 };
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, ParsedFrame, Response as RpcResponse, RpcError,
@@ -29,14 +29,13 @@ use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
 
 use super::lifecycle::{
-    BuiltSessionRequest, InitialClientAttach, SessionRegistration, attach_terminal_shutdown,
-    ensure_persisted_session_exists, fork_persisted_session, load_persisted_session,
-    rollback_forked_session, serialize_session_ui_state, update_forked_working_dir,
+    BuiltSessionRequest, InitialClientAttach, SessionActivationGuard, SessionRegistration,
+    attach_terminal_shutdown, serialize_session_ui_state,
 };
 use super::{
     AttachClientArgs, ConnectionContext, DEFAULT_ACP_SESSION_TITLE, ExtraMethodHandler,
-    ExtraMethodOutcome, HostState, HostedSession, SessionActivationGuard, SessionDetachHandles,
-    SessionHost, canonical_workdir,
+    ExtraMethodOutcome, HostState, HostedSession, SessionDetachHandles, SessionHost,
+    canonical_workdir,
 };
 use crate::client_router::{
     AttachMode, AttachedClientRouter, ELICITATION_RPC_ID_PREFIX, PERMISSION_RPC_ID_PREFIX,
@@ -1195,6 +1194,135 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         Ok(())
     }
 
+    async fn build_session_request(
+        &self,
+        session_id: String,
+        cwd: Option<PathBuf>,
+        mcp_servers: Vec<AcpMcpServer>,
+        read_only: bool,
+        untrusted: bool,
+    ) -> BuiltSessionRequest {
+        self.host
+            .build_session_request(
+                session_id,
+                cwd,
+                mcp_servers,
+                read_only,
+                untrusted,
+                Some(InitialClientAttach {
+                    client_id: self.client_id,
+                    writer: &self.writer,
+                    caps: self.client_caps,
+                    client_rpc: &self.client_rpc,
+                }),
+            )
+            .await
+    }
+
+    async fn acquire_session_lease(
+        &mut self,
+        session: &mut AcpSession,
+        store: &Arc<Mutex<SessionStore>>,
+        session_id: &str,
+        id: Option<Value>,
+        delete_on_err: bool,
+    ) -> Result<Option<Option<SessionLease>>> {
+        let sid = session_id.to_owned();
+        let acquired = with_session_store(store, move |guard| {
+            let acquired = guard.acquire_lease(&sid);
+            if acquired.is_err() && delete_on_err {
+                _ = guard.delete_session(&sid);
+            }
+            acquired
+        })
+        .await;
+        match acquired {
+            Ok(lease) => Ok(Some(lease)),
+            Err(err) => {
+                session.run_shutdown().await;
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to acquire session lease: {err}")),
+                    )
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn finalize_and_register_session(
+        &mut self,
+        id: Option<Value>,
+        reg: SessionRegistration,
+        include_session_id: bool,
+    ) -> Result<()> {
+        let session_id = reg.session_id.clone();
+        let (modes_json, config_options_json) = serialize_session_ui_state(&reg.session)?;
+        let (command_catalog, available_commands) = build_session_commands(&reg.session).await;
+
+        let Some(registered) = self
+            .host
+            .register_session(
+                reg,
+                command_catalog,
+                modes_json.clone(),
+                config_options_json.clone(),
+                Some(InitialClientAttach {
+                    client_id: self.client_id,
+                    writer: &self.writer,
+                    caps: self.client_caps,
+                    client_rpc: &self.client_rpc,
+                }),
+            )
+            .await
+        else {
+            _ = self
+                .writer
+                .send_error(id, crate::internal_error("session host is shutting down"))
+                .await?;
+            return Ok(());
+        };
+        let event_bus = registered.event_bus;
+
+        if let Some(id) = id {
+            let result = if include_session_id {
+                json!({
+                    "sessionId": session_id,
+                    "modes": modes_json,
+                    "configOptions": config_options_json,
+                })
+            } else {
+                json!({
+                    "modes": modes_json,
+                    "configOptions": config_options_json,
+                })
+            };
+            _ = self.writer.send_result(id, result).await?;
+        }
+        self.send_available_commands_update(&event_bus, &session_id, &available_commands)
+            .await;
+        Ok(())
+    }
+
+    async fn send_available_commands_update(
+        &self,
+        event_bus: &SessionEventBus,
+        session_id: &str,
+        available_commands: &[AvailableCommand],
+    ) {
+        _ = event_bus
+            .publish_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": available_commands,
+                }),
+            )
+            .await;
+    }
+
     async fn open_persisted_session(
         &mut self,
         method: &str,
@@ -1412,134 +1540,12 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         Ok(())
     }
 
-    async fn acquire_session_lease(
+    async fn parse_params<T: DeserializeOwned>(
         &mut self,
-        session: &mut AcpSession,
-        store: &Arc<Mutex<SessionStore>>,
-        session_id: &str,
-        id: Option<Value>,
-        delete_on_err: bool,
-    ) -> Result<Option<Option<SessionLease>>> {
-        let sid = session_id.to_owned();
-        let acquired = with_session_store(store, move |guard| {
-            let acquired = guard.acquire_lease(&sid);
-            if acquired.is_err() && delete_on_err {
-                _ = guard.delete_session(&sid);
-            }
-            acquired
-        })
-        .await;
-        match acquired {
-            Ok(lease) => Ok(Some(lease)),
-            Err(err) => {
-                session.run_shutdown().await;
-                _ = self
-                    .writer
-                    .send_error(
-                        id,
-                        crate::internal_error(format!("failed to acquire session lease: {err}")),
-                    )
-                    .await?;
-                Ok(None)
-            }
-        }
-    }
-
-    async fn finalize_and_register_session(
-        &mut self,
-        id: Option<Value>,
-        reg: SessionRegistration,
-        include_session_id: bool,
-    ) -> Result<()> {
-        let session_id = reg.session_id.clone();
-        let (modes_json, config_options_json) = serialize_session_ui_state(&reg.session)?;
-        let (command_catalog, available_commands) = build_session_commands(&reg.session).await;
-
-        let Some(registered) = self
-            .host
-            .register_session(
-                reg,
-                command_catalog,
-                modes_json.clone(),
-                config_options_json.clone(),
-                Some(InitialClientAttach {
-                    client_id: self.client_id,
-                    writer: &self.writer,
-                    caps: self.client_caps,
-                    client_rpc: &self.client_rpc,
-                }),
-                None,
-            )
-            .await
-        else {
-            _ = self
-                .writer
-                .send_error(id, crate::internal_error("session host is shutting down"))
-                .await?;
-            return Ok(());
-        };
-        let event_bus = registered.event_bus;
-
-        if let Some(id) = id {
-            let result = if include_session_id {
-                json!({
-                    "sessionId": session_id,
-                    "modes": modes_json,
-                    "configOptions": config_options_json,
-                })
-            } else {
-                json!({
-                    "modes": modes_json,
-                    "configOptions": config_options_json,
-                })
-            };
-            _ = self.writer.send_result(id, result).await?;
-        }
-        self.send_available_commands_update(&event_bus, &session_id, &available_commands)
-            .await;
-        Ok(())
-    }
-
-    async fn build_session_request(
-        &self,
-        session_id: String,
-        cwd: Option<PathBuf>,
-        mcp_servers: Vec<AcpMcpServer>,
-        read_only: bool,
-        untrusted: bool,
-    ) -> BuiltSessionRequest {
-        self.host
-            .build_session_request(
-                session_id,
-                cwd,
-                mcp_servers,
-                read_only,
-                untrusted,
-                Some(InitialClientAttach {
-                    client_id: self.client_id,
-                    writer: &self.writer,
-                    caps: self.client_caps,
-                    client_rpc: &self.client_rpc,
-                }),
-            )
-            .await
-    }
-
-    async fn ensure_session_mutation_access(
-        &self,
-        session_id: &str,
-        id: Option<Value>,
-        unknown_err: fn(String) -> RpcError,
-    ) -> Result<bool> {
-        let access = {
-            let guard = lock_unpoisoned(&self.host.state);
-            check_session_mutation_access(&guard, self.client_id, session_id, unknown_err)
-        };
-        if let Err(err) = access {
-            _ = self.writer.send_error(id, err).await?;
-            return Ok(false);
-        }
-        Ok(true)
+        id: Option<&Value>,
+        params: Option<Value>,
+    ) -> Result<Option<T>> {
+        parse_required_params(&self.writer, id, params).await
     }
 
     async fn dispatch_session_command(
@@ -1571,6 +1577,23 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         Ok(())
     }
 
+    async fn ensure_session_mutation_access(
+        &self,
+        session_id: &str,
+        id: Option<Value>,
+        unknown_err: fn(String) -> RpcError,
+    ) -> Result<bool> {
+        let access = {
+            let guard = lock_unpoisoned(&self.host.state);
+            check_session_mutation_access(&guard, self.client_id, session_id, unknown_err)
+        };
+        if let Err(err) = access {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     async fn dispatch_session_read_command(
         &mut self,
         session_id: &str,
@@ -1595,30 +1618,92 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         }
         Ok(())
     }
+}
 
-    async fn send_available_commands_update(
-        &self,
-        event_bus: &SessionEventBus,
-        session_id: &str,
-        available_commands: &[AvailableCommand],
-    ) {
-        _ = event_bus
-            .publish_update(
-                session_id,
-                json!({
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": available_commands,
-                }),
-            )
-            .await;
+fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
+    if let Some(dir) = cwd {
+        if !dir.is_absolute() {
+            let dir_display = dir.display();
+            return Err(RpcError::invalid_params(format!(
+                "working directory must be an absolute path: {dir_display}"
+            )));
+        }
+        if !dir.is_dir() {
+            let dir_display = dir.display();
+            return Err(RpcError::invalid_params(format!(
+                "working directory does not exist or is not a directory: {dir_display}"
+            )));
+        }
     }
+    Ok(())
+}
 
-    async fn parse_params<T: DeserializeOwned>(
-        &mut self,
-        id: Option<&Value>,
-        params: Option<Value>,
-    ) -> Result<Option<T>> {
-        parse_required_params(&self.writer, id, params).await
+async fn fork_persisted_session(
+    store: &Arc<Mutex<SessionStore>>,
+    source_id: &str,
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
+    let source_id = source_id.to_owned();
+    with_session_store(store, move |guard| {
+        let forked = match guard.fork_session(&source_id, ForkPoint::Head) {
+            Ok(record) => record,
+            Err(SessionError::NotFound { .. }) => {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown session `{source_id}`"
+                )));
+            }
+            Err(err) => {
+                return Err(crate::internal_error(format!(
+                    "failed to fork session `{source_id}`: {err}"
+                )));
+            }
+        };
+        let messages = match guard.load_hydrated_active_messages(&forked.id) {
+            Ok(messages) => messages,
+            Err(err) => {
+                _ = guard.delete_session(&forked.id);
+                let forked_id = &forked.id;
+                return Err(crate::internal_error(format!(
+                    "failed to load messages for forked session `{forked_id}`: {err}"
+                )));
+            }
+        };
+        Ok((forked, messages))
+    })
+    .await
+}
+
+async fn rollback_forked_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
+    let rollback_id = session_id.to_owned();
+    if let Err(del_err) =
+        with_session_store(store, move |guard| guard.delete_session(&rollback_id)).await
+    {
+        tracing::warn!(
+            session_id = %session_id,
+            error = %del_err,
+            "failed to roll back forked ACP session after factory error"
+        );
+    }
+}
+
+async fn update_forked_working_dir(
+    store: &Arc<Mutex<SessionStore>>,
+    forked: &SessionRecord,
+    workdir: &Path,
+) {
+    let normalized = canonical_workdir(workdir);
+    if normalized != forked.working_dir {
+        let id = forked.id.clone();
+        if let Err(err) = with_session_store(store, move |guard| {
+            guard.update_working_dir(&id, &normalized)
+        })
+        .await
+        {
+            tracing::warn!(
+                session_id = %forked.id,
+                error = %err,
+                "failed to update forked ACP session working directory"
+            );
+        }
     }
 }
 
@@ -1644,20 +1729,38 @@ fn check_session_mutation_access(
     Ok(())
 }
 
-fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
-    if let Some(dir) = cwd {
-        if !dir.is_absolute() {
-            let dir_display = dir.display();
-            return Err(RpcError::invalid_params(format!(
-                "working directory must be an absolute path: {dir_display}"
-            )));
-        }
-        if !dir.is_dir() {
-            let dir_display = dir.display();
-            return Err(RpcError::invalid_params(format!(
-                "working directory does not exist or is not a directory: {dir_display}"
-            )));
-        }
+async fn ensure_persisted_session_exists(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> std::result::Result<(), RpcError> {
+    let id = session_id.to_owned();
+    match with_session_store(store, move |guard| guard.get_session(&id)).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(RpcError::invalid_params(format!(
+            "unknown session `{session_id}`"
+        ))),
+        Err(err) => Err(crate::internal_error(format!(
+            "failed to load session `{session_id}`: {err}"
+        ))),
     }
-    Ok(())
+}
+
+async fn load_persisted_session(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
+    let id = session_id.to_owned();
+    with_session_store(store, move |guard| match guard.get_session(&id) {
+        Ok(Some(record)) => guard
+            .load_hydrated_active_messages(&id)
+            .map(|messages| (record, messages))
+            .map_err(|err| {
+                crate::internal_error(format!("failed to load messages for session `{id}`: {err}"))
+            }),
+        Ok(None) => Err(RpcError::invalid_params(format!("unknown session `{id}`"))),
+        Err(err) => Err(crate::internal_error(format!(
+            "failed to load session `{id}`: {err}"
+        ))),
+    })
+    .await
 }

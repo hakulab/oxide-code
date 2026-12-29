@@ -596,8 +596,8 @@ async fn broadcast_elicitation_does_not_cancel_when_concurrent_client_attaches()
 
 #[tokio::test(start_paused = true)]
 async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_policy() {
-    // 1. Under Deny policy, downgrading the sole interactive client to Observer cancels the
-    //    pending permission on that client and immediately resolves it to Deny.
+    // 1. Under Deny policy, downgrading the sole interactive client to Observer cancels the pending
+    //    permission on that client and immediately resolves it to Deny.
     let deny_router = new_router(DetachedPermissionPolicy::Deny);
     let (w1, mut rx1, _c1) = OutboundWriter::channel();
     let form_caps = AcpClientCapabilities {
@@ -634,8 +634,8 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
     assert_eq!(deny_router.waiting_state(), None);
 
-    // 2. Under ParkWithTimeout policy, downgrading to Observer cancels on the client and arms
-    //    the park timeout timer instead of deadlocking forever.
+    // 2. Under ParkWithTimeout policy, downgrading to Observer cancels on the client and arms the
+    //    park timeout timer instead of deadlocking forever.
     let park_router = new_router(DetachedPermissionPolicy::ParkWithTimeout(Some(
         Duration::from_secs(10),
     )));
@@ -750,8 +750,8 @@ async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_p
         serde_json::from_str(&rx1.recv().await.expect("initial elicit")).expect("json");
     let elicit_id = elicit_frame["id"].as_str().expect("elicit id").to_owned();
 
-    // Re-attach client 1 as Interactive without form elicitation capability: elicitation
-    // cancels and runs the detached Deny policy, while the pending permission remains active.
+    // Re-attach client 1 as Interactive without form elicitation capability: elicitation cancels
+    // and runs the detached Deny policy, while the pending permission remains active.
     router
         .attach(
             1,

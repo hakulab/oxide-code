@@ -1,7 +1,6 @@
-//! Session hydration, worker registration, persisted session helpers, and activation locks for
-//! [`SessionHost`].
+//! Session hydration, worker registration, activation locks, and exit hooks for [`SessionHost`].
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -11,17 +10,13 @@ use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::elicitation::ElicitationHandler;
 use ox_core::message::Message;
 use ox_core::session::{
-    ForkPoint, SessionError, SessionLease, SessionRecord, SessionStore, with_session_store,
+    SessionError, SessionLease, SessionRecord, SessionStore, with_session_store,
 };
-use ox_jsonrpc::RpcError;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use super::{
-    DEFAULT_ACP_SESSION_TITLE, HostedSession, HydrationGuard, SessionActivationGuard, SessionHost,
-    canonical_workdir,
-};
+use super::{DEFAULT_ACP_SESSION_TITLE, HostedSession, SessionHost};
 use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
 use crate::client_router::{AttachMode, AttachedClientRouter, SessionElicitationHandler};
 use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
@@ -36,6 +31,56 @@ use crate::session_worker::{
 use crate::writer::OutboundWriter;
 use crate::{AcpMcpServer, AcpSession, AcpSessionRequest};
 
+pub(super) struct SessionActivationGuard {
+    host: Arc<SessionHost>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for SessionActivationGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.host.prune_unused_activation_locks();
+    }
+}
+
+struct HydrationGuard<'a> {
+    host: &'a SessionHost,
+    active: bool,
+}
+
+impl<'a> HydrationGuard<'a> {
+    fn enter(host: &'a SessionHost) -> Option<Self> {
+        let mut guard = lock_unpoisoned(&host.state);
+        if guard.shutting_down {
+            return None;
+        }
+        guard.hydrating_sessions += 1;
+        Some(Self { host, active: true })
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for HydrationGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let should_notify = {
+            let mut guard = lock_unpoisoned(&self.host.state);
+            guard.hydrating_sessions = guard.hydrating_sessions.saturating_sub(1);
+            guard.sessions.is_empty()
+                && guard.hydrating_sessions == 0
+                && guard.closing_sessions == 0
+        };
+        if should_notify {
+            self.host.session_closed_notify.notify_waiters();
+        }
+    }
+}
+
 pub(super) struct InitialClientAttach<'a> {
     pub(super) client_id: ClientId,
     pub(super) writer: &'a OutboundWriter,
@@ -45,7 +90,7 @@ pub(super) struct InitialClientAttach<'a> {
 
 pub(super) struct RegisteredSession {
     pub(super) event_bus: Arc<SessionEventBus>,
-    pub(super) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
 }
 
 pub(super) struct BuiltSessionRequest {
@@ -169,7 +214,7 @@ impl SessionHost {
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let title = (!record.title.is_empty()).then_some(record.title);
         let registered = self
-            .register_session(
+            .register_session_inner(
                 SessionRegistration {
                     session_id: session_id.to_owned(),
                     session,
@@ -256,8 +301,8 @@ impl SessionHost {
             })
             .unwrap_or_default();
         let mask = if !self.config.single_connection_mode && self.config.proxy_client_capabilities {
-            // In multi-client daemon mode, always register dynamic capability tools with
-            // fallback to workspace `ox-plugin-tools` so clients attaching later can take over.
+            // In multi-client daemon mode, always register dynamic capability tools with fallback
+            // to workspace `ox-plugin-tools` so clients attaching later can take over.
             DynamicToolsMask::ALL
         } else if initial_client.is_some() {
             DynamicToolsMask::from_capabilities(effective)
@@ -298,6 +343,25 @@ impl SessionHost {
     }
 
     pub(super) async fn register_session(
+        self: &Arc<Self>,
+        reg: SessionRegistration,
+        command_catalog: HeadlessCommandCatalog,
+        modes_json: Value,
+        config_options_json: Value,
+        initial_client: Option<InitialClientAttach<'_>>,
+    ) -> Option<RegisteredSession> {
+        self.register_session_inner(
+            reg,
+            command_catalog,
+            modes_json,
+            config_options_json,
+            initial_client,
+            None,
+        )
+        .await
+    }
+
+    async fn register_session_inner(
         self: &Arc<Self>,
         reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
@@ -469,7 +533,7 @@ impl SessionHost {
         )
     }
 
-    pub(super) fn prune_unused_activation_locks(&self) {
+    fn prune_unused_activation_locks(&self) {
         let mut locks = lock_unpoisoned(&self.activation_locks);
         locks.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
@@ -491,21 +555,6 @@ impl SessionHost {
             _ = join_all(handles).await;
         }
     }
-}
-
-pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
-    let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
-    let config_options_json = serde_json::to_value(build_config_options(session))?;
-    Ok((modes_json, config_options_json))
-}
-
-pub(super) fn attach_terminal_shutdown(
-    session: &mut AcpSession,
-    capability_router: Arc<CapabilityRouter>,
-) {
-    session.push_on_shutdown(move || async move {
-        capability_router.release_all_terminals().await;
-    });
 }
 
 async fn load_hydratable_session(
@@ -558,109 +607,19 @@ async fn load_hydratable_session(
     Some((record, messages, workdir))
 }
 
-pub(super) async fn ensure_persisted_session_exists(
-    store: &Arc<Mutex<SessionStore>>,
-    session_id: &str,
-) -> std::result::Result<(), RpcError> {
-    let id = session_id.to_owned();
-    match with_session_store(store, move |guard| guard.get_session(&id)).await {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(RpcError::invalid_params(format!(
-            "unknown session `{session_id}`"
-        ))),
-        Err(err) => Err(crate::internal_error(format!(
-            "failed to load session `{session_id}`: {err}"
-        ))),
-    }
-}
-
-pub(super) async fn load_persisted_session(
-    store: &Arc<Mutex<SessionStore>>,
-    session_id: &str,
-) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
-    let id = session_id.to_owned();
-    with_session_store(store, move |guard| match guard.get_session(&id) {
-        Ok(Some(record)) => guard
-            .load_hydrated_active_messages(&id)
-            .map(|messages| (record, messages))
-            .map_err(|err| {
-                crate::internal_error(format!("failed to load messages for session `{id}`: {err}"))
-            }),
-        Ok(None) => Err(RpcError::invalid_params(format!("unknown session `{id}`"))),
-        Err(err) => Err(crate::internal_error(format!(
-            "failed to load session `{id}`: {err}"
-        ))),
-    })
-    .await
-}
-
-pub(super) async fn fork_persisted_session(
-    store: &Arc<Mutex<SessionStore>>,
-    source_id: &str,
-) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
-    let source_id = source_id.to_owned();
-    with_session_store(store, move |guard| {
-        let forked = match guard.fork_session(&source_id, ForkPoint::Head) {
-            Ok(record) => record,
-            Err(SessionError::NotFound { .. }) => {
-                return Err(RpcError::invalid_params(format!(
-                    "unknown session `{source_id}`"
-                )));
-            }
-            Err(err) => {
-                return Err(crate::internal_error(format!(
-                    "failed to fork session `{source_id}`: {err}"
-                )));
-            }
-        };
-        let messages = match guard.load_hydrated_active_messages(&forked.id) {
-            Ok(messages) => messages,
-            Err(err) => {
-                _ = guard.delete_session(&forked.id);
-                let forked_id = &forked.id;
-                return Err(crate::internal_error(format!(
-                    "failed to load messages for forked session `{forked_id}`: {err}"
-                )));
-            }
-        };
-        Ok((forked, messages))
-    })
-    .await
-}
-
-pub(super) async fn rollback_forked_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
-    let rollback_id = session_id.to_owned();
-    if let Err(del_err) =
-        with_session_store(store, move |guard| guard.delete_session(&rollback_id)).await
-    {
-        tracing::warn!(
-            session_id = %session_id,
-            error = %del_err,
-            "failed to roll back forked ACP session after factory error"
-        );
-    }
-}
-
-pub(super) async fn update_forked_working_dir(
-    store: &Arc<Mutex<SessionStore>>,
-    forked: &SessionRecord,
-    workdir: &Path,
+pub(super) fn attach_terminal_shutdown(
+    session: &mut AcpSession,
+    capability_router: Arc<CapabilityRouter>,
 ) {
-    let normalized = canonical_workdir(workdir);
-    if normalized != forked.working_dir {
-        let id = forked.id.clone();
-        if let Err(err) = with_session_store(store, move |guard| {
-            guard.update_working_dir(&id, &normalized)
-        })
-        .await
-        {
-            tracing::warn!(
-                session_id = %forked.id,
-                error = %err,
-                "failed to update forked ACP session working directory"
-            );
-        }
-    }
+    session.push_on_shutdown(move || async move {
+        capability_router.release_all_terminals().await;
+    });
+}
+
+pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
+    let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
+    let config_options_json = serde_json::to_value(build_config_options(session))?;
+    Ok((modes_json, config_options_json))
 }
 
 fn make_auto_close_claim_hook(

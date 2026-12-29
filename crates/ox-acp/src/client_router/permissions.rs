@@ -50,9 +50,8 @@ impl PendingPermissionEntry {
 }
 
 impl AttachedClientRouter {
-    /// Broadcasts a tool permission request to all attached interactive clients, or parks or
-    /// denies according to [`DetachedPermissionPolicy`] when zero interactive clients are
-    /// attached.
+    /// Broadcasts a tool permission request to all attached interactive clients, or parks or denies
+    /// according to [`DetachedPermissionPolicy`] when zero interactive clients are attached.
     ///
     /// Returns `Ok(Some(req_id))` when the request is registered and awaiting a response,
     /// `Ok(None)` when resolved immediately (cancelled, cached, or denied while detached), or

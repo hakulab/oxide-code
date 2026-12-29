@@ -3,8 +3,6 @@
 
 mod connection;
 mod lifecycle;
-#[cfg(test)]
-mod tests;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -68,8 +66,8 @@ pub struct ConnectionContext<'a> {
     pub writer: &'a OutboundWriter,
     /// Shared [`SessionHost`] hosting all live sessions.
     pub host: &'a Arc<SessionHost>,
-    pub(crate) client_caps: AcpClientCapabilities,
-    pub(crate) client_rpc: &'a Arc<PendingClientRpcRegistry>,
+    client_caps: AcpClientCapabilities,
+    client_rpc: &'a Arc<PendingClientRpcRegistry>,
 }
 
 impl ConnectionContext<'_> {
@@ -263,64 +261,14 @@ impl HostState {
     }
 }
 
-struct SessionActivationGuard {
-    host: Arc<SessionHost>,
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-}
-
-impl Drop for SessionActivationGuard {
-    fn drop(&mut self) {
-        drop(self.guard.take());
-        self.host.prune_unused_activation_locks();
-    }
-}
-
-struct HydrationGuard<'a> {
-    host: &'a SessionHost,
-    active: bool,
-}
-
-impl<'a> HydrationGuard<'a> {
-    fn enter(host: &'a SessionHost) -> Option<Self> {
-        let mut guard = lock_unpoisoned(&host.state);
-        if guard.shutting_down {
-            return None;
-        }
-        guard.hydrating_sessions += 1;
-        Some(Self { host, active: true })
-    }
-
-    fn disarm(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for HydrationGuard<'_> {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        let should_notify = {
-            let mut guard = lock_unpoisoned(&self.host.state);
-            guard.hydrating_sessions = guard.hydrating_sessions.saturating_sub(1);
-            guard.sessions.is_empty()
-                && guard.hydrating_sessions == 0
-                && guard.closing_sessions == 0
-        };
-        if should_notify {
-            self.host.session_closed_notify.notify_waiters();
-        }
-    }
-}
-
-pub(crate) struct AttachClientArgs<'a> {
-    pub(crate) client_id: ClientId,
-    pub(crate) session_id: &'a str,
-    pub(crate) mode: AttachMode,
-    pub(crate) replay: ReplayMode,
-    pub(crate) writer: &'a OutboundWriter,
-    pub(crate) caps: AcpClientCapabilities,
-    pub(crate) client_rpc: &'a Arc<PendingClientRpcRegistry>,
+struct AttachClientArgs<'a> {
+    client_id: ClientId,
+    session_id: &'a str,
+    mode: AttachMode,
+    replay: ReplayMode,
+    writer: &'a OutboundWriter,
+    caps: AcpClientCapabilities,
+    client_rpc: &'a Arc<PendingClientRpcRegistry>,
 }
 
 /// Multi-client ACP session host managing live `SessionWorker` tasks,
@@ -591,7 +539,7 @@ impl SessionHost {
     }
 
     /// Attaches `client_id` to an existing live session with subscribe-before-snapshot replay.
-    pub(crate) async fn attach_client(
+    async fn attach_client(
         &self,
         args: AttachClientArgs<'_>,
     ) -> std::result::Result<AttachOutcome, RpcError> {
@@ -873,6 +821,10 @@ impl SessionHost {
     }
 }
 
+fn canonical_workdir(path: &Path) -> String {
+    SessionStore::normalize_working_dir(&path.display().to_string())
+}
+
 async fn send_enqueue_prompt(
     cmd_tx: &mpsc::UnboundedSender<SessionCommand>,
     prompt: String,
@@ -898,6 +850,5 @@ async fn send_enqueue_prompt(
     delivery_rx.await.ok()
 }
 
-fn canonical_workdir(path: &Path) -> String {
-    SessionStore::normalize_working_dir(&path.display().to_string())
-}
+#[cfg(test)]
+mod tests;

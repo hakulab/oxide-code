@@ -56,6 +56,15 @@ enum ElicitationKind {
     Url,
 }
 
+impl ElicitationKind {
+    const fn is_supported_by(self, caps: AcpClientCapabilities) -> bool {
+        match self {
+            Self::Form => caps.elicitation.form,
+            Self::Url => caps.elicitation.url,
+        }
+    }
+}
+
 impl AttachedClientRouter {
     /// Broadcasts an `elicitation/create` request to all attached interactive clients supporting
     /// the requested mode, parking with timeout or cancelling if detached.
@@ -133,10 +142,7 @@ impl AttachedClientRouter {
             .filter(|(_, c)| {
                 c.mode == AttachMode::Interactive
                     && !c.writer.is_closed()
-                    && match kind {
-                        ElicitationKind::Form => c.caps.elicitation.form,
-                        ElicitationKind::Url => c.caps.elicitation.url,
-                    }
+                    && kind.is_supported_by(c.caps)
             })
             .map(|(&id, c)| (id, c.writer.clone()))
             .collect();
@@ -414,26 +420,15 @@ pub(super) fn reconcile_client_elicitations(
     to_send: &mut Vec<RpcRequest>,
     cancel_ids: &mut Vec<String>,
 ) {
-    if mode == AttachMode::Interactive {
-        for (req_id, entry) in pending_elicitations {
-            let capable = match entry.mode {
-                ElicitationKind::Form => caps.elicitation.form,
-                ElicitationKind::Url => caps.elicitation.url,
-            };
-            if capable {
-                entry.cancel_timeout();
-                if entry.delivered_to.insert(client_id) {
-                    to_send.push(entry.request.clone());
-                }
-            } else if entry.delivered_to.remove(&client_id) {
-                cancel_ids.push(req_id.clone());
+    for (req_id, entry) in pending_elicitations {
+        let capable = mode == AttachMode::Interactive && entry.mode.is_supported_by(caps);
+        if capable {
+            entry.cancel_timeout();
+            if entry.delivered_to.insert(client_id) {
+                to_send.push(entry.request.clone());
             }
-        }
-    } else {
-        for (req_id, entry) in pending_elicitations {
-            if entry.delivered_to.remove(&client_id) {
-                cancel_ids.push(req_id.clone());
-            }
+        } else if entry.delivered_to.remove(&client_id) {
+            cancel_ids.push(req_id.clone());
         }
     }
 }

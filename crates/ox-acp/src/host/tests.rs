@@ -1161,8 +1161,8 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
     entered_wait.await;
     assert_eq!(host.live_session_count(), 1);
 
-    // Attach a client mid-turn, then detach before the turn finishes. Promotion must persist
-    // so the session stays live after the turn completes.
+    // Attach a client mid-turn, then detach before the turn finishes. Promotion must persist so
+    // the session stays live after the turn completes.
     let (writer, _rx, _closed) = OutboundWriter::channel_with_capacity(32);
     let client_rpc = Arc::new(PendingClientRpcRegistry::new());
     let attached = host
@@ -1709,7 +1709,7 @@ async fn session_shutdown_runs_when_lease_acquisition_fails() {
 
     let mut config = SessionHostConfig::stdio(1024 * 1024);
     config.session_store = Some(store);
-    let host = Arc::new(SessionHost::new(config, factory));
+    let host = SessionHost::new(config, factory);
     let (mut writer, mut reader, conn_task) = spawn_test_connection(&host, None);
 
     write_test_rpc(
@@ -1753,7 +1753,7 @@ async fn late_attaching_notices_client_receives_notice_updates() {
     }));
 
     let config = SessionHostConfig::daemon(1024 * 1024);
-    let host = Arc::new(SessionHost::new(config, factory));
+    let host = SessionHost::new(config, factory);
 
     // Client 1 creates the session with `session.notices = false`.
     let (mut w1, mut r1, conn1) = spawn_test_connection(&host, None);
@@ -2173,7 +2173,7 @@ async fn assert_snapshot_replays_user_message(
     session_id: &str,
     expected_text: &str,
 ) {
-    let (writer, mut rx, _closed) = super::OutboundWriter::channel();
+    let (writer, mut rx, _closed) = OutboundWriter::channel();
     let rpc = Arc::new(PendingClientRpcRegistry::new());
     let outcome = host
         .attach_client(AttachClientArgs {
@@ -2365,8 +2365,8 @@ async fn invoke_plugin_command_forwards_render_context_privately_for_interactive
     assert_eq!(result1.view.as_ref().expect("view")["title"], "Stats");
     assert!(!result1.manifest_refreshed);
 
-    // Observer can invoke `_session/invoke_plugin_command` privately, and the very next frame
-    // on `obs_r` must be its own response (proving c1's call emitted zero broadcasts).
+    // Observer can invoke `_session/invoke_plugin_command` privately, and the very next frame on
+    // `obs_r` must be its own response (proving c1's call emitted zero broadcasts).
     let render_obs = json!({ "width": 80, "height": 20 });
     write_test_rpc(
         &mut obs_w,
