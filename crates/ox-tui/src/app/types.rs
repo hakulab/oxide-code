@@ -457,6 +457,9 @@ pub enum AppAction {
         prompt: String,
     },
     CancelSideChat,
+    CloseSideChat {
+        session_id: Option<String>,
+    },
     RefreshDiff {
         scope: DiffScope,
         /// Monotonic generation for dropping stale async results.

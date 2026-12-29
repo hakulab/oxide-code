@@ -500,7 +500,7 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
     }
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::CancelSideChat)
+        Some(AppAction::CloseSideChat { session_id: None })
     );
     assert!(app.side_chat().is_none());
 }

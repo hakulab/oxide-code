@@ -85,6 +85,9 @@ impl DaemonPump {
             DaemonCommand::CancelSideTurn { session_id } => {
                 self.cmd_cancel_side_turn(session_id).await
             }
+            DaemonCommand::CloseSideSession { session_id } => {
+                self.cmd_close_side_session(session_id).await
+            }
             DaemonCommand::SwitchSession {
                 old_session_id,
                 new_session_id,
@@ -326,6 +329,24 @@ impl DaemonPump {
             .await
     }
 
+    async fn cmd_close_side_session(&mut self, session_id: Option<String>) -> bool {
+        if self.read_only {
+            return true;
+        }
+        let target = session_id.or_else(|| self.side_session_id.clone());
+        if target.is_some() && self.side_session_id == target {
+            self.side_session_id = None;
+        }
+        if target.is_some() && self.active_side_session_id == target {
+            self.active_side_session_id = None;
+        }
+        let Some(sid) = target else {
+            return true;
+        };
+        _ = self.active_side_streams.remove(&sid);
+        self.close_session_if_last(sid).await
+    }
+
     async fn cmd_switch_session(
         &mut self,
         old_session_id: Option<String>,
@@ -472,7 +493,14 @@ impl DaemonPump {
         session_id: Option<String>,
         ack_tx: oneshot::Sender<DaemonTuiExit>,
     ) -> bool {
-        if let Some(sid) = session_id.or_else(|| self.primary_session_id.clone()) {
+        let primary_sid = session_id.or_else(|| self.primary_session_id.clone());
+        if let Some(side_sid) = self.side_session_id.take()
+            && primary_sid.as_deref() != Some(side_sid.as_str())
+            && !self.close_session_if_last(side_sid).await
+        {
+            return false;
+        }
+        if let Some(sid) = primary_sid {
             return self
                 .send_typed_rpc(
                     SESSION_CLOSE_METHOD,

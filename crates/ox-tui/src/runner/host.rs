@@ -375,6 +375,9 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn detach_session(&mut self) {}
 
+    /// Closes a daemon-backed side-chat session if this client is the last attached client.
+    fn close_side_session(&mut self, _session_id: Option<&str>) {}
+
     fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
 
     fn fork_session<'a>(

@@ -239,7 +239,7 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     session_id: Option<&str>,
 ) {
     if let Some(target_id) = session_id {
-        open_persisted_side_chat(ctx.app, target_id, &mut ctx.state.active_side).await;
+        open_persisted_side_chat(ctx, target_id).await;
         return;
     }
 
@@ -257,14 +257,14 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
 
     match fork_result {
         Some(Ok(Some(forked))) => {
-            ctx.state.active_side.cancel_and_clear();
+            close_previous_side_session(ctx, Some(&forked.record.id));
             let prefix_len = forked.messages.len();
             ctx.app
                 .open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
         }
 
         None | Some(Ok(None)) => {
-            ctx.state.active_side.cancel_and_clear();
+            close_previous_side_session(ctx, None);
             let messages = ctx.app.messages().to_vec();
             let prefix_len = messages.len();
             ctx.app.open_side_chat(None, title, messages, prefix_len);
@@ -277,13 +277,27 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-async fn open_persisted_side_chat(
-    app: &mut App,
-    session_id: &str,
-    active_side: &mut ActiveSideTurn,
+fn close_previous_side_session<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    next_session_id: Option<&str>,
 ) {
-    let Some(store) = app.session_store().cloned() else {
-        app.push_system_message("Session persistence is disabled, cannot load side chat.");
+    ctx.state.active_side.cancel_and_clear();
+    let Some(side) = ctx.app.side_chat() else {
+        return;
+    };
+    let previous = side.session_id.clone();
+    if previous.is_none() || previous.as_deref() != next_session_id {
+        ctx.host.close_side_session(previous.as_deref());
+    }
+}
+
+async fn open_persisted_side_chat<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    session_id: &str,
+) {
+    let Some(store) = ctx.app.session_store().cloned() else {
+        ctx.app
+            .push_system_message("Session persistence is disabled, cannot load side chat.");
         return;
     };
     let id = session_id.to_owned();
@@ -308,13 +322,13 @@ async fn open_persisted_side_chat(
 
     match loaded {
         Ok((raw_title, messages, prefix_len, has_summary)) => {
-            active_side.cancel_and_clear();
+            close_previous_side_session(ctx, Some(session_id));
             let title = if raw_title.trim().is_empty() {
                 "Side chat".to_owned()
             } else {
                 raw_title
             };
-            app.show_side_chat(SideChatState::new(
+            ctx.app.show_side_chat(SideChatState::new(
                 Some(session_id.to_owned()),
                 title,
                 messages,
@@ -324,7 +338,8 @@ async fn open_persisted_side_chat(
         }
 
         Err(err) => {
-            app.push_system_message(format!("failed to load side chat {session_id}: {err}"));
+            ctx.app
+                .push_system_message(format!("failed to load side chat {session_id}: {err}"));
         }
     }
 }

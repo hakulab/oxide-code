@@ -121,6 +121,10 @@ where
             start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host).await;
         }
         AppAction::CancelSideChat => ctx.state.active_side.cancel_and_clear(),
+        AppAction::CloseSideChat { session_id } => {
+            ctx.state.active_side.cancel_and_clear();
+            ctx.host.close_side_session(session_id.as_deref());
+        }
         AppAction::RefreshDiff {
             scope,
             generation,
@@ -289,8 +293,12 @@ async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) -> LoopControl {
     if ctx.host.is_daemon_mode() {
+        let side_session_id = ctx.app.close_side_chat();
         ctx.detach_all_active();
         ctx.app.set_active_detach(None);
+        if side_session_id.is_some() {
+            ctx.host.close_side_session(side_session_id.as_deref());
+        }
         _ = ctx.host.quit_daemon_session();
         return LoopControl::Break;
     }

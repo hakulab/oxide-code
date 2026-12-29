@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result};
 use ox_core::agent::AgentEvent;
 use ox_daemon::{
-    DaemonFrame, DaemonSessionInfo, SESSION_CONTEXT_METADATA_METHOD, SESSION_INJECT_CONTEXT_METHOD,
-    SessionCompactResult, SessionContextMetadataParams, SessionForkResult,
-    SessionInjectContextParams, SessionRewindResult,
+    DaemonFrame, DaemonSessionInfo, SESSION_CLOSE_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_INJECT_CONTEXT_METHOD, SessionCloseParams, SessionCompactResult,
+    SessionContextMetadataParams, SessionForkResult, SessionInjectContextParams,
+    SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -122,6 +123,7 @@ pub(super) struct DaemonPump {
     active_btw_rpc_ids: HashMap<String, u64>,
     active_side_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_side_session_id: Option<String>,
+    side_session_id: Option<String>,
     pending_new_session: Option<Vec<PendingAfterNewSession>>,
     pending_switch_session: Option<(String, Vec<RpcNotification>)>,
     pending_rpcs: HashMap<u64, PendingRpcKind>,
@@ -162,6 +164,7 @@ impl DaemonPump {
             active_btw_rpc_ids: HashMap::new(),
             active_side_streams: HashMap::new(),
             active_side_session_id: None,
+            side_session_id: None,
             pending_new_session: None,
             pending_switch_session: None,
             pending_rpcs: HashMap::new(),
@@ -253,6 +256,7 @@ impl DaemonPump {
         prompt: String,
         event_tx: mpsc::UnboundedSender<AgentEvent>,
     ) -> bool {
+        self.side_session_id = Some(sid.clone());
         self.active_side_session_id = Some(sid.clone());
         self.active_side_streams.insert(sid.clone(), event_tx);
         let blocks = vec![json!({ "type": "text", "text": prompt })];
@@ -260,6 +264,21 @@ impl DaemonPump {
             "session/prompt",
             json!({ "sessionId": sid, "prompt": blocks }),
             PendingRpcKind::SidePrompt { session_id: sid },
+        )
+        .await
+    }
+
+    async fn close_session_if_last(&mut self, session_id: String) -> bool {
+        if self.read_only {
+            return true;
+        }
+        self.send_typed_rpc(
+            SESSION_CLOSE_METHOD,
+            SessionCloseParams {
+                session_id,
+                if_last_client: true,
+            },
+            PendingRpcKind::FireAndForget,
         )
         .await
     }

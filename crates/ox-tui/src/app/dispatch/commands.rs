@@ -382,8 +382,8 @@ impl App {
             }),
             SideChatCmd::List => Some(AppAction::ListSideChats),
             SideChatCmd::Close => {
-                self.close_side_chat();
-                Some(AppAction::CancelSideChat)
+                let session_id = self.close_side_chat();
+                Some(AppAction::CloseSideChat { session_id })
             }
         }
     }

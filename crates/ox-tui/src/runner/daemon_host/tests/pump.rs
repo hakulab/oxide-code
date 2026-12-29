@@ -324,6 +324,14 @@ async fn handle_session_mutation_rpc(req: RpcRequest, writer: &mut OwnedWriteHal
         "session/set_mode" | "session/set_config_option" | DAEMON_DETACH_METHOD => {
             send_ok(writer, &req, json!({ "ok": true })).await;
         }
+        SESSION_CLOSE_METHOD => {
+            send_ok(
+                writer,
+                &req,
+                json!({ "closed": true, "detached": false, "remainingClients": 0 }),
+            )
+            .await;
+        }
         _ => {}
     }
 }
@@ -2215,4 +2223,247 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
         .filter(|m| m.as_str() == SESSION_FORK_METHOD)
         .count();
     assert_eq!(fork_count, 1, "methods: {:?}", daemon.methods());
+}
+
+#[tokio::test]
+async fn side_close_sends_session_close_if_last_client_for_forked_side_session() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+
+    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
+    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "first".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("side turn");
+    while let Some(ev) = turn.stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+            .await
+            .expect("side bound timeout")
+            .expect("daemon channel open");
+        let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
+        _ = apply_daemon_host_event(ev, &mut app);
+        if is_bound {
+            break;
+        }
+    }
+
+    let side_id = app.close_side_chat();
+    assert_eq!(side_id.as_deref(), Some("s-side-fork"));
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    _ = handle_app_action(
+        &mut ctx,
+        AppAction::CloseSideChat {
+            session_id: side_id,
+        },
+    )
+    .await
+    .expect("close side chat");
+
+    _ = res.host.finish().await;
+
+    let recorded = daemon.recorded.lock().expect("lock");
+    assert!(
+        recorded.iter().any(|(m, p)| {
+            m == SESSION_CLOSE_METHOD
+                && p["sessionId"] == "s-side-fork"
+                && p["ifLastClient"] == true
+        }),
+        "expected session/close for s-side-fork, got: {recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_lazy_side_fork_closes_forked_session_without_leaking() {
+    let (fork_seen_tx, fork_seen_rx) = tokio::sync::oneshot::channel();
+    let (release_fork_tx, release_fork_rx) = tokio::sync::oneshot::channel();
+    let (close_seen_tx, close_seen_rx) = tokio::sync::oneshot::channel();
+    let fork_seen_tx = Arc::new(Mutex::new(Some(fork_seen_tx)));
+    let release_fork_rx = Arc::new(tokio::sync::Mutex::new(Some(release_fork_rx)));
+    let close_seen_tx = Arc::new(Mutex::new(Some(close_seen_tx)));
+
+    let daemon = MockDaemon::spawn(move |req, w| {
+        let fork_seen_tx = Arc::clone(&fork_seen_tx);
+        let release_fork_rx = Arc::clone(&release_fork_rx);
+        let close_seen_tx = Arc::clone(&close_seen_tx);
+        Box::pin(async move {
+            if req.method == SESSION_FORK_METHOD {
+                if let Some(tx) = fork_seen_tx.lock().expect("lock").take() {
+                    _ = tx.send(());
+                }
+                let rx = release_fork_rx.lock().await.take();
+                if let Some(rx) = rx {
+                    _ = rx.await;
+                }
+                send_ok(w, &req, default_session_payload("s-side-cancelled")).await;
+                return true;
+            }
+            if req.method == SESSION_CLOSE_METHOD {
+                if let Some(tx) = close_seen_tx.lock().expect("lock").take() {
+                    _ = tx.send(req.params.clone().unwrap_or(Value::Null));
+                }
+                send_ok(
+                    w,
+                    &req,
+                    json!({ "closed": true, "detached": false, "remainingClients": 0 }),
+                )
+                .await;
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    });
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let side_run = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "aborted".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("start side turn");
+    tokio::time::timeout(Duration::from_secs(2), fork_seen_rx)
+        .await
+        .expect("fork request timeout")
+        .expect("fork seen");
+    drop(side_run);
+    _ = release_fork_tx.send(());
+
+    let close_params = tokio::time::timeout(Duration::from_secs(2), close_seen_rx)
+        .await
+        .expect("session/close timeout")
+        .expect("session/close received");
+    assert_eq!(close_params["sessionId"], "s-side-cancelled");
+    assert_eq!(close_params["ifLastClient"], true);
+
+    _ = res.host.finish().await;
+}
+
+#[tokio::test]
+async fn quit_with_open_side_chat_closes_side_and_primary_sessions() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+
+    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
+    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
+        &mut res.host,
+        Vec::new(),
+        "first".to_owned(),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("side turn");
+    while let Some(ev) = turn.stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+            .await
+            .expect("side bound timeout")
+            .expect("daemon channel open");
+        let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
+        _ = apply_daemon_host_event(ev, &mut app);
+        if is_bound {
+            break;
+        }
+    }
+
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    _ = handle_app_action(&mut ctx, AppAction::Quit)
+        .await
+        .expect("quit");
+
+    _ = res.host.finish().await;
+
+    let recorded = daemon.recorded.lock().expect("lock");
+    for sid in ["s-side-fork", "s-new"] {
+        assert!(
+            recorded.iter().any(|(m, p)| {
+                m == SESSION_CLOSE_METHOD && p["sessionId"] == sid && p["ifLastClient"] == true
+            }),
+            "expected session/close for {sid}, got: {recorded:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn observer_close_side_session_does_not_send_session_close() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::Attach {
+            session_id: "s-live".to_owned(),
+            mode: DaemonAttachMode::Observer,
+        }),
+        None,
+        false,
+    )
+    .await
+    .expect("connect observer");
+
+    RunnerHost::<TestBackend>::close_side_session(&mut res.host, Some("s-side-fork"));
+    _ = res.host.finish().await;
+
+    assert!(
+        !daemon.methods().contains(&SESSION_CLOSE_METHOD.to_owned()),
+        "observer must not send session/close, got: {:?}",
+        daemon.methods()
+    );
 }

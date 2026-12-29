@@ -330,6 +330,7 @@ pub(super) async fn handle_clear_action<B: Backend, H: RunnerHost<B>>(
         return;
     }
     ctx.on_session_transition();
+    close_active_side_chat(ctx);
     if ctx.app.session_store().is_some() {
         reset_to_fresh_persisted_session(ctx);
         let prefix = ctx.app.command_prefix();
@@ -408,6 +409,7 @@ pub(super) async fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
     }
 
     ctx.on_session_transition();
+    close_active_side_chat(ctx);
     reset_to_fresh_persisted_session(ctx);
     ctx.host.sync_context_metadata(ctx.app);
     ctx.app.push_notice(
@@ -415,6 +417,15 @@ pub(super) async fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
         NoticeSeverity::Info,
         "Archived session and started a new session.",
     );
+}
+
+fn close_active_side_chat<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    let had_side = ctx.app.side_chat().is_some();
+    let session_id = ctx.app.close_side_chat();
+    ctx.state.active_side.cancel_and_clear();
+    if had_side || session_id.is_some() {
+        ctx.host.close_side_session(session_id.as_deref());
+    }
 }
 
 fn reset_to_fresh_persisted_session<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {

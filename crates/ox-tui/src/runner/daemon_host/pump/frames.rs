@@ -392,8 +392,9 @@ impl DaemonPump {
             return true;
         };
         if event_tx.is_closed() {
-            return true;
+            return self.close_session_if_last(sid).await;
         }
+        self.side_session_id = Some(sid.clone());
         _ = self.daemon_tx.send(DaemonHostEvent::SideSessionBound {
             session_id: sid.clone(),
         });
