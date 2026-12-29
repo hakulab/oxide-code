@@ -3913,7 +3913,7 @@
             "type": "string"
           },
           "parallel_safe": {
-            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntools within the same assistant turn.",
+            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
             "type": "boolean"
           },
           "read_only": {
@@ -4599,7 +4599,7 @@
             "type": "string"
           },
           "parallel_safe": {
-            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntools within the same assistant turn.",
+            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
             "type": "boolean"
           },
           "read_only": {
@@ -5945,7 +5945,7 @@
             "type": "string"
           },
           "parallel_safe": {
-            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntools within the same assistant turn.",
+            "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
             "type": "boolean"
           },
           "read_only": {
@@ -7460,7 +7460,7 @@
         "type": "string"
       },
       "parallel_safe": {
-        "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntools within the same assistant turn.",
+        "description": "When `true`, invocations of this tool may run concurrently with other `parallel_safe`\ntool calls (including concurrent calls to the same tool) within the same assistant turn.",
         "type": "boolean"
       },
       "read_only": {

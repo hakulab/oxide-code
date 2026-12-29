@@ -91,11 +91,11 @@ When no active goal is set for the current session and `[completeness_gate]` is 
 
 ### Deferred Model Tools
 
-| Tool          | `read_only` | Description                            |
-| ------------- | ----------- | -------------------------------------- |
-| `goal_status` | `true`      | Inspect the current session goal state |
-| `goal_update` | `false`     | Record progress milestones on the goal |
-| `goal_report` | `false`     | Mark a terminal outcome for the goal   |
+| Tool          | `read_only` | `parallel_safe` | Description                            |
+| ------------- | ----------- | --------------- | -------------------------------------- |
+| `goal_status` | `true`      | `true`          | Inspect the current session goal state |
+| `goal_update` | `false`     | `false`         | Record progress milestones on the goal |
+| `goal_report` | `false`     | `false`         | Mark a terminal outcome for the goal   |
 
 ## State and Protocol Behavior
 

@@ -873,7 +873,7 @@ impl StubTool {
         self
     }
 
-    /// Marks the stub tool as safe to execute concurrently with other parallel-safe tools.
+    /// Marks the stub tool as safe to execute concurrently with other parallel-safe tool calls.
     #[must_use]
     pub fn parallel_safe(mut self) -> Self {
         self.spec.parallel_safe = true;

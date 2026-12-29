@@ -114,6 +114,7 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
             ("svc__unannotated", false),
         ])
     );
+    assert!(tools.iter().all(|tool| !tool.parallel_safe));
     client.shutdown().await;
 }
 
