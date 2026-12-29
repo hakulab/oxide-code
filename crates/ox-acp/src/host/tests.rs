@@ -1,0 +1,2877 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use futures_util::StreamExt as _;
+use indoc::indoc;
+use ox_core::agent::AgentConfig;
+use ox_core::catalog::ModelPricing;
+use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
+use ox_core::hooks::HookRunner;
+use ox_core::mailbox::AgentMailbox;
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::{
+    NoopHostCallback, PluginClient, PluginCommand, PluginConfig, PluginLifecycleEvent,
+    PluginManager, PluginManifest, PluginNoticeEvent,
+};
+use ox_core::session::{SessionLeaseDir, SessionStore};
+use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
+use ox_core::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, events_turn, text_turn,
+};
+use ox_core::tools::ToolRegistry;
+use ox_jsonrpc::{INVALID_PARAMS, INVALID_REQUEST, RpcError};
+use ox_protocol::plugin::{EnqueueDelivery, PluginCommandOutputMode};
+use ox_protocol::session::{
+    SESSION_CLOSE_METHOD, SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+    SESSION_STEERING_METHOD, SessionCloseResult, SessionInjectContextResult,
+    SessionInvokePluginCommandResult,
+};
+use ox_sys::sync::lock_unpoisoned;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::{Notify, mpsc};
+
+use super::{
+    AttachClientArgs, AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome,
+    ReplayMode, SessionFactory, SessionHost, SessionHostConfig,
+};
+use crate::client_rpc::PendingClientRpcRegistry;
+use crate::server::protocol::AcpClientCapabilities;
+use crate::session_worker::ClientSessionCapabilities;
+use crate::writer::OutboundWriter;
+use crate::{AcpSession, AcpSessionRequest};
+
+struct SimpleFactory {
+    workdir: PathBuf,
+}
+
+#[async_trait]
+impl SessionFactory for SimpleFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    }
+}
+
+#[tokio::test]
+async fn session_new_rejects_nonexistent_cwd_and_pipelined_close_resume_cleans_up() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let mut cfg = SessionHostConfig::stdio(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(SimpleFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+
+    let init = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 }
+        }),
+    )
+    .await;
+    assert!(init.get("result").is_some());
+
+    let missing_cwd = dir.path().join("does-not-exist");
+    let bad = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": missing_cwd.display().to_string() }
+        }),
+    )
+    .await;
+    assert!(bad.get("error").is_some(), "expected error for missing cwd");
+
+    let relative_cwd = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "session/new",
+            "params": { "cwd": "." }
+        }),
+    )
+    .await;
+    assert!(
+        relative_cwd["error"]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("absolute")),
+        "expected absolute-path error for relative cwd: {relative_cwd}"
+    );
+
+    let cwd_str = dir.path().display().to_string();
+    store
+        .lock()
+        .expect("lock")
+        .create_session("persisted-1", "test", TEST_MODEL, &cwd_str)
+        .expect("create");
+    let r1 = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/resume",
+            "params": { "sessionId": "persisted-1", "cwd": cwd_str }
+        }),
+    )
+    .await;
+    assert!(r1.get("result").is_some(), "first resume failed: {r1}");
+
+    let closed = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "session/close",
+            "params": { "sessionId": "persisted-1" }
+        }),
+    )
+    .await;
+    assert!(closed.get("result").is_some(), "close failed: {closed}");
+
+    let r2 = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "session/resume",
+            "params": { "sessionId": "persisted-1", "cwd": cwd_str }
+        }),
+    )
+    .await;
+    assert!(r2.get("result").is_some(), "second resume failed: {r2}");
+
+    drop(writer);
+    host_task.await.expect("join").expect("serve ok");
+    assert_eq!(host.live_session_count(), 0);
+}
+
+#[tokio::test]
+async fn observer_clients_are_rejected_on_all_mutating_session_rpcs() {
+    let dir = TempDir::new().expect("tempdir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(SimpleFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut owner_w, mut owner_r, owner_task) = spawn_test_connection(&host, None);
+    let (mut obs_w, mut obs_r, obs_task) =
+        spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+    let created = send_test_rpc(
+        &mut owner_w,
+        &mut owner_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let attached = send_test_rpc(
+        &mut obs_w,
+        &mut obs_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "test/attach_observer",
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    assert!(attached.get("result").is_some());
+
+    let mutating_cases = [
+        (
+            2,
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "hi" }] }),
+        ),
+        (
+            3,
+            "session/set_mode",
+            json!({ "sessionId": session_id, "modeId": "plan" }),
+        ),
+        (
+            4,
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": "model", "value": "other" }),
+        ),
+        (
+            5,
+            SESSION_STEERING_METHOD,
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "steer" }] }),
+        ),
+        (6, "session/cancel", json!({ "sessionId": session_id })),
+        (7, SESSION_CLOSE_METHOD, json!({ "sessionId": session_id })),
+        (
+            8,
+            SESSION_CLOSE_METHOD,
+            json!({ "sessionId": session_id, "ifLastClient": true }),
+        ),
+        (
+            9,
+            SESSION_INJECT_CONTEXT_METHOD,
+            json!({ "sessionId": session_id, "content": "blocked" }),
+        ),
+    ];
+
+    for (req_id, method, params) in mutating_cases {
+        let resp = send_test_rpc(
+            &mut obs_w,
+            &mut obs_r,
+            json!({ "jsonrpc": "2.0", "id": req_id, "method": method, "params": params }),
+        )
+        .await;
+        assert_eq!(
+            resp["error"]["code"],
+            json!(INVALID_REQUEST),
+            "observer must be rejected on {method}: {resp}"
+        );
+    }
+
+    assert_eq!(host.live_session_count(), 1);
+
+    drop(obs_w);
+    drop(owner_w);
+    obs_task.await.expect("obs join").expect("obs ok");
+    owner_task.await.expect("owner join").expect("owner ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn client_connection_drop_detaches_client_from_host() {
+    let dir = TempDir::new().expect("tempdir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(SimpleFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut client_w, mut client_r, conn_task) = spawn_test_connection(&host, None);
+    let created = send_test_rpc(
+        &mut client_w,
+        &mut client_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    assert!(created.get("result").is_some());
+
+    assert_eq!(host.connected_client_count(), 1);
+    assert_eq!(host.list_live_sessions(None)[0].attached_clients, 1);
+
+    conn_task.abort();
+    _ = conn_task.await;
+
+    assert_eq!(host.connected_client_count(), 0);
+    assert_eq!(host.list_live_sessions(None)[0].attached_clients, 0);
+    host.shutdown_all().await;
+}
+
+struct BarrierFactory {
+    workdir: PathBuf,
+    calls: Arc<AtomicUsize>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl SessionFactory for BarrierFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        if self.calls.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("shared-worker")]));
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    }
+}
+
+#[tokio::test]
+async fn concurrent_session_resume_and_load_single_flight_share_live_worker() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session(
+            "offline-1",
+            "test",
+            TEST_MODEL,
+            &dir.path().display().to_string(),
+        )
+        .expect("seed persisted session");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(BarrierFactory {
+            workdir: dir.path().to_path_buf(),
+            calls: Arc::clone(&calls),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }),
+    );
+
+    let (mut w1, mut r1, t1) = spawn_test_connection(&host, None);
+    let (mut w2, mut r2, t2) = spawn_test_connection(&host, None);
+    let cwd_str = dir.path().display().to_string();
+
+    let c1_req = tokio::spawn({
+        let cwd_str = cwd_str.clone();
+        async move {
+            let resp = send_test_rpc(
+                &mut w1,
+                &mut r1,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session/resume",
+                    "params": { "sessionId": "offline-1", "cwd": cwd_str }
+                }),
+            )
+            .await;
+            (w1, r1, resp)
+        }
+    });
+    entered.notified().await;
+
+    let c2_req = tokio::spawn(async move {
+        let resp = send_test_rpc(
+            &mut w2,
+            &mut r2,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/load",
+                "params": { "sessionId": "offline-1", "cwd": cwd_str }
+            }),
+        )
+        .await;
+        (w2, r2, resp)
+    });
+
+    // Wait until Client 2 is genuinely queued on the per-session activation lock
+    // (map entry + Client 1 + Client 2 => strong_count >= 3).
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let queued = lock_unpoisoned(&host.activation_locks)
+                .get("offline-1")
+                .is_some_and(|lock| Arc::strong_count(lock) >= 3);
+            if queued {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("client 2 should queue behind activation lock");
+    release.notify_one();
+
+    let (w1, _r1, resp1) = c1_req.await.expect("join c1");
+    let (w2, _r2, resp2) = c2_req.await.expect("join c2");
+    assert!(resp1.get("result").is_some(), "c1 resume failed: {resp1}");
+    assert!(resp2.get("result").is_some(), "c2 load failed: {resp2}");
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        1,
+        "single-flight activation must construct the session worker exactly once"
+    );
+    assert_eq!(host.live_session_count(), 1);
+    assert_eq!(host.list_live_sessions(None)[0].attached_clients, 2);
+    assert!(
+        lock_unpoisoned(&host.activation_locks).is_empty(),
+        "unused activation locks must be pruned after callers finish"
+    );
+
+    drop(w1);
+    drop(w2);
+    _ = t1.await;
+    _ = t2.await;
+    host.shutdown_all().await;
+}
+
+struct CostFactory {
+    workdir: PathBuf,
+    team_tx: Arc<Mutex<Option<mpsc::UnboundedSender<TeamEvent>>>>,
+}
+
+#[async_trait]
+impl SessionFactory for CostFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([events_turn([
+            ResponseEvent::Usage(Usage {
+                input_tokens: 1_000_000,
+                output_tokens: 0,
+                reasoning_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            }),
+            ResponseEvent::TextDelta("priced".to_owned()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ])]));
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        cfg.pricing = Some(ModelPricing {
+            input: 0.01,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        });
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(Arc::clone(&wire))
+            .config(cfg)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        let (team_tx, team_rx) = mpsc::unbounded_channel();
+        *self.team_tx.lock().expect("lock team_tx") = Some(team_tx.clone());
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(
+            TeamHandle::with_mailbox(spawner, Arc::new(AgentMailbox::new()))
+                .with_event_sender(team_tx),
+        );
+        Ok(AcpSession::new(agent).with_team(team, team_rx))
+    }
+}
+
+#[tokio::test]
+async fn session_cost_seeded_from_store_and_accumulates_team_turn_cost() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session(
+                "cost-session",
+                "cost",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("create session");
+        guard
+            .add_session_cost_micros("cost-session", 25_000)
+            .expect("seed cost");
+    }
+
+    let team_tx_slot = Arc::new(Mutex::new(None));
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(CostFactory {
+            workdir: dir.path().to_path_buf(),
+            team_tx: Arc::clone(&team_tx_slot),
+        }),
+    );
+
+    let (mut w, mut r, conn_task) = spawn_test_connection(&host, None);
+    let resumed = send_test_rpc(
+        &mut w,
+        &mut r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/resume",
+            "params": { "sessionId": "cost-session", "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    assert!(resumed.get("result").is_some());
+
+    // Emit a subagent TeamEvent::TurnCost (+15_000 micros -> 40_000 micros = $0.04).
+    let team_tx = team_tx_slot.lock().expect("lock").clone().expect("team tx");
+    team_tx
+        .send(TeamEvent::TurnCost {
+            name: "sub-1".to_owned(),
+            cost_micros: 15_000,
+        })
+        .expect("send team cost");
+
+    let team_cost = loop {
+        let v = read_test_frame(&mut r).await;
+        if v["params"]["update"]["sessionUpdate"] == "usage_update" {
+            break v["params"]["update"]["cost"]["amount"]
+                .as_f64()
+                .expect("amount");
+        }
+    };
+    assert!((team_cost - 0.04).abs() < 1e-9, "got {team_cost}");
+
+    // Now run a root prompt (+10_000 micros -> 50_000 micros = $0.05).
+    write_test_rpc(
+        &mut w,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/prompt",
+            "params": { "sessionId": "cost-session", "prompt": [{ "type": "text", "text": "hi" }] }
+        }),
+    )
+    .await;
+
+    let mut last_cost = None;
+    loop {
+        let v = read_test_frame(&mut r).await;
+        if v["params"]["update"]["sessionUpdate"] == "usage_update" {
+            last_cost = v["params"]["update"]["cost"]["amount"].as_f64();
+        }
+        if v.get("id") == Some(&json!(2)) {
+            break;
+        }
+    }
+    let final_cost = last_cost.expect("root usage_update cost");
+    assert!((final_cost - 0.05).abs() < 1e-9, "got {final_cost}");
+
+    drop(w);
+    _ = conn_task.await;
+    host.shutdown_all().await;
+}
+
+struct LifecycleFactory {
+    workdir_with_guard: PathBuf,
+    guard_plugin: Arc<PluginClient>,
+    refreshed_with_guard: Arc<AtomicUsize>,
+    refreshed_without_guard: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl SessionFactory for LifecycleFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        let cwd = req.cwd.unwrap_or_else(|| self.workdir_with_guard.clone());
+        let attach_guard = cwd == self.workdir_with_guard;
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        if attach_guard {
+            cfg.session_mode = SessionMode::Auto;
+        }
+        let mut agent = AgentTestBuilder::new(cwd)
+            .wire(Arc::new(ScriptedWire::from_turns([])))
+            .config(cfg)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        let counter = if attach_guard {
+            let plugin = Arc::clone(&self.guard_plugin);
+            agent = agent
+                .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&plugin)]));
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![plugin]))));
+            Arc::clone(&self.refreshed_with_guard)
+        } else {
+            Arc::clone(&self.refreshed_without_guard)
+        };
+        Ok(
+            AcpSession::new(agent).with_on_plugin_manifest_refresh(
+                move |_agent, plugin_name, _| {
+                    if plugin_name == "guard" {
+                        counter.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+            ),
+        )
+    }
+}
+
+#[tokio::test]
+async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refreshes_manifest() {
+    let dir = TempDir::new().expect("tempdir");
+    let work_a = dir.path().join("with-guard");
+    let work_b = dir.path().join("without-guard");
+    std::fs::create_dir_all(&work_a).expect("create work_a");
+    std::fs::create_dir_all(&work_b).expect("create work_b");
+
+    let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
+    let fail_marker = dir.path().join("fail-guard");
+    let guard_plugin = spawn_mock_guard_plugin(dir.path(), &fail_marker, lifecycle_tx).await;
+
+    let refreshed_a = Arc::new(AtomicUsize::new(0));
+    let refreshed_b = Arc::new(AtomicUsize::new(0));
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(LifecycleFactory {
+            workdir_with_guard: work_a.clone(),
+            guard_plugin: Arc::clone(&guard_plugin),
+            refreshed_with_guard: Arc::clone(&refreshed_a),
+            refreshed_without_guard: Arc::clone(&refreshed_b),
+        }),
+    );
+
+    let (mut wa, mut ra, task_a) = spawn_test_connection(&host, None);
+    let (mut wb, mut rb, task_b) = spawn_test_connection(&host, None);
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": { "session": { "notices": true } }
+        }
+    });
+    _ = send_test_rpc(&mut wa, &mut ra, init_req.clone()).await;
+    _ = send_test_rpc(&mut wb, &mut rb, init_req).await;
+
+    let created_a = send_test_rpc(
+        &mut wa,
+        &mut ra,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": work_a.display().to_string() }
+        }),
+    )
+    .await;
+    assert_eq!(created_a["result"]["modes"]["currentModeId"], "auto");
+    let sid_b = send_test_rpc(
+        &mut wb,
+        &mut rb,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": work_b.display().to_string() }
+        }),
+    )
+    .await["result"]["sessionId"]
+        .as_str()
+        .expect("sid_b")
+        .to_owned();
+    _ = read_test_frame(&mut ra).await;
+    _ = read_test_frame(&mut rb).await;
+
+    // 1. Force genuine `Unavailable` via `PluginClient::reload()` while session A is in `auto`.
+    std::fs::write(&fail_marker, "fail").expect("write fail marker");
+    assert!(guard_plugin.reload().await.is_err());
+    assert!(guard_plugin.is_unavailable());
+
+    let (saw_mode, saw_cfg, notice_msg) = collect_unavailable_updates(&mut ra).await;
+    assert!(saw_mode && saw_cfg, "expected mode and config updates");
+    assert!(
+        notice_msg.contains("Plugin `guard` is unavailable")
+            && notice_msg.contains("Session mode downgraded from auto to manual."),
+        "unexpected notice: {notice_msg}"
+    );
+    assert_eq!(host.list_live_sessions(Some(&work_a))[0].mode, "manual");
+
+    // 2. Recover via `PluginClient::reload()` -> `Restarted` refreshes session A only.
+    std::fs::remove_file(&fail_marker).expect("remove fail marker");
+    guard_plugin.reload().await.expect("reload guard plugin");
+    while read_test_frame(&mut ra).await["params"]["update"]["sessionUpdate"]
+        != "available_commands_update"
+    {}
+    assert_eq!(refreshed_a.load(Ordering::Acquire), 1);
+
+    // Fence session B via a round-trip RPC to ensure no spurious notice or refresh arrived.
+    assert!(
+        !saw_spurious_lifecycle_updates(&mut wb, &mut rb, &sid_b).await,
+        "unrelated session B must not receive guard updates"
+    );
+    assert_eq!(refreshed_b.load(Ordering::Acquire), 0);
+
+    _ = guard_plugin.shutdown().await;
+    drop(wa);
+    drop(wb);
+    _ = task_a.await;
+    _ = task_b.await;
+    host.shutdown_all().await;
+}
+
+async fn spawn_mock_guard_plugin(
+    dir: &Path,
+    fail_marker: &Path,
+    lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+) -> Arc<PluginClient> {
+    let manifest_path = dir.join("guard-manifest.json");
+    let mut manifest = PluginManifest::new("guard", "0.1.0");
+    manifest.capabilities.permission_classifier = true;
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string(&manifest).expect("serialize manifest"),
+    )
+    .expect("write manifest");
+
+    Arc::new(
+        PluginClient::spawn(
+            &PluginConfig {
+                name: "guard".to_owned(),
+                command: vec![
+                    "sh".to_owned(),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_guard.sh").to_owned(),
+                    fail_marker.display().to_string(),
+                    manifest_path.display().to_string(),
+                ],
+                enabled: Some(true),
+                timeout_ms: Some(5_000),
+                startup_timeout_ms: Some(5_000),
+                env: BTreeMap::new(),
+                config: Value::Null,
+            },
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("spawn mock guard plugin")
+        .with_lifecycle_sender(lifecycle_tx),
+    )
+}
+
+async fn collect_unavailable_updates(
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+) -> (bool, bool, String) {
+    let mut saw_mode = false;
+    let mut saw_cfg = false;
+    let mut notice = None;
+    while !(saw_mode && saw_cfg && notice.is_some()) {
+        let frame = read_test_frame(reader).await;
+        match frame["params"]["update"]["sessionUpdate"].as_str() {
+            Some("current_mode_update")
+                if frame["params"]["update"]["currentModeId"] == "manual" =>
+            {
+                saw_mode = true;
+            }
+            Some("config_option_update") => saw_cfg = true,
+            Some("notice") => {
+                notice = frame["params"]["update"]["message"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+            _ => {}
+        }
+    }
+    (saw_mode, saw_cfg, notice.expect("notice"))
+}
+
+async fn saw_spurious_lifecycle_updates(
+    writer: &mut tokio::io::DuplexStream,
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+    session_id: &str,
+) -> bool {
+    let mut saw_update = false;
+    write_test_rpc(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/set_mode",
+            "params": { "sessionId": session_id, "modeId": "manual" }
+        }),
+    )
+    .await;
+    loop {
+        let frame = read_test_frame(reader).await;
+        if frame.get("id") == Some(&json!(3)) {
+            return saw_update;
+        }
+        if matches!(
+            frame["params"]["update"]["sessionUpdate"].as_str(),
+            Some("notice" | "available_commands_update")
+        ) {
+            saw_update = true;
+        }
+    }
+}
+
+fn spawn_test_connection(
+    host: &Arc<SessionHost>,
+    extra: Option<Arc<dyn ExtraMethodHandler>>,
+) -> (
+    tokio::io::DuplexStream,
+    BufReader<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<Result<()>>,
+) {
+    let (client_in, server_in) = tokio::io::duplex(64 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+    let host = Arc::clone(host);
+    let task =
+        tokio::spawn(async move { host.serve_connection(server_in, server_out, extra).await });
+    (client_in, BufReader::new(client_out), task)
+}
+
+struct TestAttachHandler;
+
+#[async_trait]
+impl ExtraMethodHandler for TestAttachHandler {
+    async fn handle_method(
+        &self,
+        ctx: &ConnectionContext<'_>,
+        method: &str,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<ExtraMethodOutcome> {
+        if method == "test/attach_observer" || method == "test/attach_interactive" {
+            let sid = params
+                .as_ref()
+                .and_then(|p| p.get("sessionId"))
+                .and_then(Value::as_str)
+                .expect("sessionId");
+            let mode = if method == "test/attach_observer" {
+                AttachMode::Observer
+            } else {
+                AttachMode::Interactive
+            };
+            _ = ctx
+                .attach_session(sid, mode, ReplayMode::None)
+                .await
+                .expect("attach client");
+            if let Some(id) = id {
+                _ = ctx.writer.send_result(id, json!({ "ok": true })).await?;
+            }
+            return Ok(ExtraMethodOutcome::Handled);
+        }
+        Ok(ExtraMethodOutcome::NotFound)
+    }
+}
+
+async fn send_test_rpc(
+    writer: &mut tokio::io::DuplexStream,
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+    req: Value,
+) -> Value {
+    write_test_rpc(writer, &req).await;
+    loop {
+        let v = read_test_frame(reader).await;
+        if v.get("id").is_some() {
+            return v;
+        }
+    }
+}
+
+async fn write_test_rpc(writer: &mut tokio::io::DuplexStream, req: &Value) {
+    let mut line = serde_json::to_string(req).expect("json");
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await.expect("write");
+    writer.flush().await.expect("flush");
+}
+
+async fn read_test_frame(reader: &mut BufReader<tokio::io::DuplexStream>) -> Value {
+    let mut buf = String::new();
+    let n = reader.read_line(&mut buf).await.expect("read");
+    assert!(n > 0, "unexpected EOF");
+    serde_json::from_str(&buf).expect("parse")
+}
+
+#[tokio::test]
+async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing() {
+    let dir = TempDir::new().expect("tempdir");
+    let first_entered = Arc::new(Notify::new());
+    let first_release = Arc::new(Notify::new());
+
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(EnqueueTestFactory {
+            workdir: dir.path().to_path_buf(),
+            first_entered: Arc::clone(&first_entered),
+            first_release: Arc::clone(&first_release),
+        }),
+    );
+
+    assert_eq!(
+        host.enqueue_prompt("missing-session", "hi".to_owned(), None, true)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+
+    let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+    _ = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 }
+        }),
+    )
+    .await;
+    let created = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    assert_eq!(
+        host.enqueue_prompt(
+            &session_id,
+            "skip".to_owned(),
+            Some("schedule".to_owned()),
+            false,
+        )
+        .await,
+        EnqueueDelivery::SessionNotFound
+    );
+
+    let entered_wait = first_entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    assert_eq!(
+        host.enqueue_prompt(
+            &session_id,
+            "scheduled task".to_owned(),
+            Some("schedule".to_owned()),
+            true,
+        )
+        .await,
+        EnqueueDelivery::StartedTurn
+    );
+    entered_wait.await;
+
+    assert_eq!(
+        host.enqueue_prompt(
+            &session_id,
+            "follow-up steering".to_owned(),
+            Some("schedule".to_owned()),
+            false,
+        )
+        .await,
+        EnqueueDelivery::QueuedSteering
+    );
+
+    first_release.notify_one();
+    wait_for_broadcast_texts(&mut reader, &["woke-turn", "steered-turn"]).await;
+
+    drop(writer);
+    drop(reader);
+    host.shutdown_all().await;
+    _ = host_task.await;
+}
+
+#[tokio::test]
+async fn enqueue_prompt_hydrates_stopped_session_persists_turn_and_auto_closes() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+
+    let session_id = "hydrated-auto-close";
+    {
+        let guard = lock_unpoisoned(&store);
+        guard
+            .create_session(
+                session_id,
+                "Prior session",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create session");
+        guard
+            .append_message(
+                session_id,
+                &ox_core::message::Message::user("prior question"),
+            )
+            .expect("append user");
+        guard
+            .append_message(
+                session_id,
+                &ox_core::message::Message::assistant("prior answer"),
+            )
+            .expect("append assistant");
+    }
+
+    let captured_requests = Arc::new(Mutex::new(Vec::<Request>::new()));
+    let captured_for_factory = Arc::clone(&captured_requests);
+    let shutdown_called = Arc::new(AtomicBool::new(false));
+    let shutdown_for_factory = Arc::clone(&shutdown_called);
+
+    let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.expect("hydrated session receives persisted cwd");
+        let wire = Arc::new(RecordingWire {
+            captured: Arc::clone(&captured_for_factory),
+            reply: "hydrated reply".to_owned(),
+        });
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        let flag = Arc::clone(&shutdown_for_factory);
+        Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+            flag.store(true, Ordering::SeqCst);
+        }))
+    }));
+
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(cfg, factory);
+    assert_eq!(host.live_session_count(), 0);
+
+    let closed_notify = host.session_closed_notify();
+    let closed_wait = closed_notify.notified();
+    tokio::pin!(closed_wait);
+    closed_wait.as_mut().enable();
+
+    assert_eq!(
+        host.enqueue_prompt(
+            session_id,
+            "scheduled wake-up".to_owned(),
+            Some("schedule:schedule-1".to_owned()),
+            true,
+        )
+        .await,
+        EnqueueDelivery::StartedTurn
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), closed_wait)
+        .await
+        .expect("hydrated detached session should auto-close after idle");
+    assert_eq!(host.live_session_count(), 0);
+    assert!(
+        shutdown_called.load(Ordering::SeqCst),
+        "hydrated session shutdown hook must run before exiting"
+    );
+
+    let requests = lock_unpoisoned(&captured_requests);
+    assert_eq!(requests.len(), 1);
+    let texts: Vec<String> = requests[0].messages.iter().map(message_text).collect();
+    assert_eq!(
+        texts,
+        vec!["prior question", "prior answer", "scheduled wake-up"]
+    );
+
+    let persisted = lock_unpoisoned(&store)
+        .load_hydrated_active_messages(session_id)
+        .expect("load persisted messages");
+    let persisted_texts: Vec<String> = persisted.iter().map(message_text).collect();
+    assert_eq!(
+        persisted_texts,
+        vec![
+            "prior question",
+            "prior answer",
+            "scheduled wake-up",
+            "hydrated reply",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_attaches_mid_turn() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+
+    let session_id = "hydrated-promoted";
+    lock_unpoisoned(&store)
+        .create_session(
+            session_id,
+            "Promoted session",
+            TEST_MODEL,
+            &workdir.display().to_string(),
+        )
+        .expect("create session");
+
+    let first_entered = Arc::new(Notify::new());
+    let first_release = Arc::new(Notify::new());
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(EnqueueTestFactory {
+            workdir: workdir.clone(),
+            first_entered: Arc::clone(&first_entered),
+            first_release: Arc::clone(&first_release),
+        }),
+    );
+
+    let entered_wait = first_entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    assert_eq!(
+        host.enqueue_prompt(
+            session_id,
+            "scheduled wake".to_owned(),
+            Some("schedule:schedule-1".to_owned()),
+            true,
+        )
+        .await,
+        EnqueueDelivery::StartedTurn
+    );
+    entered_wait.await;
+    assert_eq!(host.live_session_count(), 1);
+
+    // Attach a client mid-turn, then detach before the turn finishes. Promotion must persist
+    // so the session stays live after the turn completes.
+    let (writer, _rx, _closed) = OutboundWriter::channel_with_capacity(32);
+    let client_rpc = Arc::new(PendingClientRpcRegistry::new());
+    let attached = host
+        .attach_client(AttachClientArgs {
+            client_id: 99,
+            session_id,
+            mode: AttachMode::Interactive,
+            replay: ReplayMode::Snapshot,
+            writer: &writer,
+            caps: AcpClientCapabilities::default(),
+            client_rpc: &client_rpc,
+        })
+        .await
+        .expect("attach to hydrated session");
+    assert_eq!(attached.session_id, session_id);
+    host.detach_client(99, session_id).expect("detach client");
+
+    first_release.notify_one();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let live = host.list_live_sessions(None);
+        if live.len() == 1
+            && live[0].session_id == session_id
+            && live[0].state == crate::client_router::SessionActivityState::Idle
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for promoted hydrated session to settle idle"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(host.live_session_count(), 1);
+
+    // Sending a follow-up prompt reuses the same promoted worker without re-hydrating.
+    assert_eq!(
+        host.enqueue_prompt(
+            session_id,
+            "follow-up after promotion".to_owned(),
+            Some("schedule:schedule-2".to_owned()),
+            true,
+        )
+        .await,
+        EnqueueDelivery::StartedTurn
+    );
+    wait_for_persisted_message_count(&store, session_id, 4).await;
+    assert_eq!(host.live_session_count(), 1);
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn enqueue_prompt_concurrent_hydration_serializes_into_single_worker() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let session_id = "hydrated-concurrent";
+    lock_unpoisoned(&store)
+        .create_session(
+            session_id,
+            "Concurrent hydration",
+            TEST_MODEL,
+            &workdir.display().to_string(),
+        )
+        .expect("create session");
+
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let factory_entered = Arc::new(Notify::new());
+    let factory_release = Arc::new(Notify::new());
+    let turn_entered = Arc::new(Notify::new());
+    let turn_release = Arc::new(Notify::new());
+
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(ConcurrentHydrationFactory {
+            calls: Arc::clone(&factory_calls),
+            factory_entered: Arc::clone(&factory_entered),
+            factory_release: Arc::clone(&factory_release),
+            turn_entered: Arc::clone(&turn_entered),
+            turn_release: Arc::clone(&turn_release),
+        }),
+    );
+
+    let factory_wait = factory_entered.notified();
+    tokio::pin!(factory_wait);
+    factory_wait.as_mut().enable();
+
+    let host_a = Arc::clone(&host);
+    let task_a = tokio::spawn(async move {
+        host_a
+            .enqueue_prompt(session_id, "first prompt".to_owned(), None, true)
+            .await
+    });
+    factory_wait.await;
+    assert_eq!(host.live_session_count(), 1);
+
+    let host_b = Arc::clone(&host);
+    let task_b = tokio::spawn(async move {
+        host_b
+            .enqueue_prompt(session_id, "second prompt".to_owned(), None, true)
+            .await
+    });
+    tokio::task::yield_now().await;
+
+    let turn_wait = turn_entered.notified();
+    tokio::pin!(turn_wait);
+    turn_wait.as_mut().enable();
+    factory_release.notify_one();
+
+    let delivery_a = task_a.await.expect("join a");
+    turn_wait.await;
+    let delivery_b = task_b.await.expect("join b");
+    assert_eq!(factory_calls.load(Ordering::Acquire), 1);
+    assert_eq!(delivery_a, EnqueueDelivery::StartedTurn);
+    assert!(
+        matches!(
+            delivery_b,
+            EnqueueDelivery::StartedTurn | EnqueueDelivery::QueuedSteering
+        ),
+        "second concurrent enqueue must reuse the hydrated worker: {delivery_b:?}"
+    );
+
+    let closed = host.session_closed_notify();
+    let closed_wait = closed.notified();
+    tokio::pin!(closed_wait);
+    closed_wait.as_mut().enable();
+    turn_release.notify_one();
+
+    tokio::time::timeout(Duration::from_secs(5), closed_wait)
+        .await
+        .expect("hydrated worker should auto-close after completing both prompts");
+    assert_eq!(host.live_session_count(), 0);
+}
+
+#[tokio::test]
+async fn enqueue_prompt_hydration_lease_failure_runs_shutdown_and_clears_live_count() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let session_id = "hydrated-lease-fail";
+    lock_unpoisoned(&store)
+        .create_session(
+            session_id,
+            "Lease failure",
+            TEST_MODEL,
+            &workdir.display().to_string(),
+        )
+        .expect("create session");
+    let lease_dir = SessionLeaseDir::for_db(&db_path);
+    std::fs::write(lease_dir.dir(), b"not a directory").expect("obstruct lease dir");
+
+    let shutdown_called = Arc::new(AtomicBool::new(false));
+    let shutdown_flag = Arc::clone(&shutdown_called);
+    let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.expect("hydrated cwd");
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("never")]));
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        let flag = Arc::clone(&shutdown_flag);
+        Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+            flag.store(true, Ordering::SeqCst);
+        }))
+    }));
+
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(store);
+    let host = SessionHost::new(cfg, factory);
+
+    assert_eq!(
+        host.enqueue_prompt(session_id, "wake".to_owned(), None, true)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+    assert!(shutdown_called.load(Ordering::SeqCst));
+    assert_eq!(host.live_session_count(), 0);
+}
+
+#[tokio::test]
+async fn enqueue_prompt_in_flight_hydration_counts_as_live_and_bails_cleanly_on_shutdown() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let session_id = "hydrated-shutdown-race";
+    lock_unpoisoned(&store)
+        .create_session(
+            session_id,
+            "Shutdown race",
+            TEST_MODEL,
+            &workdir.display().to_string(),
+        )
+        .expect("create session");
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let shutdown_called = Arc::new(AtomicBool::new(false));
+
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(store);
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(SlowHydrationFactory {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            shutdown_called: Arc::clone(&shutdown_called),
+        }),
+    );
+
+    let entered_wait = entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    let host_for_enqueue = Arc::clone(&host);
+    let enqueue_task = tokio::spawn(async move {
+        host_for_enqueue
+            .enqueue_prompt(session_id, "wake during shutdown".to_owned(), None, true)
+            .await
+    });
+    entered_wait.await;
+    assert_eq!(host.live_session_count(), 1);
+
+    host.shutdown_all().await;
+    release.notify_one();
+
+    let delivery = enqueue_task.await.expect("join enqueue");
+    assert_eq!(delivery, EnqueueDelivery::SessionNotFound);
+    assert!(shutdown_called.load(Ordering::SeqCst));
+    assert_eq!(host.live_session_count(), 0);
+}
+
+#[tokio::test]
+async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mode() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    let deleted_dir = dir.path().join("deleted");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    std::fs::create_dir_all(&deleted_dir).expect("create deleted dir");
+
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let archived_child_id = {
+        let guard = lock_unpoisoned(&store);
+        guard
+            .create_session(
+                "stopped-ok",
+                "Stopped",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create stopped-ok");
+        guard
+            .create_session(
+                "archived-root",
+                "Archived root",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create archived-root");
+        let child = guard
+            .fork_session("archived-root", ox_core::session::ForkPoint::Head)
+            .expect("fork child");
+        guard
+            .archive_session("archived-root")
+            .expect("archive root");
+        guard
+            .create_session(
+                "missing-cwd",
+                "Missing cwd",
+                TEST_MODEL,
+                &deleted_dir.display().to_string(),
+            )
+            .expect("create missing-cwd");
+        child.id
+    };
+    std::fs::remove_dir(&deleted_dir).expect("remove deleted dir");
+
+    let mut daemon_cfg = SessionHostConfig::daemon(1024 * 1024);
+    daemon_cfg.session_store = Some(Arc::clone(&store));
+    let daemon_host = SessionHost::new(
+        daemon_cfg,
+        Arc::new(SimpleFactory {
+            workdir: workdir.clone(),
+        }),
+    );
+
+    assert_eq!(
+        daemon_host
+            .enqueue_prompt("stopped-ok", "skip".to_owned(), None, false)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+    assert_eq!(
+        daemon_host
+            .enqueue_prompt("archived-root", "wake".to_owned(), None, true)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+    assert_eq!(
+        daemon_host
+            .enqueue_prompt(&archived_child_id, "wake".to_owned(), None, true)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+    assert_eq!(
+        daemon_host
+            .enqueue_prompt("missing-cwd", "wake".to_owned(), None, true)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+    assert_eq!(daemon_host.live_session_count(), 0);
+
+    let mut stdio_cfg = SessionHostConfig::stdio(1024 * 1024);
+    stdio_cfg.session_store = Some(Arc::clone(&store));
+    let stdio_host = SessionHost::new(stdio_cfg, Arc::new(SimpleFactory { workdir }));
+    assert_eq!(
+        stdio_host
+            .enqueue_prompt("stopped-ok", "wake".to_owned(), None, true)
+            .await,
+        EnqueueDelivery::SessionNotFound
+    );
+    assert_eq!(stdio_host.live_session_count(), 0);
+}
+
+async fn wait_for_persisted_message_count(
+    store: &Mutex<SessionStore>,
+    session_id: &str,
+    expected: usize,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let messages = lock_unpoisoned(store)
+            .load_hydrated_active_messages(session_id)
+            .expect("load messages");
+        if messages.len() >= expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for persisted message count >= {expected}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+struct ConcurrentHydrationFactory {
+    calls: Arc<AtomicUsize>,
+    factory_entered: Arc<Notify>,
+    factory_release: Arc<Notify>,
+    turn_entered: Arc<Notify>,
+    turn_release: Arc<Notify>,
+}
+
+#[async_trait]
+impl SessionFactory for ConcurrentHydrationFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        self.factory_entered.notify_one();
+        self.factory_release.notified().await;
+        let cwd = req.cwd.expect("hydrated cwd");
+        let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
+            calls: AtomicUsize::new(0),
+            first_entered: Arc::clone(&self.turn_entered),
+            first_release: Arc::clone(&self.turn_release),
+        });
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    }
+}
+
+struct SlowHydrationFactory {
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    shutdown_called: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl SessionFactory for SlowHydrationFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        let cwd = req.cwd.expect("hydrated cwd");
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("never")]));
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        let flag = Arc::clone(&self.shutdown_called);
+        Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+            flag.store(true, Ordering::SeqCst);
+        }))
+    }
+}
+
+fn message_text(msg: &ox_core::message::Message) -> String {
+    msg.content
+        .iter()
+        .filter_map(|block| match block {
+            ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>()
+}
+
+struct RecordingWire {
+    captured: Arc<Mutex<Vec<Request>>>,
+    reply: String,
+}
+
+#[async_trait]
+impl Wire for RecordingWire {
+    async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
+        lock_unpoisoned(&self.captured).push(req);
+        let reply = self.reply.clone();
+        Ok(Box::pin(futures_util::stream::iter(vec![
+            Ok(ResponseEvent::TextDelta(reply)),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])))
+    }
+}
+
+struct EnqueueGatedWire {
+    calls: AtomicUsize,
+    first_entered: Arc<Notify>,
+    first_release: Arc<Notify>,
+}
+
+#[async_trait]
+impl Wire for EnqueueGatedWire {
+    async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+        let call = self.calls.fetch_add(1, Ordering::AcqRel);
+        let entered = Arc::clone(&self.first_entered);
+        let release = Arc::clone(&self.first_release);
+        let text = if call == 0 {
+            "woke-turn"
+        } else {
+            "steered-turn"
+        };
+        let first = futures_util::stream::once(async move {
+            if call == 0 {
+                entered.notify_one();
+                release.notified().await;
+            }
+            Ok(ResponseEvent::TextDelta(text.to_owned()))
+        });
+        let done = futures_util::stream::iter(vec![Ok(ResponseEvent::Done(StopReason::EndTurn))]);
+        Ok(Box::pin(first.chain(done)))
+    }
+}
+
+struct EnqueueTestFactory {
+    workdir: PathBuf,
+    first_entered: Arc<Notify>,
+    first_release: Arc<Notify>,
+}
+
+#[async_trait]
+impl SessionFactory for EnqueueTestFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+        let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
+            calls: AtomicUsize::new(0),
+            first_entered: Arc::clone(&self.first_entered),
+            first_release: Arc::clone(&self.first_release),
+        });
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(wire)
+            .build()
+            .with_permission_handler(req.permission_handler);
+        Ok(AcpSession::new(agent))
+    }
+}
+
+async fn wait_for_broadcast_texts(
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+    expected: &[&str],
+) {
+    let mut seen = vec![false; expected.len()];
+    let deadline = tokio::time::sleep(Duration::from_secs(5));
+    tokio::pin!(deadline);
+    while !seen.iter().all(|flag| *flag) {
+        tokio::select! {
+            frame = read_test_frame(reader) => {
+                if let Some(text) = frame["params"]["update"]["content"]["text"].as_str() {
+                    for (idx, needle) in expected.iter().enumerate() {
+                        if text.contains(needle) {
+                            seen[idx] = true;
+                        }
+                    }
+                }
+            }
+            () = &mut deadline => {
+                panic!("timed out waiting for broadcast turn updates (expected={expected:?}, seen={seen:?})");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn session_shutdown_runs_when_lease_acquisition_fails() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open store"),
+    ));
+    // Obstruct the lease directory with a regular file so SessionLeaseDir::acquire fails.
+    let lease_dir = SessionLeaseDir::for_db(&db_path);
+    std::fs::write(lease_dir.dir(), b"not a directory").expect("obstruct lease dir");
+
+    let shutdown_called = Arc::new(AtomicBool::new(false));
+    let shutdown_flag = Arc::clone(&shutdown_called);
+    let workdir = dir.path().to_path_buf();
+    let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+        let flag = Arc::clone(&shutdown_flag);
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(Arc::new(ScriptedWire::new(vec![])))
+            .build();
+        Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+            flag.store(true, Ordering::Release);
+        }))
+    }));
+
+    let mut config = SessionHostConfig::stdio(1024 * 1024);
+    config.session_store = Some(store);
+    let host = Arc::new(SessionHost::new(config, factory));
+    let (mut writer, mut reader, conn_task) = spawn_test_connection(&host, None);
+
+    write_test_rpc(
+        &mut writer,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .await;
+    _ = read_test_frame(&mut reader).await;
+
+    write_test_rpc(
+        &mut writer,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }),
+    )
+    .await;
+    let resp = read_test_frame(&mut reader).await;
+    assert_eq!(resp["id"], 2);
+    assert!(
+        resp["error"].is_object(),
+        "obstructed lease dir must return an RPC error: {resp}"
+    );
+    assert!(
+        shutdown_called.load(Ordering::Acquire),
+        "on_shutdown must run when lease acquisition fails"
+    );
+
+    drop(writer);
+    conn_task.await.expect("join").expect("ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn late_attaching_notices_client_receives_notice_updates() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().to_path_buf();
+    let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(Arc::new(ScriptedWire::new(vec![])))
+            .build();
+        Ok(AcpSession::new(agent))
+    }));
+
+    let config = SessionHostConfig::daemon(1024 * 1024);
+    let host = Arc::new(SessionHost::new(config, factory));
+
+    // Client 1 creates the session with `session.notices = false`.
+    let (mut w1, mut r1, conn1) = spawn_test_connection(&host, None);
+    write_test_rpc(
+        &mut w1,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientCapabilities": {
+                    "_meta": { "session": { "notices": false } }
+                }
+            }
+        }),
+    )
+    .await;
+    _ = read_test_frame(&mut r1).await;
+
+    write_test_rpc(
+        &mut w1,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }),
+    )
+    .await;
+    let new_resp = read_test_frame(&mut r1).await;
+    let session_id = new_resp["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    // Drain initial `available_commands_update`.
+    _ = read_test_frame(&mut r1).await;
+
+    // Client 2 attaches later with `session.notices = true`.
+    let (c2_writer, mut c2_rx, _c2_closed) = OutboundWriter::channel();
+    let c2_rpc = Arc::new(PendingClientRpcRegistry::new());
+    let c2_caps = AcpClientCapabilities {
+        session: ClientSessionCapabilities {
+            notices: true,
+            ..ClientSessionCapabilities::default()
+        },
+        ..AcpClientCapabilities::default()
+    };
+    host.attach_client(AttachClientArgs {
+        client_id: 99,
+        session_id: &session_id,
+        mode: AttachMode::Observer,
+        replay: ReplayMode::None,
+        writer: &c2_writer,
+        caps: c2_caps,
+        client_rpc: &c2_rpc,
+    })
+    .await
+    .expect("attach client 2");
+
+    // Publish a plugin notice: worker must query attached capabilities dynamically and emit it.
+    host.publish_plugin_notice(
+        Some(std::slice::from_ref(&session_id)),
+        &PluginNoticeEvent {
+            plugin_name: "demo".to_owned(),
+            params: ox_protocol::plugin::HostNoticeParams {
+                key: "status".to_owned(),
+                severity: ox_core::plugin::PluginNoticeSeverity::Info,
+                message: Some("late notice".to_owned()),
+                session_id: Some(session_id.clone()),
+                started_at_ms: None,
+            },
+        },
+    );
+
+    let raw = tokio::time::timeout(Duration::from_secs(2), c2_rx.recv())
+        .await
+        .expect("client 2 receives notice before timeout")
+        .expect("notice frame");
+    let frame: Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(frame["params"]["update"]["sessionUpdate"], "notice");
+    assert_eq!(frame["params"]["update"]["message"], "late notice");
+
+    drop(w1);
+    conn1.await.expect("join").expect("ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn session_close_if_last_client_detaches_multi_client_and_closes_when_last() {
+    let dir = TempDir::new().expect("tempdir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(SimpleFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+    let (mut c2_w, mut c2_r, c2_task) =
+        spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+    let created = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let attached = send_test_rpc(
+        &mut c2_w,
+        &mut c2_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "test/attach_interactive",
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    assert!(attached.get("result").is_some());
+    assert_eq!(host.live_session_count(), 1);
+    assert_eq!(host.list_live_sessions(None)[0].attached_clients, 2);
+
+    // Client 1 closes with `ifLastClient: true`: detaches only, leaving session live for c2.
+    let close1 = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_CLOSE_METHOD,
+            "params": { "sessionId": session_id, "ifLastClient": true }
+        }),
+    )
+    .await;
+    let res1: SessionCloseResult =
+        serde_json::from_value(close1["result"].clone()).expect("decode close1");
+    assert_eq!(
+        res1,
+        SessionCloseResult {
+            closed: false,
+            detached: true,
+            remaining_clients: 1,
+        }
+    );
+    assert_eq!(host.live_session_count(), 1);
+    assert_eq!(host.list_live_sessions(None)[0].attached_clients, 1);
+
+    // Client 2 is now the last attached client: `ifLastClient: true` closes the session.
+    let close2 = send_test_rpc(
+        &mut c2_w,
+        &mut c2_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_CLOSE_METHOD,
+            "params": { "sessionId": session_id, "ifLastClient": true }
+        }),
+    )
+    .await;
+    let res2: SessionCloseResult =
+        serde_json::from_value(close2["result"].clone()).expect("decode close2");
+    assert_eq!(
+        res2,
+        SessionCloseResult {
+            closed: true,
+            detached: false,
+            remaining_clients: 0,
+        }
+    );
+    assert_eq!(host.live_session_count(), 0);
+
+    drop(c1_w);
+    drop(c2_w);
+    c1_task.await.expect("c1 join").expect("c1 ok");
+    c2_task.await.expect("c2 join").expect("c2 ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn session_close_without_if_last_client_closes_unconditionally() {
+    let dir = TempDir::new().expect("tempdir");
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(SimpleFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+    let (mut c2_w, mut c2_r, c2_task) =
+        spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+    let created = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let attached = send_test_rpc(
+        &mut c2_w,
+        &mut c2_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "test/attach_interactive",
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    assert!(attached.get("result").is_some());
+
+    let close = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_CLOSE_METHOD,
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    let res: SessionCloseResult =
+        serde_json::from_value(close["result"].clone()).expect("decode close");
+    assert_eq!(
+        res,
+        SessionCloseResult {
+            closed: true,
+            detached: false,
+            remaining_clients: 0,
+        }
+    );
+    assert_eq!(host.live_session_count(), 0);
+
+    drop(c1_w);
+    drop(c2_w);
+    c1_task.await.expect("c1 join").expect("c1 ok");
+    c2_task.await.expect("c2 join").expect("c2 ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+    ));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let host = spawn_capturing_inject_host(&dir, &store, &captured);
+    let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+
+    let init = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        rpc_req(1, "initialize", &json!({ "protocolVersion": 1 })),
+    )
+    .await;
+    assert_eq!(
+        init["result"]["agentCapabilities"]["_meta"]["injectContext"],
+        json!(true)
+    );
+
+    let cwd = dir.path().display().to_string();
+    let created = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        rpc_req(2, "session/new", &json!({ "cwd": cwd })),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let empty_err = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        rpc_req(
+            3,
+            SESSION_INJECT_CONTEXT_METHOD,
+            &json!({ "sessionId": session_id, "content": "  \n\t " }),
+        ),
+    )
+    .await;
+    assert_eq!(empty_err["error"]["code"], INVALID_PARAMS);
+
+    let injected_text = indoc! {"
+        $ echo hi
+        (exit 0)
+        hi"
+    };
+    let resp = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        rpc_req(
+            4,
+            SESSION_INJECT_CONTEXT_METHOD,
+            &json!({ "sessionId": session_id, "content": injected_text }),
+        ),
+    )
+    .await;
+    let result: SessionInjectContextResult =
+        serde_json::from_value(resp["result"].clone()).expect("decode inject result");
+    assert_eq!(result, SessionInjectContextResult { message_count: 1 });
+    assert_session_title(&store, &session_id, super::DEFAULT_ACP_SESSION_TITLE);
+    assert_eq!(host.list_live_sessions(None)[0].title, None);
+
+    assert_snapshot_replays_user_message(&host, &session_id, injected_text).await;
+
+    let prompt_resp = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        rpc_req(
+            5,
+            "session/prompt",
+            &json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": "explain this" }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+
+    assert_eq!(
+        *lock_unpoisoned(&captured),
+        vec![vec![
+            ox_core::message::Message::user(injected_text),
+            ox_core::message::Message::user("explain this"),
+        ]]
+    );
+    let persisted = lock_unpoisoned(&store)
+        .load_hydrated_active_messages(&session_id)
+        .expect("load persisted");
+    assert_eq!(
+        persisted,
+        vec![
+            ox_core::message::Message::user(injected_text),
+            ox_core::message::Message::user("explain this"),
+            ox_core::message::Message::assistant("explained"),
+        ]
+    );
+    assert_session_title(&store, &session_id, "explain this");
+
+    drop(c1_w);
+    c1_task.await.expect("c1 join").expect("c1 ok");
+    host.shutdown_all().await;
+}
+
+fn spawn_capturing_inject_host(
+    dir: &TempDir,
+    store: &Arc<Mutex<SessionStore>>,
+    captured: &Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+) -> Arc<SessionHost> {
+    struct CapturingWire {
+        captured: Arc<Mutex<Vec<Vec<ox_core::message::Message>>>>,
+    }
+
+    #[async_trait]
+    impl Wire for CapturingWire {
+        async fn stream(&self, req: Request) -> std::result::Result<EventStream, ClientError> {
+            lock_unpoisoned(&self.captured).push(req.messages);
+            let events = vec![
+                Ok(ResponseEvent::TextDelta("explained".to_owned())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ];
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+    }
+
+    let wire_captured = Arc::clone(captured);
+    let workdir = dir.path().to_path_buf();
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(store));
+    SessionHost::new(
+        cfg,
+        Arc::new(ClosureSessionFactory(move |_req| {
+            let wire = Arc::new(CapturingWire {
+                captured: Arc::clone(&wire_captured),
+            });
+            let agent = AgentTestBuilder::new(workdir.clone()).wire(wire).build();
+            Ok(AcpSession::new(agent))
+        })),
+    )
+}
+
+fn rpc_req(id: u64, method: &str, params: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+fn assert_session_title(store: &Mutex<SessionStore>, session_id: &str, expected: &str) {
+    let title = lock_unpoisoned(store)
+        .get_session(session_id)
+        .expect("get session")
+        .expect("session record")
+        .title;
+    assert_eq!(title, expected);
+}
+
+async fn assert_snapshot_replays_user_message(
+    host: &SessionHost,
+    session_id: &str,
+    expected_text: &str,
+) {
+    let (writer, mut rx, _closed) = super::OutboundWriter::channel();
+    let rpc = Arc::new(PendingClientRpcRegistry::new());
+    let outcome = host
+        .attach_client(AttachClientArgs {
+            client_id: 99,
+            session_id,
+            mode: AttachMode::Observer,
+            replay: ReplayMode::Snapshot,
+            writer: &writer,
+            caps: AcpClientCapabilities::default(),
+            client_rpc: &rpc,
+        })
+        .await
+        .expect("snapshot attach");
+    assert_eq!(outcome.replayed_from, "snapshot");
+    let raw = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("replay frame timeout")
+        .expect("replay frame");
+    let frame: Value = serde_json::from_str(&raw).expect("parse replay frame");
+    assert_eq!(
+        frame["params"]["update"]["sessionUpdate"],
+        "user_message_chunk"
+    );
+    assert_eq!(frame["params"]["update"]["content"]["text"], expected_text);
+}
+
+#[tokio::test]
+async fn session_inject_context_rejects_while_turn_is_running() {
+    struct BlockingWire {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Wire for BlockingWire {
+        async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+            let started = Arc::clone(&self.started);
+            let release = Arc::clone(&self.release);
+            let stream = futures_util::stream::once(async move {
+                started.notify_one();
+                release.notified().await;
+                Ok(ResponseEvent::Done(StopReason::EndTurn))
+            });
+            Ok(Box::pin(stream))
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let wire_started = Arc::clone(&started);
+    let wire_release = Arc::clone(&release);
+    let workdir = dir.path().to_path_buf();
+
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(ClosureSessionFactory(move |_req| {
+            let wire = Arc::new(BlockingWire {
+                started: Arc::clone(&wire_started),
+                release: Arc::clone(&wire_release),
+            });
+            let agent = AgentTestBuilder::new(workdir.clone()).wire(wire).build();
+            Ok(AcpSession::new(agent))
+        })),
+    );
+
+    let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+    let created = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    write_test_rpc(
+        &mut c1_w,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": "hold turn" }]
+            }
+        }),
+    )
+    .await;
+    started.notified().await;
+
+    let busy_err = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": SESSION_INJECT_CONTEXT_METHOD,
+            "params": { "sessionId": session_id, "content": "while busy" }
+        }),
+    )
+    .await;
+    assert_eq!(busy_err["error"]["code"], INVALID_REQUEST);
+    assert_eq!(
+        busy_err["error"]["message"],
+        "cannot inject context while a turn is running"
+    );
+
+    release.notify_one();
+    loop {
+        let frame = read_test_frame(&mut c1_r).await;
+        if frame.get("id") == Some(&json!(2)) {
+            assert_eq!(frame["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+
+    drop(c1_w);
+    c1_task.await.expect("c1 join").expect("c1 ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn invoke_plugin_command_forwards_render_context_privately_for_interactive_and_observer() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().to_path_buf();
+    let (plugin, captured) = spawn_stats_view_plugin().await;
+
+    let plugin_for_factory = Arc::clone(&plugin);
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| workdir.clone()))
+                .wire(Arc::new(ScriptedWire::from_turns([])))
+                .build();
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&plugin_for_factory),
+            ]))));
+            Ok(AcpSession::new(agent))
+        })),
+    );
+
+    let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+    let (mut obs_w, mut obs_r, obs_task) =
+        spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+    let created = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    // Drain initial `available_commands_update` on c1.
+    _ = read_test_frame(&mut c1_r).await;
+
+    let attached = send_test_rpc(
+        &mut obs_w,
+        &mut obs_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "test/attach_observer",
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    assert!(attached.get("result").is_some());
+
+    let render_c1 = json!({ "width": 100, "height": 28 });
+    let result1 = invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "week", &render_c1).await;
+    assert_eq!(result1.mode, PluginCommandOutputMode::Markdown);
+    assert_eq!(result1.content, "# Stats");
+    assert_eq!(result1.view.as_ref().expect("view")["title"], "Stats");
+    assert!(!result1.manifest_refreshed);
+
+    // Observer can invoke `_session/invoke_plugin_command` privately, and the very next frame
+    // on `obs_r` must be its own response (proving c1's call emitted zero broadcasts).
+    let render_obs = json!({ "width": 80, "height": 20 });
+    write_test_rpc(
+        &mut obs_w,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            "params": {
+                "sessionId": session_id,
+                "plugin": "ox-plugin-stats",
+                "command": "/stats",
+                "args": "day",
+                "render": render_obs,
+            }
+        }),
+    )
+    .await;
+    let first_obs_frame = read_test_frame(&mut obs_r).await;
+    assert_eq!(
+        first_obs_frame["id"], 2,
+        "expected direct observer response with no prior broadcast, got {first_obs_frame}"
+    );
+    let result_obs: SessionInvokePluginCommandResult =
+        serde_json::from_value(first_obs_frame["result"].clone()).expect("decode observer result");
+    assert_eq!(result_obs.view.as_ref().expect("view")["title"], "Stats");
+
+    let calls = lock_unpoisoned(&captured).clone();
+    assert_eq!(
+        calls,
+        vec![
+            ("week".to_owned(), Some(render_c1)),
+            ("day".to_owned(), Some(render_obs)),
+        ]
+    );
+
+    drop(c1_w);
+    drop(obs_w);
+    c1_task.await.expect("c1 join").expect("c1 ok");
+    obs_task.await.expect("obs join").expect("obs ok");
+    host.shutdown_all().await;
+    _ = plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn invoke_plugin_command_handles_validation_errors_manifest_refresh_and_observer_cancel() {
+    let dir = TempDir::new().expect("tempdir");
+    let started_slow = Arc::new(Notify::new());
+    let release_slow = Arc::new(Notify::new());
+    let (plugin, _) = spawn_stats_view_plugin_with_hooks(
+        Some(Arc::clone(&started_slow)),
+        Some(Arc::clone(&release_slow)),
+    )
+    .await;
+    let refreshed_count = Arc::new(AtomicUsize::new(0));
+    let host = build_stats_plugin_host(
+        dir.path().to_path_buf(),
+        Arc::clone(&plugin),
+        Some(Arc::clone(&refreshed_count)),
+    );
+    let (mut c1_w, mut c1_r, c1_task) = spawn_test_connection(&host, None);
+    let (mut obs_w, mut obs_r, obs_task) =
+        spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+    let session_id =
+        open_session_with_observer(dir.path(), &mut c1_w, &mut c1_r, &mut obs_w, &mut obs_r).await;
+
+    assert_invoke_plugin_validation_and_error(&mut c1_w, &mut c1_r, &session_id).await;
+
+    // Manifest refresh triggers RefreshPluginManifest and broadcasts available_commands_update.
+    let refresh =
+        invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "refresh", &Value::Null).await;
+    assert!(refresh.manifest_refreshed);
+    let update = read_test_frame(&mut c1_r).await;
+    assert_eq!(
+        update["params"]["update"]["sessionUpdate"],
+        "available_commands_update"
+    );
+    assert_eq!(refreshed_count.load(Ordering::Acquire), 1);
+
+    // Observer `$/cancel_request` cancels its own in-flight plugin command.
+    write_test_rpc(
+        &mut obs_w,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            "params": {
+                "sessionId": session_id,
+                "plugin": "ox-plugin-stats",
+                "command": "stats",
+                "args": "slow"
+            }
+        }),
+    )
+    .await;
+    started_slow.notified().await;
+    write_test_rpc(
+        &mut obs_w,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel_request",
+            "params": { "requestId": 42 }
+        }),
+    )
+    .await;
+    let cancel_resp = loop {
+        let frame = read_test_frame(&mut obs_r).await;
+        if frame.get("id") == Some(&json!(42)) {
+            break frame;
+        }
+    };
+    assert!(
+        cancel_resp["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("cancelled")),
+        "expected cancellation error, got {cancel_resp}"
+    );
+    release_slow.notify_one();
+
+    drop(c1_w);
+    drop(obs_w);
+    c1_task.await.expect("c1 join").expect("c1 ok");
+    obs_task.await.expect("obs join").expect("obs ok");
+    host.shutdown_all().await;
+    _ = plugin.shutdown().await;
+}
+
+fn build_stats_plugin_host(
+    workdir: PathBuf,
+    plugin: Arc<PluginClient>,
+    refreshed_count: Option<Arc<AtomicUsize>>,
+) -> Arc<SessionHost> {
+    SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let mut agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| workdir.clone()))
+                .wire(Arc::new(ScriptedWire::from_turns([])))
+                .build();
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&plugin),
+            ]))));
+            let mut session = AcpSession::new(agent);
+            if let Some(ref counter) = refreshed_count {
+                let refreshed = Arc::clone(counter);
+                session = session.with_on_plugin_manifest_refresh(move |_, name, _| {
+                    if name == "ox-plugin-stats" {
+                        refreshed.fetch_add(1, Ordering::AcqRel);
+                    }
+                });
+            }
+            Ok(session)
+        })),
+    )
+}
+
+async fn open_session_with_observer(
+    cwd: &Path,
+    c1_w: &mut tokio::io::DuplexStream,
+    c1_r: &mut BufReader<tokio::io::DuplexStream>,
+    obs_w: &mut tokio::io::DuplexStream,
+    obs_r: &mut BufReader<tokio::io::DuplexStream>,
+) -> String {
+    let created = send_test_rpc(
+        c1_w,
+        c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": cwd.display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    _ = read_test_frame(c1_r).await;
+    _ = send_test_rpc(
+        obs_w,
+        obs_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "test/attach_observer",
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    session_id
+}
+
+async fn assert_invoke_plugin_validation_and_error(
+    writer: &mut tokio::io::DuplexStream,
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+    session_id: &str,
+) {
+    for (bad_plugin, bad_cmd, expected_substr) in [
+        ("   ", "stats", "plugin name must not be empty"),
+        ("ox-plugin-stats", " / ", "command name must not be empty"),
+    ] {
+        let err_resp = send_test_rpc(
+            writer,
+            reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+                "params": { "sessionId": session_id, "plugin": bad_plugin, "command": bad_cmd }
+            }),
+        )
+        .await;
+        let msg = err_resp["error"]["message"].as_str().unwrap_or("");
+        assert!(msg.contains(expected_substr), "got {err_resp}");
+    }
+    let fail_resp = send_test_rpc(
+        writer,
+        reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            "params": {
+                "sessionId": session_id,
+                "plugin": "ox-plugin-stats",
+                "command": "stats",
+                "args": "fail"
+            }
+        }),
+    )
+    .await;
+    assert!(
+        fail_resp["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("plugin boom")),
+        "got {fail_resp}"
+    );
+}
+
+async fn invoke_stats_rpc(
+    writer: &mut tokio::io::DuplexStream,
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+    session_id: &str,
+    args: &str,
+    render_ctx: &Value,
+) -> SessionInvokePluginCommandResult {
+    let resp = send_test_rpc(
+        writer,
+        reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            "params": {
+                "sessionId": session_id,
+                "plugin": "ox-plugin-stats",
+                "command": "stats",
+                "args": args,
+                "render": render_ctx,
+            }
+        }),
+    )
+    .await;
+    serde_json::from_value(resp["result"].clone()).expect("decode invoke result")
+}
+
+async fn spawn_stats_view_plugin() -> (Arc<PluginClient>, Arc<Mutex<Vec<(String, Option<Value>)>>>)
+{
+    spawn_stats_view_plugin_with_hooks(None, None).await
+}
+
+async fn spawn_stats_view_plugin_with_hooks(
+    started_slow: Option<Arc<Notify>>,
+    release_slow: Option<Arc<Notify>>,
+) -> (Arc<PluginClient>, Arc<Mutex<Vec<(String, Option<Value>)>>>) {
+    let captured = Arc::new(Mutex::new(Vec::<(String, Option<Value>)>::new()));
+    let captured_plugin = Arc::clone(&captured);
+
+    let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "stats".to_owned(),
+        description: "Show usage stats".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let manifest_init = manifest.clone();
+    let plugin = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            None,
+            Arc::new(NoopHostCallback),
+            move |mut peer| {
+                let manifest_init = manifest_init.clone();
+                let captured_plugin = Arc::clone(&captured_plugin);
+                let started_slow = started_slow.clone();
+                let release_slow = release_slow.clone();
+                async move {
+                    while let Some(msg) = peer.read_message().await {
+                        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                        match method {
+                            "initialize" => {
+                                peer.respond_ok(
+                                    &id,
+                                    serde_json::to_value(&manifest_init)
+                                        .expect("serialize manifest"),
+                                )
+                                .await;
+                            }
+                            "command/invoke" => {
+                                handle_stats_view_invoke(
+                                    &mut peer,
+                                    &id,
+                                    &msg,
+                                    &manifest_init,
+                                    &captured_plugin,
+                                    started_slow.as_ref(),
+                                    release_slow.as_ref(),
+                                )
+                                .await;
+                            }
+                            "command/list" => {
+                                peer.respond_ok(
+                                    &id,
+                                    serde_json::to_value(&manifest_init.commands)
+                                        .expect("commands"),
+                                )
+                                .await;
+                            }
+                            "shutdown" => {
+                                peer.respond_ok(&id, json!({})).await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            },
+        )
+        .await
+        .expect("spawn scripted plugin"),
+    );
+    (plugin, captured)
+}
+
+async fn handle_stats_view_invoke(
+    peer: &mut ox_core::test_support::PluginPeer,
+    id: &Value,
+    msg: &Value,
+    manifest: &PluginManifest,
+    captured: &Mutex<Vec<(String, Option<Value>)>>,
+    started_slow: Option<&Arc<Notify>>,
+    release_slow: Option<&Arc<Notify>>,
+) {
+    let args = msg["params"]["args"].as_str().unwrap_or("").to_owned();
+    let render = msg["params"]["context"].get("render").cloned();
+    lock_unpoisoned(captured).push((args.clone(), render.clone()));
+    match args.as_str() {
+        "fail" => {
+            peer.respond_err(id, &RpcError::new(-32000, "plugin boom"))
+                .await;
+        }
+        "refresh" => {
+            peer.respond_ok(
+                id,
+                json!({
+                    "mode": "system",
+                    "content": "Refreshed",
+                    "manifest": manifest,
+                }),
+            )
+            .await;
+        }
+        "slow" => {
+            if let Some(notify) = started_slow {
+                notify.notify_one();
+            }
+            if let Some(gate) = release_slow {
+                gate.notified().await;
+            }
+            peer.respond_ok(id, json!({ "mode": "system", "content": "late" }))
+                .await;
+        }
+        _ => {
+            peer.respond_ok(
+                id,
+                json!({
+                    "mode": "markdown",
+                    "content": "# Stats",
+                    "view": {
+                        "title": "Stats",
+                        "tabs": [{
+                            "id": "overview",
+                            "label": "Overview",
+                            "lines": [format!("render={render:?}")]
+                        }]
+                    }
+                }),
+            )
+            .await;
+        }
+    }
+}
+
+struct ClosureSessionFactory<F>(F);
+
+#[async_trait]
+impl<F> SessionFactory for ClosureSessionFactory<F>
+where
+    F: Fn(AcpSessionRequest) -> Result<AcpSession> + Send + Sync + 'static,
+{
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        (self.0)(req)
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_list_does_not_block_current_thread_runtime_while_store_mutex_is_held() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    lock_unpoisoned(&store)
+        .create_session(
+            "listed-1",
+            "Listed",
+            TEST_MODEL,
+            &dir.path().to_string_lossy(),
+        )
+        .expect("seed session");
+
+    let mut cfg = SessionHostConfig::stdio(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        Arc::new(SimpleFactory {
+            workdir: dir.path().to_path_buf(),
+        }),
+    );
+
+    let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+    let init = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 }
+        }),
+    )
+    .await;
+    assert!(init.get("result").is_some());
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_store = Arc::clone(&store);
+    let blocker = std::thread::spawn(move || {
+        let _guard = lock_unpoisoned(&held_store);
+        locked_tx.send(()).expect("signal store locked");
+        release_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("wait for release");
+    });
+    locked_rx.recv().expect("store mutex locked");
+
+    write_test_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/list",
+            "params": {}
+        }),
+    )
+    .await;
+
+    let (sibling_tx, sibling_rx) = tokio::sync::oneshot::channel();
+    let sibling = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        _ = sibling_tx.send(());
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), sibling_rx)
+        .await
+        .expect("sibling task must complete while store mutex is held")
+        .expect("sibling task sent completion");
+    sibling.await.expect("join sibling task");
+
+    release_tx.send(()).expect("release store mutex");
+    blocker.join().expect("join blocker thread");
+
+    let listed = tokio::time::timeout(Duration::from_secs(2), read_test_frame(&mut reader))
+        .await
+        .expect("session/list must complete after store mutex is released");
+    assert_eq!(listed["id"], json!(2));
+    let sessions = listed["result"]["sessions"]
+        .as_array()
+        .expect("sessions array");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["sessionId"], json!("listed-1"));
+
+    drop(writer);
+    drop(reader);
+    host_task.await.expect("join host task").expect("host ok");
+}
