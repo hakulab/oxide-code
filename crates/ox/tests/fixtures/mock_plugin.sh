@@ -183,7 +183,101 @@ run_barrier_signal_shutdown() {
   done
 }
 
+run_init_steps() {
+  init_id=""
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*)
+        init_id="$(extract_id "$line")"
+        break
+        ;;
+    esac
+  done
+  [ -n "$init_id" ] || exit 1
+
+  plugin_name="init-steps"
+  failed=false
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plugin-name)
+        [ "$#" -ge 2 ] || exit 2
+        plugin_name="$2"
+        shift 2
+        ;;
+      --pid)
+        [ "$#" -ge 2 ] || exit 2
+        printf '%s\n' "$$" >"$2"
+        shift 2
+        ;;
+      --wait)
+        [ "$#" -ge 2 ] || exit 2
+        IFS= read -r _ <"$2"
+        shift 2
+        ;;
+      --signal)
+        [ "$#" -ge 2 ] || exit 2
+        printf 'ready\n' >"$2"
+        shift 2
+        ;;
+      --touch)
+        [ "$#" -ge 2 ] || exit 2
+        touch "$2"
+        shift 2
+        ;;
+      --reply)
+        reply "$init_id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
+        shift
+        ;;
+      --ack-log)
+        printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"host/log","params":{"level":"info","target":"test","message":"init-ack"}}'
+        IFS= read -r _
+        shift
+        ;;
+      --fail)
+        [ "$#" -ge 2 ] || exit 2
+        reply_error "$init_id" -32000 "$2"
+        failed=true
+        shift 2
+        ;;
+      --drain-stdin)
+        while IFS= read -r _; do :; done
+        shift
+        ;;
+      --shutdown)
+        [ "$#" -ge 2 ] || exit 2
+        shutdown_path="$2"
+        shift 2
+        while IFS= read -r line; do
+          id="$(extract_id "$line")"
+          case "$line" in
+            *'"method":"shutdown"'*)
+              touch "$shutdown_path"
+              reply "$id" '{}'
+              exit 0
+              ;;
+          esac
+        done
+        exit 0
+        ;;
+      *)
+        printf 'unexpected init_steps flag: %s\n' "$1" >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [ "$failed" = true ]; then
+    exit 1
+  fi
+}
+
 mode="${1-}"
+if [ "$mode" = init_steps ]; then
+  shift
+  run_init_steps "$@"
+  exit 0
+fi
+
 case "$mode:$#" in
   echo_shutdown:2) run_echo_shutdown "$2" ;;
   ext_hook_log:3) run_ext_hook_log "$2" "$3" ;;

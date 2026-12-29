@@ -1,13 +1,18 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use ox_core::plugin::{HostCallback, PluginManifest};
+use ox_core::plugin::{HostCallback, PluginClient, PluginManifest};
 use ox_core::prompt::PromptSection;
 use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
 use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::Barrier;
 
-use super::super::{collect_plugin_prompt_sections, shutdown_plugins};
+use super::super::{
+    collect_plugin_prompt_sections, collect_plugin_prompt_sections_by_plugin,
+    flatten_plugin_prompt_sections, shutdown_plugins,
+};
 use super::test_callback;
 use crate::workspace::prompt::{
     SystemPromptInputs, build_system_prompt_and_refresher, discover_skills,
@@ -77,6 +82,145 @@ async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_man
     );
 
     shutdown_plugins(&clients).await;
+}
+
+#[tokio::test]
+async fn collect_plugin_prompt_sections_preserves_all_entries_for_duplicate_manifest_names() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback: Arc<dyn HostCallback> = test_callback(dir.path());
+
+    let first = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            prompt_sections: vec![PromptSection::new("first_sec", "First plugin")],
+            ..PluginManifest::new("dup", "0.1.0")
+        })
+        .with_callback(Arc::clone(&callback))
+        .connect()
+        .await
+        .expect("connect first dup plugin"),
+    );
+    let second = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            prompt_sections: vec![PromptSection::new("second_sec", "Second plugin")],
+            ..PluginManifest::new("dup", "0.1.0")
+        })
+        .with_callback(callback)
+        .connect()
+        .await
+        .expect("connect second dup plugin"),
+    );
+
+    let clients = vec![first, second];
+    let sections =
+        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed).await;
+    assert_eq!(
+        sections,
+        vec![
+            PromptSection::new("first_sec", "First plugin"),
+            PromptSection::new("second_sec", "Second plugin"),
+        ]
+    );
+
+    shutdown_plugins(&clients).await;
+}
+
+#[tokio::test]
+async fn collect_plugin_prompt_sections_by_plugin_queries_concurrently_and_preserves_config_order()
+{
+    let dir = TempDir::new().expect("create temp dir");
+    let callback: Arc<dyn HostCallback> = test_callback(dir.path());
+    let barrier = Arc::new(Barrier::new(2));
+
+    let zeta_client = connect_barrier_prompt_plugin(
+        "zeta",
+        "zeta_sec",
+        "From zeta",
+        Arc::clone(&callback),
+        Arc::clone(&barrier),
+    )
+    .await;
+    let alpha_client =
+        connect_barrier_prompt_plugin("alpha", "alpha_sec", "From alpha", callback, barrier).await;
+
+    let clients = vec![zeta_client, alpha_client];
+    let by_plugin = tokio::time::timeout(
+        Duration::from_secs(5),
+        collect_plugin_prompt_sections_by_plugin(&clients, dir.path(), TrustDecision::Allowed),
+    )
+    .await
+    .expect("prompt section queries should run concurrently");
+
+    assert_eq!(
+        by_plugin.get("zeta"),
+        Some(&vec![PromptSection::new("zeta_sec", "From zeta")])
+    );
+    assert_eq!(
+        by_plugin.get("alpha"),
+        Some(&vec![PromptSection::new("alpha_sec", "From alpha")])
+    );
+    assert_eq!(
+        flatten_plugin_prompt_sections(&clients, &by_plugin),
+        vec![
+            PromptSection::new("zeta_sec", "From zeta"),
+            PromptSection::new("alpha_sec", "From alpha"),
+        ]
+    );
+
+    shutdown_plugins(&clients).await;
+}
+
+async fn connect_barrier_prompt_plugin(
+    name: &'static str,
+    section_name: &'static str,
+    section_content: &'static str,
+    callback: Arc<dyn HostCallback>,
+    barrier: Arc<Barrier>,
+) -> Arc<PluginClient> {
+    Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            Some(Duration::from_secs(30)),
+            callback,
+            move |mut peer| async move {
+                let manifest = PluginManifest::new(name, "0.1.0");
+                while let Some(msg) = peer.read_message().await {
+                    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                    match method {
+                        "initialize" => {
+                            peer.respond_ok(
+                                &id,
+                                serde_json::to_value(&manifest).expect("serialize manifest"),
+                            )
+                            .await;
+                        }
+                        "prompt/sections" => {
+                            _ = barrier.wait().await;
+                            peer.respond_ok(
+                                &id,
+                                json!({
+                                    "sections": [{
+                                        "name": section_name,
+                                        "content": section_content,
+                                    }],
+                                }),
+                            )
+                            .await;
+                        }
+                        "shutdown" => {
+                            peer.respond_ok(&id, json!({})).await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            },
+        )
+        .await
+        .expect("connect barrier prompt plugin"),
+    )
 }
 
 #[test]

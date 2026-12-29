@@ -640,19 +640,12 @@ impl WorkspaceRuntime {
             spawn_plugins_best_effort(plugin_configs, host_callback, lifecycle_tx).await;
         let mut clients = Vec::with_capacity(spawned.len());
         let mut config_names = Vec::with_capacity(spawned.len());
-        let mut plugin_prompt_sections = BTreeMap::new();
         for (config_name, client) in spawned {
-            let manifest_name = client.manifest().name.clone();
-            let sections = collect_plugin_prompt_sections(
-                std::slice::from_ref(&client),
-                &self.workdir,
-                self.trust,
-            )
-            .await;
-            plugin_prompt_sections.insert(manifest_name.clone(), sections);
-            config_names.push((manifest_name, config_name));
+            config_names.push((client.manifest().name.clone(), config_name));
             clients.push(client);
         }
+        let plugin_prompt_sections =
+            collect_plugin_prompt_sections_by_plugin(&clients, &self.workdir, self.trust).await;
         PreparedWorkspacePlugins {
             clients,
             config_names,

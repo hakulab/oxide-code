@@ -5,6 +5,7 @@ use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
+use ox_sys::process::{is_pid_alive, wait_for_pid_file};
 use ox_sys::sync::lock_unpoisoned;
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -17,7 +18,7 @@ use crate::message::{Message, ToolSpec};
 use crate::permissions::SessionMode;
 use crate::test_support::{
     AgentTestBuilder, RestartPluginFixture, ScriptedPlugin, ScriptedReply, ScriptedWire,
-    TEST_MODEL, TEST_PROVIDER, test_manifest, text_turn, tool_call_turn,
+    TEST_MODEL, TEST_PROVIDER, fixture_script, test_manifest, text_turn, tool_call_turn,
 };
 use crate::tools::{Tool as _, ToolContext, ToolError, ToolRegistry};
 
@@ -2403,6 +2404,67 @@ async fn cancelled_restart_init_aborts_without_marking_unavailable() {
     );
 
     client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn spawn_cancellable_cancels_mid_handshake_and_reaps_child() {
+    let dir = tempdir().expect("tempdir");
+    let pid_file = dir.path().join("hang-init.pid");
+    let cfg = PluginConfig {
+        name: "cancel-spawn".into(),
+        command: vec![
+            "sh".into(),
+            fixture_script("mock_plugin.sh")
+                .to_string_lossy()
+                .into_owned(),
+            "hang_init_pid".into(),
+            pid_file.to_string_lossy().into_owned(),
+        ],
+        enabled: None,
+        timeout_ms: Some(30_000),
+        startup_timeout_ms: Some(30_000),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+
+    let pre_cancelled = CancellationToken::new();
+    pre_cancelled.cancel();
+    let empty_cmd_cfg = PluginConfig {
+        command: Vec::new(),
+        ..cfg.clone()
+    };
+    let pre_err = PluginClient::spawn_cancellable(
+        &empty_cmd_cfg,
+        Arc::new(NoopHostCallback),
+        Some(&pre_cancelled),
+    )
+    .await
+    .expect_err("pre-cancelled token should fail before spawning");
+    assert!(matches!(pre_err, PluginError::Cancelled), "got {pre_err:?}");
+
+    let cancel = CancellationToken::new();
+    let spawn_cancel = cancel.clone();
+    let spawn_cfg = cfg.clone();
+    let spawn_task = tokio::spawn(async move {
+        PluginClient::spawn_cancellable(&spawn_cfg, Arc::new(NoopHostCallback), Some(&spawn_cancel))
+            .await
+    });
+
+    let pid = wait_for_pid_file(&pid_file).await;
+    assert!(is_pid_alive(pid), "plugin subprocess should be running");
+
+    cancel.cancel();
+
+    let err = tokio::time::timeout(Duration::from_secs(3), spawn_task)
+        .await
+        .expect("cancelled spawn should abort promptly")
+        .expect("spawn task should join")
+        .expect_err("cancelled spawn should return Cancelled");
+    assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
+    assert!(
+        !is_pid_alive(pid),
+        "cancelled spawn must shut down and reap child process {pid} before returning"
+    );
 }
 
 #[tokio::test]
