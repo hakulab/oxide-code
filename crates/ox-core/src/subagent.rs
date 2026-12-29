@@ -8,7 +8,7 @@ mod tool;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use indoc::{formatdoc, indoc};
@@ -820,34 +820,25 @@ impl AgentSpawner {
         let prompt = prompt.to_owned();
         let model = model.to_owned();
         let cwd = cwd.to_path_buf();
-        let cancelled = session_guard.map(|g| Arc::clone(&g.cancelled));
-        let created_id = session_guard.map(|g| Arc::clone(&g.created_session_id));
+        let state = session_guard.map(|g| Arc::clone(&g.state));
 
         with_session_store(store, move |guard| {
-            if cancelled
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
-            {
+            if state.as_ref().is_some_and(|s| lock_unpoisoned(s).cancelled) {
                 return Err(SpawnError::AgentError("spawn cancelled".to_owned()));
             }
             let resolved =
                 resolve_persisted_session_in_store(guard, &persistence, &prompt, &model, &cwd)?;
             if matches!(persistence, SpawnPersistence::PersistNew { .. })
                 && let Some(ref id) = resolved
+                && let Some(ref state_mutex) = state
             {
-                if let Some(ref slot) = created_id {
-                    *lock_unpoisoned(slot) = Some(id.clone());
-                }
-                if cancelled
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Acquire))
-                {
+                let mut state = lock_unpoisoned(state_mutex);
+                if state.cancelled {
+                    drop(state);
                     _ = guard.delete_session(id);
-                    if let Some(ref slot) = created_id {
-                        *lock_unpoisoned(slot) = None;
-                    }
                     return Err(SpawnError::AgentError("spawn cancelled".to_owned()));
                 }
+                state.created_session_id = Some(id.clone());
             }
             Ok(resolved)
         })
@@ -1202,12 +1193,17 @@ fn resolve_persisted_session_in_store(
     }
 }
 
+#[derive(Default)]
+struct SpawnSessionState {
+    cancelled: bool,
+    created_session_id: Option<String>,
+}
+
 /// Cancels an in-flight `PersistNew` session creation and removes an already-inserted session row
 /// on drop unless disarmed after commit.
 struct SpawnSessionGuard {
     store: Option<Arc<Mutex<SessionStore>>>,
-    cancelled: Arc<AtomicBool>,
-    created_session_id: Arc<Mutex<Option<String>>>,
+    state: Arc<Mutex<SpawnSessionState>>,
     armed: bool,
 }
 
@@ -1215,8 +1211,7 @@ impl SpawnSessionGuard {
     fn new(store: Option<Arc<Mutex<SessionStore>>>) -> Self {
         Self {
             store,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            created_session_id: Arc::new(Mutex::new(None)),
+            state: Arc::new(Mutex::new(SpawnSessionState::default())),
             armed: true,
         }
     }
@@ -1225,10 +1220,15 @@ impl SpawnSessionGuard {
         self.armed = false;
     }
 
+    fn cancel_and_take_created_id(&self) -> Option<String> {
+        let mut state = lock_unpoisoned(&self.state);
+        state.cancelled = true;
+        state.created_session_id.take()
+    }
+
     async fn cleanup_now(&mut self) {
         self.armed = false;
-        self.cancelled.store(true, Ordering::Release);
-        let id = lock_unpoisoned(&self.created_session_id).take();
+        let id = self.cancel_and_take_created_id();
         if let (Some(store), Some(id)) = (self.store.take(), id) {
             _ = with_session_store(&store, move |guard| guard.delete_session(&id)).await;
         }
@@ -1240,12 +1240,11 @@ impl Drop for SpawnSessionGuard {
         if !self.armed {
             return;
         }
-        self.cancelled.store(true, Ordering::Release);
-        let id = lock_unpoisoned(&self.created_session_id).take();
+        let id = self.cancel_and_take_created_id();
         if let (Some(store), Some(id)) = (self.store.take(), id) {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    _ = with_session_store(&store, move |guard| guard.delete_session(&id)).await;
+                _ = handle.spawn_blocking(move || {
+                    _ = lock_unpoisoned(&store).delete_session(&id);
                 });
             } else {
                 _ = lock_unpoisoned(&store).delete_session(&id);

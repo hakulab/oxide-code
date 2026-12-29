@@ -17,7 +17,7 @@ use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PluginManifest};
-use crate::session::{SessionArchiveFilter, SessionStore};
+use crate::session::{SessionArchiveFilter, SessionStore, with_session_store};
 use crate::subagent::tests::test_target;
 use crate::subagent::{ConfigModelResolver, ModelResolution, SpawnContext};
 use crate::test_support::{
@@ -1975,8 +1975,8 @@ async fn cancelling_prepare_spawn_rolls_back_slot_mailbox_and_session() {
     release_tx.send(()).expect("release store mutex");
     blocker.join().expect("join blocker thread");
 
-    // Flush the blocking pool so the cancelled spawn_blocking closure runs and observes cancellation.
-    let remaining = crate::session::with_session_store(&store, |guard| {
+    // Flush the blocking pool so the cancelled task runs and observes cancellation.
+    let remaining = with_session_store(&store, |guard| {
         guard.list_sessions(SessionArchiveFilter::All)
     })
     .await

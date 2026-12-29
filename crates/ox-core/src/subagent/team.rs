@@ -31,6 +31,7 @@ use crate::mailbox::{
 use crate::message::{
     BackgroundNotification, Message, SubagentNotification, SubagentNotificationStatus,
 };
+use crate::session::SessionStore;
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
@@ -75,8 +76,6 @@ pub struct TeammateSnapshot {
     /// Cumulative number of model turns executed across all wake-ups.
     pub turns: usize,
     /// Persisted session identifier when backed by a [`SessionStore`].
-    ///
-    /// [`SessionStore`]: crate::session::SessionStore
     pub session_id: Option<String>,
 }
 
@@ -193,9 +192,8 @@ impl ForegroundSubagentHandle {
     /// Promotes this running foreground subagent to background execution.
     ///
     /// Lazily creates a child session before committing the foreground-to-background transition.
-    /// If the subagent finishes before promotion commits, cleans up any newly created session and
-    /// returns [`PromoteOutcome::AlreadyFinished`] so the caller can await [`Self::wait`] without
-    /// racing.
+    /// If the subagent finishes before promotion commits, cleans up any created session and returns
+    /// [`PromoteOutcome::AlreadyFinished`] so the caller can await [`Self::wait`] without racing.
     pub async fn promote_to_background(&mut self, notify_peer: Option<String>) -> PromoteOutcome {
         let pending_session = match self.prepare_promotion_session() {
             Ok(pending) => pending,
@@ -882,7 +880,7 @@ impl SpawnReservationGuard {
         mailbox: Arc<AgentMailbox>,
         name: String,
         previous_entry: Option<AgentEntry>,
-        store: Option<Arc<Mutex<crate::session::SessionStore>>>,
+        store: Option<Arc<Mutex<SessionStore>>>,
     ) -> Self {
         Self {
             agents,
