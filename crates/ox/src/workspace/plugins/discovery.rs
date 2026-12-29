@@ -16,7 +16,6 @@ enum AutoEnablePolicy {
     Always,
     AlwaysLayered(&'static [&'static str]),
     WhenConfigured(&'static [&'static str]),
-    WhenConfiguredLayered(&'static [&'static str]),
     WhenProviderReferenced,
 }
 
@@ -82,7 +81,7 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
     OfficialPluginSpec {
         name: "guard",
         binary: "ox-plugin-guard",
-        policy: AutoEnablePolicy::WhenConfiguredLayered(&["guard.toml"]),
+        policy: AutoEnablePolicy::AlwaysLayered(&["guard.toml"]),
         default_timeout_ms: Some(0),
         default_startup_timeout_ms: None,
     },
@@ -100,9 +99,9 @@ pub(crate) fn official_plugin_project_config_files() -> impl Iterator<Item = &'s
         .iter()
         .flat_map(|spec| match spec.policy {
             AutoEnablePolicy::Always | AutoEnablePolicy::WhenProviderReferenced => &[][..],
-            AutoEnablePolicy::AlwaysLayered(files)
-            | AutoEnablePolicy::WhenConfigured(files)
-            | AutoEnablePolicy::WhenConfiguredLayered(files) => files,
+            AutoEnablePolicy::AlwaysLayered(files) | AutoEnablePolicy::WhenConfigured(files) => {
+                files
+            }
         })
         .copied()
 }
@@ -380,14 +379,15 @@ fn discover_policy_configs(
     user_entry: Option<&PluginConfig>,
     ctx: &PluginDiscoveryContext<'_>,
 ) -> Option<Vec<(&'static str, PathBuf)>> {
-    let explicitly_active = user_entry
-        .is_some_and(|entry| entry.enabled == Some(true) || is_non_empty_config(&entry.config));
     match policy {
         AutoEnablePolicy::Always => Some(Vec::new()),
         AutoEnablePolicy::AlwaysLayered(filenames) => {
             Some(discover_layered_plugin_configs(ctx, filenames))
         }
         AutoEnablePolicy::WhenConfigured(filenames) => {
+            let explicitly_active = user_entry.is_some_and(|entry| {
+                entry.enabled == Some(true) || is_non_empty_config(&entry.config)
+            });
             let discovered = discover_plugin_config(ctx, filenames);
             (discovered.is_some() || explicitly_active).then(|| {
                 discovered
@@ -395,10 +395,6 @@ fn discover_policy_configs(
                     .map(|path| ("--config", path))
                     .collect()
             })
-        }
-        AutoEnablePolicy::WhenConfiguredLayered(filenames) => {
-            let discovered = discover_layered_plugin_configs(ctx, filenames);
-            (!discovered.is_empty() || explicitly_active).then_some(discovered)
         }
         AutoEnablePolicy::WhenProviderReferenced => {
             let referenced = ctx

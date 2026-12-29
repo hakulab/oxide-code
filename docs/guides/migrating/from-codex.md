@@ -25,7 +25,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Predictable TUI, Permissions & Instructions
 
-`ox` keeps terminal input, approvals (with an opt-in `[auto_classifier]` preset in [`ox-plugin-guard`][Guard Plugin]), OS-level sandboxing (`[sandbox]` in [Configuration], [Permissions]), compaction, and layered `AGENTS.md` loading explicit and bounded. This avoids:
+`ox` keeps terminal input, approvals (with the built-in `[file_edits]` and `[auto_classifier]` presets in [`ox-plugin-guard`][Guard Plugin]), OS-level sandboxing (`[sandbox]` in [Configuration], [Permissions]), compaction, and layered `AGENTS.md` loading explicit and bounded. This avoids:
 
 - [Single `Ctrl+C` instant kills][codex-14708] and [broken macOS clipboard copy][codex-48122]
 - [Stopped mouse-wheel scrolling][codex-36099] and [approval prompts blocking scroll][codex-47865]

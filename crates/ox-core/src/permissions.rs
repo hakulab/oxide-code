@@ -22,7 +22,7 @@ pub use ox_protocol::plugin::SessionMode;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
 /// permission classifier.
-pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest command hook";
+pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest command hook";
 
 /// Runtime inputs for [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 pub struct PermissionGateContext<'a> {

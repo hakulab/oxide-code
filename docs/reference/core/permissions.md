@@ -18,9 +18,9 @@ The session mode controls tool access and approval. Set the initial mode with `-
 | `Plan`   | Read-only tools and teammate messaging | Injects planning guidance and requires confirmation when the root agent calls `exit_plan_mode`                                       |
 | `YOLO`   | All registered tools                   | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice |
 
-An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true` does not unlock `Auto` mode.
+An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard` with `[auto_classifier]` enabled by default or a global `PermissionRequest` rule covering `Auto`) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true`, or enabling `[file_edits]` alone without `[auto_classifier]`, does not unlock `Auto` mode.
 
-Without a classifier, `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
+When `ox-plugin-guard` is installed with its built-in defaults, `ox` starts in `Auto` mode. Without a classifier (for example when `guard` is disabled or `[auto_classifier]` is disabled), `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
 
 - `--mode auto` fails immediately if startup can determine that no classifier is available.
 - `session_mode = "auto"` falls back to `Manual` with a warning.
@@ -72,25 +72,30 @@ flowchart TD
 
 ## Auto-Mode Classifier Setup
 
-To approve routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency, enable `[file_edits]` in `$XDG_CONFIG_HOME/ox/guard.toml`, a trusted `<workdir>/.ox/guard.toml`, or `[guard.file_edits]` in `config.toml`:
-
-```toml title="guard.toml"
-[file_edits]
-enabled = true
-```
+`ox-plugin-guard` is auto-enabled by default with both `[file_edits]` and `[auto_classifier]` enabled in its built-in Layer 0 defaults (`default.toml`). Out of the box, `ox` starts in `Auto` mode and approves routine workspace file edits (`edit` / `write`) deterministically with zero LLM latency in both `Auto` and `Manual` modes.
 
 `[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
 
-To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in global `$XDG_CONFIG_HOME/ox/guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or configured `[models.<key>]` alias:
+To customize `[auto_classifier]` (for example to route classification to a faster profile or configured `[models.<key>]` alias, or to extend the declarative policy), add a `[auto_classifier]` section in global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard.auto_classifier]` in `config.toml`. Omitting `enabled` preserves the Layer 0 default (`enabled = true`):
 
 ```toml title="guard.toml"
 [auto_classifier]
-enabled = true
 profile = "fast" # or model = "<models-key>" (a [models.<key>] alias)
 # Optional declarative policy composition (`"$defaults"` expands built-in rules in place):
 # environment = ["Local development workstation."]
 # allow = ["$defaults", "Running local docker compose commands."]
 # soft_deny = ["$defaults", "Any command targeting production clusters."]
+```
+
+To return to `Manual` mode while keeping deterministic workspace file edits active, disable `[auto_classifier]` in global `guard.toml` or `config.toml`. To prompt on workspace file edits as well, disable `[file_edits]`:
+
+```toml title="config.toml"
+[guard.auto_classifier]
+enabled = false
+
+# Optional: also prompt on workspace edit / write calls.
+# [guard.file_edits]
+# enabled = false
 ```
 
 Project overlays (`<workdir>/.ox/guard.toml`) always ignore `[auto_classifier]` so global classifier policy remains authoritative. `ox` forwards the latest user-authored prompt (capped at 2 KiB, captured before `UserPromptSubmit` hook injection and updated only on user turns or user steering) to `PermissionRequest` hooks in `prompt`, which `[auto_classifier]` renders inside `<user_intent>` ahead of `<tool_call>`.

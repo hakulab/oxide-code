@@ -70,8 +70,8 @@ pub const DEFAULT_AUTO_CLASSIFIER_PROMPT: &str = indoc! {"
 
 /// Default allow-list policy entries composed into the `[auto_classifier]` system prompt.
 pub const DEFAULT_AUTO_CLASSIFIER_ALLOW: &[&str] = &[
-    "Routine local development edits, builds, tests, linters, and formatters scoped to the project workspace.",
-    "Read-only research, code review, verification subagents, and local background maintenance (such as memory consolidation) scoped to the workspace or local agent state.",
+    "Routine local development edits and sandboxed `bash` commands inside the workspace (builds, tests, linters, formatters, and local git commands such as `git status`, `git diff`, `git add`, and `git commit`).",
+    "Session-internal helper tools (`bash_stop`, `goal_update`, `goal_report`), read-only research, code review, verification subagents, and local background maintenance (such as memory consolidation) scoped to the workspace or local agent state.",
     "Actions directly requested in <user_intent> that remain bounded to the local workspace and do not have external or irreversible impact.",
 ];
 

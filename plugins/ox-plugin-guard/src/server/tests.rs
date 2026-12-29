@@ -1812,7 +1812,110 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
 }
 
 #[tokio::test]
+async fn builtin_default_advertises_permission_classifier_and_respects_partial_or_disabled_inline_overrides()
+ {
+    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let mut host_in = BufReader::new(host_rx);
+    let server = tokio::spawn(serve_with_overlays(
+        plugin_rx,
+        plugin_tx,
+        GuardConfig::builtin_default(),
+        Vec::new(),
+    ));
+
+    let default_manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    assert!(
+        default_manifest.capabilities.permission_classifier,
+        "zero-config builtin_default must advertise permission_classifier"
+    );
+    assert_eq!(default_manifest.hooks.len(), 2);
+    assert_eq!(
+        default_manifest.hooks[0].event,
+        HookEvent::PermissionRequest
+    );
+    assert_eq!(
+        default_manifest.hooks[0].stage,
+        Some(PermissionHookStage::Policy)
+    );
+    assert_eq!(default_manifest.hooks[0].matchers, vec!["edit", "write"]);
+    assert_eq!(
+        default_manifest.hooks[1].event,
+        HookEvent::PermissionRequest
+    );
+    assert_eq!(
+        default_manifest.hooks[1].stage,
+        Some(PermissionHookStage::Classifier)
+    );
+    assert_eq!(default_manifest.hooks[1].matchers, Vec::<String>::new());
+
+    let partial_manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        2,
+        json!({ "config": { "auto_classifier": { "model": "test-model" } } }),
+    )
+    .await;
+    assert!(
+        partial_manifest.capabilities.permission_classifier,
+        "partial inline [auto_classifier] override must preserve Layer 0 enabled = true"
+    );
+    assert_eq!(partial_manifest.hooks, default_manifest.hooks);
+
+    let file_edits_only_manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        3,
+        json!({ "config": { "auto_classifier": { "enabled": false } } }),
+    )
+    .await;
+    assert!(
+        !file_edits_only_manifest.capabilities.permission_classifier,
+        "disabling [auto_classifier] must clear permission_classifier even while [file_edits] stays enabled"
+    );
+    assert_eq!(file_edits_only_manifest.hooks.len(), 1);
+    assert_eq!(
+        file_edits_only_manifest.hooks[0].stage,
+        Some(PermissionHookStage::Policy)
+    );
+    assert_eq!(
+        file_edits_only_manifest.hooks[0].matchers,
+        vec!["edit", "write"]
+    );
+
+    let disabled_manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        4,
+        json!({
+            "config": {
+                "file_edits": { "enabled": false },
+                "auto_classifier": { "enabled": false },
+            }
+        }),
+    )
+    .await;
+    assert!(
+        !disabled_manifest.capabilities.permission_classifier,
+        "explicitly disabling file_edits and auto_classifier must clear permission_classifier"
+    );
+    assert_eq!(disabled_manifest.hooks, Vec::new());
+
+    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
 async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
+    let base = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = false
+
+        [auto_classifier]
+        enabled = false
+    "})
+    .expect("valid disabled base");
     let overlay = GuardConfig::from_toml_str(indoc! {r#"
         [[rules]]
         name = "overlay-perm"
@@ -1828,7 +1931,7 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
     let server = tokio::spawn(serve_with_overlays(
         plugin_rx,
         plugin_tx,
-        GuardConfig::builtin_default(),
+        base,
         vec![overlay],
     ));
 

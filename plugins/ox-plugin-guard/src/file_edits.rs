@@ -95,12 +95,6 @@ impl CompiledFileEdits {
         })
     }
 
-    /// Returns `true` when this policy covers [`SessionMode::Auto`].
-    #[must_use]
-    pub fn covers_auto_mode(&self) -> bool {
-        self.session_modes.is_empty() || self.session_modes.contains(&SessionMode::Auto)
-    }
-
     /// Evaluates a `PermissionRequest` hook for `edit` or `write` using process `HOME`.
     #[must_use]
     pub fn evaluate(
@@ -567,6 +561,7 @@ mod tests {
 
         for (label, path) in [
             ("default ask git hooks", ".git/hooks/pre-commit"),
+            ("default ask git config", ".git/config"),
             ("default ask project .ox", ".ox/guard.toml"),
             ("default ask ssh key under home", "../home/.ssh/id_ed25519"),
             ("appended ask pattern", "config/app.toml"),
