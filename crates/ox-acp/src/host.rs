@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -55,8 +55,8 @@ use crate::server::protocol::{
 };
 use crate::server::replay::replay_session_history;
 use crate::session_worker::{
-    ClientSessionCapabilities, InvokePluginCommandRequest, QueuedPrompt, SessionCommand,
-    SessionHandle, SessionRuntimeMeta, SessionWorkerInit, spawn_session_worker,
+    AutoCloseClaimFn, InvokePluginCommandRequest, QueuedPrompt, SessionCommand, SessionHandle,
+    SessionRuntimeMeta, SessionWorkerInit, spawn_session_worker,
 };
 use crate::writer::{
     OutboundWriter, WriteStatus, parse_optional_params, parse_required_params,
@@ -242,7 +242,7 @@ struct HostedSession {
     capability_router: Arc<CapabilityRouter>,
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
     untrusted: bool,
-    auto_close_when_idle_detached: Arc<AtomicBool>,
+    auto_close_when_idle_detached: bool,
 }
 
 impl HostedSession {
@@ -283,7 +283,62 @@ struct HostState {
     closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     /// Maps each connected `ClientId` to the `session_id`s and modes it is currently attached to.
     client_attachments: HashMap<ClientId, HashMap<String, AttachMode>>,
+    hydrating_sessions: usize,
+    closing_sessions: usize,
+    shutting_down: bool,
     lifecycle_monitor: Option<JoinHandle<()>>,
+}
+
+struct SessionActivationGuard {
+    host: Arc<SessionHost>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    lock: Option<Arc<AsyncMutex<()>>>,
+}
+
+impl Drop for SessionActivationGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        drop(self.lock.take());
+        self.host.prune_unused_activation_locks();
+    }
+}
+
+struct HydrationGuard<'a> {
+    host: &'a SessionHost,
+    active: bool,
+}
+
+impl<'a> HydrationGuard<'a> {
+    fn enter(host: &'a SessionHost) -> Option<Self> {
+        let mut guard = lock_unpoisoned(&host.state);
+        if guard.shutting_down {
+            return None;
+        }
+        guard.hydrating_sessions += 1;
+        Some(Self { host, active: true })
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for HydrationGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let should_notify = {
+            let mut guard = lock_unpoisoned(&self.host.state);
+            guard.hydrating_sessions = guard.hydrating_sessions.saturating_sub(1);
+            guard.sessions.is_empty()
+                && guard.hydrating_sessions == 0
+                && guard.closing_sessions == 0
+        };
+        if should_notify {
+            self.host.session_closed_notify.notify_waiters();
+        }
+    }
 }
 
 pub(crate) struct AttachClientArgs<'a> {
@@ -320,6 +375,9 @@ impl SessionHost {
                 sessions: HashMap::new(),
                 closing_tasks: HashMap::new(),
                 client_attachments: HashMap::new(),
+                hydrating_sessions: 0,
+                closing_sessions: 0,
+                shutting_down: false,
                 lifecycle_monitor: None,
             }),
             activation_locks: Mutex::new(HashMap::new()),
@@ -356,9 +414,11 @@ impl SessionHost {
         Arc::clone(&self.session_closed_notify)
     }
 
-    /// Returns the number of currently live session workers.
+    /// Returns the number of currently live session workers (including sessions currently being
+    /// hydrated on demand or completing auto-close teardown).
     pub fn live_session_count(&self) -> usize {
-        lock_unpoisoned(&self.state).sessions.len()
+        let guard = lock_unpoisoned(&self.state);
+        guard.sessions.len() + guard.hydrating_sessions + guard.closing_sessions
     }
 
     /// Returns the number of currently connected clients.
@@ -415,10 +475,19 @@ impl SessionHost {
     /// Enqueues a prompt onto a live or persisted hosted session from a plugin callback.
     ///
     /// Starts a new turn (broadcasting `session/update` notifications to attached clients) when
-    /// the session is idle and `wake_if_idle` is `true`, queues mid-turn steering when a turn is
-    /// already active, hydrates stopped persisted sessions on demand in multi-client daemon mode
-    /// (auto-closing once idle and detached), or returns [`EnqueueDelivery::SessionNotFound`] when
-    /// `session_id` is unknown, archived, or unavailable.
+    /// the session is idle and `wake_if_idle` is `true`, and queues mid-turn steering when a turn
+    /// is already active.
+    ///
+    /// On a live-session miss in multi-client daemon mode (`!single_connection_mode`) when
+    /// `wake_if_idle` is `true` and a `session_store` is configured, hydrates the stopped
+    /// persisted session on demand if it and its ancestors are not archived and its persisted
+    /// working directory still exists. Hydrated workers automatically close once idle with zero
+    /// attached clients unless a client attaches before exit, which promotes the session to a
+    /// persistent live worker.
+    ///
+    /// Returns [`EnqueueDelivery::SessionNotFound`] when `session_id` is unknown, archived, has a
+    /// missing working directory, cannot be hydrated, or when `wake_if_idle` is `false` on an
+    /// idle or stopped session.
     pub async fn enqueue_prompt(
         self: &Arc<Self>,
         session_id: &str,
@@ -468,15 +537,9 @@ impl SessionHost {
         session_id: &str,
     ) -> Option<mpsc::UnboundedSender<SessionCommand>> {
         let store = self.config.session_store.clone()?;
-        let activation_lock = self.session_activation_lock(session_id);
-        let activation_guard = activation_lock.lock().await;
-        let result = self
-            .hydrate_persisted_session_for_enqueue_locked(&store, session_id)
-            .await;
-        drop(activation_guard);
-        drop(activation_lock);
-        self.prune_unused_activation_locks();
-        result
+        let _activation_guard = self.acquire_session_activation_lock(session_id).await;
+        self.hydrate_persisted_session_for_enqueue_locked(&store, session_id)
+            .await
     }
 
     async fn hydrate_persisted_session_for_enqueue_locked(
@@ -493,8 +556,18 @@ impl SessionHost {
             return Some(cmd_tx);
         }
 
+        let mut hydration_guard = HydrationGuard::enter(self)?;
         let (record, messages, workdir) = load_hydratable_session(store, session_id).await?;
-        let built = self.build_hydrated_session_request(session_id, workdir);
+        let built = self
+            .build_session_request(
+                session_id.to_owned(),
+                Some(workdir),
+                Vec::new(),
+                false,
+                false,
+                None,
+            )
+            .await;
 
         let mut session = match self.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -508,6 +581,11 @@ impl SessionHost {
             }
         };
         attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
+
+        if lock_unpoisoned(&self.state).shutting_down {
+            session.run_shutdown().await;
+            return None;
+        }
 
         let sid = session_id.to_owned();
         let session_lease =
@@ -528,67 +606,142 @@ impl SessionHost {
             .set_session_async(Arc::clone(store), session_id)
             .await;
 
-        Some(
-            self.spawn_hydrated_session(HydratedSessionInputs {
-                store,
-                session_id,
-                record,
-                messages,
-                session,
-                session_lease,
-                permission_rx: built.permission_rx,
-                client_router: built.client_router,
-                capability_router: built.capability_router,
-            })
-            .await,
-        )
+        let (modes_json, config_options_json) = match serialize_session_ui_state(&session) {
+            Ok(values) => values,
+            Err(err) => {
+                session.run_shutdown().await;
+                tracing::warn!(
+                    session_id,
+                    error = %format_args!("{err:#}"),
+                    "failed to serialize session state during plugin prompt hydration"
+                );
+                return None;
+            }
+        };
+        let (command_catalog, _available_commands) = build_session_commands(&session).await;
+
+        let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        let title = (!record.title.is_empty()).then_some(record.title);
+        let registered = self
+            .register_session(
+                SessionRegistration {
+                    session_id: session_id.to_owned(),
+                    session,
+                    messages,
+                    permission_rx: built.permission_rx,
+                    client_router: built.client_router,
+                    capability_router: built.capability_router,
+                    needs_title_update,
+                    title,
+                    session_lease,
+                    initial_cost_micros: record.cost_micros,
+                    created_at_ms: record.created_at,
+                    untrusted: false,
+                    auto_close_when_idle_detached: true,
+                },
+                command_catalog,
+                modes_json,
+                config_options_json,
+                None,
+                Some(&mut hydration_guard),
+            )
+            .await?;
+
+        Some(registered.cmd_tx)
     }
 
-    fn build_hydrated_session_request(
+    async fn build_session_request(
         &self,
-        session_id: &str,
-        workdir: PathBuf,
+        session_id: String,
+        cwd: Option<PathBuf>,
+        mcp_servers: Vec<AcpMcpServer>,
+        read_only: bool,
+        untrusted: bool,
+        initial_client: Option<InitialClientAttach<'_>>,
     ) -> BuiltSessionRequest {
+        if let Some(client) = &initial_client {
+            client.client_rpc.reopen_session(&session_id);
+        }
+
         let client_router = Arc::new(
             AttachedClientRouter::new(
-                session_id.to_owned(),
+                session_id.clone(),
                 self.config.detached_permission_policy,
                 Arc::clone(&self.perm_id_counter),
                 Arc::clone(&self.elicit_id_counter),
             )
-            .with_cancel_on_deny(true)
-            .with_drop_on_full(true),
+            .with_cancel_on_deny(!self.config.single_connection_mode)
+            .with_drop_on_full(!self.config.single_connection_mode),
         );
+        if let Some(client) = &initial_client {
+            client_router
+                .attach(
+                    client.client_id,
+                    AttachMode::Interactive,
+                    client.writer.clone(),
+                    client.caps,
+                )
+                .await;
+        }
+
         let capability_router = Arc::new(CapabilityRouter::new(
-            session_id.to_owned(),
+            session_id.clone(),
             self.config.proxy_client_capabilities,
         ));
+        if let Some(client) = &initial_client {
+            let rpc = ClientRpcHandle::new(
+                session_id.clone(),
+                client.writer.clone(),
+                Arc::clone(client.client_rpc),
+            );
+            capability_router.attach_client(client.client_id, client.caps, rpc);
+        }
+
         let (permission_handler, permission_rx) =
             permission_channel_with_router(Arc::downgrade(&capability_router));
         let subagent_permission_handler = permission_handler.for_subagent();
 
-        let mask = if self.config.proxy_client_capabilities {
+        let effective = initial_client
+            .as_ref()
+            .map(|client| {
+                client
+                    .caps
+                    .effective_for_proxying(self.config.proxy_client_capabilities)
+            })
+            .unwrap_or_default();
+        let mask = if !self.config.single_connection_mode && self.config.proxy_client_capabilities {
+            // In multi-client daemon mode, always register dynamic capability tools with
+            // fallback to workspace `ox-plugin-tools` so clients attaching later can take over.
             DynamicToolsMask::ALL
+        } else if initial_client.is_some() {
+            DynamicToolsMask::from_capabilities(effective)
         } else {
-            DynamicToolsMask::from_capabilities(AcpClientCapabilities::default())
+            DynamicToolsMask::default()
         };
         let (tool_overrides, _terminal_registry) = capability_router.build_dynamic_tools(mask);
-        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> = Some(Arc::new(
-            SessionElicitationHandler::new(Arc::clone(&client_router), false, false),
-        )
-            as Arc<dyn ElicitationHandler>);
+
+        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> = (effective.elicitation.form
+            || effective.elicitation.url
+            || !self.config.single_connection_mode)
+            .then(|| {
+                Arc::new(SessionElicitationHandler::new(
+                    Arc::clone(&client_router),
+                    effective.elicitation.form,
+                    effective.elicitation.url,
+                )) as Arc<dyn ElicitationHandler>
+            });
 
         let req = AcpSessionRequest {
-            session_id: session_id.to_owned(),
-            cwd: Some(workdir),
+            session_id,
+            cwd,
             permission_handler,
             subagent_permission_handler,
             tool_overrides,
             elicitation_handler,
-            mcp_servers: Vec::new(),
+            mcp_servers,
             capability_router: Arc::clone(&capability_router),
-            read_only: false,
-            untrusted: false,
+            read_only,
+            untrusted,
         };
         BuiltSessionRequest {
             req,
@@ -598,35 +751,44 @@ impl SessionHost {
         }
     }
 
-    async fn spawn_hydrated_session(
+    async fn register_session(
         self: &Arc<Self>,
-        inputs: HydratedSessionInputs<'_>,
-    ) -> mpsc::UnboundedSender<SessionCommand> {
-        let HydratedSessionInputs {
-            store,
+        reg: SessionRegistration,
+        command_catalog: HeadlessCommandCatalog,
+        modes_json: Value,
+        config_options_json: Value,
+        initial_client: Option<InitialClientAttach<'_>>,
+        hydration_guard: Option<&mut HydrationGuard<'_>>,
+    ) -> Option<RegisteredSession> {
+        let SessionRegistration {
             session_id,
-            record,
-            messages,
             mut session,
-            session_lease,
+            messages,
             permission_rx,
             client_router,
             capability_router,
-        } = inputs;
-        let modes_json =
-            serde_json::to_value(build_mode_state(session.agent())).unwrap_or(Value::Null);
-        let config_options_json =
-            serde_json::to_value(build_config_options(&session)).unwrap_or(Value::Null);
-        let (command_catalog, _available_commands) = build_session_commands(&session).await;
+            needs_title_update,
+            title,
+            session_lease,
+            initial_cost_micros,
+            created_at_ms,
+            untrusted,
+            auto_close_when_idle_detached,
+        } = reg;
 
-        let event_bus = Arc::new(SessionEventBus::new(self.config.emit_seq_meta, false));
+        let event_bus = Arc::new(SessionEventBus::new(
+            self.config.emit_seq_meta,
+            self.config.single_connection_mode,
+        ));
         if !messages.is_empty() {
             event_bus.set_committed_messages(messages.clone());
         }
+        if let Some(client) = &initial_client {
+            let drop_on_full = !self.config.single_connection_mode;
+            event_bus.subscribe_live(client.client_id, client.writer.clone(), drop_on_full);
+        }
 
         let now_ms = Timestamp::now().as_millisecond();
-        let title = (!record.title.is_empty()).then_some(record.title.clone());
-        let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
             workdir: session.agent().workdir().to_path_buf(),
             tools: Arc::clone(session.agent().tools()),
@@ -634,18 +796,34 @@ impl SessionHost {
             model: session.agent().config().model.clone(),
             mode: session.agent().session_mode(),
             is_running: false,
-            created_at_ms: record.created_at,
+            created_at_ms,
             updated_at_ms: now_ms,
             modes_json,
             config_options_json,
         }));
 
         let (team, team_event_rx) = session.take_team();
-        let auto_close_when_idle_detached = Arc::new(AtomicBool::new(true));
-        let on_exit = make_session_exit_hook(self, session_id.to_owned(), Arc::clone(&event_bus));
+        let output_closed = self
+            .config
+            .single_connection_mode
+            .then(|| initial_client.as_ref().map(|c| c.writer.closed_token()))
+            .flatten();
+        let client_rpc = self
+            .config
+            .single_connection_mode
+            .then(|| initial_client.as_ref().map(|c| Arc::clone(c.client_rpc)))
+            .flatten();
+        let client_session_caps = initial_client
+            .as_ref()
+            .map(|c| c.caps.session)
+            .unwrap_or_default();
+
+        let try_claim_auto_close = auto_close_when_idle_detached
+            .then(|| make_auto_close_claim_hook(self, session_id.clone(), Arc::clone(&event_bus)));
+        let on_exit = make_session_exit_hook(self, session_id.clone(), Arc::clone(&event_bus));
 
         let handle = spawn_session_worker(SessionWorkerInit {
-            session_id: session_id.to_owned(),
+            session_id: session_id.clone(),
             session,
             messages,
             permission_rx,
@@ -655,36 +833,74 @@ impl SessionHost {
             command_catalog,
             event_bus: Arc::clone(&event_bus),
             client_router: Arc::clone(&client_router),
-            output_closed: None,
+            output_closed,
             runtime_meta: Arc::clone(&runtime_meta),
-            client_rpc: None,
-            session_store: Some(Arc::clone(store)),
+            client_rpc,
+            session_store: self.config.session_store.clone(),
             session_lease,
-            initial_cost_micros: record.cost_micros,
-            client_session_caps: ClientSessionCapabilities::default(),
-            auto_close_when_idle_detached: Arc::clone(&auto_close_when_idle_detached),
+            initial_cost_micros,
+            client_session_caps,
+            try_claim_auto_close,
             on_exit: Some(on_exit),
         });
         let cmd_tx = handle.cmd_tx.clone();
+        let hosted = HostedSession {
+            handle,
+            event_bus: Arc::clone(&event_bus),
+            client_router,
+            capability_router,
+            runtime_meta,
+            untrusted,
+            auto_close_when_idle_detached,
+        };
+        let initial_client_id = initial_client.as_ref().map(|c| c.client_id);
+        self.install_registered_session(session_id, hosted, initial_client_id, hydration_guard)
+            .await?;
 
-        let old = lock_unpoisoned(&self.state).sessions.insert(
-            session_id.to_owned(),
-            HostedSession {
-                handle,
-                event_bus,
-                client_router,
-                capability_router,
-                runtime_meta,
-                untrusted: false,
-                auto_close_when_idle_detached,
-            },
-        );
+        Some(RegisteredSession { event_bus, cmd_tx })
+    }
+
+    async fn install_registered_session(
+        &self,
+        session_id: String,
+        hosted: HostedSession,
+        initial_client_id: Option<ClientId>,
+        hydration_guard: Option<&mut HydrationGuard<'_>>,
+    ) -> Option<()> {
+        let insert_outcome = {
+            let mut guard = lock_unpoisoned(&self.state);
+            if guard.shutting_down {
+                Err(hosted.handle)
+            } else {
+                if let Some(client_id) = initial_client_id {
+                    guard
+                        .client_attachments
+                        .entry(client_id)
+                        .or_default()
+                        .insert(session_id.clone(), AttachMode::Interactive);
+                }
+                let old = guard.sessions.insert(session_id.clone(), hosted);
+                if let Some(hydration_guard) = hydration_guard {
+                    guard.hydrating_sessions = guard.hydrating_sessions.saturating_sub(1);
+                    hydration_guard.disarm();
+                }
+                Ok(old)
+            }
+        };
+
+        let old = match insert_outcome {
+            Ok(old) => old,
+            Err(handle) => {
+                _ = handle.cmd_tx.send(SessionCommand::Shutdown);
+                _ = handle.join.await;
+                return None;
+            }
+        };
         if let Some(old) = old {
             _ = old.handle.cmd_tx.send(SessionCommand::Shutdown);
-            self.retire_task(session_id.to_owned(), old.handle.join);
+            self.retire_task(session_id, old.handle.join);
         }
-
-        cmd_tx
+        Some(())
     }
 
     /// Broadcasts a plugin `host/notice` update or clear to target live sessions (or all active
@@ -739,6 +955,19 @@ impl SessionHost {
         }
     }
 
+    async fn acquire_session_activation_lock(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> SessionActivationGuard {
+        let lock = self.session_activation_lock(session_id);
+        let guard = Arc::clone(&lock).lock_owned().await;
+        SessionActivationGuard {
+            host: Arc::clone(self),
+            guard: Some(guard),
+            lock: Some(lock),
+        }
+    }
+
     fn session_activation_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
         let mut locks = lock_unpoisoned(&self.activation_locks);
         Arc::clone(
@@ -764,6 +993,7 @@ impl SessionHost {
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
         {
             let mut guard = lock_unpoisoned(&self.state);
+            guard.shutting_down = true;
             if let Some(monitor) = guard.lifecycle_monitor.take() {
                 monitor.abort();
             }
@@ -801,12 +1031,15 @@ impl SessionHost {
             client_rpc,
         } = args;
         let (event_bus, client_router, capability_router, runtime_meta) = {
-            let guard = lock_unpoisoned(&self.state);
-            let Some(hosted) = guard.sessions.get(session_id) else {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(hosted) = guard.sessions.get_mut(session_id) else {
                 return Err(RpcError::invalid_params(format!(
                     "unknown live session `{session_id}`"
                 )));
             };
+            // Promote hydrated sessions atomically on attach lookup before replay awaits so a
+            // finishing worker cannot self-close while this client is attaching.
+            hosted.auto_close_when_idle_detached = false;
             (
                 Arc::clone(&hosted.event_bus),
                 Arc::clone(&hosted.client_router),
@@ -961,19 +1194,16 @@ impl SessionHost {
         event_bus: &Arc<SessionEventBus>,
     ) -> std::result::Result<(), RpcError> {
         let mut guard = lock_unpoisoned(&self.state);
-        let Some(hosted) = guard
+        let still_live = guard
             .sessions
             .get(session_id)
-            .filter(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus))
-        else {
+            .is_some_and(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus));
+        if !still_live {
             event_bus.unsubscribe(client_id);
             return Err(RpcError::invalid_params(format!(
                 "session `{session_id}` closed during attach"
             )));
-        };
-        hosted
-            .auto_close_when_idle_detached
-            .store(false, Ordering::Release);
+        }
         guard
             .client_attachments
             .entry(client_id)
@@ -1467,7 +1697,9 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title: None,
                 session_lease,
                 initial_cost_micros: None,
+                created_at_ms: Timestamp::now().as_millisecond(),
                 untrusted: parsed.untrusted,
+                auto_close_when_idle_detached: false,
             },
             true,
         )
@@ -1675,7 +1907,9 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title,
                 session_lease,
                 initial_cost_micros,
+                created_at_ms: forked.created_at,
                 untrusted: parsed.untrusted,
+                auto_close_when_idle_detached: false,
             },
             true,
         )
@@ -2229,8 +2463,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         // Serialize persisted-session activation per session_id so two concurrent clients loading
         // or resuming the same offline session attach to the same live worker instead of tearing
         // each other down.
-        let activation_lock = self.host.session_activation_lock(&parsed.session_id);
-        let activation_guard = activation_lock.lock().await;
+        let activation_guard = self
+            .host
+            .acquire_session_activation_lock(&parsed.session_id)
+            .await;
         let open = PersistedSessionOpen {
             session_id: parsed.session_id,
             cwd: parsed.cwd,
@@ -2239,19 +2475,15 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             replay_history,
             untrusted: parsed.untrusted,
         };
-        let result = self
-            .open_persisted_session_locked(&store, open, activation_guard)
-            .await;
-        drop(activation_lock);
-        self.host.prune_unused_activation_locks();
-        result
+        self.open_persisted_session_locked(&store, open, activation_guard)
+            .await
     }
 
     async fn open_persisted_session_locked(
         &mut self,
         store: &Arc<Mutex<SessionStore>>,
         open: PersistedSessionOpen,
-        activation_guard: tokio::sync::MutexGuard<'_, ()>,
+        activation_guard: SessionActivationGuard,
     ) -> Result<()> {
         let PersistedSessionOpen {
             session_id,
@@ -2264,23 +2496,19 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         // In multi-client daemon mode, if the session is already live, attach to it instead of
         // tearing down the running worker unless an untrusted client requests a live trusted one.
-        if !self.host.config.single_connection_mode {
-            let live_untrusted = lock_unpoisoned(&self.host.state)
-                .sessions
-                .get(&session_id)
-                .map(|hosted| hosted.untrusted);
-            if let Some(live_untrusted) = live_untrusted {
-                drop(activation_guard);
-                if untrusted && !live_untrusted {
-                    let err = RpcError::invalid_request(format!(
-                        "session `{session_id}` is already running as trusted and cannot be opened untrusted"
-                    ));
-                    return self.writer.send_error(id, err).await.map(|_| ());
-                }
-                return self
-                    .attach_existing_live_session(&session_id, id, replay_history)
-                    .await;
+        if !self.host.config.single_connection_mode
+            && let Some(live_untrusted) = self.lookup_live_session_for_open(&session_id, untrusted)
+        {
+            drop(activation_guard);
+            if untrusted && !live_untrusted {
+                let err = RpcError::invalid_request(format!(
+                    "session `{session_id}` is already running as trusted and cannot be opened untrusted"
+                ));
+                return self.writer.send_error(id, err).await.map(|_| ());
             }
+            return self
+                .attach_existing_live_session(&session_id, id, replay_history)
+                .await;
         }
 
         self.client_rpc.close_session(&session_id);
@@ -2352,11 +2580,24 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title,
                 session_lease,
                 initial_cost_micros,
+                created_at_ms: record.created_at,
                 untrusted,
+                auto_close_when_idle_detached: false,
             },
             false,
         )
         .await
+    }
+
+    fn lookup_live_session_for_open(&self, session_id: &str, untrusted: bool) -> Option<bool> {
+        let mut guard = lock_unpoisoned(&self.host.state);
+        guard.sessions.get_mut(session_id).map(|hosted| {
+            let live_untrusted = hosted.untrusted;
+            if !untrusted || live_untrusted {
+                hosted.auto_close_when_idle_detached = false;
+            }
+            live_untrusted
+        })
     }
 
     async fn attach_existing_live_session(
@@ -2444,18 +2685,33 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         include_session_id: bool,
     ) -> Result<()> {
         let session_id = reg.session_id.clone();
-        let modes = build_mode_state(reg.session.agent());
-        let config_options = build_config_options(&reg.session);
-        let modes_json = serde_json::to_value(&modes)?;
-        let config_options_json = serde_json::to_value(&config_options)?;
+        let (modes_json, config_options_json) = serialize_session_ui_state(&reg.session)?;
         let (command_catalog, available_commands) = build_session_commands(&reg.session).await;
 
-        let event_bus = self.register_session(
-            reg,
-            command_catalog,
-            modes_json.clone(),
-            config_options_json.clone(),
-        );
+        let Some(registered) = self
+            .host
+            .register_session(
+                reg,
+                command_catalog,
+                modes_json.clone(),
+                config_options_json.clone(),
+                Some(InitialClientAttach {
+                    client_id: self.client_id,
+                    writer: &self.writer,
+                    caps: self.client_caps,
+                    client_rpc: &self.client_rpc,
+                }),
+                None,
+            )
+            .await
+        else {
+            _ = self
+                .writer
+                .send_error(id, crate::internal_error("session host is shutting down"))
+                .await?;
+            return Ok(());
+        };
+        let event_bus = registered.event_bus;
 
         if let Some(id) = id {
             let result = if include_session_id {
@@ -2477,117 +2733,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         Ok(())
     }
 
-    fn register_session(
-        &mut self,
-        reg: SessionRegistration,
-        command_catalog: HeadlessCommandCatalog,
-        modes_json: Value,
-        config_options_json: Value,
-    ) -> Arc<SessionEventBus> {
-        let SessionRegistration {
-            session_id,
-            mut session,
-            messages,
-            permission_rx,
-            client_router,
-            capability_router,
-            needs_title_update,
-            title,
-            session_lease,
-            initial_cost_micros,
-            untrusted,
-        } = reg;
-
-        let event_bus = Arc::new(SessionEventBus::new(
-            self.host.config.emit_seq_meta,
-            self.host.config.single_connection_mode,
-        ));
-        if !messages.is_empty() {
-            event_bus.set_committed_messages(messages.clone());
-        }
-        let drop_on_full = !self.host.config.single_connection_mode;
-        event_bus.subscribe_live(self.client_id, self.writer.clone(), drop_on_full);
-
-        let now_ms = Timestamp::now().as_millisecond();
-        let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
-            workdir: session.agent().workdir().to_path_buf(),
-            tools: Arc::clone(session.agent().tools()),
-            title,
-            model: session.agent().config().model.clone(),
-            mode: session.agent().session_mode(),
-            is_running: false,
-            created_at_ms: now_ms,
-            updated_at_ms: now_ms,
-            modes_json,
-            config_options_json,
-        }));
-
-        let (team, team_event_rx) = session.take_team();
-        let output_closed = self
-            .host
-            .config
-            .single_connection_mode
-            .then(|| self.writer.closed_token());
-        let client_rpc = self
-            .host
-            .config
-            .single_connection_mode
-            .then(|| Arc::clone(&self.client_rpc));
-
-        let auto_close_when_idle_detached = Arc::new(AtomicBool::new(false));
-        let on_exit =
-            make_session_exit_hook(&self.host, session_id.clone(), Arc::clone(&event_bus));
-
-        let handle = spawn_session_worker(SessionWorkerInit {
-            session_id: session_id.clone(),
-            session,
-            messages,
-            permission_rx,
-            team,
-            team_event_rx,
-            needs_title_update,
-            command_catalog,
-            event_bus: Arc::clone(&event_bus),
-            client_router: Arc::clone(&client_router),
-            output_closed,
-            runtime_meta: Arc::clone(&runtime_meta),
-            client_rpc,
-            session_store: self.host.config.session_store.clone(),
-            session_lease,
-            initial_cost_micros,
-            client_session_caps: self.client_caps.session,
-            auto_close_when_idle_detached: Arc::clone(&auto_close_when_idle_detached),
-            on_exit: Some(on_exit),
-        });
-
-        let old = {
-            let mut guard = lock_unpoisoned(&self.host.state);
-            guard
-                .client_attachments
-                .entry(self.client_id)
-                .or_default()
-                .insert(session_id.clone(), AttachMode::Interactive);
-            guard.sessions.insert(
-                session_id.clone(),
-                HostedSession {
-                    handle,
-                    event_bus: Arc::clone(&event_bus),
-                    client_router,
-                    capability_router,
-                    runtime_meta,
-                    untrusted,
-                    auto_close_when_idle_detached,
-                },
-            )
-        };
-        if let Some(old) = old {
-            _ = old.handle.cmd_tx.send(SessionCommand::Shutdown);
-            self.host.retire_task(session_id, old.handle.join);
-        }
-
-        event_bus
-    }
-
     async fn build_session_request(
         &self,
         session_id: String,
@@ -2596,85 +2741,21 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         read_only: bool,
         untrusted: bool,
     ) -> BuiltSessionRequest {
-        self.client_rpc.reopen_session(&session_id);
-
-        let client_router = Arc::new(
-            AttachedClientRouter::new(
-                session_id.clone(),
-                self.host.config.detached_permission_policy,
-                Arc::clone(&self.host.perm_id_counter),
-                Arc::clone(&self.host.elicit_id_counter),
+        self.host
+            .build_session_request(
+                session_id,
+                cwd,
+                mcp_servers,
+                read_only,
+                untrusted,
+                Some(InitialClientAttach {
+                    client_id: self.client_id,
+                    writer: &self.writer,
+                    caps: self.client_caps,
+                    client_rpc: &self.client_rpc,
+                }),
             )
-            .with_cancel_on_deny(!self.host.config.single_connection_mode)
-            .with_drop_on_full(!self.host.config.single_connection_mode),
-        );
-        client_router
-            .attach(
-                self.client_id,
-                AttachMode::Interactive,
-                self.writer.clone(),
-                self.client_caps,
-            )
-            .await;
-
-        let capability_router = Arc::new(CapabilityRouter::new(
-            session_id.clone(),
-            self.host.config.proxy_client_capabilities,
-        ));
-        let rpc = ClientRpcHandle::new(
-            session_id.clone(),
-            self.writer.clone(),
-            Arc::clone(&self.client_rpc),
-        );
-        capability_router.attach_client(self.client_id, self.client_caps, rpc);
-
-        let (permission_handler, permission_rx) =
-            permission_channel_with_router(Arc::downgrade(&capability_router));
-        let subagent_permission_handler = permission_handler.for_subagent();
-
-        let effective = self
-            .client_caps
-            .effective_for_proxying(self.host.config.proxy_client_capabilities);
-        let mask = if !self.host.config.single_connection_mode
-            && self.host.config.proxy_client_capabilities
-        {
-            // In multi-client daemon mode, always register dynamic capability tools with
-            // fallback to workspace `ox-plugin-tools` so clients attaching later can take over.
-            DynamicToolsMask::ALL
-        } else {
-            DynamicToolsMask::from_capabilities(effective)
-        };
-        let (tool_overrides, _terminal_registry) = capability_router.build_dynamic_tools(mask);
-
-        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> = (effective.elicitation.form
-            || effective.elicitation.url
-            || !self.host.config.single_connection_mode)
-            .then(|| {
-                Arc::new(SessionElicitationHandler::new(
-                    Arc::clone(&client_router),
-                    effective.elicitation.form,
-                    effective.elicitation.url,
-                )) as Arc<dyn ElicitationHandler>
-            });
-
-        let req = AcpSessionRequest {
-            session_id,
-            cwd,
-            permission_handler,
-            subagent_permission_handler,
-            tool_overrides,
-            elicitation_handler,
-            mcp_servers,
-            capability_router: Arc::clone(&capability_router),
-            read_only,
-            untrusted,
-        };
-        BuiltSessionRequest {
-            req,
-            permission_rx,
-            client_router,
-            capability_router,
-        }
+            .await
     }
 
     async fn ensure_session_mutation_access(
@@ -2774,16 +2855,79 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     }
 }
 
-struct HydratedSessionInputs<'a> {
-    store: &'a Arc<Mutex<SessionStore>>,
-    session_id: &'a str,
-    record: SessionRecord,
-    messages: Vec<Message>,
-    session: AcpSession,
-    session_lease: Option<SessionLease>,
+struct InitialClientAttach<'a> {
+    client_id: ClientId,
+    writer: &'a OutboundWriter,
+    caps: AcpClientCapabilities,
+    client_rpc: &'a Arc<PendingClientRpcRegistry>,
+}
+
+struct RegisteredSession {
+    event_bus: Arc<SessionEventBus>,
+    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+}
+
+struct PersistedSessionOpen {
+    session_id: String,
+    cwd: Option<PathBuf>,
+    mcp_servers: Vec<AcpMcpServer>,
+    id: Option<Value>,
+    replay_history: bool,
+    untrusted: bool,
+}
+
+struct BuiltSessionRequest {
+    req: AcpSessionRequest,
     permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
     client_router: Arc<AttachedClientRouter>,
     capability_router: Arc<CapabilityRouter>,
+}
+
+struct SessionRegistration {
+    session_id: String,
+    session: AcpSession,
+    messages: Vec<Message>,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+    needs_title_update: bool,
+    title: Option<String>,
+    session_lease: Option<SessionLease>,
+    initial_cost_micros: Option<i64>,
+    created_at_ms: i64,
+    untrusted: bool,
+    auto_close_when_idle_detached: bool,
+}
+
+fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
+    let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
+    let config_options_json = serde_json::to_value(build_config_options(session))?;
+    Ok((modes_json, config_options_json))
+}
+
+async fn send_enqueue_prompt(
+    cmd_tx: &mpsc::UnboundedSender<SessionCommand>,
+    prompt: String,
+    wake_if_idle: bool,
+) -> Option<EnqueueDelivery> {
+    let (delivery_tx, delivery_rx) = oneshot::channel();
+    let (reply_to, _rx, _closed) = OutboundWriter::channel_with_capacity(1);
+    let queued = QueuedPrompt {
+        client_id: 0,
+        id: None,
+        reply_to,
+        user_message: Message::user(prompt),
+    };
+    cmd_tx
+        .send(SessionCommand::EnqueuePrompt {
+            queued,
+            cancel: CancellationToken::new(),
+            steer_if_busy: true,
+            wake_if_idle,
+            delivery_tx: Some(delivery_tx),
+        })
+        .ok()?;
+    delivery_rx.await.ok()
 }
 
 enum HydrationLookup {
@@ -2840,61 +2984,6 @@ async fn load_hydratable_session(
     }
 
     Some((record, messages, workdir))
-}
-
-async fn send_enqueue_prompt(
-    cmd_tx: &mpsc::UnboundedSender<SessionCommand>,
-    prompt: String,
-    wake_if_idle: bool,
-) -> Option<EnqueueDelivery> {
-    let (delivery_tx, delivery_rx) = oneshot::channel();
-    let (reply_to, _rx, _closed) = OutboundWriter::channel_with_capacity(1);
-    let queued = QueuedPrompt {
-        client_id: 0,
-        id: None,
-        reply_to,
-        user_message: Message::user(prompt),
-    };
-    cmd_tx
-        .send(SessionCommand::EnqueuePrompt {
-            queued,
-            cancel: CancellationToken::new(),
-            steer_if_busy: true,
-            wake_if_idle,
-            delivery_tx: Some(delivery_tx),
-        })
-        .ok()?;
-    delivery_rx.await.ok()
-}
-
-struct PersistedSessionOpen {
-    session_id: String,
-    cwd: Option<PathBuf>,
-    mcp_servers: Vec<AcpMcpServer>,
-    id: Option<Value>,
-    replay_history: bool,
-    untrusted: bool,
-}
-
-struct BuiltSessionRequest {
-    req: AcpSessionRequest,
-    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
-    client_router: Arc<AttachedClientRouter>,
-    capability_router: Arc<CapabilityRouter>,
-}
-
-struct SessionRegistration {
-    session_id: String,
-    session: AcpSession,
-    messages: Vec<Message>,
-    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
-    client_router: Arc<AttachedClientRouter>,
-    capability_router: Arc<CapabilityRouter>,
-    needs_title_update: bool,
-    title: Option<String>,
-    session_lease: Option<SessionLease>,
-    initial_cost_micros: Option<i64>,
-    untrusted: bool,
 }
 
 fn check_session_mutation_access(
@@ -3015,6 +3104,56 @@ async fn fork_persisted_session(
         Ok((forked, messages))
     })
     .await
+}
+
+fn make_auto_close_claim_hook(
+    host: &Arc<SessionHost>,
+    claim_session_id: String,
+    claim_bus: Arc<SessionEventBus>,
+) -> AutoCloseClaimFn {
+    let host_weak = Arc::downgrade(host);
+    Box::new(move || {
+        let host = host_weak.upgrade()?;
+        let claimed = {
+            let mut guard = lock_unpoisoned(&host.state);
+            guard.closing_tasks.retain(|_, handles| {
+                handles.retain(|handle| !handle.is_finished());
+                !handles.is_empty()
+            });
+            let can_auto_close = guard.sessions.get(&claim_session_id).is_some_and(|hosted| {
+                Arc::ptr_eq(&hosted.event_bus, &claim_bus)
+                    && hosted.auto_close_when_idle_detached
+                    && hosted.client_router.attached_client_count() == 0
+            });
+            if !can_auto_close {
+                return None;
+            }
+            let hosted = guard.sessions.remove(&claim_session_id)?;
+            for set in guard.client_attachments.values_mut() {
+                set.remove(&claim_session_id);
+            }
+            guard
+                .closing_tasks
+                .entry(claim_session_id.clone())
+                .or_default()
+                .push(hosted.handle.join);
+            guard.closing_sessions += 1;
+            true
+        };
+        if !claimed {
+            return None;
+        }
+        let finish_host = Arc::downgrade(&host);
+        Some(Box::new(move || {
+            if let Some(host) = finish_host.upgrade() {
+                {
+                    let mut guard = lock_unpoisoned(&host.state);
+                    guard.closing_sessions = guard.closing_sessions.saturating_sub(1);
+                }
+                host.session_closed_notify.notify_waiters();
+            }
+        }))
+    })
 }
 
 fn make_session_exit_hook(
@@ -4274,24 +4413,303 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let messages = lock_unpoisoned(&store)
-                .load_hydrated_active_messages(session_id)
-                .expect("load messages");
-            if messages.len() == 2 {
+            let live = host.list_live_sessions(None);
+            if live.len() == 1
+                && live[0].session_id == session_id
+                && live[0].state == crate::client_router::SessionActivityState::Idle
+            {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "timed out waiting for promoted hydrated turn to persist"
+                "timed out waiting for promoted hydrated session to settle idle"
             );
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
+        assert_eq!(host.live_session_count(), 1);
 
-        // Allow any post-turn bookkeeping to settle and assert the session stayed live.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Sending a follow-up prompt reuses the same promoted worker without re-hydrating.
+        assert_eq!(
+            host.enqueue_prompt(
+                session_id,
+                "follow-up after promotion".to_owned(),
+                Some("schedule:schedule-2".to_owned()),
+                true,
+            )
+            .await,
+            EnqueueDelivery::StartedTurn
+        );
+        wait_for_persisted_message_count(&store, session_id, 4).await;
         assert_eq!(host.live_session_count(), 1);
 
         host.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn enqueue_prompt_concurrent_hydration_serializes_into_single_worker() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("project");
+        std::fs::create_dir_all(&workdir).expect("create project dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+        let session_id = "hydrated-concurrent";
+        lock_unpoisoned(&store)
+            .create_session(
+                session_id,
+                "Concurrent hydration",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create session");
+
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        let factory_entered = Arc::new(Notify::new());
+        let factory_release = Arc::new(Notify::new());
+        let turn_entered = Arc::new(Notify::new());
+        let turn_release = Arc::new(Notify::new());
+
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(ConcurrentHydrationFactory {
+                calls: Arc::clone(&factory_calls),
+                factory_entered: Arc::clone(&factory_entered),
+                factory_release: Arc::clone(&factory_release),
+                turn_entered: Arc::clone(&turn_entered),
+                turn_release: Arc::clone(&turn_release),
+            }),
+        );
+
+        let factory_wait = factory_entered.notified();
+        tokio::pin!(factory_wait);
+        factory_wait.as_mut().enable();
+
+        let host_a = Arc::clone(&host);
+        let task_a = tokio::spawn(async move {
+            host_a
+                .enqueue_prompt(session_id, "first prompt".to_owned(), None, true)
+                .await
+        });
+        factory_wait.await;
+        assert_eq!(host.live_session_count(), 1);
+
+        let host_b = Arc::clone(&host);
+        let task_b = tokio::spawn(async move {
+            host_b
+                .enqueue_prompt(session_id, "second prompt".to_owned(), None, true)
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        let turn_wait = turn_entered.notified();
+        tokio::pin!(turn_wait);
+        turn_wait.as_mut().enable();
+        factory_release.notify_one();
+
+        let delivery_a = task_a.await.expect("join a");
+        turn_wait.await;
+        let delivery_b = task_b.await.expect("join b");
+        assert_eq!(factory_calls.load(Ordering::Acquire), 1);
+        assert_eq!(delivery_a, EnqueueDelivery::StartedTurn);
+        assert!(
+            matches!(
+                delivery_b,
+                EnqueueDelivery::StartedTurn | EnqueueDelivery::QueuedSteering
+            ),
+            "second concurrent enqueue must reuse the hydrated worker: {delivery_b:?}"
+        );
+
+        let closed = host.session_closed_notify();
+        let closed_wait = closed.notified();
+        tokio::pin!(closed_wait);
+        closed_wait.as_mut().enable();
+        turn_release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(5), closed_wait)
+            .await
+            .expect("hydrated worker should auto-close after completing both prompts");
+        assert_eq!(host.live_session_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn enqueue_prompt_hydration_lease_failure_runs_shutdown_and_clears_live_count() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("project");
+        std::fs::create_dir_all(&workdir).expect("create project dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+        let session_id = "hydrated-lease-fail";
+        lock_unpoisoned(&store)
+            .create_session(
+                session_id,
+                "Lease failure",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create session");
+        let lease_dir = SessionLeaseDir::for_db(&db_path);
+        std::fs::write(lease_dir.dir(), b"not a directory").expect("obstruct lease dir");
+
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let shutdown_flag = Arc::clone(&shutdown_called);
+        let factory = Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.expect("hydrated cwd");
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("never")]));
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            let flag = Arc::clone(&shutdown_flag);
+            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+                flag.store(true, Ordering::SeqCst);
+            }))
+        }));
+
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(store);
+        let host = SessionHost::new(cfg, factory);
+
+        assert_eq!(
+            host.enqueue_prompt(session_id, "wake".to_owned(), None, true)
+                .await,
+            EnqueueDelivery::SessionNotFound
+        );
+        assert!(shutdown_called.load(Ordering::SeqCst));
+        assert_eq!(host.live_session_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn enqueue_prompt_in_flight_hydration_counts_as_live_and_bails_cleanly_on_shutdown() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("project");
+        std::fs::create_dir_all(&workdir).expect("create project dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(&db_path).expect("open session store"),
+        ));
+        let session_id = "hydrated-shutdown-race";
+        lock_unpoisoned(&store)
+            .create_session(
+                session_id,
+                "Shutdown race",
+                TEST_MODEL,
+                &workdir.display().to_string(),
+            )
+            .expect("create session");
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(store);
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(SlowHydrationFactory {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+                shutdown_called: Arc::clone(&shutdown_called),
+            }),
+        );
+
+        let entered_wait = entered.notified();
+        tokio::pin!(entered_wait);
+        entered_wait.as_mut().enable();
+
+        let host_for_enqueue = Arc::clone(&host);
+        let enqueue_task = tokio::spawn(async move {
+            host_for_enqueue
+                .enqueue_prompt(session_id, "wake during shutdown".to_owned(), None, true)
+                .await
+        });
+        entered_wait.await;
+        assert_eq!(host.live_session_count(), 1);
+
+        host.shutdown_all().await;
+        release.notify_one();
+
+        let delivery = enqueue_task.await.expect("join enqueue");
+        assert_eq!(delivery, EnqueueDelivery::SessionNotFound);
+        assert!(shutdown_called.load(Ordering::SeqCst));
+        assert_eq!(host.live_session_count(), 0);
+    }
+
+    async fn wait_for_persisted_message_count(
+        store: &Mutex<SessionStore>,
+        session_id: &str,
+        expected: usize,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let messages = lock_unpoisoned(store)
+                .load_hydrated_active_messages(session_id)
+                .expect("load messages");
+            if messages.len() >= expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for persisted message count >= {expected}"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    struct ConcurrentHydrationFactory {
+        calls: Arc<AtomicUsize>,
+        factory_entered: Arc<Notify>,
+        factory_release: Arc<Notify>,
+        turn_entered: Arc<Notify>,
+        turn_release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for ConcurrentHydrationFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            self.factory_entered.notify_one();
+            self.factory_release.notified().await;
+            let cwd = req.cwd.expect("hydrated cwd");
+            let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
+                calls: AtomicUsize::new(0),
+                first_entered: Arc::clone(&self.turn_entered),
+                first_release: Arc::clone(&self.turn_release),
+            });
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }
+    }
+
+    struct SlowHydrationFactory {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        shutdown_called: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for SlowHydrationFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            let cwd = req.cwd.expect("hydrated cwd");
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("never")]));
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            let flag = Arc::clone(&self.shutdown_called);
+            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+                flag.store(true, Ordering::SeqCst);
+            }))
+        }
     }
 
     #[tokio::test]

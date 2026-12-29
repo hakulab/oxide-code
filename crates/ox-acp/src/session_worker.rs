@@ -6,7 +6,6 @@ mod wire;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -252,6 +251,20 @@ pub(crate) enum SessionCommand {
     Shutdown,
 }
 
+/// Host callback invoked after a prompt completes to atomically claim idle-detached auto-close
+/// under host state. Returns a teardown completion callback when claimed.
+pub(crate) type AutoCloseClaimFn = Box<dyn Fn() -> Option<Box<dyn FnOnce() + Send>> + Send + Sync>;
+
+struct CallOnDrop(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for CallOnDrop {
+    fn drop(&mut self) {
+        if let Some(callback) = self.0.take() {
+            callback();
+        }
+    }
+}
+
 /// Handle retained by [`SessionHost`](crate::host::SessionHost) for an active session worker task.
 pub(crate) struct SessionHandle {
     pub(crate) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
@@ -277,7 +290,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
-    pub(crate) auto_close_when_idle_detached: Arc<AtomicBool>,
+    pub(crate) try_claim_auto_close: Option<AutoCloseClaimFn>,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -309,7 +322,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
-        auto_close_when_idle_detached: init.auto_close_when_idle_detached,
+        try_claim_auto_close: init.try_claim_auto_close,
         cleaned_up: false,
         on_exit: init.on_exit,
     };
@@ -342,7 +355,7 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
-    auto_close_when_idle_detached: Arc<AtomicBool>,
+    try_claim_auto_close: Option<AutoCloseClaimFn>,
     cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -751,25 +764,6 @@ impl SessionWorker {
         }
         self.maybe_auto_close_idle_detached(session_close_count_before)
             .await
-    }
-
-    async fn maybe_auto_close_idle_detached(&mut self, session_close_count_before: u64) -> bool {
-        if self.drain_ready_commands().await {
-            return true;
-        }
-        if !self.auto_close_when_idle_detached.load(Ordering::Acquire)
-            || !self.prompt_queue.is_empty()
-            || self.client_router.attached_client_count() > 0
-        {
-            return false;
-        }
-        self.session_cancel.cancel();
-        self.cleanup_session().await;
-        if self.session.agent().session_close_hook_count() == session_close_count_before {
-            self.session.agent().run_session_close_hooks().await;
-        }
-        self.session_lease = None;
-        true
     }
 
     async fn drive_prompt_stream(
@@ -1310,6 +1304,34 @@ impl SessionWorker {
                 true
             }
         }
+    }
+
+    async fn maybe_auto_close_idle_detached(&mut self, session_close_count_before: u64) -> bool {
+        if self.drain_ready_commands().await {
+            return true;
+        }
+        if !self.prompt_queue.is_empty() || self.client_router.attached_client_count() > 0 {
+            return false;
+        }
+        let Some(teardown_complete) = self.try_claim_auto_close.as_ref().and_then(|claim| claim())
+        else {
+            return false;
+        };
+        let _teardown_guard = CallOnDrop(Some(teardown_complete));
+
+        // Close and drain any commands buffered after `drain_ready_commands` so racing
+        // `enqueue_prompt` callers observe a closed channel and reload cleanly from SQLite.
+        self.cmd_rx.close();
+        while self.cmd_rx.try_recv().is_ok() {}
+
+        self.session_cancel.cancel();
+        self.cleanup_session().await;
+        if self.session.agent().session_close_hook_count() == session_close_count_before {
+            self.session.agent().run_session_close_hooks().await;
+        }
+        self.session_lease = None;
+        self.on_exit = None;
+        true
     }
 
     async fn cleanup_session(&mut self) {

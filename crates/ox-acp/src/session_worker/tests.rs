@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
@@ -130,7 +130,7 @@ fn make_worker(
         session_store,
         session_lease: None,
         client_session_caps: session_caps,
-        auto_close_when_idle_detached: Arc::new(AtomicBool::new(false)),
+        try_claim_auto_close: None,
         cleaned_up: false,
         on_exit: None,
     };
@@ -285,6 +285,61 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
         std::fs::read_to_string(&marker).expect("read marker"),
         "ended\nended\n",
         "WorkerControl::Close must not double-fire SessionEnd when Agent::run already ran close hooks"
+    );
+}
+
+#[tokio::test]
+async fn maybe_auto_close_idle_detached_defers_while_queued_and_fires_session_end_once() {
+    let dir = TempDir::new().expect("tempdir");
+    let marker = dir.path().join("auto_close_hook.log");
+    let hooks = ox_core::hooks::HookRunner::new(vec![ox_core::hooks::HookConfig {
+        event: ox_core::hooks::HookEvent::SessionEnd,
+        matchers: Vec::new(),
+        command: vec![
+            "sh".to_owned(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_end.sh").to_owned(),
+            marker.display().to_string(),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: ox_core::hooks::HookErrorPolicy::default(),
+    }]);
+
+    let (mut worker, _cmd_tx, _out_rx, (writer, client_router), _) =
+        make_worker(dir.path(), "s-auto-close", Vec::new(), None, false);
+    client_router.detach(1);
+    worker.session = AcpSession::new(AgentTestBuilder::new(dir.path()).build().with_hooks(hooks));
+    let completed = Arc::new(AtomicBool::new(false));
+    let completed_for_claim = Arc::clone(&completed);
+    worker.try_claim_auto_close = Some(Box::new(move || {
+        let flag = Arc::clone(&completed_for_claim);
+        Some(Box::new(move || {
+            flag.store(true, Ordering::SeqCst);
+        }))
+    }));
+    let before = worker.session.agent().session_close_hook_count();
+
+    // Non-empty prompt queue defers auto-close without claiming or firing SessionEnd.
+    worker
+        .prompt_queue
+        .push_back(QueuedWork::Prompt(QueuedPrompt {
+            client_id: 0,
+            id: None,
+            reply_to: writer,
+            user_message: Message::user("queued follow-up"),
+        }));
+    assert!(!worker.maybe_auto_close_idle_detached(before).await);
+    assert!(!completed.load(Ordering::SeqCst));
+    assert!(!marker.exists());
+
+    // Once the queue drains and no clients are attached, auto-close claims, runs SessionEnd once,
+    // and invokes the teardown completion callback.
+    _ = worker.prompt_queue.pop_front();
+    assert!(worker.maybe_auto_close_idle_detached(before).await);
+    assert!(completed.load(Ordering::SeqCst));
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("read marker"),
+        "ended\n",
+        "auto-close must run SessionEnd close hooks once"
     );
 }
 

@@ -62,7 +62,7 @@ pub(crate) async fn spawn_plugins_and_hooks(
     Ok((callback, hook_runner, clients))
 }
 
-pub(super) async fn spawn_plugins(
+pub(in crate::workspace) async fn spawn_plugins(
     plugins: &[PluginConfig],
     workdir: Option<&Path>,
     callback: Arc<WorkspaceHostCallback>,

@@ -21,7 +21,7 @@ use tokio::sync::{Notify, mpsc};
 use super::callback::EnqueuePromptFuture;
 use super::{
     EnqueuePromptHandler, PluginSpawnInputs, SessionCallbackSet, WorkspaceHostCallback,
-    WorkspacePlugins, WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins,
+    WorkspacePlugins, WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins, spawn_plugins,
     spawn_plugins_and_hooks,
 };
 
@@ -55,8 +55,9 @@ pub(crate) struct SessionPluginLease {
 /// Manages process-global plugin singletons alongside a [`WorkspacePool`] of per-workspace plugin
 /// sets keyed by canonical working directory, trust state, sandbox policy, plugins, and hooks.
 pub(crate) struct PooledWorkspacePlugins {
+    mode: GlobalPluginMode,
     global_cb: Arc<WorkspaceHostCallback>,
-    base_global_plugins: Vec<(PluginConfig, Arc<PluginClient>)>,
+    base_global_plugins: RwLock<Vec<(PluginConfig, Arc<PluginClient>)>>,
     workspace_pool: Arc<WorkspacePool<PooledWorkspace>>,
     lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
     standing_state_sink: RwLock<Option<(Arc<AtomicUsize>, Arc<Notify>)>>,
@@ -64,59 +65,61 @@ pub(crate) struct PooledWorkspacePlugins {
 }
 
 impl PooledWorkspacePlugins {
-    /// Spawns enabled process-global plugins once for the lifetime of the host process.
-    pub(crate) async fn start(
+    /// Constructs a [`PooledWorkspacePlugins`] runtime without spawning child processes yet so
+    /// callers can attach [`SessionHost`] and standing-state sinks before calling
+    /// [`Self::start_global_plugins`].
+    pub(crate) fn new(
         base_ws: &WorkspaceRuntime,
         mode: GlobalPluginMode,
         lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
-    ) -> Result<Self> {
+    ) -> Self {
+        let global_cb = Arc::new(WorkspaceHostCallback::new(
+            base_ws.workdir.clone(),
+            Arc::clone(&base_ws.wire),
+            base_ws.runtime.model.wire_model.clone(),
+            None,
+            None,
+        ));
+        Self {
+            mode,
+            global_cb,
+            base_global_plugins: RwLock::new(Vec::new()),
+            workspace_pool: Arc::new(WorkspacePool::new()),
+            lifecycle_tx,
+            standing_state_sink: RwLock::new(None),
+            session_host: RwLock::new(None),
+        }
+    }
+
+    /// Spawns enabled process-global plugins once for the lifetime of the host process.
+    pub(crate) async fn start_global_plugins(&self, base_ws: &WorkspaceRuntime) -> Result<()> {
         let referenced_auth = &base_ws.runtime.extensions.referenced_auth_plugins;
-        let global_plugin_configs: Vec<_> = base_ws
-            .runtime
-            .extensions
-            .plugins
-            .iter()
-            .filter(|p| {
-                p.is_enabled()
-                    && (is_daemon_global_plugin(&p.name)
-                        || referenced_auth.iter().any(|name| name == &p.name))
-            })
-            .cloned()
-            .collect();
-        let spawn_global_configs = prepare_global_spawn_configs(&global_plugin_configs, mode);
-        let (global_cb, _global_hooks, global_clients) =
-            spawn_plugins_and_hooks(PluginSpawnInputs {
-                workdir: &base_ws.workdir,
-                plugin_workdir: None,
-                plugins: &spawn_global_configs,
-                hooks: Vec::new(),
-                wire: &base_ws.wire,
-                wire_model: &base_ws.runtime.model.wire_model,
-                model_resolver: None,
-                hint_tx: None,
-                lifecycle_tx: Some(lifecycle_tx.clone()),
-                task_event_tx: None,
-            })
-            .await?;
+        let global_plugin_configs = select_global_plugin_configs(
+            &base_ws.runtime.extensions.plugins,
+            referenced_auth,
+            self.mode,
+        );
+        let spawn_global_configs = prepare_global_spawn_configs(&global_plugin_configs, self.mode);
+        let global_clients = spawn_plugins(
+            &spawn_global_configs,
+            None,
+            Arc::clone(&self.global_cb),
+            Some(&self.lifecycle_tx),
+        )
+        .await?;
+        let global_hooks = HookRunner::new(Vec::new()).with_plugins(global_clients.clone());
+        self.global_cb.set_hooks(global_hooks);
         base_ws
             .runtime
             .auth_registry
             .sync_from_clients(&global_clients);
         // Keep the unmodified `PluginConfig` as the equality key so `partition_session_plugins`
         // matches every workspace's `"schedule"` config without spawning per-workspace duplicates.
-        let base_global_plugins = global_plugin_configs
+        *write_unpoisoned(&self.base_global_plugins) = global_plugin_configs
             .into_iter()
             .zip(global_clients)
             .collect();
-
-        Ok(Self {
-            global_cb,
-            base_global_plugins,
-            workspace_pool: Arc::new(WorkspacePool::new()),
-            lifecycle_tx,
-            standing_state_sink: RwLock::new(None),
-            session_host: RwLock::new(None),
-        })
+        Ok(())
     }
 
     /// Attaches a shared standing-hooks liveness counter and activity notifier (such as
@@ -178,8 +181,10 @@ impl PooledWorkspacePlugins {
         trust: TrustDecision,
         effective_plugins: &[PluginConfig],
     ) -> Result<SessionPluginLease> {
-        let (shared_globals, pooled_plugin_configs) =
-            partition_session_plugins(effective_plugins, &self.base_global_plugins);
+        let (shared_globals, pooled_plugin_configs) = {
+            let base_globals = read_unpoisoned(&self.base_global_plugins);
+            partition_session_plugins(effective_plugins, &base_globals)
+        };
         let lease = self
             .acquire_workspace_lease(ws, canonical_workdir, trust, pooled_plugin_configs)
             .await?;
@@ -222,9 +227,9 @@ impl PooledWorkspacePlugins {
             .flat_map(|pooled| pooled.workspace_clients.clone())
             .collect();
         all_clients.extend(
-            self.base_global_plugins
-                .iter()
-                .map(|(_, client)| Arc::clone(client)),
+            write_unpoisoned(&self.base_global_plugins)
+                .drain(..)
+                .map(|(_, client)| client),
         );
         shutdown_plugins(&all_clients).await;
     }
@@ -292,6 +297,48 @@ impl PooledWorkspacePlugins {
             })
             .await
     }
+}
+
+fn is_global_plugin_for_mode(name: &str, mode: GlobalPluginMode) -> bool {
+    if name == SCHEDULE_PLUGIN_NAME && mode == GlobalPluginMode::StandaloneAcp {
+        return false;
+    }
+    is_daemon_global_plugin(name)
+}
+
+fn select_global_plugin_configs(
+    plugins: &[PluginConfig],
+    referenced_auth: &[String],
+    mode: GlobalPluginMode,
+) -> Vec<PluginConfig> {
+    plugins
+        .iter()
+        .filter(|p| {
+            p.is_enabled()
+                && (is_global_plugin_for_mode(&p.name, mode)
+                    || referenced_auth.iter().any(|name| name == &p.name))
+        })
+        .cloned()
+        .collect()
+}
+
+fn prepare_global_spawn_configs(
+    configs: &[PluginConfig],
+    mode: GlobalPluginMode,
+) -> Vec<PluginConfig> {
+    configs
+        .iter()
+        .map(|cfg| {
+            let mut spawned = cfg.clone();
+            if mode == GlobalPluginMode::Daemon && spawned.name == SCHEDULE_PLUGIN_NAME {
+                _ = spawned
+                    .env
+                    .entry(ENV_SCHEDULE_SCOPE.to_owned())
+                    .or_insert_with(|| SCHEDULE_SCOPE_GLOBAL.to_owned());
+            }
+            spawned
+        })
+        .collect()
 }
 
 pub(super) fn session_host_enqueue_handler(
@@ -370,25 +417,6 @@ pub(super) fn spawn_session_host_notice_forwarder(
     tx
 }
 
-fn prepare_global_spawn_configs(
-    configs: &[PluginConfig],
-    mode: GlobalPluginMode,
-) -> Vec<PluginConfig> {
-    configs
-        .iter()
-        .map(|cfg| {
-            let mut spawned = cfg.clone();
-            if mode == GlobalPluginMode::Daemon && spawned.name == SCHEDULE_PLUGIN_NAME {
-                _ = spawned
-                    .env
-                    .entry(ENV_SCHEDULE_SCOPE.to_owned())
-                    .or_insert_with(|| SCHEDULE_SCOPE_GLOBAL.to_owned());
-            }
-            spawned
-        })
-        .collect()
-}
-
 /// Splits effective workspace plugins into unchanged process-global singletons and workspace-pooled
 /// plugin configs. Disabled plugins are omitted, and global plugins whose config differs from
 /// startup are pooled per workspace config hash.
@@ -422,11 +450,11 @@ mod tests {
 
     use super::{
         ENV_SCHEDULE_SCOPE, GlobalPluginMode, SCHEDULE_SCOPE_GLOBAL, partition_session_plugins,
-        prepare_global_spawn_configs,
+        prepare_global_spawn_configs, select_global_plugin_configs,
     };
 
     #[test]
-    fn prepare_global_spawn_configs_scopes_schedule_globally_in_daemon_without_breaking_matching() {
+    fn global_schedule_selection_and_env_scoping_differ_between_daemon_and_standalone_acp() {
         let schedule = PluginConfig {
             name: "schedule".to_owned(),
             command: vec!["ox-plugin-schedule".to_owned()],
@@ -450,8 +478,21 @@ mod tests {
             config: Value::Null,
         };
 
+        let all = [schedule.clone(), stats.clone()];
+        let daemon_selected = select_global_plugin_configs(&all, &[], GlobalPluginMode::Daemon);
+        assert_eq!(daemon_selected, vec![schedule.clone(), stats.clone()]);
+
+        // Standalone ACP keeps `schedule` out of process-global plugins so each workspace pools
+        // its own schedule instance in that workspace's canonical working directory.
+        let acp_selected = select_global_plugin_configs(&all, &[], GlobalPluginMode::StandaloneAcp);
+        assert_eq!(acp_selected, vec![stats.clone()]);
+        let acp_globals = vec![(stats.clone(), "global-stats")];
+        let (acp_shared, acp_pooled) = partition_session_plugins(&all, &acp_globals);
+        assert_eq!(acp_shared, vec!["global-stats"]);
+        assert_eq!(acp_pooled, vec![schedule.clone()]);
+
         let daemon_spawns = prepare_global_spawn_configs(
-            &[schedule.clone(), custom_schedule.clone(), stats.clone()],
+            &[schedule.clone(), custom_schedule, stats],
             GlobalPluginMode::Daemon,
         );
         assert_eq!(

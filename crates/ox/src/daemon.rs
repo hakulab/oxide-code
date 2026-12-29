@@ -950,10 +950,11 @@ async fn run_daemon_foreground(
     let session_store = open_shared_session_store(!no_session, session_db.clone())?;
 
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
-    let pooled_plugins = Arc::new(
-        PooledWorkspacePlugins::start(&base_ws, GlobalPluginMode::Daemon, plugin_lifecycle_tx)
-            .await?,
-    );
+    let pooled_plugins = Arc::new(PooledWorkspacePlugins::new(
+        &base_ws,
+        GlobalPluginMode::Daemon,
+        plugin_lifecycle_tx,
+    ));
 
     let factory = Arc::new(DaemonSessionFactory {
         base_config_path: config_path,
@@ -974,14 +975,6 @@ async fn run_daemon_foreground(
     pooled_plugins.attach_session_host(&host);
 
     let shutdown = CancellationToken::new();
-    let signal_shutdown = shutdown.clone();
-    tokio::spawn(async move {
-        wait_for_shutdown_signal().await;
-        signal_shutdown.cancel();
-    });
-
-    let drain_task = pooled_plugins.spawn_drain_task(shutdown.clone());
-
     let idle_timeout = auto_started
         .then(|| daemon_cfg.idle_timeout())
         .filter(|d| !d.is_zero());
@@ -993,12 +986,25 @@ async fn run_daemon_foreground(
             idle_timeout,
             shutdown: shutdown.clone(),
         },
-        host,
+        Arc::clone(&host),
     );
     pooled_plugins.set_standing_state_sink(
         server.active_standing_hooks_counter(),
         server.activity_notify(),
     );
+
+    if let Err(err) = pooled_plugins.start_global_plugins(&base_ws).await {
+        host.shutdown_all().await;
+        return Err(err);
+    }
+
+    let signal_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        signal_shutdown.cancel();
+    });
+
+    let drain_task = pooled_plugins.spawn_drain_task(shutdown.clone());
 
     server
         .run_with_cleanup(|| async {

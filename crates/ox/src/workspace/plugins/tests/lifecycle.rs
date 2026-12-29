@@ -317,6 +317,31 @@ async fn spawn_plugins_best_effort_isolates_failures_and_preserves_config_order(
     assert!(marker_c.exists());
 }
 
+#[tokio::test]
+async fn spawn_plugins_runs_child_in_specified_workspace_workdir() {
+    let dir = TempDir::new().expect("create temp dir");
+    let workspace_dir = dir.path().join("workspace-child");
+    std::fs::create_dir_all(&workspace_dir).expect("create workspace child dir");
+    let canonical = std::fs::canonicalize(&workspace_dir).expect("canonicalize workspace dir");
+    let pwd_log = dir.path().join("pwd.log");
+    let callback = test_callback(&workspace_dir);
+
+    let plugins = vec![PluginConfig {
+        command: mock_plugin_command("pwd", &[&pwd_log]),
+        timeout_ms: Some(5_000),
+        ..plugin_entry("pwd-plugin")
+    }];
+
+    let clients = spawn_plugins(&plugins, Some(&workspace_dir), callback, None)
+        .await
+        .expect("spawn plugin in workspace workdir");
+    assert_eq!(clients.len(), 1);
+    _ = clients[0].shutdown().await;
+
+    let recorded = std::fs::read_to_string(&pwd_log).expect("read pwd log");
+    assert_eq!(recorded.trim(), canonical.display().to_string());
+}
+
 struct InitStepsBuilder(Vec<String>);
 
 impl InitStepsBuilder {

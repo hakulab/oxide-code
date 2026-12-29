@@ -45,7 +45,7 @@ pub(crate) use self::plugins::{
 };
 use self::plugins::{
     attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
-    find_plugin_config, inject_tools_sandbox_config, spawn_plugins_best_effort,
+    find_plugin_config, inject_tools_sandbox_config, spawn_plugins, spawn_plugins_best_effort,
 };
 pub(crate) use self::pooled_plugins::{
     GlobalPluginMode, PooledWorkspacePlugins, SessionPluginLease,

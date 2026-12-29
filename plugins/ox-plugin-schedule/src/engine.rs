@@ -241,10 +241,9 @@ impl ScheduleEngine {
 
         self.mutate_and_persist(|schedules, workspace| {
             let id = next_schedule_id(schedules);
-            let schedule_workspace = cwd
-                .as_deref()
-                .map(canonicalize_or_keep_string)
-                .or_else(|| workspace.map(str::to_owned));
+            let schedule_workspace = workspace
+                .map(str::to_owned)
+                .or_else(|| cwd.as_deref().map(canonicalize_best_effort_string));
             let schedule = Schedule {
                 id,
                 session_id,
@@ -413,29 +412,32 @@ impl ScheduleEngine {
                 if cancel.is_cancelled() {
                     return;
                 }
-                let source = params.source.clone();
-                let session_id = params.session_id.clone();
+                let source = params.source.as_deref().unwrap_or("schedule").to_owned();
+                let session_id = params.session_id.as_deref().unwrap_or("<none>").to_owned();
                 match self.sink.enqueue_prompt(params, cancel.clone()).await {
                     Ok(res) if !res.accepted => {
+                        let delivery = res.delivery;
                         self.sink.log(
                             HostLogLevel::Warn,
                             format!(
-                                "scheduled prompt was not accepted by host \
-                                 (source={}, session_id={}, delivery={:?})",
-                                source.as_deref().unwrap_or("schedule"),
-                                session_id.as_deref().unwrap_or("<none>"),
-                                res.delivery,
+                                "scheduled prompt was not accepted by host (source={source}, session_id={session_id}, delivery={delivery:?})"
                             ),
                         );
                     }
                     Ok(_) => {}
                     Err(err) => {
+                        let message = &err.message;
                         self.sink.log(
                             HostLogLevel::Warn,
-                            format!("failed to enqueue scheduled prompt: {}", err.message),
+                            format!("failed to enqueue scheduled prompt: {message}"),
                         );
                     }
                 }
+            }
+
+            if !cancel.is_cancelled() {
+                let mut state = lock_unpoisoned(&self.state);
+                self.sync_standing_state(&mut state);
             }
         }
     }
@@ -489,7 +491,6 @@ impl ScheduleEngine {
                 }
             }
         }
-        self.sync_standing_state(&mut state);
         Ok(to_fire)
     }
 
@@ -502,10 +503,10 @@ impl ScheduleEngine {
     }
 }
 
-/// Canonicalizes `path` when possible, falling back to its raw string form.
-pub(crate) fn canonicalize_or_keep_string(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
+/// Canonicalizes `path` with best-effort resolution, falling back to its raw string form.
+pub(crate) fn canonicalize_best_effort_string(path: &Path) -> String {
+    ox_sys::fs::canonicalize_best_effort(path)
+        .unwrap_or_else(|| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
 }
@@ -771,7 +772,7 @@ mod tests {
 
     use super::test_support::{MockSink, TestClock};
     use super::{
-        Clock as _, ONE_SHOT_GRACE_WINDOW_MS, ScheduleEngine, canonicalize_or_keep_string,
+        Clock as _, ONE_SHOT_GRACE_WINDOW_MS, ScheduleEngine, canonicalize_best_effort_string,
     };
     use crate::store::{Trigger, load_store};
 
@@ -811,7 +812,7 @@ mod tests {
         assert_eq!(sink.standing_states(), vec![1]);
 
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| !sink.enqueued().is_empty()).await;
+        wait_for(|| !sink.enqueued().is_empty() && sink.standing_states().len() == 2).await;
 
         let enqueued = sink.enqueued();
         assert_eq!(enqueued.len(), 1);
@@ -864,7 +865,7 @@ mod tests {
             .expect("add within grace");
         clock.jump_wall_clock(3 * 60 * 1_000);
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| !sink.enqueued().is_empty()).await;
+        wait_for(|| !sink.enqueued().is_empty() && sink.standing_states().len() == 2).await;
         assert_eq!(sink.enqueued().len(), 1);
         assert_eq!(sink.enqueued()[0].prompt, "Late but within grace");
 
@@ -1474,14 +1475,40 @@ mod tests {
 
         assert_eq!(
             schedule_a.workspace.as_deref(),
-            Some(canonicalize_or_keep_string(&ws_a).as_str())
+            Some(canonicalize_best_effort_string(&ws_a).as_str())
         );
         assert_eq!(
             schedule_b.workspace.as_deref(),
-            Some(canonicalize_or_keep_string(&ws_b).as_str())
+            Some(canonicalize_best_effort_string(&ws_b).as_str())
         );
         assert_eq!(sink_global.standing_states(), vec![1, 2]);
         assert_eq!(global_engine.list(true).len(), 2);
+
+        // Workspace-scoped engines keep their own workspace even when a caller supplies a
+        // differing `cwd`.
+        let scoped_sink = Arc::new(MockSink::default());
+        let scoped_ws = canonicalize_best_effort_string(&ws_a);
+        let scoped_engine = ScheduleEngine::load_with_workspace(
+            dir.path().join("scoped.json"),
+            Some(scoped_ws.clone()),
+            clock.clone(),
+            scoped_sink,
+            0,
+        )
+        .expect("load scoped");
+        let scoped_schedule = scoped_engine
+            .add(
+                Trigger::OneShot { fire_at_ms: fire_a },
+                "Scoped job",
+                Some("session-scoped".into()),
+                Some(ws_b),
+            )
+            .expect("add scoped");
+        assert_eq!(
+            scoped_schedule.workspace.as_deref(),
+            Some(scoped_ws.as_str())
+        );
+        assert_eq!(scoped_engine.list(true).len(), 1);
 
         // A freshly started global engine sees both workspaces' schedules on startup and fires
         // both when due.
@@ -1495,7 +1522,10 @@ mod tests {
         let cancel = CancellationToken::new();
         let handle = restarted_global.spawn_loop(cancel.clone());
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(|| sink_restarted.enqueued().len() == 2).await;
+        wait_for(|| {
+            sink_restarted.enqueued().len() == 2 && sink_restarted.standing_states().len() == 2
+        })
+        .await;
 
         let prompts: Vec<String> = sink_restarted
             .enqueued()

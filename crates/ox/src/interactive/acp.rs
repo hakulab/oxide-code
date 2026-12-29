@@ -81,12 +81,11 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
 
     // Start process-global plugins once while pooling workspace-scoped plugins per `(cwd, trust)`.
-    let pooled_plugins = Arc::new(
-        PooledWorkspacePlugins::start(&ws, GlobalPluginMode::StandaloneAcp, plugin_lifecycle_tx)
-            .await?,
-    );
-    let drain_shutdown = CancellationToken::new();
-    let drain_task = pooled_plugins.spawn_drain_task(drain_shutdown.clone());
+    let pooled_plugins = Arc::new(PooledWorkspacePlugins::new(
+        &ws,
+        GlobalPluginMode::StandaloneAcp,
+        plugin_lifecycle_tx,
+    ));
 
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let startup_workdir = ws.workdir.clone();
@@ -112,6 +111,13 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
     let host = SessionHost::new(host_config, Arc::clone(&factory) as Arc<dyn SessionFactory>);
     pooled_plugins.attach_session_host(&host);
+    if let Err(err) = pooled_plugins.start_global_plugins(&factory.base_ws).await {
+        host.shutdown_all().await;
+        return Err(err);
+    }
+
+    let drain_shutdown = CancellationToken::new();
+    let drain_task = pooled_plugins.spawn_drain_task(drain_shutdown.clone());
 
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.

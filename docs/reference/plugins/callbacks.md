@@ -7,21 +7,21 @@ sidebar:
 
 Plugins can send standardized `host/*` JSON-RPC requests or notifications back to the host while handling an in-flight request or asynchronously after `initialize`. See [Plugin Protocol] for concurrency, error codes, and transport rules, and [Plugin Methods] for host-to-plugin capability requests.
 
-| Method                                       | Purpose                                                                |
-| -------------------------------------------- | ---------------------------------------------------------------------- |
-| [`host/log`][host-log]                       | Emit structured diagnostic logs to the host log stream                 |
-| [`host/ask_permission`][host-ask-permission] | Prompt the unified host permission gate before sensitive operations    |
-| [`host/invoke_tool`][host-invoke-tool]       | Invoke another registered tool through the host tool registry          |
-| [`host/complete`][host-complete]             | Request a one-shot LLM completion using host profiles or models        |
-| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                   |
-| [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the active agent mailbox |
-| [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions  |
-| [`host/standing_state`][host-standing-state] | Report the count of active standing hooks to keep the host alive       |
-| [`host/notice`][host-notice]                 | Update or clear a keyed plugin status notice                           |
-| [`host/enqueue_prompt`][host-enqueue-prompt] | Enqueue a prompt into a live session (waking idle or steering busy)    |
-| [`task/started`][task-started]               | Notify the host that a plugin background task has started              |
-| [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task       |
-| [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated           |
+| Method                                       | Purpose                                                                                              |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [`host/log`][host-log]                       | Emit structured diagnostic logs to the host log stream                                               |
+| [`host/ask_permission`][host-ask-permission] | Prompt the unified host permission gate before sensitive operations                                  |
+| [`host/invoke_tool`][host-invoke-tool]       | Invoke another registered tool through the host tool registry                                        |
+| [`host/complete`][host-complete]             | Request a one-shot LLM completion using host profiles or models                                      |
+| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                                                 |
+| [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the active agent mailbox                               |
+| [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions                                |
+| [`host/standing_state`][host-standing-state] | Report the count of active standing hooks to keep the host alive                                     |
+| [`host/notice`][host-notice]                 | Update or clear a keyed plugin status notice                                                         |
+| [`host/enqueue_prompt`][host-enqueue-prompt] | Enqueue a prompt into a live or persisted session (waking idle, hydrating stopped, or steering busy) |
+| [`task/started`][task-started]               | Notify the host that a plugin background task has started                                            |
+| [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task                                     |
+| [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated                                         |
 
 ## `host/log`
 
@@ -324,7 +324,7 @@ Notification:
 
 ## `host/enqueue_prompt`
 
-Enqueues a prompt onto a live session. When the target session is idle and `wake_if_idle` is `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active, the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When no matching live session or enqueue handler is available (or the session is idle with `wake_if_idle: false`), the host returns `accepted: false` with `delivery: "session_not_found"`. Blank `prompt` values return `-32602` (`invalid params`). When `session_id` or `source` is omitted, the host defaults `session_id` to the active session when available and `source` to the calling plugin's name. Workspace-scoped plugins may only target sessions registered in their own workspace, while daemon-global plugins may target any live session on the daemon.
+Enqueues a prompt onto a session. When the target session is live and idle with `wake_if_idle` set to `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active, the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). On `ox daemon` with a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists, then automatically close the worker once idle and detached unless a client attaches before it exits. Workspace-scoped plugins may only target live sessions registered in their own workspace. When no matching session or enqueue handler is available (or the session is idle or stopped with `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`. Blank `prompt` values return `-32602` (`invalid params`). When `session_id` or `source` is omitted, the host defaults `session_id` to the active session when available and `source` to the calling plugin's name.
 
 Request:
 

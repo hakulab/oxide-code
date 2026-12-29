@@ -81,6 +81,23 @@ run_hang_init_pid() {
   while IFS= read -r _; do :; done
 }
 
+run_pwd() {
+  pwd_log="$1"
+  pwd -P >>"$pwd_log"
+  while IFS= read -r line; do
+    id="$(extract_id "$line")"
+    case "$line" in
+      *'"method":"initialize"'*)
+        reply "$id" '{"name":"sh-pwd","version":"0.1.0","protocol_version":1}'
+        ;;
+      *'"method":"shutdown"'*)
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
 mode="${1-}"
 case "$mode:$#" in
   echo:1) run_echo ;;
@@ -89,6 +106,7 @@ case "$mode:$#" in
   cancel:2) run_cancel "$2" ;;
   grandchild:2) run_grandchild "$2" ;;
   hang_init_pid:2) run_hang_init_pid "$2" ;;
+  pwd:2) run_pwd "$2" ;;
   *)
     printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
     exit 2

@@ -134,7 +134,11 @@ impl PluginTransport {
             .ok_or(PluginError::EmptyCommand)?;
 
         let effective_workdir = workdir.filter(|dir| dir.is_dir());
-        let resolved_program = resolve_spawn_program(program, effective_workdir);
+        let resolved_program = if effective_workdir.is_some() {
+            anchor_relative_program(program)
+        } else {
+            PathBuf::from(program)
+        };
         let mut command = Command::new(&resolved_program);
         command
             .args(args)
@@ -409,10 +413,9 @@ impl PluginTransport {
     }
 }
 
-fn resolve_spawn_program(program: &str, workdir: Option<&Path>) -> PathBuf {
+fn anchor_relative_program(program: &str) -> PathBuf {
     let program_path = Path::new(program);
-    if workdir.is_some() && !program_path.is_absolute() && program.contains(std::path::is_separator)
-    {
+    if !program_path.is_absolute() && program.contains(std::path::is_separator) {
         return std::env::current_dir()
             .map_or_else(|_| program_path.to_path_buf(), |cwd| cwd.join(program_path));
     }
@@ -857,8 +860,8 @@ mod tests {
     use super::super::{HostCallback, NoopHostCallback, PluginClient, RpcError};
     use super::{
         MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
-        PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
-        resolve_spawn_program,
+        PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, anchor_relative_program,
+        forward_stderr_lines,
     };
 
     #[tokio::test]
@@ -1097,48 +1100,40 @@ mod tests {
     }
 
     #[test]
-    fn resolve_spawn_program_anchors_relative_paths_only_when_workdir_is_set() {
+    fn anchor_relative_program_resolves_only_relative_paths_with_separators() {
         let cwd = std::env::current_dir().expect("current dir");
-        let target_dir = Path::new("/tmp/other");
 
         assert_eq!(
-            resolve_spawn_program("./bin/my-plugin", Some(target_dir)),
+            anchor_relative_program("./bin/my-plugin"),
             cwd.join("./bin/my-plugin")
         );
         assert_eq!(
-            resolve_spawn_program("./bin/my-plugin", None),
-            Path::new("./bin/my-plugin")
-        );
-        assert_eq!(
-            resolve_spawn_program("ox-plugin-tools", Some(target_dir)),
+            anchor_relative_program("ox-plugin-tools"),
             Path::new("ox-plugin-tools")
         );
         assert_eq!(
-            resolve_spawn_program("/usr/local/bin/plugin", Some(target_dir)),
+            anchor_relative_program("/usr/local/bin/plugin"),
             Path::new("/usr/local/bin/plugin")
         );
     }
 
     #[tokio::test]
-    async fn spawn_in_dir_sets_child_workdir_and_preserves_it_across_reload() {
+    async fn spawn_in_dir_sets_child_workdir_preserves_across_reload_and_falls_back_when_missing() {
         let dir = TempDir::new().expect("tempdir");
         let canonical = std::fs::canonicalize(dir.path()).expect("canonicalize workdir");
         let pwd_log = dir.path().join("pwd.log");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join("mock_plugin.sh");
 
-        let script = format!(
-            "pwd -P >> '{log}'; \
-             while IFS= read -r line; do \
-               case \"$line\" in \
-                 *'\"method\":\"initialize\"'*) printf '%s\\n' \
-                   '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"name\":\"pwd-plugin\",\"version\":\"0.1.0\",\"protocol_version\":1,\"capabilities\":{{}}}}}}' ;; \
-                 *'\"method\":\"shutdown\"'*) printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'; exit 0 ;; \
-               esac; \
-             done",
-            log = pwd_log.display()
-        );
         let config = PluginConfig {
-            name: "pwd-plugin".to_owned(),
-            command: vec!["sh".to_owned(), "-c".to_owned(), script],
+            name: "sh-pwd".to_owned(),
+            command: vec![
+                "sh".to_owned(),
+                fixture.display().to_string(),
+                "pwd".to_owned(),
+                pwd_log.display().to_string(),
+            ],
             enabled: None,
             timeout_ms: Some(5_000),
             startup_timeout_ms: Some(5_000),
@@ -1160,6 +1155,36 @@ mod tests {
             .collect();
         let expected = canonical.display().to_string();
         assert_eq!(recorded, vec![expected.clone(), expected]);
+
+        // A nonexistent workdir falls back cleanly to inheriting the host working directory.
+        let fallback_log = dir.path().join("fallback.log");
+        let fallback_cfg = PluginConfig {
+            command: vec![
+                "sh".to_owned(),
+                fixture.display().to_string(),
+                "pwd".to_owned(),
+                fallback_log.display().to_string(),
+            ],
+            ..config
+        };
+        let missing_dir = dir.path().join("does-not-exist");
+        let fallback_client = PluginClient::spawn_in_dir(
+            &fallback_cfg,
+            Some(&missing_dir),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("spawn_in_dir falls back when dir is missing");
+        fallback_client.shutdown().await.expect("shutdown fallback");
+
+        let host_cwd = std::fs::canonicalize(std::env::current_dir().expect("host cwd"))
+            .expect("canonical host cwd");
+        assert_eq!(
+            std::fs::read_to_string(&fallback_log)
+                .expect("read fallback log")
+                .trim(),
+            host_cwd.display().to_string()
+        );
     }
 
     fn stderr_plugin(mode: &str) -> Vec<String> {

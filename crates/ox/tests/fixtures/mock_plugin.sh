@@ -271,6 +271,23 @@ run_init_steps() {
   fi
 }
 
+run_pwd() {
+  pwd_log="$1"
+  pwd -P >>"$pwd_log"
+  while IFS= read -r line; do
+    id="$(extract_id "$line")"
+    case "$line" in
+      *'"method":"initialize"'*)
+        reply "$id" '{"name":"pwd-plugin","version":"0.1.0","protocol_version":1}'
+        ;;
+      *'"method":"shutdown"'*)
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
 mode="${1-}"
 if [ "$mode" = init_steps ]; then
   shift
@@ -298,6 +315,7 @@ case "$mode:$#" in
     [ "$4" = --plugin-name ] || exit 2
     run_barrier_signal_shutdown "$2" "$3" "$5"
     ;;
+  pwd:2) run_pwd "$2" ;;
   *)
     printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
     exit 2
