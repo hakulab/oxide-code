@@ -9,6 +9,10 @@ use serde_json::Value;
 use super::PluginManifest;
 use super::{PermissionDecision, PromptWaitKind, SessionMode, WireMessage};
 
+/// Standard [`HookInput::reason`] value attached to [`HookEvent::SessionEnd`] on explicit session
+/// closure.
+pub const SESSION_END_REASON_CLOSE: &str = "close";
+
 /// Lifecycle event at which a command or plugin hook executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -142,8 +146,9 @@ pub struct HookInput {
     /// Whether the tool execution reported an error, when firing [`HookEvent::PostToolUse`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_is_error: Option<bool>,
-    /// Optional reason or context attached to [`HookEvent::PermissionRequest`] or
-    /// [`HookEvent::PromptWait`].
+    /// Optional reason or context attached to [`HookEvent::PermissionRequest`],
+    /// [`HookEvent::PromptWait`], or [`HookEvent::SessionEnd`] (for example,
+    /// [`SESSION_END_REASON_CLOSE`] on explicit session closure).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Active evaluation stage when firing [`HookEvent::PermissionRequest`].
@@ -188,8 +193,8 @@ pub struct HookInput {
     /// Whether the turn ended in an error, when firing [`HookEvent::TurnEnd`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
-    /// Whether the turn ran inside a spawned subagent or teammate, when firing
-    /// [`HookEvent::TurnEnd`].
+    /// Whether the event fired inside a spawned subagent or teammate, when firing
+    /// [`HookEvent::TurnEnd`] or [`HookEvent::SessionEnd`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_subagent: Option<bool>,
     /// Active agent profile name for the turn, when firing [`HookEvent::TurnEnd`].
@@ -325,18 +330,10 @@ impl HookInput {
 
     /// Constructs a [`HookEvent::SessionEnd`] payload.
     ///
-    /// Hosts attach `with_reason(Some("close".into()))` on explicit session closure and
-    /// `with_is_subagent(true)` when firing from a spawned subagent or teammate.
+    /// Hosts attach `with_reason(Some(SESSION_END_REASON_CLOSE.to_owned()))` on explicit session
+    /// closure and `with_is_subagent(true)` when firing from a spawned subagent or teammate.
     pub fn session_end(cwd: impl Into<PathBuf>) -> Self {
         Self::bare(HookEvent::SessionEnd, cwd)
-    }
-
-    /// Attaches an optional reason or context string (such as `"close"` on [`HookEvent::SessionEnd`])
-    /// to this hook payload.
-    #[must_use]
-    pub fn with_reason(mut self, reason: Option<String>) -> Self {
-        self.reason = reason;
-        self
     }
 
     /// Attaches workspace trust state for `cwd` to this hook payload.
@@ -364,6 +361,14 @@ impl HookInput {
     #[must_use]
     pub fn with_prompt(mut self, prompt: Option<String>) -> Self {
         self.prompt = prompt;
+        self
+    }
+
+    /// Attaches an optional reason or context string (such as [`SESSION_END_REASON_CLOSE`] on
+    /// [`HookEvent::SessionEnd`]) to this hook payload.
+    #[must_use]
+    pub fn with_reason(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
         self
     }
 
@@ -437,7 +442,7 @@ impl HookInput {
         self
     }
 
-    /// Attaches whether the turn ran inside a subagent or teammate to this hook payload.
+    /// Attaches whether the event fired inside a subagent or teammate to this hook payload.
     #[must_use]
     pub const fn with_is_subagent(mut self, is_subagent: bool) -> Self {
         self.is_subagent = Some(is_subagent);

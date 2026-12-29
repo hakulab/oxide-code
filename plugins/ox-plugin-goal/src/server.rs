@@ -14,8 +14,8 @@ use ox_protocol::plugin::{
     HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookErrorPolicy, HookEvent, HookInput,
     HostCompleteParams, HostCompleteResult, HostLogLevel, HostLogParams, HostNoticeParams,
     HostStandingStateParams, InitializeParams, PluginCapabilities, PluginCommandOutput,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity, ToolCallParams,
-    ToolCallResult,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
+    SESSION_END_REASON_CLOSE, ToolCallParams, ToolCallResult,
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
@@ -747,7 +747,8 @@ fn handle_session_end(
     runtime: &Mutex<RuntimeState>,
     peer: &PeerHandle,
 ) -> PluginHookResult {
-    if input.reason.as_deref() != Some("close") || input.is_subagent == Some(true) {
+    if input.reason.as_deref() != Some(SESSION_END_REASON_CLOSE) || input.is_subagent == Some(true)
+    {
         return PluginHookResult::default();
     }
     let Some(session_id) = trim_non_empty(input.session_id.as_deref()) else {

@@ -9,8 +9,8 @@ use ox_protocol::plugin::{
     HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HookEvent, HookInput, HookUsage,
     HostCompleteParams, HostCompleteResult, HostNoticeParams, HostStandingStateParams,
     PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginHookResult,
-    PluginManifest, PluginNoticeSeverity, ToolCallParams, ToolCallResult, WireContentBlock,
-    WireMessage, WireRole,
+    PluginManifest, PluginNoticeSeverity, SESSION_END_REASON_CLOSE, ToolCallParams, ToolCallResult,
+    WireContentBlock, WireMessage, WireRole,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1008,13 +1008,12 @@ async fn session_end_only_pauses_root_session_close_and_preserves_other_sessions
         Some(2)
     );
 
-    // Non-close and subagent SessionEnd hooks must leave active goals untouched.
     let notices_before = harness.notices.len();
     let standing_before = harness.standing_states.len();
     for (reason, is_subagent) in [
         (None, Some(false)),
         (None, None),
-        (Some("close"), Some(true)),
+        (Some(SESSION_END_REASON_CLOSE), Some(true)),
         (None, Some(true)),
     ] {
         let res = harness
@@ -1033,9 +1032,8 @@ async fn session_end_only_pauses_root_session_close_and_preserves_other_sessions
         GoalStatus::Active
     );
 
-    // Explicit root session close pauses only the closing session and drops standing_state 2 -> 1.
     let close_res = harness
-        .invoke_session_end("session-end-a", Some("close"), Some(false))
+        .invoke_session_end("session-end-a", Some(SESSION_END_REASON_CLOSE), Some(false))
         .await;
     assert!(!close_res.block);
     assert_eq!(
@@ -1063,18 +1061,16 @@ async fn session_end_only_pauses_root_session_close_and_preserves_other_sessions
         Some(1)
     );
 
-    // Repeat close on already-paused session emits no extra notifications.
     let notices_after_pause = harness.notices.len();
     let standing_after_pause = harness.standing_states.len();
     _ = harness
-        .invoke_session_end("session-end-a", Some("close"), Some(false))
+        .invoke_session_end("session-end-a", Some(SESSION_END_REASON_CLOSE), Some(false))
         .await;
     assert_eq!(harness.notices.len(), notices_after_pause);
     assert_eq!(harness.standing_states.len(), standing_after_pause);
 
-    // Closing the remaining active session drops standing_state 1 -> 0.
     _ = harness
-        .invoke_session_end("session-end-b", Some("close"), Some(false))
+        .invoke_session_end("session-end-b", Some(SESSION_END_REASON_CLOSE), Some(false))
         .await;
     assert_eq!(
         store
@@ -1113,7 +1109,6 @@ async fn session_end_handles_terminal_untracked_and_disk_missing_sessions() {
         store.save(sid, &state).expect("save terminal");
     }
 
-    // Seed an active disk goal that is NOT tracked in `active_sessions` after fresh `initialize`.
     let untracked = GoalState::new(
         "Untracked after restart".to_owned(),
         &config,
@@ -1127,14 +1122,13 @@ async fn session_end_handles_terminal_untracked_and_disk_missing_sessions() {
     let mut harness = TestHarness::spawn(config);
     let _: PluginManifest = harness.call("initialize", json!({})).await;
 
-    // Terminal goals remain unchanged with no notifications.
     for (sid, terminal) in [
         ("session-completed", GoalStatus::Completed),
         ("session-blocked", GoalStatus::Blocked),
         ("session-impossible", GoalStatus::Impossible),
     ] {
         _ = harness
-            .invoke_session_end(sid, Some("close"), Some(false))
+            .invoke_session_end(sid, Some(SESSION_END_REASON_CLOSE), Some(false))
             .await;
         assert_eq!(
             store.load(sid).expect("load").expect("state").status,
@@ -1147,9 +1141,12 @@ async fn session_end_handles_terminal_untracked_and_disk_missing_sessions() {
         Vec::<HostStandingStateParams>::new()
     );
 
-    // `was_active && !was_tracked`: pauses disk state and emits deactivation.
     _ = harness
-        .invoke_session_end("session-untracked", Some("close"), Some(false))
+        .invoke_session_end(
+            "session-untracked",
+            Some(SESSION_END_REASON_CLOSE),
+            Some(false),
+        )
         .await;
     assert_eq!(
         store
@@ -1167,7 +1164,6 @@ async fn session_end_handles_terminal_untracked_and_disk_missing_sessions() {
         Some(0)
     );
 
-    // `!was_active && was_tracked`: tracked session whose disk file was deleted still deactivates.
     _ = harness
         .invoke_goal("session-deleted", "Track then delete")
         .await;
@@ -1178,7 +1174,11 @@ async fn session_end_handles_terminal_untracked_and_disk_missing_sessions() {
     assert!(store.delete("session-deleted").expect("delete disk file"));
 
     _ = harness
-        .invoke_session_end("session-deleted", Some("close"), Some(false))
+        .invoke_session_end(
+            "session-deleted",
+            Some(SESSION_END_REASON_CLOSE),
+            Some(false),
+        )
         .await;
     let deleted_notice = harness.notices.last().expect("deleted clear notice");
     assert_eq!(deleted_notice.key, "goal:session-deleted");

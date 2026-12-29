@@ -32,7 +32,7 @@ pub use self::commands::{
 };
 pub use self::hooks::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionHookStage,
-    PluginHookResult, PluginHookSubscription,
+    PluginHookResult, PluginHookSubscription, SESSION_END_REASON_CLOSE,
 };
 pub use self::host::{
     EnqueueDelivery, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,

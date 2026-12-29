@@ -103,7 +103,7 @@ Optional and event-specific fields are omitted when absent:
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
 - **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
-- **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
+- **`reason`**: Optional reason string on `PermissionRequest`, `PromptWait` (`"permission_confirm"`), and `SessionEnd` (`"close"` on explicit session closure).
 - **`permission_stage`**: Active evaluation stage (`"policy"` or `"classifier"`) on `PermissionRequest`.
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
 - **`turn`**: 1-based turn counter on `TurnEnd`.
@@ -112,7 +112,7 @@ Optional and event-specific fields are omitted when absent:
 - **`duration_ms`**: Elapsed wall-clock duration in milliseconds on `TurnEnd` and `PostToolUse`.
 - **`ttft_ms`**: Elapsed time to first streamed text or reasoning token in milliseconds on `TurnEnd`.
 - **`is_error`**: Whether the model turn ended in an error on `TurnEnd`.
-- **`is_subagent`**: Whether the turn ran inside a spawned subagent or teammate on `TurnEnd`.
+- **`is_subagent`**: Whether the event fired inside a spawned subagent or teammate on `TurnEnd` and `SessionEnd`.
 - **`agent_profile`**: Optional active agent profile name on `TurnEnd` (omitted when unset).
 - **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
 - **`recent_messages`**: Bounded window of up to 6 recent conversation messages on `Stop` (attachments mapped to omitted metadata placeholders, replay signatures stripped, and large tool outputs or tool arguments truncated within an 8 KiB budget).

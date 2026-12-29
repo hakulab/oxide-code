@@ -35,7 +35,9 @@ use crate::catalog::{CatalogModel, ModelPricing};
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
-use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
+use crate::hooks::{
+    HookOutcome, HookRunner, HookUsage, PermissionDecision, SESSION_END_REASON_CLOSE,
+};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, Message, MessageDisplay, Role, ToolSpec};
 use crate::plugin::PluginManager;
@@ -486,7 +488,6 @@ pub(super) struct AgentRuntime {
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
-    pub(super) session_end_count: Arc<AtomicU64>,
     pub(super) session_close_count: Arc<AtomicU64>,
     pub(super) closing: Arc<AtomicBool>,
     auto_compaction_state: Arc<Mutex<AutoCompactionState>>,
@@ -612,7 +613,6 @@ impl Agent {
                 persist_steering_messages: true,
                 shared_session_id: None,
                 session_mode,
-                session_end_count: Arc::new(AtomicU64::new(0)),
                 session_close_count: Arc::new(AtomicU64::new(0)),
                 closing: Arc::new(AtomicBool::new(false)),
                 auto_compaction_state: Arc::default(),
@@ -983,33 +983,21 @@ impl Agent {
         self.runtime.ephemeral_cache_key = generate_session_id();
     }
 
-    /// Fires configured [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd) hooks for
-    /// this agent's active session context.
-    pub async fn run_session_end_hooks(&self) {
-        run_session_end_for_runtime(&self.runtime, None).await;
-    }
-
     /// Fires configured [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd) hooks with
-    /// `reason: Some("close")` to signal explicit session closure.
+    /// [`SESSION_END_REASON_CLOSE`] to signal explicit session closure.
     pub async fn run_session_close_hooks(&self) {
-        run_session_end_for_runtime(&self.runtime, Some("close")).await;
+        run_session_end_for_runtime(&self.runtime, Some(SESSION_END_REASON_CLOSE)).await;
     }
 
     /// Marks this agent as closing so an in-flight aborted run tags its
     /// [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd) hook with
-    /// `reason: Some("close")`.
+    /// [`SESSION_END_REASON_CLOSE`].
     pub fn mark_closing(&self) {
         self.runtime.closing.store(true, Ordering::Release);
     }
 
     /// Returns the number of times [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd)
-    /// hooks have been invoked for this agent instance.
-    pub fn session_end_hook_count(&self) -> u64 {
-        self.runtime.session_end_count.load(Ordering::Acquire)
-    }
-
-    /// Returns the number of times [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd)
-    /// hooks have been invoked with `reason: Some("close")` for this agent instance.
+    /// hooks have been invoked with [`SESSION_END_REASON_CLOSE`] for this agent instance.
     pub fn session_close_hook_count(&self) -> u64 {
         self.runtime.session_close_count.load(Ordering::Acquire)
     }

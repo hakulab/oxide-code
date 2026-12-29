@@ -837,10 +837,10 @@ impl SessionWorker {
         mut state: ActiveTurnState,
         control: WorkerControl,
     ) -> PromptOutcome {
-        self.deny_active_permissions(active_perm_ids).await;
         if matches!(control, WorkerControl::Close(..)) {
             self.session.agent().mark_closing();
         }
+        self.deny_active_permissions(active_perm_ids).await;
         cancel.cancel();
 
         let mut final_messages = None;

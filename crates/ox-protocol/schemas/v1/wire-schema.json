@@ -2115,7 +2115,7 @@
         "type": ["boolean", "null"]
       },
       "is_subagent": {
-        "description": "Whether the turn ran inside a spawned subagent or teammate, when firing\n[`HookEvent::TurnEnd`].",
+        "description": "Whether the event fired inside a spawned subagent or teammate, when firing\n[`HookEvent::TurnEnd`] or [`HookEvent::SessionEnd`].",
         "type": ["boolean", "null"]
       },
       "last_assistant_message": {
@@ -2146,7 +2146,7 @@
         "type": ["string", "null"]
       },
       "reason": {
-        "description": "Optional reason or context attached to [`HookEvent::PermissionRequest`] or\n[`HookEvent::PromptWait`].",
+        "description": "Optional reason or context attached to [`HookEvent::PermissionRequest`],\n[`HookEvent::PromptWait`], or [`HookEvent::SessionEnd`] (for example,\n[`SESSION_END_REASON_CLOSE`] on explicit session closure).",
         "type": ["string", "null"]
       },
       "recent_messages": {

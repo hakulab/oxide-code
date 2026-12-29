@@ -1957,11 +1957,9 @@ async fn session_end_tags_is_subagent_and_close_reason() {
         .run(vec![Message::user("hi")], RunOptions::default())
         .collect()
         .await;
-    assert_eq!(root_agent.session_end_hook_count(), 1);
     assert_eq!(root_agent.session_close_hook_count(), 0);
 
     root_agent.run_session_close_hooks().await;
-    assert_eq!(root_agent.session_end_hook_count(), 2);
     assert_eq!(root_agent.session_close_hook_count(), 1);
 
     let closing_agent = Agent::new(

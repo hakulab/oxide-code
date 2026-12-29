@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::{AgentEvent, AgentRuntime, RunContext, SteeringOrigin};
 use crate::attachments::decoded_base64_len;
 use crate::cancelled_or_pending;
-use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage, SESSION_END_REASON_CLOSE};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
 use crate::plugin::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};
 
@@ -216,13 +216,12 @@ pub(super) async fn run_session_end_hook(ctx: &RunContext) {
         .runtime
         .closing
         .load(Ordering::Acquire)
-        .then_some("close");
+        .then_some(SESSION_END_REASON_CLOSE);
     run_session_end_for_runtime(&ctx.runtime, reason).await;
 }
 
 pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime, reason: Option<&str>) {
-    runtime.session_end_count.fetch_add(1, Ordering::AcqRel);
-    if reason == Some("close") {
+    if reason == Some(SESSION_END_REASON_CLOSE) {
         runtime.session_close_count.fetch_add(1, Ordering::AcqRel);
     }
     if runtime.hooks.has_hooks_for(HookEvent::SessionEnd) {
