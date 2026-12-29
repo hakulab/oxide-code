@@ -19,9 +19,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::{
-    AttachMode, AttachedClientRouter, DetachedPermissionPolicy, broadcast_to_targets,
-    collect_delivered_writers, remove_clients, resolve_detached_after_broadcast,
-    resolve_detached_transitions, send_cancel_notifications,
+    AttachMode, AttachedClientRouter, BroadcastKind, BroadcastOutcome, DetachedPermissionPolicy,
+    collect_delivered_writers, send_cancel_notifications,
 };
 use crate::event_bus::ClientId;
 use crate::server::protocol::AcpClientCapabilities;
@@ -41,6 +40,12 @@ pub(super) struct PendingElicitationEntry {
 impl PendingElicitationEntry {
     pub(super) fn remove_client(&mut self, client_id: ClientId) {
         self.delivered_to.remove(&client_id);
+    }
+
+    pub(super) fn broadcast_parts_mut(
+        &mut self,
+    ) -> (&mut HashSet<ClientId>, &mut Option<JoinHandle<()>>) {
+        (&mut self.delivered_to, &mut self.timeout_task)
     }
 
     fn cancel_timeout(&mut self) {
@@ -192,48 +197,23 @@ impl AttachedClientRouter {
         if targets.is_empty() {
             return true;
         }
-        let (any_written, failed_clients, evicted_clients) =
-            broadcast_to_targets(rpc_req, targets, self.drop_on_full).await;
-        let (denied_perms, cancelled_elicits, cancelled_by_transition, should_cancel) = {
-            let mut guard = lock_unpoisoned(&self.state);
-            let was_present = guard.pending_elicitations.contains_key(req_id);
-            let (denied_perms, cancelled_elicits) = if evicted_clients.is_empty() {
-                (Vec::new(), Vec::new())
-            } else {
-                remove_clients(&mut guard, &evicted_clients);
-                self.apply_detached_policy_transitions(&mut guard)
-            };
-            if let Some(entry) = guard.pending_elicitations.get_mut(req_id) {
-                for cid in failed_clients {
-                    entry.delivered_to.remove(&cid);
-                }
-                let should_cancel = !any_written
-                    && resolve_detached_after_broadcast(
-                        self.detached_policy,
-                        &entry.delivered_to,
-                        &mut entry.timeout_task,
-                        |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
-                    );
-                (denied_perms, cancelled_elicits, false, should_cancel)
-            } else {
-                let cancelled_by_transition = was_present && !cancelled_elicits.is_empty();
-                (
-                    denied_perms,
-                    cancelled_elicits,
-                    cancelled_by_transition,
-                    false,
-                )
+        let outcome = self
+            .broadcast_and_reconcile(
+                BroadcastKind::Elicitation,
+                req_id,
+                rpc_req,
+                targets,
+                |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
+            )
+            .await;
+        match outcome {
+            BroadcastOutcome::Pending => true,
+            BroadcastOutcome::ResolvedByTransition => false,
+            BroadcastOutcome::DenyNow => {
+                self.cancel_elicitation(req_id).await;
+                false
             }
-        };
-        resolve_detached_transitions(denied_perms, cancelled_elicits);
-        if cancelled_by_transition {
-            return false;
         }
-        if should_cancel {
-            self.cancel_elicitation(req_id).await;
-            return false;
-        }
-        true
     }
 
     /// Resolves a pending elicitation from `responding_client`, sending `$/cancel_request` to all
@@ -285,34 +265,42 @@ impl AttachedClientRouter {
 
     /// Cancels a pending elicitation and dismisses it on all interactive clients.
     pub async fn cancel_elicitation(&self, req_id: &str) {
-        let (entry, cancel_targets) = {
-            let mut guard = lock_unpoisoned(&self.state);
-            let Some(mut entry) = guard.pending_elicitations.remove(req_id) else {
-                return;
-            };
-            entry.cancel_timeout();
-            let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
-            (entry, cancel_targets)
-        };
-        _ = entry.reply_tx.send(Err(ElicitationError::Cancelled));
-        send_cancel_notifications(req_id, &cancel_targets, self.drop_on_full).await;
+        let to_cancel = self.take_matching_elicitations(|id| id == req_id);
+        self.finish_elicitation_cancellations(to_cancel).await;
     }
 
     /// Cancels all pending elicitations on this session.
     pub async fn cancel_all_elicitations(&self) {
-        let to_cancel: Vec<(String, PendingElicitationEntry, Vec<OutboundWriter>)> = {
-            let mut guard = lock_unpoisoned(&self.state);
-            let ids: Vec<String> = guard.pending_elicitations.keys().cloned().collect();
-            let mut out = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(mut entry) = guard.pending_elicitations.remove(&id) {
-                    entry.cancel_timeout();
-                    let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
-                    out.push((id, entry, cancel_targets));
-                }
+        let to_cancel = self.take_matching_elicitations(|_| true);
+        self.finish_elicitation_cancellations(to_cancel).await;
+    }
+
+    fn take_matching_elicitations(
+        &self,
+        predicate: impl Fn(&str) -> bool,
+    ) -> Vec<(String, PendingElicitationEntry, Vec<OutboundWriter>)> {
+        let mut guard = lock_unpoisoned(&self.state);
+        let ids: Vec<String> = guard
+            .pending_elicitations
+            .keys()
+            .filter(|id| predicate(id))
+            .cloned()
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(mut entry) = guard.pending_elicitations.remove(&id) {
+                entry.cancel_timeout();
+                let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
+                out.push((id, entry, cancel_targets));
             }
-            out
-        };
+        }
+        out
+    }
+
+    async fn finish_elicitation_cancellations(
+        &self,
+        to_cancel: Vec<(String, PendingElicitationEntry, Vec<OutboundWriter>)>,
+    ) {
         for (id, entry, targets) in to_cancel {
             _ = entry.reply_tx.send(Err(ElicitationError::Cancelled));
             send_cancel_notifications(&id, &targets, self.drop_on_full).await;

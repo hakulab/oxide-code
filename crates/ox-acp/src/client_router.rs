@@ -105,6 +105,18 @@ struct RouterState {
     pending_elicitations: HashMap<String, PendingElicitationEntry>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum BroadcastKind {
+    Permission,
+    Elicitation,
+}
+
+pub(super) enum BroadcastOutcome {
+    Pending,
+    ResolvedByTransition,
+    DenyNow,
+}
+
 /// Per-session router arbitrating `session/request_permission` and `elicitation/create` across
 /// zero, one, or many attached clients.
 pub struct AttachedClientRouter {
@@ -337,6 +349,71 @@ impl AttachedClientRouter {
             has_url_client,
         );
         (denied_perms, cancelled_elicits)
+    }
+
+    pub(super) async fn broadcast_and_reconcile(
+        self: &Arc<Self>,
+        kind: BroadcastKind,
+        req_id: &str,
+        rpc_req: &RpcRequest,
+        targets: Vec<(ClientId, OutboundWriter)>,
+        spawn_timeout: impl FnOnce(Duration) -> JoinHandle<()>,
+    ) -> BroadcastOutcome {
+        let (any_written, failed_clients, evicted_clients) =
+            broadcast_to_targets(rpc_req, targets, self.drop_on_full).await;
+        let (denied_perms, cancelled_elicits, outcome) = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let was_present = match kind {
+                BroadcastKind::Permission => guard.pending_permissions.contains_key(req_id),
+                BroadcastKind::Elicitation => guard.pending_elicitations.contains_key(req_id),
+            };
+            let (denied_perms, cancelled_elicits) = if evicted_clients.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                remove_clients(&mut guard, &evicted_clients);
+                self.apply_detached_policy_transitions(&mut guard)
+            };
+            let entry = match kind {
+                BroadcastKind::Permission => guard
+                    .pending_permissions
+                    .get_mut(req_id)
+                    .map(PendingPermissionEntry::broadcast_parts_mut),
+                BroadcastKind::Elicitation => guard
+                    .pending_elicitations
+                    .get_mut(req_id)
+                    .map(PendingElicitationEntry::broadcast_parts_mut),
+            };
+            let outcome = if let Some((delivered_to, timeout_task)) = entry {
+                for cid in failed_clients {
+                    delivered_to.remove(&cid);
+                }
+                let should_deny = !any_written
+                    && resolve_detached_after_broadcast(
+                        self.detached_policy,
+                        delivered_to,
+                        timeout_task,
+                        spawn_timeout,
+                    );
+                if should_deny {
+                    BroadcastOutcome::DenyNow
+                } else {
+                    BroadcastOutcome::Pending
+                }
+            } else {
+                let transitioned = match kind {
+                    BroadcastKind::Permission => !denied_perms.is_empty(),
+                    BroadcastKind::Elicitation => !cancelled_elicits.is_empty(),
+                };
+                if was_present && transitioned {
+                    BroadcastOutcome::ResolvedByTransition
+                } else {
+                    BroadcastOutcome::Pending
+                }
+            };
+            (denied_perms, cancelled_elicits, outcome)
+        };
+        resolve_detached_transitions(denied_perms, cancelled_elicits);
+        outcome
     }
 }
 
