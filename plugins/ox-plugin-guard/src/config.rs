@@ -205,31 +205,16 @@ impl FileEditsConfig {
         );
     }
 
-    /// Layers a project (Layer 2) overlay onto this base without weakening `enabled`,
-    /// `session_modes`, `ask_paths`, or `deny_paths`.
+    /// Layers a project (Layer 2) overlay onto this base without altering `enabled` or
+    /// `session_modes`, and without weakening `ask_paths` or `deny_paths`.
     ///
-    /// Ignores `overlay.allow_paths` so global allow roots remain authoritative, and records only
-    /// workspace-scoped entries from `overlay.allow_paths_append` in `overlay_allow_paths`.
+    /// Ignores `overlay.enabled`, `overlay.session_modes`, and `overlay.allow_paths` so global
+    /// opt-out and allow roots remain authoritative, and records only workspace-scoped entries
+    /// from `overlay.allow_paths_append` in `overlay_allow_paths`.
     pub fn merge_overlay(&mut self, overlay: Self) {
-        if let Some(enabled) = overlay.enabled {
-            self.enabled = Some(self.is_enabled() || enabled);
-        }
-        if let Some(overlay_modes) = overlay.session_modes {
-            let base_modes = self.effective_session_modes();
-            if base_modes.is_empty() || overlay_modes.is_empty() {
-                self.session_modes = Some(Vec::new());
-            } else {
-                let mut merged = base_modes;
-                for mode in overlay_modes {
-                    if !merged.contains(&mode) {
-                        merged.push(mode);
-                    }
-                }
-                self.session_modes = Some(merged);
-            }
-        }
-        // Project overlays ignore `allow_paths` so global allow roots remain authoritative.
-        _ = overlay.allow_paths;
+        // Project overlays ignore `enabled`, `session_modes`, and `allow_paths` so global opt-out,
+        // mode scope, and allow roots remain authoritative.
+        _ = (overlay.enabled, overlay.session_modes, overlay.allow_paths);
         extend_unique(
             &mut self.overlay_allow_paths,
             overlay
@@ -396,8 +381,8 @@ pub struct AutoClassifierConfig {
     pub prompt: Option<String>,
     /// Declarative environment context bullets injected into the composed classifier system prompt
     /// (mutually exclusive with `system`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub environment: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Vec<String>>,
     /// Declarative allow-rule bullets for the composed classifier system prompt (`"$defaults"`
     /// expands in place to the built-in allow defaults, mutually exclusive with `system`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -424,20 +409,9 @@ impl AutoClassifierConfig {
         if let Some(enabled) = overlay.enabled {
             self.enabled = Some(enabled);
         }
-        match (overlay.profile, overlay.model) {
-            (Some(profile), None) => {
-                self.profile = Some(profile);
-                self.model = None;
-            }
-            (None, Some(model)) => {
-                self.profile = None;
-                self.model = Some(model);
-            }
-            (Some(profile), Some(model)) => {
-                self.profile = Some(profile);
-                self.model = Some(model);
-            }
-            (None, None) => {}
+        if overlay.profile.is_some() || overlay.model.is_some() {
+            self.profile = overlay.profile;
+            self.model = overlay.model;
         }
         if let Some(effort) = overlay.reasoning_effort {
             self.reasoning_effort = Some(effort);
@@ -451,41 +425,26 @@ impl AutoClassifierConfig {
         if let Some(on_error) = overlay.on_error {
             self.on_error = Some(on_error);
         }
-        let has_declarative = !overlay.environment.is_empty()
-            || overlay.allow.is_some()
-            || overlay.soft_deny.is_some();
-        match (overlay.system, has_declarative) {
-            (Some(system), false) => {
-                self.system = Some(system);
-                self.environment.clear();
+        let has_declarative =
+            overlay.environment.is_some() || overlay.allow.is_some() || overlay.soft_deny.is_some();
+        if let Some(system) = overlay.system {
+            self.system = Some(system);
+            if !has_declarative {
+                self.environment = None;
                 self.allow = None;
                 self.soft_deny = None;
             }
-            (None, true) => {
-                self.system = None;
-                if !overlay.environment.is_empty() {
-                    self.environment = overlay.environment;
-                }
-                if let Some(allow) = overlay.allow {
-                    self.allow = Some(allow);
-                }
-                if let Some(soft_deny) = overlay.soft_deny {
-                    self.soft_deny = Some(soft_deny);
-                }
-            }
-            (Some(system), true) => {
-                self.system = Some(system);
-                if !overlay.environment.is_empty() {
-                    self.environment = overlay.environment;
-                }
-                if let Some(allow) = overlay.allow {
-                    self.allow = Some(allow);
-                }
-                if let Some(soft_deny) = overlay.soft_deny {
-                    self.soft_deny = Some(soft_deny);
-                }
-            }
-            (None, false) => {}
+        } else if has_declarative {
+            self.system = None;
+        }
+        if let Some(environment) = overlay.environment {
+            self.environment = Some(environment);
+        }
+        if let Some(allow) = overlay.allow {
+            self.allow = Some(allow);
+        }
+        if let Some(soft_deny) = overlay.soft_deny {
+            self.soft_deny = Some(soft_deny);
         }
         if let Some(prompt) = overlay.prompt {
             self.prompt = Some(prompt);
@@ -509,13 +468,15 @@ impl AutoClassifierConfig {
             bail!("[auto_classifier] prompt must not be empty");
         }
         if self.system.is_some()
-            && (!self.environment.is_empty() || self.allow.is_some() || self.soft_deny.is_some())
+            && (self.environment.is_some() || self.allow.is_some() || self.soft_deny.is_some())
         {
             bail!(
                 "[auto_classifier] cannot combine raw `system` with `environment`, `allow`, or `soft_deny`"
             );
         }
-        validate_policy_entries("environment", &self.environment)?;
+        if let Some(environment) = &self.environment {
+            validate_policy_entries("environment", environment)?;
+        }
         if let Some(allow) = &self.allow {
             validate_policy_entries("allow", allow)?;
         }
@@ -537,6 +498,8 @@ impl AutoClassifierConfig {
                 expand_policy_entries(self.soft_deny.as_deref(), DEFAULT_AUTO_CLASSIFIER_SOFT_DENY);
             let environment: Vec<String> = self
                 .environment
+                .as_deref()
+                .unwrap_or(&[])
                 .iter()
                 .map(|entry| entry.trim().to_owned())
                 .collect();
@@ -767,22 +730,20 @@ impl CompiledGuardConfig {
         &self.rules
     }
 
-    /// Returns `true` when `[file_edits]`, `[auto_classifier]`, or any global `PermissionRequest`
-    /// rule applies to [`SessionMode::Auto`].
+    /// Returns `true` when `[auto_classifier]` or any global `PermissionRequest` rule applies to
+    /// [`SessionMode::Auto`].
     ///
-    /// Layer 2 project overlay rules are excluded so a repository `.ox/guard.toml` cannot
-    /// advertise `permission_classifier = true` or unlock [`SessionMode::Auto`].
+    /// Layer 2 project overlay rules and Stage 1 `[file_edits]` are excluded so a repository
+    /// `.ox/guard.toml` cannot advertise `permission_classifier = true`, and disabling
+    /// `[auto_classifier]` degrades to [`SessionMode::Manual`] while keeping `[file_edits]` active.
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
-        self.file_edits
-            .as_ref()
-            .is_some_and(CompiledFileEdits::covers_auto_mode)
-            || self.rules.iter().any(|compiled| {
-                compiled.rule.origin == RuleOrigin::Global
-                    && compiled.rule.event == HookEvent::PermissionRequest
-                    && (compiled.rule.session_modes.is_empty()
-                        || compiled.rule.session_modes.contains(&SessionMode::Auto))
-            })
+        self.rules.iter().any(|compiled| {
+            compiled.rule.origin == RuleOrigin::Global
+                && compiled.rule.event == HookEvent::PermissionRequest
+                && (compiled.rule.session_modes.is_empty()
+                    || compiled.rule.session_modes.contains(&SessionMode::Auto))
+        })
     }
 
     /// Aggregates subscriptions from the underlying configuration.
@@ -801,7 +762,7 @@ pub struct GuardConfig {
     /// Optional deterministic workspace file-edit (`edit` / `write`) permission policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_edits: Option<FileEditsConfig>,
-    /// Optional opt-in Auto-mode permission classifier preset.
+    /// Optional Auto-mode permission classifier preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_classifier: Option<AutoClassifierConfig>,
 }

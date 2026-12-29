@@ -18,9 +18,9 @@ The session mode controls tool access and approval. Set the initial mode with `-
 | `Plan`   | Read-only tools and teammate messaging | Injects planning guidance and requires confirmation when the root agent calls `exit_plan_mode`                                       |
 | `YOLO`   | All registered tools                   | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice |
 
-An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard`, which is auto-enabled by default with `[file_edits]` and `[auto_classifier]` active) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true` does not unlock `Auto` mode.
+An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard` with `[auto_classifier]` enabled by default or a global `PermissionRequest` rule covering `Auto`) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true`, or enabling `[file_edits]` alone without `[auto_classifier]`, does not unlock `Auto` mode.
 
-When `ox-plugin-guard` is installed, `ox` starts in `Auto` mode by default. Without a classifier (for example under `--no-plugins`, when `guard` is disabled, or when both `[file_edits]` and `[auto_classifier]` are disabled), `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
+When `ox-plugin-guard` is installed with its built-in defaults, `ox` starts in `Auto` mode. Without a classifier (for example when `guard` is disabled or `[auto_classifier]` is disabled), `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
 
 - `--mode auto` fails immediately if startup can determine that no classifier is available.
 - `session_mode = "auto"` falls back to `Manual` with a warning.
@@ -87,14 +87,15 @@ profile = "fast" # or model = "<models-key>" (a [models.<key>] alias)
 # soft_deny = ["$defaults", "Any command targeting production clusters."]
 ```
 
-To opt out of automatic workspace edits, the LLM classifier, or `ox-plugin-guard` entirely, set `enabled = false` in global `guard.toml` or `[guard]` in `config.toml`:
+To return to `Manual` mode while keeping deterministic workspace file edits active, disable `[auto_classifier]` in global `guard.toml` or `config.toml`. To prompt on workspace file edits as well, disable `[file_edits]`:
 
 ```toml title="config.toml"
-[guard.file_edits]
-enabled = false
-
 [guard.auto_classifier]
 enabled = false
+
+# Optional: also prompt on workspace edit / write calls.
+# [guard.file_edits]
+# enabled = false
 ```
 
 Project overlays (`<workdir>/.ox/guard.toml`) always ignore `[auto_classifier]` so global classifier policy remains authoritative. `ox` forwards the latest user-authored prompt (capped at 2 KiB, captured before `UserPromptSubmit` hook injection and updated only on user turns or user steering) to `PermissionRequest` hooks in `prompt`, which `[auto_classifier]` renders inside `<user_intent>` ahead of `<tool_call>`.

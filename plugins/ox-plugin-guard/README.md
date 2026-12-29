@@ -59,10 +59,9 @@ For single-file setups, configure guard rules and presets directly under `[guard
 
 ```toml title="config.toml"
 [guard.file_edits]
-enabled = true
+ask_paths_append = ["**/prod/**"]
 
 [guard.auto_classifier]
-enabled = true
 profile = "fast"
 
 [[guard.rules]]
@@ -141,19 +140,19 @@ Path matching and precedence rules:
 
 Configuration composes across these layers:
 
-1. **Layer 0 (built-in `default.toml`)**: Ships the default `[file_edits]` and `[auto_classifier]` values shown above using the same TOML schema as `guard.toml`.
+1. **Layer 0 (built-in `default.toml`)**: Ships the built-in default `[file_edits]` and `[auto_classifier]` values using the same TOML schema as `guard.toml`.
 
 2. **Layer 1 (global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`)**: Explicit `allow_paths`, `ask_paths`, and `deny_paths` replace Layer 0 defaults (for example, `ask_paths = []` clears the built-in ask list), while `*_append` fields extend them. Partial `[file_edits]` and `[auto_classifier]` overrides preserve Layer 0 `enabled = true` unless `enabled = false` is set explicitly.
 
 3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Non-weakening overlay on top of global policy:
 
-   - Composes `ask_paths_append`, `deny_paths_append`, `[[rules]]`, and workspace-scoped `allow_paths_append`, inheriting global `enabled` when omitted.
-   - Ignores `allow_paths` and `[auto_classifier]`, rejects out-of-workspace `allow_paths_append` entries (absolute paths, `~`, `*`, `..` segments, or symlinks escaping the workspace), and cannot weaken `enabled`, `session_modes`, `ask_paths`, or `deny_paths`.
+   - Composes `ask_paths_append`, `deny_paths_append`, `[[rules]]`, and workspace-scoped `allow_paths_append`.
+   - Ignores `enabled`, `session_modes`, `allow_paths`, and `[auto_classifier]`, rejects out-of-workspace `allow_paths_append` entries (absolute paths, `~`, `*`, `..` segments, or symlinks escaping the workspace), and cannot weaken `ask_paths` or `deny_paths`.
    - Project `PermissionRequest` rules can tighten policy (`deny` or `ask`), while any `allow` verdict is ignored and project rules never unlock `Auto` mode.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
-`[auto_classifier]` is enabled by default in Layer 0 `default.toml`, unlocking `Auto` mode out of the box. Customize it in global `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` (omitting `enabled` preserves Layer 0 `enabled = true`, while `enabled = false` disables the classifier). Project overlays (`<workdir>/.ox/guard.toml`) cannot enable, disable, or override `[auto_classifier]`, so global configuration is always authoritative. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`.
+`[auto_classifier]` is enabled by default in Layer 0 `default.toml`, unlocking `Auto` mode out of the box. Customize it in global `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` (omitting `enabled` preserves Layer 0 `enabled = true`, while `enabled = false` disables the classifier and returns to `Manual` mode while keeping `[file_edits]` active). Project overlays (`<workdir>/.ox/guard.toml`) cannot enable, disable, or override `[auto_classifier]`, so global configuration is always authoritative. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`.
 
 The built-in prompt forwards the latest user-authored prompt inside `<user_intent>` before `<tool_call>` (neutralizing `<user_intent>` and `<tool_call>` tags inside interpolated fields) so the classifier can judge whether a mutating tool call matches what the user requested.
 
@@ -161,8 +160,8 @@ To customize the classifier policy declaratively without rewriting the full syst
 
 ```toml title="guard.toml"
 [auto_classifier]
-enabled = true
-# Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile)
+# Enabled by default; set enabled = false to disable Auto-mode classification.
+# Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile).
 profile = "fast"
 # Optional declarative policy composition (mutually exclusive with `system`):
 # environment = ["Local development workstation with isolated Docker daemon."]
@@ -252,7 +251,7 @@ Final response:
 - **`initialize`**:
 
   - **Config loading**: Rebuilds idempotently from the startup Layer 0 / 1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
-  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any global `PermissionRequest` rule covers `auto` mode.
+  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[auto_classifier]` is enabled or any global `PermissionRequest` rule covers `auto` mode (`[file_edits]` alone does not advertise `permission_classifier`).
   - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription (`["edit", "write"]`) when `[file_edits]` is enabled, a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
 
 - **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker):

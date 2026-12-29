@@ -1646,10 +1646,10 @@ fn check_guard_policy_enforces_non_weakening_overlays_opt_in_and_cli_flag_forms(
         .find(|e| e.kind == GuardRuleKind::FileEdits)
         .expect("file-edits");
     assert_eq!(file_edits.status, PolicyEntryStatus::Active);
-    assert!(
-        file_edits.session_modes.is_empty(),
-        "empty overlay session_modes widens to all modes: {:?}",
-        file_edits.session_modes
+    assert_eq!(
+        file_edits.session_modes,
+        vec![SessionMode::Auto, SessionMode::Manual],
+        "project overlays must not alter global session_modes"
     );
     assert_eq!(
         file_edits.effective_decision, "allow 1, ask 2, deny 2",
@@ -1879,7 +1879,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
             on_error: Some(GuardErrorPolicy::Ask),
             system: Some("Classify.".to_owned()),
             prompt: Some("Allow or ask?".to_owned()),
-            environment: vec!["Local dev workstation.".to_owned()],
+            environment: Some(vec!["Local dev workstation.".to_owned()]),
             allow: Some(vec!["$defaults".to_owned()]),
             soft_deny: Some(vec!["$defaults".to_owned()]),
         }),

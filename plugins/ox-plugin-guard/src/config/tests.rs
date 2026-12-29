@@ -556,30 +556,139 @@ fn global_partial_auto_classifier_override_preserves_enabled_and_explicit_false_
             .is_enabled()
     );
     assert_eq!(disabled.effective_rules(), Vec::new());
+}
 
-    // Sequential Layer 1 overrides cleanly replace profile with model without validation conflict.
+#[test]
+fn auto_classifier_merge_override_handles_transitions_and_invalid_overlays() {
     let mut layered = GuardConfig::builtin_default();
     layered.merge_override(
         GuardConfig::from_toml_str(indoc! {r#"
             [auto_classifier]
             profile = "fast"
+            reasoning_effort = "medium"
+            max_tokens = 1024
+            timeout_ms = 12000
+            on_error = "block"
+            prompt = "Custom prompt {{tool_name}}"
+            environment = ["Workstation A"]
+            allow = ["$defaults", "Allow A"]
+            soft_deny = ["Ask A"]
         "#})
-        .expect("profile override"),
+        .expect("profile + declarative override"),
     );
+    layered.validate().expect("first override validates");
+    let first = layered.auto_classifier.as_ref().expect("auto_classifier");
+    assert_eq!(first.reasoning_effort, Some(ReasoningEffort::Medium));
+    assert_eq!(first.max_tokens, Some(1024));
+    assert_eq!(first.timeout_ms, Some(12_000));
+    assert_eq!(first.on_error, Some(GuardErrorPolicy::Block));
+    assert_eq!(first.prompt.as_deref(), Some("Custom prompt {{tool_name}}"));
+    assert_eq!(first.environment, Some(vec!["Workstation A".to_owned()]));
+
     layered.merge_override(
         GuardConfig::from_toml_str(indoc! {r#"
             [auto_classifier]
             model = "test-model"
+            environment = []
         "#})
-        .expect("model override"),
+        .expect("model + empty environment override"),
     );
     layered
         .validate()
         .expect("switched profile->model validates");
-    let switched = layered.auto_classifier.as_ref().expect("auto_classifier");
-    assert!(switched.is_enabled());
-    assert_eq!(switched.profile, None);
-    assert_eq!(switched.model.as_deref(), Some("test-model"));
+    let cleared_env = layered.auto_classifier.as_ref().expect("auto_classifier");
+    assert!(cleared_env.is_enabled());
+    assert_eq!(cleared_env.profile, None);
+    assert_eq!(cleared_env.model.as_deref(), Some("test-model"));
+    assert_eq!(cleared_env.environment, Some(Vec::new()));
+
+    layered.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            profile = "strict"
+            system = "Raw system prompt."
+        "#})
+        .expect("system override"),
+    );
+    layered
+        .validate()
+        .expect("declarative->system transition validates");
+    let raw_sys = layered.auto_classifier.as_ref().expect("auto_classifier");
+    assert_eq!(raw_sys.profile.as_deref(), Some("strict"));
+    assert_eq!(raw_sys.model, None);
+    assert_eq!(raw_sys.system.as_deref(), Some("Raw system prompt."));
+    assert_eq!(raw_sys.environment, None);
+    assert_eq!(raw_sys.allow, None);
+    assert_eq!(raw_sys.soft_deny, None);
+
+    layered.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            allow = ["Only cargo test."]
+        "#})
+        .expect("declarative override"),
+    );
+    layered
+        .validate()
+        .expect("system->declarative transition validates");
+    let back_to_decl = layered.auto_classifier.as_ref().expect("auto_classifier");
+    assert_eq!(back_to_decl.system, None);
+    assert_eq!(
+        back_to_decl.allow,
+        Some(vec!["Only cargo test.".to_owned()])
+    );
+}
+
+#[test]
+fn auto_classifier_merge_override_rejects_dual_field_overlays_and_sets_empty_base() {
+    for (label, bad_overlay, expected_err) in [
+        (
+            "profile + model",
+            super::AutoClassifierConfig {
+                profile: Some("fast".to_owned()),
+                model: Some("test-model".to_owned()),
+                ..super::AutoClassifierConfig::default()
+            },
+            "cannot specify both `profile` and `model`",
+        ),
+        (
+            "system + declarative",
+            super::AutoClassifierConfig {
+                system: Some("Raw".to_owned()),
+                allow: Some(vec!["$defaults".to_owned()]),
+                ..super::AutoClassifierConfig::default()
+            },
+            "cannot combine raw `system`",
+        ),
+    ] {
+        let mut candidate = GuardConfig::builtin_default();
+        candidate.merge_override(GuardConfig {
+            auto_classifier: Some(bad_overlay),
+            ..GuardConfig::default()
+        });
+        let err = candidate.validate().expect_err(label);
+        assert!(
+            err.to_string().contains(expected_err),
+            "case `{label}`: expected `{expected_err}`, got `{err}`"
+        );
+    }
+
+    let mut empty_base = GuardConfig::default();
+    empty_base.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            enabled = true
+            model = "test-model"
+        "#})
+        .expect("valid auto_classifier"),
+    );
+    assert!(
+        empty_base
+            .auto_classifier
+            .as_ref()
+            .expect("auto_classifier set")
+            .is_enabled()
+    );
 }
 
 #[test]
@@ -618,7 +727,10 @@ fn file_edits_defaults_validation_subscriptions_and_classifier_capability() {
     assert_eq!(subs[0].on_error, HookErrorPolicy::Allow);
 
     let compiled = cfg.compile().expect("compile");
-    assert!(compiled.has_permission_classifier());
+    assert!(
+        !compiled.has_permission_classifier(),
+        "[file_edits] alone must not advertise permission_classifier"
+    );
 
     let manual_only = GuardConfig::from_toml_str(indoc! {r#"
         [file_edits]
@@ -915,8 +1027,8 @@ fn project_overlay_cannot_disable_file_edits_or_narrow_session_modes() {
             .as_ref()
             .expect("file_edits")
             .effective_session_modes(),
-        vec![SessionMode::Manual, SessionMode::Auto],
-        "project overlay may union additional session_modes"
+        vec![SessionMode::Manual],
+        "project overlay must not broaden global session_modes"
     );
 
     let widen_all = GuardConfig::from_toml_str(indoc! {"
@@ -931,8 +1043,28 @@ fn project_overlay_cannot_disable_file_edits_or_narrow_session_modes() {
             .as_ref()
             .expect("file_edits")
             .effective_session_modes(),
-        Vec::<SessionMode>::new(),
-        "project overlay with empty session_modes widens to all modes"
+        vec![SessionMode::Manual],
+        "project overlay with empty session_modes must not broaden global session_modes"
+    );
+
+    let mut global_disabled = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = false
+    "})
+    .expect("global disabled");
+    let project_enable = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+    "})
+    .expect("project enable");
+    global_disabled.merge_overlay(project_enable);
+    assert!(
+        !global_disabled
+            .file_edits
+            .as_ref()
+            .expect("file_edits")
+            .is_enabled(),
+        "project overlay must not re-enable globally disabled [file_edits]"
     );
 }
 

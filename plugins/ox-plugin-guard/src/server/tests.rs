@@ -1830,6 +1830,24 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
         "zero-config builtin_default must advertise permission_classifier"
     );
     assert_eq!(default_manifest.hooks.len(), 2);
+    assert_eq!(
+        default_manifest.hooks[0].event,
+        HookEvent::PermissionRequest
+    );
+    assert_eq!(
+        default_manifest.hooks[0].stage,
+        Some(PermissionHookStage::Policy)
+    );
+    assert_eq!(default_manifest.hooks[0].matchers, vec!["edit", "write"]);
+    assert_eq!(
+        default_manifest.hooks[1].event,
+        HookEvent::PermissionRequest
+    );
+    assert_eq!(
+        default_manifest.hooks[1].stage,
+        Some(PermissionHookStage::Classifier)
+    );
+    assert_eq!(default_manifest.hooks[1].matchers, Vec::<String>::new());
 
     let partial_manifest = initialize_manifest(
         &mut host_out,
@@ -1842,12 +1860,33 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
         partial_manifest.capabilities.permission_classifier,
         "partial inline [auto_classifier] override must preserve Layer 0 enabled = true"
     );
-    assert_eq!(partial_manifest.hooks.len(), 2);
+    assert_eq!(partial_manifest.hooks, default_manifest.hooks);
+
+    let file_edits_only_manifest = initialize_manifest(
+        &mut host_out,
+        &mut host_in,
+        3,
+        json!({ "config": { "auto_classifier": { "enabled": false } } }),
+    )
+    .await;
+    assert!(
+        !file_edits_only_manifest.capabilities.permission_classifier,
+        "disabling [auto_classifier] must clear permission_classifier even while [file_edits] stays enabled"
+    );
+    assert_eq!(file_edits_only_manifest.hooks.len(), 1);
+    assert_eq!(
+        file_edits_only_manifest.hooks[0].stage,
+        Some(PermissionHookStage::Policy)
+    );
+    assert_eq!(
+        file_edits_only_manifest.hooks[0].matchers,
+        vec!["edit", "write"]
+    );
 
     let disabled_manifest = initialize_manifest(
         &mut host_out,
         &mut host_in,
-        3,
+        4,
         json!({
             "config": {
                 "file_edits": { "enabled": false },
@@ -1862,7 +1901,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     );
     assert_eq!(disabled_manifest.hooks, Vec::new());
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
 }

@@ -392,161 +392,96 @@ fn resolve_effective_plugins_auto_enables_tools_with_unbounded_default_timeout()
 }
 
 #[test]
-fn resolve_effective_plugins_auto_enables_goal_and_layers_trusted_configs() {
-    let workdir = TempDir::new().expect("workdir");
-    let exe_dir = TempDir::new().expect("exe dir");
-    let xdg_dir = TempDir::new().expect("xdg dir");
-    let bin = write_executable(exe_dir.path(), "ox-plugin-goal");
-    let bin_str = bin.to_string_lossy().into_owned();
+fn resolve_effective_plugins_auto_enables_layered_plugins_and_layers_trusted_configs() {
+    for (plugin_name, binary_name, config_file, sample_cfg) in [
+        ("goal", "ox-plugin-goal", "goal.toml", "max_rounds = 10\n"),
+        ("guard", "ox-plugin-guard", "guard.toml", "rules = []\n"),
+    ] {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let xdg_dir = TempDir::new().expect("xdg dir");
+        let bin = write_executable(exe_dir.path(), binary_name);
+        let bin_str = bin.to_string_lossy().into_owned();
 
-    let base_ctx = PluginDiscoveryContext {
-        workdir: workdir.path(),
-        trust: TrustDecision::Untrusted,
-        exe_dir: Some(exe_dir.path()),
-        path_env: None,
-        xdg_config_home: Some(xdg_dir.path()),
-        referenced_auth_plugins: &[],
-    };
-    let auto = resolve_effective_plugins_with_ctx(&[], &base_ctx);
-    assert_eq!(auto.len(), 1);
-    assert_eq!(auto[0].name, "goal");
-    assert_eq!(auto[0].command, vec![bin_str.clone()]);
-    assert_eq!(auto[0].timeout_ms, Some(0));
+        let base_ctx = PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+            referenced_auth_plugins: &[],
+        };
+        let auto = resolve_effective_plugins_with_ctx(&[], &base_ctx);
+        assert_eq!(auto.len(), 1, "{plugin_name}");
+        assert_eq!(auto[0].name, plugin_name, "{plugin_name}");
+        assert_eq!(auto[0].command, vec![bin_str.clone()], "{plugin_name}");
+        assert_eq!(auto[0].timeout_ms, Some(0), "{plugin_name}");
 
-    let project_ox = workdir.path().join(".ox");
-    std::fs::create_dir_all(&project_ox).expect("create .ox");
-    let project_cfg = project_ox.join("goal.toml");
-    std::fs::write(&project_cfg, "max_rounds = 10\n").expect("write project config");
-    let untrusted = resolve_effective_plugins_with_ctx(&[], &base_ctx);
-    assert_eq!(untrusted.len(), 1);
-    assert_eq!(untrusted[0].command, vec![bin_str.clone()]);
+        let project_ox = workdir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+        let project_cfg = project_ox.join(config_file);
+        std::fs::write(&project_cfg, sample_cfg).expect("write project config");
+        let untrusted = resolve_effective_plugins_with_ctx(&[], &base_ctx);
+        assert_eq!(untrusted.len(), 1, "{plugin_name}");
+        assert_eq!(untrusted[0].command, vec![bin_str.clone()], "{plugin_name}");
 
-    let trusted_ctx = PluginDiscoveryContext {
-        trust: TrustDecision::Allowed,
-        ..base_ctx
-    };
-    let trusted_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
-    assert_eq!(trusted_resolved.len(), 1);
-    assert_eq!(
-        trusted_resolved[0].command,
-        vec![
-            bin_str.clone(),
-            "--overlay".to_owned(),
-            project_cfg.to_string_lossy().into_owned(),
-        ]
-    );
+        let trusted_ctx = PluginDiscoveryContext {
+            trust: TrustDecision::Allowed,
+            ..base_ctx
+        };
+        let trusted_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+        assert_eq!(trusted_resolved.len(), 1, "{plugin_name}");
+        assert_eq!(
+            trusted_resolved[0].command,
+            vec![
+                bin_str.clone(),
+                "--overlay".to_owned(),
+                project_cfg.to_string_lossy().into_owned(),
+            ],
+            "{plugin_name}"
+        );
 
-    let user_ox = xdg_dir.path().join("ox");
-    std::fs::create_dir_all(&user_ox).expect("create user ox dir");
-    let user_cfg = user_ox.join("goal.toml");
-    std::fs::write(&user_cfg, "max_rounds = 20\n").expect("write user config");
-    let layered = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
-    assert_eq!(layered.len(), 1);
-    assert_eq!(
-        layered[0].command,
-        vec![
-            bin_str,
-            "--config".to_owned(),
-            user_cfg.to_string_lossy().into_owned(),
-            "--overlay".to_owned(),
-            project_cfg.to_string_lossy().into_owned(),
-        ]
-    );
+        let user_ox = xdg_dir.path().join("ox");
+        std::fs::create_dir_all(&user_ox).expect("create user ox dir");
+        let user_cfg = user_ox.join(config_file);
+        std::fs::write(&user_cfg, sample_cfg).expect("write user config");
 
-    let disabled = vec![PluginConfig {
-        enabled: Some(false),
-        ..plugin_entry("goal")
-    }];
-    assert_eq!(
-        resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
-        []
-    );
-}
+        let xdg_resolved = resolve_effective_plugins_with_ctx(&[], &base_ctx);
+        assert_eq!(xdg_resolved.len(), 1, "{plugin_name}");
+        assert_eq!(
+            xdg_resolved[0].command,
+            vec![
+                bin_str.clone(),
+                "--config".to_owned(),
+                user_cfg.to_string_lossy().into_owned(),
+            ],
+            "{plugin_name}"
+        );
 
-#[test]
-fn resolve_effective_plugins_auto_enables_guard_and_layers_trusted_configs() {
-    let workdir = TempDir::new().expect("workdir");
-    let exe_dir = TempDir::new().expect("exe dir");
-    let xdg_dir = TempDir::new().expect("xdg dir");
-    let bin = write_executable(exe_dir.path(), "ox-plugin-guard");
-    let bin_str = bin.to_string_lossy().into_owned();
+        let layered = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+        assert_eq!(layered.len(), 1, "{plugin_name}");
+        assert_eq!(
+            layered[0].command,
+            vec![
+                bin_str,
+                "--config".to_owned(),
+                user_cfg.to_string_lossy().into_owned(),
+                "--overlay".to_owned(),
+                project_cfg.to_string_lossy().into_owned(),
+            ],
+            "{plugin_name}"
+        );
 
-    let base_ctx = PluginDiscoveryContext {
-        workdir: workdir.path(),
-        trust: TrustDecision::Untrusted,
-        exe_dir: Some(exe_dir.path()),
-        path_env: None,
-        xdg_config_home: Some(xdg_dir.path()),
-        referenced_auth_plugins: &[],
-    };
-    let auto = resolve_effective_plugins_with_ctx(&[], &base_ctx);
-    assert_eq!(auto.len(), 1);
-    assert_eq!(auto[0].name, "guard");
-    assert_eq!(auto[0].command, vec![bin_str.clone()]);
-    assert_eq!(auto[0].timeout_ms, Some(0));
-
-    let project_ox = workdir.path().join(".ox");
-    std::fs::create_dir_all(&project_ox).expect("create .ox");
-    let project_cfg = project_ox.join("guard.toml");
-    std::fs::write(&project_cfg, "rules = []\n").expect("write project config");
-    let untrusted = resolve_effective_plugins_with_ctx(&[], &base_ctx);
-    assert_eq!(untrusted.len(), 1);
-    assert_eq!(untrusted[0].command, vec![bin_str.clone()]);
-
-    let trusted_ctx = PluginDiscoveryContext {
-        trust: TrustDecision::Allowed,
-        ..base_ctx
-    };
-    let trusted_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
-    assert_eq!(trusted_resolved.len(), 1);
-    assert_eq!(trusted_resolved[0].name, "guard");
-    assert_eq!(trusted_resolved[0].timeout_ms, Some(0));
-    assert_eq!(
-        trusted_resolved[0].command,
-        vec![
-            bin_str.clone(),
-            "--overlay".to_owned(),
-            project_cfg.to_string_lossy().into_owned(),
-        ]
-    );
-
-    let user_ox = xdg_dir.path().join("ox");
-    std::fs::create_dir_all(&user_ox).expect("create user ox dir");
-    let user_cfg = user_ox.join("guard.toml");
-    std::fs::write(&user_cfg, "rules = []\n").expect("write user config");
-
-    let xdg_resolved = resolve_effective_plugins_with_ctx(&[], &base_ctx);
-    assert_eq!(xdg_resolved.len(), 1);
-    assert_eq!(
-        xdg_resolved[0].command,
-        vec![
-            bin_str.clone(),
-            "--config".to_owned(),
-            user_cfg.to_string_lossy().into_owned(),
-        ]
-    );
-
-    let layered_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
-    assert_eq!(layered_resolved.len(), 1);
-    assert_eq!(
-        layered_resolved[0].command,
-        vec![
-            bin_str,
-            "--config".to_owned(),
-            user_cfg.to_string_lossy().into_owned(),
-            "--overlay".to_owned(),
-            project_cfg.to_string_lossy().into_owned(),
-        ]
-    );
-
-    let disabled = vec![PluginConfig {
-        enabled: Some(false),
-        ..plugin_entry("guard")
-    }];
-    assert_eq!(
-        resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
-        []
-    );
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry(plugin_name)
+        }];
+        assert_eq!(
+            resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
+            [],
+            "{plugin_name}"
+        );
+    }
 }
 
 #[test]
