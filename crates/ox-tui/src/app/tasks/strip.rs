@@ -5,7 +5,6 @@ use std::cmp::Ordering;
 use std::mem;
 use std::time::Instant;
 
-use ox_core::agent::AgentEvent;
 use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{TeammateSnapshot, TeammateState};
 
@@ -281,13 +280,18 @@ impl BackgroundTaskStripState {
         self.sort_records_preserving_selection(prev)
     }
 
-    pub(super) fn apply_subagent_agent_event(&mut self, name: &str, event: &AgentEvent) {
+    pub(super) fn sync_subagent_activity(
+        &mut self,
+        name: &str,
+        running_tool: Option<&str>,
+        done_turns: Option<usize>,
+    ) {
         if let Some(record) = self
             .records
             .iter_mut()
             .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
         {
-            record.apply_subagent_agent_event(event);
+            record.sync_subagent_activity(running_tool, done_turns);
         }
     }
 

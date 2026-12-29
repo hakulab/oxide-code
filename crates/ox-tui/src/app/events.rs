@@ -818,7 +818,10 @@ pub(super) fn apply_stream_event_to_entries(
                 },
                 now,
             );
-            Ok(StreamEntryUpdate::Thinking)
+            match latest_running_tool_name(entries) {
+                Some(running_name) => Ok(StreamEntryUpdate::RunningTool(running_name.to_owned())),
+                None => Ok(StreamEntryUpdate::Thinking),
+            }
         }
 
         other => Err(other),
@@ -903,6 +906,31 @@ fn apply_tool_result_to_entries(
             duration: None,
         });
     }
+}
+
+fn latest_running_tool_name(entries: &[TranscriptEntry]) -> Option<&str> {
+    current_turn_running_tools(entries)
+        .next()
+        .map(|(name, _)| name)
+}
+
+/// Yields `(name, started_at)` for each running tool call in the current turn, newest first.
+pub(crate) fn current_turn_running_tools(
+    entries: &[TranscriptEntry],
+) -> impl Iterator<Item = (&str, Option<Instant>)> {
+    entries
+        .iter()
+        .rev()
+        .take_while(|entry| !entry.is_user_turn_entry())
+        .filter_map(|entry| match entry {
+            TranscriptEntry::ToolCall {
+                name,
+                started_at,
+                status: ToolCallStatus::Running(_),
+                ..
+            } => Some((name.as_str(), *started_at)),
+            _ => None,
+        })
 }
 
 pub(super) fn finalize_running_tool_calls_on_done(entries: &mut TrackedEntries, now: Instant) {

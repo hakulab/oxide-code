@@ -116,14 +116,22 @@ impl App {
                 let target = SessionTarget::Subagent(name.clone());
                 let refresh_summary =
                     matches!(event, AgentEvent::TextDelta(_) | AgentEvent::Done { .. });
-                self.tasks.apply_subagent_agent_event(&name, &event);
+                let done_turns = match &event {
+                    AgentEvent::Done { turns, .. } => Some(*turns),
+                    _ => None,
+                };
                 self.apply_agent_event_for(&target, event);
-                if refresh_summary {
-                    let line = self
-                        .sessions
-                        .get(&target)
-                        .and_then(|s| latest_assistant_line(&s.transcript.entries));
-                    self.tasks.set_subagent_latest_assistant_line(&name, line);
+                if let Some(session) = self.sessions.get(&target) {
+                    let running_tool = match session.status() {
+                        AppStatus::RunningTool(tool) => Some(tool.as_str()),
+                        _ => None,
+                    };
+                    self.tasks
+                        .sync_subagent_activity(&name, running_tool, done_turns);
+                    if refresh_summary {
+                        let line = latest_assistant_line(&session.transcript.entries);
+                        self.tasks.set_subagent_latest_assistant_line(&name, line);
+                    }
                 }
             }
 

@@ -15,8 +15,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::hint_separator;
 use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
 use crate::app::{
-    App, AppStatus, SessionTarget, SideChatState, TaskState, ToolCallStatus, TranscriptEntry,
-    format_elapsed_compact,
+    App, AppStatus, SessionTarget, SideChatState, TaskState, TranscriptEntry,
+    current_turn_running_tools, format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
@@ -521,9 +521,14 @@ pub(super) fn build_activity_parts<'a>(
         AppStatus::Idle => return None,
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
         AppStatus::RunningTool(name) => {
-            tool_secs =
-                running_tool(app.entries(), app.task_clock_now()).and_then(|(_, secs)| secs);
-            running_tool_label(name)
+            if let Some((summary_label, max_secs)) =
+                running_tools_summary(app.entries(), app.task_clock_now())
+            {
+                tool_secs = max_secs;
+                summary_label
+            } else {
+                running_tool_label(name)
+            }
         }
         AppStatus::Compacting {
             attempt,
@@ -563,10 +568,8 @@ pub(super) fn build_side_chat_activity_parts<'a>(
     config: &'a TuiConfig,
 ) -> ActivityParts<'a> {
     let now = app.task_clock_now();
-    let (label, tool_secs) = match running_tool(&side.entries, now) {
-        Some((name, secs)) => (running_tool_label(name), secs),
-        None => ("Thinking...".to_owned(), None),
-    };
+    let (label, tool_secs) = running_tools_summary(&side.entries, now)
+        .unwrap_or_else(|| ("Thinking...".to_owned(), None));
     ActivityParts::new(
         config.glyphs.spinner_frame(app.spinner_tick()),
         label,
@@ -576,23 +579,33 @@ pub(super) fn build_side_chat_activity_parts<'a>(
     )
 }
 
-fn running_tool(entries: &[TranscriptEntry], now: Instant) -> Option<(&str, Option<u64>)> {
-    entries
-        .iter()
-        .rev()
-        .take_while(|entry| !matches!(entry, TranscriptEntry::User(_)))
-        .find_map(|entry| match entry {
-            TranscriptEntry::ToolCall {
-                name,
-                started_at,
-                status: ToolCallStatus::Running(_),
-                ..
-            } => Some((
-                name.as_str(),
-                started_at.map(|start| now.saturating_duration_since(start).as_secs()),
-            )),
-            _ => None,
-        })
+fn running_tools_summary(
+    entries: &[TranscriptEntry],
+    now: Instant,
+) -> Option<(String, Option<u64>)> {
+    let mut count = 0usize;
+    let mut latest_name: Option<&str> = None;
+    let mut max_elapsed_secs: Option<u64> = None;
+
+    for (name, started_at) in current_turn_running_tools(entries) {
+        count += 1;
+        if latest_name.is_none() {
+            latest_name = Some(name);
+        }
+        if let Some(start) = started_at {
+            let secs = now.saturating_duration_since(start).as_secs();
+            max_elapsed_secs = max_elapsed_secs.max(Some(secs));
+        }
+    }
+
+    latest_name.map(|name| {
+        let label = if count > 1 {
+            format!("Running {count} tools...")
+        } else {
+            running_tool_label(name)
+        };
+        (label, max_elapsed_secs)
+    })
 }
 
 fn running_tool_label(name: &str) -> String {

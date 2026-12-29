@@ -625,6 +625,98 @@ fn activity_indicator_reconciles_turn_and_running_tool_elapsed_timers() {
 }
 
 #[test]
+fn activity_indicator_summarizes_concurrent_tools_and_transitions_on_completion() {
+    let base = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(base));
+    app.submit_user_message("run concurrent tools".into(), Vec::new());
+
+    app.set_task_clock_override(Some(base + Duration::from_secs(1)));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({ "path": "src/lib.rs" }),
+        summary: Some("src/lib.rs".into()),
+    });
+    app.set_task_clock_override(Some(base + Duration::from_secs(7)));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_2".into(),
+        name: "grep".into(),
+        arguments: serde_json::json!({ "pattern": "main" }),
+        summary: Some("main".into()),
+    });
+
+    app.set_task_clock_override(Some(base + Duration::from_secs(10)));
+    app.set_elapsed_turn_secs_override(Some(10));
+    let two_aligned = render_to_string(&app, 80, 12);
+    assert!(
+        two_aligned.contains("Running 2 tools... (10s)"),
+        "expected earliest tool elapsed (9s) to reconcile with turn (10s):\n{two_aligned}"
+    );
+
+    app.set_elapsed_turn_secs_override(Some(14));
+    let two_diverged = render_to_string(&app, 80, 12);
+    assert!(
+        two_diverged.contains("Running 2 tools... (turn 14s)"),
+        "expected `(turn 14s)` when turn exceeds earliest tool elapsed (9s) by >= 2s:\n{two_diverged}"
+    );
+
+    app.set_elapsed_turn_secs_override(Some(10));
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_1".into(),
+        name: "read".into(),
+        content: "fn main() {}".into(),
+        is_error: false,
+        display: None,
+    });
+    let one_remaining = render_to_string(&app, 80, 12);
+    assert!(
+        one_remaining.contains("Running grep... (turn 10s)"),
+        "expected remaining single tool label with its own 3s vs 10s elapsed:\n{one_remaining}"
+    );
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_2".into(),
+        name: "grep".into(),
+        content: "src/lib.rs:1".into(),
+        is_error: false,
+        display: None,
+    });
+    let none_remaining = render_to_string(&app, 80, 12);
+    assert!(
+        none_remaining.contains("Thinking... (10s)"),
+        "expected Thinking after final concurrent tool completes:\n{none_remaining}"
+    );
+
+    // A stale running tool before a User turn boundary must not inflate count or elapsed.
+    let mut bounded = test_app();
+    bounded.set_task_clock_override(Some(base));
+    bounded.submit_user_message("prior turn".into(), Vec::new());
+    bounded.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "stale_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "sleep 60" }),
+        summary: Some("sleep 60".into()),
+    });
+    bounded.set_task_clock_override(Some(base + Duration::from_secs(20)));
+    bounded.submit_user_message("current turn".into(), Vec::new());
+    bounded.set_task_clock_override(Some(base + Duration::from_secs(25)));
+    bounded.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "cur_1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({ "path": "src/lib.rs" }),
+        summary: Some("src/lib.rs".into()),
+    });
+    bounded.set_task_clock_override(Some(base + Duration::from_secs(30)));
+    bounded.set_elapsed_turn_secs_override(Some(10));
+    let bounded_screen = render_to_string(&bounded, 80, 12);
+    assert!(
+        bounded_screen.contains("Running read... (turn 10s)"),
+        "prior-turn running tool must not inflate count or max elapsed:\n{bounded_screen}"
+    );
+}
+
+#[test]
 fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_drop() {
     let now = Instant::now();
     let detach = DetachHandle::new();

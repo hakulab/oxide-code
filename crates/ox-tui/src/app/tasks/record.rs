@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ox_core::agent::AgentEvent;
 use ox_core::message::BackgroundNotification;
 use ox_core::plugin::{TaskFinalState, TaskFinishedParams, TaskStartedParams};
 use ox_core::subagent::{SpawnLifecycle, TeammateSnapshot, TeammateState};
@@ -192,27 +191,23 @@ impl BackgroundTaskRecord {
         }
     }
 
-    pub(super) fn apply_subagent_agent_event(&mut self, event: &AgentEvent) {
-        match event {
-            AgentEvent::ToolCallStart { name, .. } => {
-                if matches!(self.state, TaskState::Running(_)) {
-                    self.state = TaskState::Running(name.clone());
-                }
+    pub(super) fn sync_subagent_activity(
+        &mut self,
+        running_tool: Option<&str>,
+        done_turns: Option<usize>,
+    ) {
+        if let TaskState::Running(activity) = &mut self.state {
+            match running_tool {
+                Some(name) => name.clone_into(activity),
+                None => activity.clear(),
             }
-            AgentEvent::TextDelta(_) | AgentEvent::ThinkingDelta(_) => {
-                if let TaskState::Running(activity) = &mut self.state {
-                    activity.clear();
-                }
-            }
-            AgentEvent::Done { turns, .. } => {
-                if let TaskKind::Subagent {
-                    turns: cur_turns, ..
-                } = &mut self.kind
-                {
-                    *cur_turns = (*cur_turns).max(*turns);
-                }
-            }
-            _ => {}
+        }
+        if let Some(turns) = done_turns
+            && let TaskKind::Subagent {
+                turns: cur_turns, ..
+            } = &mut self.kind
+        {
+            *cur_turns = (*cur_turns).max(turns);
         }
     }
 
