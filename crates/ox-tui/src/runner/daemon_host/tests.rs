@@ -324,6 +324,7 @@ fn translate_session_update_routes_btw_mode_config_and_rewind() {
                     }],
                     effort: super::EffortUpdate::Set(ReasoningEffort::High),
                     mode: Some(SessionMode::Yolo),
+                    has_permission_classifier: None,
                 },
             },
         ),
@@ -359,6 +360,7 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
                 mode: None,
+                has_permission_classifier: None,
             },
         }
     );
@@ -376,6 +378,7 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
                 mode: None,
+                has_permission_classifier: None,
             },
         }
     );
@@ -393,9 +396,57 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Unchanged,
                 mode: Some(SessionMode::Plan),
+                has_permission_classifier: None,
             },
         }
     );
+}
+
+#[test]
+fn translate_config_option_update_extracts_permission_classifier_from_mode_options() {
+    let cases = [
+        (
+            "with_auto",
+            "auto",
+            json!([
+                { "value": "manual", "name": "Manual" },
+                { "value": "auto", "name": "Auto" }
+            ]),
+            SessionMode::Auto,
+            Some(true),
+        ),
+        (
+            "without_auto",
+            "manual",
+            json!([
+                { "value": "manual", "name": "Manual" },
+                { "value": "plan", "name": "Plan" }
+            ]),
+            SessionMode::Manual,
+            Some(false),
+        ),
+    ];
+    for (label, current, options, expected_mode, expected_classifier) in cases {
+        assert_eq!(
+            translate_update(&json!({
+                "sessionUpdate": "config_option_update",
+                "configOptions": [
+                    { "id": "mode", "currentValue": current, "options": options }
+                ]
+            })),
+            TranslatedSessionUpdate::ConfigOptionsUpdated {
+                session_id: "s1".to_owned(),
+                update: super::DaemonConfigUpdate {
+                    model: None,
+                    model_options: Vec::new(),
+                    effort: super::EffortUpdate::Unchanged,
+                    mode: Some(expected_mode),
+                    has_permission_classifier: expected_classifier,
+                },
+            },
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]
@@ -873,6 +924,7 @@ fn apply_daemon_host_event_covers_all_variants() {
             model_options: Vec::new(),
             effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
             mode: Some(SessionMode::Yolo),
+            has_permission_classifier: None,
         }),
         &mut app,
     );
@@ -948,6 +1000,7 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
             model_options: advertised.clone(),
             effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
             mode: Some(SessionMode::Yolo),
+            has_permission_classifier: None,
         }),
         &mut app,
     );
@@ -962,6 +1015,7 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
             model_options: Vec::new(),
             effort: super::EffortUpdate::Unchanged,
             mode: Some(SessionMode::Manual),
+            has_permission_classifier: None,
         }),
         &mut app,
     );
@@ -975,6 +1029,7 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
             model_options: Vec::new(),
             effort: super::EffortUpdate::Clear,
             mode: None,
+            has_permission_classifier: None,
         }),
         &mut app,
     );

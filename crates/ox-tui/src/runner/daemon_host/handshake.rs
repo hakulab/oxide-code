@@ -173,11 +173,15 @@ pub(super) fn extract_modes_and_config(
     config_options: Option<&Value>,
 ) -> DaemonConfigUpdate {
     let mut extracted = DaemonConfigUpdate::default();
-    if let Some(mode_id) = modes_val
-        .and_then(|m| m.get("currentModeId"))
-        .and_then(Value::as_str)
-    {
-        extracted.mode = mode_id.parse::<SessionMode>().ok();
+    if let Some(modes) = modes_val {
+        if let Some(mode_id) = modes.get("currentModeId").and_then(Value::as_str) {
+            extracted.mode = mode_id.parse::<SessionMode>().ok();
+        }
+        if let Some(available) = modes.get("availableModes").and_then(Value::as_array) {
+            extracted.has_permission_classifier = Some(available.iter().any(|entry| {
+                entry.get("id").and_then(Value::as_str) == Some(SessionMode::Auto.as_str())
+            }));
+        }
     }
     if let Some(opts) = config_options.and_then(Value::as_array) {
         let parsed = parse_config_options(opts);
@@ -186,6 +190,9 @@ pub(super) fn extract_modes_and_config(
         extracted.effort = parsed.effort;
         if extracted.mode.is_none() {
             extracted.mode = parsed.mode;
+        }
+        if extracted.has_permission_classifier.is_none() {
+            extracted.has_permission_classifier = parsed.has_permission_classifier;
         }
     }
     extracted
