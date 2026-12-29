@@ -145,12 +145,8 @@ impl GoalState {
             status: GoalStatus::Active,
             started_at_ms,
             rounds_started: 0,
-            max_rounds: overrides
-                .max_rounds
-                .or_else(|| config.effective_max_rounds()),
-            max_duration_secs: overrides
-                .max_duration_secs
-                .or_else(|| config.effective_max_duration_secs()),
+            max_rounds: overrides.max_rounds.or(config.max_rounds),
+            max_duration_secs: overrides.max_duration_secs.or(config.max_duration_secs),
             max_cost_usd: overrides.max_cost_usd.or(config.max_cost_usd),
             cumulative_cost_usd: 0.0,
             consecutive_errors: 0,

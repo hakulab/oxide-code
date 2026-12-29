@@ -277,20 +277,6 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn close_previous_side_session<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-    next_session_id: Option<&str>,
-) {
-    ctx.state.active_side.cancel_and_clear();
-    let Some(side) = ctx.app.side_chat() else {
-        return;
-    };
-    let previous = side.session_id.clone();
-    if previous.is_none() || previous.as_deref() != next_session_id {
-        ctx.host.close_side_session(previous.as_deref());
-    }
-}
-
 async fn open_persisted_side_chat<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     session_id: &str,
@@ -341,6 +327,20 @@ async fn open_persisted_side_chat<B: Backend, H: RunnerHost<B>>(
             ctx.app
                 .push_system_message(format!("failed to load side chat {session_id}: {err}"));
         }
+    }
+}
+
+fn close_previous_side_session<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    next_session_id: Option<&str>,
+) {
+    ctx.state.active_side.cancel_and_clear();
+    let Some(side) = ctx.app.side_chat() else {
+        return;
+    };
+    let previous = side.session_id.clone();
+    if previous.is_none() || previous.as_deref() != next_session_id {
+        ctx.host.close_side_session(previous.as_deref());
     }
 }
 

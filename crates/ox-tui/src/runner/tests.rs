@@ -183,6 +183,7 @@ pub(super) struct TestHost<'a, B: Backend> {
     ensure_session: BoxedEnsureSession<'a>,
     ensure_session_async: Option<BoxedAsyncEnsureSession<'a>>,
     detach_session: BoxedDetachSession<'a>,
+    close_side_session: Box<dyn FnMut(Option<String>) + 'a>,
     open_editor: BoxedEditor<'a, B>,
     fork_session: BoxedFork<'a>,
     switch_session: BoxedSwitch<'a>,
@@ -233,6 +234,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             ensure_session: Box::new(|_, _, _| Ok(None)),
             ensure_session_async: None,
             detach_session: Box::new(|| {}),
+            close_side_session: Box::new(|_| {}),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| bail!("no session store configured")),
@@ -364,6 +366,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn detach_session(&mut self) {
         (self.detach_session)();
+    }
+
+    fn close_side_session(&mut self, session_id: Option<&str>) {
+        (self.close_side_session)(session_id.map(str::to_owned));
     }
 
     fn open_editor(

@@ -594,6 +594,32 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
     )
     .await;
 
+    let mut uncapped = store.load("session-cost").expect("load").expect("state");
+    uncapped.status = GoalStatus::Active;
+    uncapped.rounds_started = 100;
+    uncapped.started_at_ms = 0;
+    uncapped.max_rounds = None;
+    uncapped.max_duration_secs = None;
+    uncapped.max_cost_usd = None;
+    store.save("session-cost", &uncapped).expect("save");
+    let mut on_continue = |_: HostCompleteParams| {
+        Ok(HostCompleteResult {
+            content: r#"{"verdict":"continue","reason":"more work","next_step":"keep going"}"#
+                .to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp").with_session_id(Some("session-cost".to_owned())),
+            Some(&mut on_continue),
+        )
+        .await;
+    assert!(res.block);
+    assert_eq!(res.reason.as_deref(), Some("keep going"));
+    let notice = harness.notices.last().expect("uncapped goal notice");
+    assert_eq!(notice.message.as_deref(), Some("Goal active (round 101)"));
+
     harness.shutdown().await;
 }
 

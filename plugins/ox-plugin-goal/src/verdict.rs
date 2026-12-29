@@ -509,6 +509,18 @@ mod tests {
         assert!(goal_prompt.contains("- Tests green"));
         assert!(goal_prompt.contains("Check formatting too."));
 
+        let uncapped = GoalState::new(
+            "Keep polishing".to_owned(),
+            &GoalConfig::default(),
+            GoalBudgetOverrides::default(),
+            0,
+        );
+        let uncapped_prompt =
+            build_goal_verifier_prompt(&uncapped, 120, Some("Progress"), &messages, None);
+        assert!(uncapped_prompt.contains("Round: 1 (no cap)"));
+        assert!(uncapped_prompt.contains("Elapsed: 120s (no cap)"));
+        assert!(uncapped_prompt.contains("Cumulative cost: $0.0000 (no cap)"));
+
         let gate_prompt = build_completeness_gate_prompt(
             Some("Add unit tests"),
             Some("Added tests"),

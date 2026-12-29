@@ -333,16 +333,15 @@ impl DaemonPump {
         if self.read_only {
             return true;
         }
-        let target = session_id.or_else(|| self.side_session_id.clone());
-        if target.is_some() && self.side_session_id == target {
-            self.side_session_id = None;
-        }
-        if target.is_some() && self.active_side_session_id == target {
-            self.active_side_session_id = None;
-        }
-        let Some(sid) = target else {
+        let Some(sid) = session_id.or_else(|| self.side_session_id.clone()) else {
             return true;
         };
+        if self.side_session_id.as_deref() == Some(sid.as_str()) {
+            self.side_session_id = None;
+        }
+        if self.active_side_session_id.as_deref() == Some(sid.as_str()) {
+            self.active_side_session_id = None;
+        }
         _ = self.active_side_streams.remove(&sid);
         self.close_session_if_last(sid).await
     }

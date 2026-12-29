@@ -11,9 +11,9 @@ nix build '.#ox-plugin-goal'
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-goal` under `name = "goal"` with `timeout_ms = 0` whenever the binary is installed, and stays idle until `/goal <objective>` is invoked or `[completeness_gate]` is enabled. Set `enabled = false` under `[[plugins]]` to opt out.
+`ox` auto-enables `ox-plugin-goal` under `name = "goal"` with `timeout_ms = 0` whenever the binary is installed. The plugin stays idle until `/goal <objective>` is invoked or `[completeness_gate]` is enabled. Set `enabled = false` under `[[plugins]]` to opt out.
 
-Optional configuration files are layered automatically when present:
+Optional configuration sources are layered automatically when present:
 
 - `$XDG_CONFIG_HOME/ox/goal.toml` is passed via `--config` (Layer 1).
 - Trusted `<workdir>/.ox/goal.toml` is passed via `--overlay` (Layer 2).

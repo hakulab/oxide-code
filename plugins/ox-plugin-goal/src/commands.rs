@@ -351,9 +351,10 @@ pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
     };
     let status = state.status;
     let objective = &state.objective;
+    let rounds_started = state.rounds_started;
     let rounds = match state.max_rounds {
-        Some(cap) => format!("{} / {cap}", state.rounds_started),
-        None => state.rounds_started.to_string(),
+        Some(cap) => format!("{rounds_started} / {cap}"),
+        None => rounds_started.to_string(),
     };
 
     let mut out = String::new();

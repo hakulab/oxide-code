@@ -392,17 +392,6 @@ fn resolve_effective_plugins_auto_enables_tools_with_unbounded_default_timeout()
 }
 
 #[test]
-fn resolve_effective_plugins_gates_layered_plugins_on_trust_files_inline_config_and_enabled() {
-    assert_layered_plugin_gating(
-        "guard",
-        "ox-plugin-guard",
-        "guard.toml",
-        "rules = []\n",
-        &json!({ "rules": [{ "event": "Stop", "prompt": "Check." }] }),
-    );
-}
-
-#[test]
 fn resolve_effective_plugins_auto_enables_goal_and_layers_trusted_configs() {
     let workdir = TempDir::new().expect("workdir");
     let exe_dir = TempDir::new().expect("exe dir");
@@ -474,17 +463,12 @@ fn resolve_effective_plugins_auto_enables_goal_and_layers_trusted_configs() {
     );
 }
 
-fn assert_layered_plugin_gating(
-    name: &str,
-    binary: &str,
-    filename: &str,
-    file_body: &str,
-    inline_config: &Value,
-) {
+#[test]
+fn resolve_effective_plugins_gates_layered_plugins_on_trust_files_inline_config_and_enabled() {
     let workdir = TempDir::new().expect("workdir");
     let exe_dir = TempDir::new().expect("exe dir");
     let xdg_dir = TempDir::new().expect("xdg dir");
-    let bin = write_executable(exe_dir.path(), binary);
+    let bin = write_executable(exe_dir.path(), "ox-plugin-guard");
     let bin_str = bin.to_string_lossy().into_owned();
 
     let base_ctx = PluginDiscoveryContext {
@@ -499,8 +483,8 @@ fn assert_layered_plugin_gating(
 
     let project_ox = workdir.path().join(".ox");
     std::fs::create_dir_all(&project_ox).expect("create .ox");
-    let project_cfg = project_ox.join(filename);
-    std::fs::write(&project_cfg, file_body).expect("write project config");
+    let project_cfg = project_ox.join("guard.toml");
+    std::fs::write(&project_cfg, "rules = []\n").expect("write project config");
     assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
 
     let trusted_ctx = PluginDiscoveryContext {
@@ -509,7 +493,7 @@ fn assert_layered_plugin_gating(
     };
     let trusted_resolved = resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
     assert_eq!(trusted_resolved.len(), 1);
-    assert_eq!(trusted_resolved[0].name, name);
+    assert_eq!(trusted_resolved[0].name, "guard");
     assert_eq!(trusted_resolved[0].timeout_ms, Some(0));
     assert_eq!(
         trusted_resolved[0].command,
@@ -522,8 +506,8 @@ fn assert_layered_plugin_gating(
 
     let user_ox = xdg_dir.path().join("ox");
     std::fs::create_dir_all(&user_ox).expect("create user ox dir");
-    let user_cfg = user_ox.join(filename);
-    std::fs::write(&user_cfg, file_body).expect("write user config");
+    let user_cfg = user_ox.join("guard.toml");
+    std::fs::write(&user_cfg, "rules = []\n").expect("write user config");
 
     let xdg_resolved = resolve_effective_plugins_with_ctx(&[], &base_ctx);
     assert_eq!(xdg_resolved.len(), 1);
@@ -551,7 +535,7 @@ fn assert_layered_plugin_gating(
 
     let disabled = vec![PluginConfig {
         enabled: Some(false),
-        ..plugin_entry(name)
+        ..plugin_entry("guard")
     }];
     assert_eq!(
         resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
@@ -564,12 +548,12 @@ fn assert_layered_plugin_gating(
     };
     for entry in [
         PluginConfig {
-            config: inline_config.clone(),
-            ..plugin_entry(name)
+            config: json!({ "rules": [{ "event": "Stop", "prompt": "Check." }] }),
+            ..plugin_entry("guard")
         },
         PluginConfig {
             enabled: Some(true),
-            ..plugin_entry(name)
+            ..plugin_entry("guard")
         },
     ] {
         let resolved = resolve_effective_plugins_with_ctx(&[entry], &no_files_ctx);

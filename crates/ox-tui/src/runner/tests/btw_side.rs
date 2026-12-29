@@ -8,7 +8,7 @@ use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::session::SessionStore;
+use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::{ModelResolution, SpawnRun};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::Terminal;
@@ -999,4 +999,95 @@ fn spawn_side_error_driver(
         tokio::task::yield_now().await;
         drop(ev_tx);
     })
+}
+
+#[tokio::test]
+async fn replacing_and_clearing_side_chat_closes_previous_session_but_reopening_same_does_not() {
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let (mut app, store) = app_with_parent_session();
+    let parent_id = app.session_id().expect("parent session id").to_owned();
+    let child_a = {
+        let guard = store.lock().expect("lock store");
+        guard
+            .fork_session(&parent_id, ForkPoint::Head)
+            .expect("fork child_a")
+    };
+    let child_b = {
+        let guard = store.lock().expect("lock store");
+        guard
+            .fork_session(&parent_id, ForkPoint::Head)
+            .expect("fork child_b")
+    };
+
+    let closed = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let closed_hook = Arc::clone(&closed);
+    let child_b_for_fork = child_b.clone();
+    let mut host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |_src, _at, _title| {
+            Ok(Some(ox_core::subagent::ForkedSession {
+                record: child_b_for_fork.clone(),
+                messages: Vec::new(),
+            }))
+        }),
+        close_side_session: Box::new(move |sid| {
+            closed_hook.lock().expect("lock closed").push(sid);
+        }),
+        ..TestHost::default()
+    };
+    let mut state =
+        crate::runner::state::LoopState::new::<TestBackend, _>((120, 30), &mut app, &host);
+
+    let mut ctx = crate::runner::LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut host,
+    };
+
+    // Open persisted child_a, then reopen the exact same session -> must NOT close it.
+    _ = crate::runner::handle_app_action(
+        &mut ctx,
+        AppAction::OpenSideChat {
+            topic: None,
+            session_id: Some(child_a.id.clone()),
+        },
+    )
+    .await
+    .expect("open child_a");
+    _ = crate::runner::handle_app_action(
+        &mut ctx,
+        AppAction::OpenSideChat {
+            topic: None,
+            session_id: Some(child_a.id.clone()),
+        },
+    )
+    .await
+    .expect("reopen child_a");
+    assert!(closed.lock().expect("lock").is_empty());
+
+    // Replace with a new /side fork -> closes child_a.
+    _ = crate::runner::handle_app_action(
+        &mut ctx,
+        AppAction::OpenSideChat {
+            topic: Some("Side B".to_owned()),
+            session_id: None,
+        },
+    )
+    .await
+    .expect("replace with child_b");
+    assert_eq!(
+        closed.lock().expect("lock").as_slice(),
+        &[Some(child_a.id.clone())]
+    );
+
+    // /clear closes child_b.
+    _ = crate::runner::handle_app_action(&mut ctx, AppAction::Clear)
+        .await
+        .expect("clear");
+    assert!(ctx.app.side_chat().is_none());
+    assert_eq!(
+        closed.lock().expect("lock").as_slice(),
+        &[Some(child_a.id), Some(child_b.id)]
+    );
 }

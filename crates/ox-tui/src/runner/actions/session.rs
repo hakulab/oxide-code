@@ -423,7 +423,7 @@ fn close_active_side_chat<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_
     let had_side = ctx.app.side_chat().is_some();
     let session_id = ctx.app.close_side_chat();
     ctx.state.active_side.cancel_and_clear();
-    if had_side || session_id.is_some() {
+    if had_side {
         ctx.host.close_side_session(session_id.as_deref());
     }
 }

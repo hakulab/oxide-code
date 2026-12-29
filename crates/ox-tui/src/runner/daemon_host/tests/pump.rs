@@ -2150,8 +2150,9 @@ async fn lazy_session_new_emits_config_options_and_queries_context_metadata() {
     );
 }
 
-#[tokio::test]
-async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
+async fn connect_with_forked_side_chat(
+    apply_bound_event: bool,
+) -> (MockDaemon, DaemonRunnerHost, App) {
     let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
     let client = daemon.connect().await;
     let mut res = DaemonRunnerHost::connect(
@@ -2167,7 +2168,7 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
     let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
     app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
 
-    let mut first = RunnerHost::<TestBackend>::start_side_turn(
+    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
         &mut res.host,
         Vec::new(),
         "first".to_owned(),
@@ -2176,23 +2177,32 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
     )
     .await
     .expect("first side turn");
-    while let Some(ev) = first.stream.next().await {
+    while let Some(ev) = turn.stream.next().await {
         if matches!(ev, AgentEvent::Done { .. }) {
             break;
         }
     }
 
-    loop {
-        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
-            .await
-            .expect("side bound timeout")
-            .expect("daemon channel open");
-        let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
-        _ = apply_daemon_host_event(ev, &mut app);
-        if is_bound {
-            break;
+    if apply_bound_event {
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+                .await
+                .expect("side bound timeout")
+                .expect("daemon channel open");
+            let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
+            _ = apply_daemon_host_event(ev, &mut app);
+            if is_bound {
+                break;
+            }
         }
     }
+
+    (daemon, res.host, app)
+}
+
+#[tokio::test]
+async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
+    let (daemon, mut host, app) = connect_with_forked_side_chat(true).await;
 
     let bound_sid = app
         .side_chat()
@@ -2201,7 +2211,7 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
     assert_eq!(bound_sid, "s-side-fork");
 
     let mut second = RunnerHost::<TestBackend>::start_side_turn(
-        &mut res.host,
+        &mut host,
         Vec::new(),
         "second".to_owned(),
         Some(bound_sid),
@@ -2215,7 +2225,7 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
         }
     }
 
-    _ = res.host.finish().await;
+    _ = host.finish().await;
 
     let fork_count = daemon
         .methods()
@@ -2227,76 +2237,47 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
 
 #[tokio::test]
 async fn side_close_sends_session_close_if_last_client_for_forked_side_session() {
-    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
-    let client = daemon.connect().await;
-    let mut res = DaemonRunnerHost::connect(
-        client,
-        default_daemon_opts(DaemonSessionStartup::New),
-        None,
-        false,
-    )
-    .await
-    .expect("connect");
-    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
-    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
-    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+    for apply_bound_event in [true, false] {
+        let (daemon, mut host, mut app) = connect_with_forked_side_chat(apply_bound_event).await;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+        let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &host);
 
-    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
-    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
-        &mut res.host,
-        Vec::new(),
-        "first".to_owned(),
-        None,
-        CancellationToken::new(),
-    )
-    .await
-    .expect("side turn");
-    while let Some(ev) = turn.stream.next().await {
-        if matches!(ev, AgentEvent::Done { .. }) {
-            break;
-        }
+        let side_id = app.close_side_chat();
+        assert_eq!(
+            side_id.as_deref(),
+            apply_bound_event.then_some("s-side-fork")
+        );
+        let mut ctx = LoopContext {
+            terminal: &mut terminal,
+            app: &mut app,
+            state: &mut state,
+            host: &mut host,
+        };
+        _ = handle_app_action(
+            &mut ctx,
+            AppAction::CloseSideChat {
+                session_id: side_id,
+            },
+        )
+        .await
+        .expect("close side chat");
+
+        _ = host.finish().await;
+
+        let recorded = daemon.recorded.lock().expect("lock");
+        let close_count = recorded
+            .iter()
+            .filter(|(m, p)| {
+                m == SESSION_CLOSE_METHOD
+                    && p["sessionId"] == "s-side-fork"
+                    && p["ifLastClient"] == true
+            })
+            .count();
+        assert_eq!(
+            close_count, 1,
+            "apply_bound_event={apply_bound_event}: expected 1 session/close for s-side-fork, got: {recorded:?}"
+        );
     }
-    loop {
-        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
-            .await
-            .expect("side bound timeout")
-            .expect("daemon channel open");
-        let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
-        _ = apply_daemon_host_event(ev, &mut app);
-        if is_bound {
-            break;
-        }
-    }
-
-    let side_id = app.close_side_chat();
-    assert_eq!(side_id.as_deref(), Some("s-side-fork"));
-    let mut ctx = LoopContext {
-        terminal: &mut terminal,
-        app: &mut app,
-        state: &mut state,
-        host: &mut res.host,
-    };
-    _ = handle_app_action(
-        &mut ctx,
-        AppAction::CloseSideChat {
-            session_id: side_id,
-        },
-    )
-    .await
-    .expect("close side chat");
-
-    _ = res.host.finish().await;
-
-    let recorded = daemon.recorded.lock().expect("lock");
-    assert!(
-        recorded.iter().any(|(m, p)| {
-            m == SESSION_CLOSE_METHOD
-                && p["sessionId"] == "s-side-fork"
-                && p["ifLastClient"] == true
-        }),
-        "expected session/close for s-side-fork, got: {recorded:?}"
-    );
 }
 
 #[tokio::test]
@@ -2377,68 +2358,36 @@ async fn cancelled_lazy_side_fork_closes_forked_session_without_leaking() {
 
 #[tokio::test]
 async fn quit_with_open_side_chat_closes_side_and_primary_sessions() {
-    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
-    let client = daemon.connect().await;
-    let mut res = DaemonRunnerHost::connect(
-        client,
-        default_daemon_opts(DaemonSessionStartup::New),
-        None,
-        false,
-    )
-    .await
-    .expect("connect");
-    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).unwrap();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
-    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
-    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+    for apply_bound_event in [true, false] {
+        let (daemon, mut host, mut app) = connect_with_forked_side_chat(apply_bound_event).await;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+        let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &host);
 
-    app.open_side_chat(None, "Side".to_owned(), Vec::new(), 0);
-    let mut turn = RunnerHost::<TestBackend>::start_side_turn(
-        &mut res.host,
-        Vec::new(),
-        "first".to_owned(),
-        None,
-        CancellationToken::new(),
-    )
-    .await
-    .expect("side turn");
-    while let Some(ev) = turn.stream.next().await {
-        if matches!(ev, AgentEvent::Done { .. }) {
-            break;
-        }
-    }
-    loop {
-        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+        let mut ctx = LoopContext {
+            terminal: &mut terminal,
+            app: &mut app,
+            state: &mut state,
+            host: &mut host,
+        };
+        _ = handle_app_action(&mut ctx, AppAction::Quit)
             .await
-            .expect("side bound timeout")
-            .expect("daemon channel open");
-        let is_bound = matches!(ev, DaemonHostEvent::SideSessionBound { .. });
-        _ = apply_daemon_host_event(ev, &mut app);
-        if is_bound {
-            break;
+            .expect("quit");
+
+        _ = host.finish().await;
+
+        let recorded = daemon.recorded.lock().expect("lock");
+        for sid in ["s-side-fork", "s-new"] {
+            let count = recorded
+                .iter()
+                .filter(|(m, p)| {
+                    m == SESSION_CLOSE_METHOD && p["sessionId"] == sid && p["ifLastClient"] == true
+                })
+                .count();
+            assert_eq!(
+                count, 1,
+                "apply_bound_event={apply_bound_event}: expected 1 session/close for {sid}, got: {recorded:?}"
+            );
         }
-    }
-
-    let mut ctx = LoopContext {
-        terminal: &mut terminal,
-        app: &mut app,
-        state: &mut state,
-        host: &mut res.host,
-    };
-    _ = handle_app_action(&mut ctx, AppAction::Quit)
-        .await
-        .expect("quit");
-
-    _ = res.host.finish().await;
-
-    let recorded = daemon.recorded.lock().expect("lock");
-    for sid in ["s-side-fork", "s-new"] {
-        assert!(
-            recorded.iter().any(|(m, p)| {
-                m == SESSION_CLOSE_METHOD && p["sessionId"] == sid && p["ifLastClient"] == true
-            }),
-            "expected session/close for {sid}, got: {recorded:?}"
-        );
     }
 }
 

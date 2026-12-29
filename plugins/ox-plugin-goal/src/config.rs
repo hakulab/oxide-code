@@ -300,16 +300,6 @@ impl GoalConfig {
         }
     }
 
-    /// Returns the effective default `max_rounds` (`None` means unlimited).
-    pub const fn effective_max_rounds(&self) -> Option<u32> {
-        self.max_rounds
-    }
-
-    /// Returns the effective default `max_duration_secs` (`None` means unlimited).
-    pub const fn effective_max_duration_secs(&self) -> Option<u64> {
-        self.max_duration_secs
-    }
-
     /// Returns the effective default `cooldown_secs`.
     pub fn effective_cooldown_secs(&self) -> u64 {
         self.cooldown_secs.unwrap_or(DEFAULT_COOLDOWN_SECS)
@@ -358,10 +348,10 @@ mod tests {
         base.merge_override(override_cfg);
         base.validate().expect("merged config must remain valid");
 
-        assert_eq!(base.effective_max_rounds(), Some(40));
-        assert_eq!(base.effective_max_duration_secs(), Some(7200));
-        assert_eq!(GoalConfig::default().effective_max_rounds(), None);
-        assert_eq!(GoalConfig::default().effective_max_duration_secs(), None);
+        assert_eq!(base.max_rounds, Some(40));
+        assert_eq!(base.max_duration_secs, Some(7200));
+        assert_eq!(GoalConfig::default().max_rounds, None);
+        assert_eq!(GoalConfig::default().max_duration_secs, None);
         assert_eq!(base.max_cost_usd, Some(5.0));
         assert_eq!(base.verifier_model.as_deref(), Some("test-model"));
         assert_eq!(base.verifier_profile, None);
