@@ -844,56 +844,7 @@ async fn parallel_wave_deduplicates_failed_http_reconnect() {
 
 #[tokio::test]
 async fn single_http_tool_call_timeout_does_not_reconnect_open_client() {
-    let init_calls = Arc::new(AtomicUsize::new(0));
-    let slow_release = Arc::new(Notify::new());
-
-    let init_hook = Arc::clone(&init_calls);
-    let release_hook = Arc::clone(&slow_release);
-
-    let server = AsyncMcpTestServer::start(move |body| {
-        let init_calls = Arc::clone(&init_hook);
-        let slow_release = Arc::clone(&release_hook);
-        async move {
-            let rpc_method = body["method"].as_str().unwrap_or("");
-            let id = body.get("id").cloned().unwrap_or(Value::Null);
-            match rpc_method {
-                "initialize" => {
-                    init_calls.fetch_add(1, Ordering::SeqCst);
-                    mcp_init_reply(&id, "timeout-srv", &json!({ "tools": {} }))
-                }
-
-                "notifications/initialized" | "notifications/cancelled" => {
-                    AsyncMcpResponse::empty(202)
-                }
-
-                "tools/list" => AsyncMcpResponse::json(
-                    200,
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "tools": [
-                                { "name": "slow", "description": "Slow", "inputSchema": { "type": "object" } },
-                                { "name": "fast", "description": "Fast", "inputSchema": { "type": "object" } }
-                            ]
-                        }
-                    }),
-                ),
-
-                "tools/call" => match body["params"]["name"].as_str().unwrap_or("") {
-                    "slow" => {
-                        slow_release.notified().await;
-                        mcp_text_reply(&id, "slow-done")
-                    }
-                    "fast" => mcp_text_reply(&id, "fast-ok"),
-                    _ => AsyncMcpResponse::empty(400),
-                },
-
-                _ => AsyncMcpResponse::empty(400),
-            }
-        }
-    })
-    .await;
+    let (server, init_calls, slow_release) = start_timeout_tool_server().await;
 
     let McpServerConfig::Http(mut http_cfg) = http_server_config(server.url()) else {
         unreachable!("http_server_config returns Http");
@@ -1125,4 +1076,69 @@ async fn mount_flaky_mid_session_server(
         .await;
 
     (init_calls, tool_calls, prompt_calls)
+}
+
+async fn start_timeout_tool_server() -> (AsyncMcpTestServer, Arc<AtomicUsize>, Arc<Notify>) {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let slow_release = Arc::new(Notify::new());
+
+    let init_hook = Arc::clone(&init_calls);
+    let release_hook = Arc::clone(&slow_release);
+
+    let server = AsyncMcpTestServer::start(move |body| {
+        let init_calls = Arc::clone(&init_hook);
+        let slow_release = Arc::clone(&release_hook);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => {
+                    init_calls.fetch_add(1, Ordering::SeqCst);
+                    mcp_init_reply(&id, "timeout-srv", &json!({ "tools": {} }))
+                }
+
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+
+                "tools/list" => AsyncMcpResponse::json(
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "slow",
+                                    "description": "Blocks past request timeout",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                },
+                                {
+                                    "name": "fast",
+                                    "description": "Returns immediately",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                }
+                            ]
+                        }
+                    }),
+                ),
+
+                "tools/call" => match body["params"]["name"].as_str().unwrap_or("") {
+                    "slow" => {
+                        slow_release.notified().await;
+                        mcp_text_reply(&id, "slow-done")
+                    }
+                    "fast" => mcp_text_reply(&id, "fast-ok"),
+                    _ => AsyncMcpResponse::empty(400),
+                },
+
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    (server, init_calls, slow_release)
 }
