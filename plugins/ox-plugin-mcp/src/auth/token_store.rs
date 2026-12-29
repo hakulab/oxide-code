@@ -523,6 +523,63 @@ mod tests {
         holder.await.expect("holder finished");
     }
 
+    #[tokio::test]
+    async fn token_store_exclusive_lock_honors_cancellation() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("tokens.json");
+        let store = TokenStore::new(store_path).with_lock_timeout(Duration::from_secs(5));
+
+        let pre_cancelled = CancellationToken::new();
+        pre_cancelled.cancel();
+        let err = store
+            .with_exclusive_lock(&pre_cancelled, |_guard| async {
+                Ok::<(), TokenStoreError>(())
+            })
+            .await
+            .expect_err("pre-cancelled lock must fail");
+        assert!(matches!(err, TokenStoreError::Cancelled));
+
+        let (acquired_tx, acquired_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let holder_store = store.clone();
+        let holder = tokio::spawn(async move {
+            let cancel = CancellationToken::new();
+            holder_store
+                .with_exclusive_lock(&cancel, move |guard| async move {
+                    _ = acquired_tx.send(());
+                    _ = release_rx.await;
+                    drop(guard);
+                    Ok::<(), TokenStoreError>(())
+                })
+                .await
+                .expect("holder lock");
+        });
+
+        acquired_rx.await.expect("holder acquired lock");
+        let cancel = CancellationToken::new();
+        let cancel_contender = cancel.clone();
+        let contender = tokio::spawn(async move {
+            store
+                .with_exclusive_lock(&cancel_contender, |_guard| async {
+                    Ok::<(), TokenStoreError>(())
+                })
+                .await
+        });
+
+        tokio::task::yield_now().await;
+        cancel.cancel();
+
+        let err = tokio::time::timeout(Duration::from_secs(5), contender)
+            .await
+            .expect("cancelled contender timed out")
+            .expect("join contender")
+            .expect_err("contended cancelled lock must fail");
+        assert!(matches!(err, TokenStoreError::Cancelled));
+
+        _ = release_tx.send(());
+        holder.await.expect("holder finished");
+    }
+
     fn sample_token(access: &str) -> StoredToken {
         StoredToken {
             access_token: access.to_owned(),
