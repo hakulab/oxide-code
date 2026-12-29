@@ -1692,18 +1692,21 @@ mod tests {
 
         let cases = [
             (
+                "--no-daemon only",
                 true,
                 None,
                 "--detach cannot be used with --no-daemon",
                 "OX_NO_DAEMON",
             ),
             (
+                "OX_NO_DAEMON only",
                 false,
                 Some("1"),
                 "OX_NO_DAEMON",
                 "--detach cannot be used with --no-daemon",
             ),
             (
+                "--no-daemon overrides OX_NO_DAEMON",
                 true,
                 Some("1"),
                 "--detach cannot be used with --no-daemon",
@@ -1711,12 +1714,12 @@ mod tests {
             ),
         ];
 
-        for (no_daemon, env_val, expected, forbidden) in cases {
+        for (label, no_daemon, env_val, expected, forbidden) in cases {
             let flags = DaemonFlags {
                 no_daemon,
                 ..DaemonFlags::default()
             };
-            let err = resolve_daemon_client_target_with(
+            let Err(err) = resolve_daemon_client_target_with(
                 DaemonClientTargetRequest {
                     flags: &flags,
                     detach: true,
@@ -1732,13 +1735,17 @@ mod tests {
                         .flatten()
                         .map(str::to_owned)
                 },
-            )
-            .expect_err("--detach with disabled daemon must error");
+            ) else {
+                panic!("case `{label}`: --detach with disabled daemon must error");
+            };
             let msg = err.to_string();
-            assert!(msg.contains(expected), "expected `{expected}` in `{msg}`");
+            assert!(
+                msg.contains(expected),
+                "case `{label}`: expected `{expected}` in `{msg}`"
+            );
             assert!(
                 !msg.contains(forbidden),
-                "unexpected `{forbidden}` in `{msg}`"
+                "case `{label}`: unexpected `{forbidden}` in `{msg}`"
             );
         }
     }

@@ -161,6 +161,8 @@ export XDG_CACHE_HOME="$tmp_dir/cache"
 export XDG_RUNTIME_DIR="$tmp_dir/run"
 
 unset \
+  AGENT_MEMORY_CACHE_DIR \
+  AGENT_MEMORY_DIR \
   OX_CONFIG \
   OX_DAEMON_SOCKET \
   OX_LOG \
@@ -172,9 +174,7 @@ unset \
   OX_STATS_REPORT_DIR \
   OX_STATUSLINE_SOCK \
   RUST_LOG \
-  XDG_DATA_DIRS \
-  AGENT_MEMORY_DIR \
-  AGENT_MEMORY_CACHE_DIR
+  XDG_DATA_DIRS
 
 cd "$workdir"
 
