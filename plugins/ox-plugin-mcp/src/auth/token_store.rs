@@ -3,24 +3,25 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::future::Future;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ox_sys::fs::{
-    acquire_private_lock, atomic_write_private, ensure_private_parent_dir, lock_path_for,
+    atomic_write_private, ensure_private_parent_dir, lock_path_for, open_private_lock_file,
     read_optional,
 };
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 /// Environment variable overriding the default token store file path (primarily for tests).
 pub(crate) const TOKEN_STORE_PATH_ENV: &str = "OX_MCP_TOKEN_STORE";
 
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const TOKEN_STORE_VERSION: u32 = 1;
 
 /// Errors returned while reading, writing, or locking the OAuth token store.
@@ -29,6 +30,9 @@ pub(crate) enum TokenStoreError {
     /// Could not determine a state directory for persisting tokens.
     #[error("unable to determine XDG state directory for OAuth token store")]
     NoStateDir,
+    /// Waiting for the exclusive lock file was cancelled.
+    #[error("OAuth token store lock acquisition cancelled")]
+    Cancelled,
     /// Timed out waiting for the exclusive lock file.
     #[error("timed out waiting for OAuth token store lock `{}`", path.display())]
     LockTimeout {
@@ -178,14 +182,16 @@ impl TokenStore {
     #[cfg(test)]
     pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
         let key = key.to_owned();
-        self.with_exclusive_lock(move |guard| async move { guard.get(&key) })
+        let cancel = CancellationToken::new();
+        self.with_exclusive_lock(&cancel, move |guard| async move { guard.get(&key) })
             .await
     }
 
     /// Persists `token` under `key` with an exclusive lock and atomic `0600` write.
     pub(crate) async fn save(&self, key: &str, token: StoredToken) -> Result<(), TokenStoreError> {
         let key = key.to_owned();
-        self.with_exclusive_lock(move |guard| async move { guard.set(key, token) })
+        let cancel = CancellationToken::new();
+        self.with_exclusive_lock(&cancel, move |guard| async move { guard.set(key, token) })
             .await
     }
 
@@ -193,7 +199,8 @@ impl TokenStore {
     #[cfg(test)]
     pub(crate) async fn delete(&self, key: &str) -> Result<bool, TokenStoreError> {
         let key = key.to_owned();
-        self.with_exclusive_lock(move |guard| async move { guard.remove(&key) })
+        let cancel = CancellationToken::new();
+        self.with_exclusive_lock(&cancel, move |guard| async move { guard.remove(&key) })
             .await
     }
 
@@ -201,22 +208,31 @@ impl TokenStore {
     ///
     /// Callers must re-read disk state through [`TokenStoreGuard`] after entering `f` so
     /// concurrent `ox` processes observe updates written by a preceding lock holder.
-    pub(crate) async fn with_exclusive_lock<T, E, Fut, F>(&self, f: F) -> Result<T, E>
+    pub(crate) async fn with_exclusive_lock<T, E, Fut, F>(
+        &self,
+        cancel: &CancellationToken,
+        f: F,
+    ) -> Result<T, E>
     where
         E: From<TokenStoreError>,
         F: FnOnce(TokenStoreGuard) -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
+        if cancel.is_cancelled() {
+            return Err(E::from(TokenStoreError::Cancelled));
+        }
+
         let path = self.path.clone();
         let lock_path = lock_path_for(&self.path);
         let timeout = self.lock_timeout;
+        let lock_cancel = cancel.clone();
 
         let lock_file = tokio::task::spawn_blocking(move || {
             ensure_private_parent_dir(&path).map_err(|source| TokenStoreError::Io {
                 path: path.clone(),
                 source,
             })?;
-            acquire_exclusive_lock(&lock_path, timeout)
+            acquire_exclusive_lock(&lock_path, timeout, &lock_cancel)
         })
         .await
         .map_err(|err| {
@@ -269,19 +285,41 @@ fn resolve_default_store_path(
         .ok_or(TokenStoreError::NoStateDir)
 }
 
-fn acquire_exclusive_lock(lock_path: &Path, timeout: Duration) -> Result<File, TokenStoreError> {
-    acquire_private_lock(lock_path, timeout).map_err(|source| {
-        if source.kind() == ErrorKind::TimedOut {
-            TokenStoreError::LockTimeout {
-                path: lock_path.to_path_buf(),
+fn acquire_exclusive_lock(
+    lock_path: &Path,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<File, TokenStoreError> {
+    if cancel.is_cancelled() {
+        return Err(TokenStoreError::Cancelled);
+    }
+    let file = open_private_lock_file(lock_path).map_err(|source| TokenStoreError::Io {
+        path: lock_path.to_path_buf(),
+        source,
+    })?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(TokenStoreError::Cancelled);
+        }
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(TokenStoreError::LockTimeout {
+                        path: lock_path.to_path_buf(),
+                    });
+                }
+                std::thread::sleep(LOCK_POLL_INTERVAL);
             }
-        } else {
-            TokenStoreError::Io {
-                path: lock_path.to_path_buf(),
-                source,
+            Err(TryLockError::Error(source)) => {
+                return Err(TokenStoreError::Io {
+                    path: lock_path.to_path_buf(),
+                    source,
+                });
             }
         }
-    })
+    }
 }
 
 fn read_store_file(path: &Path) -> Result<TokenStoreFile, TokenStoreError> {
@@ -321,6 +359,7 @@ mod tests {
     use std::time::Duration;
 
     use tempfile::TempDir;
+    use tokio_util::sync::CancellationToken;
 
     use super::{
         StoredToken, TokenStore, TokenStoreError, normalize_resource_url,
@@ -461,8 +500,9 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
 
         let holder = tokio::spawn(async move {
+            let cancel = CancellationToken::new();
             store
-                .with_exclusive_lock(move |guard| async move {
+                .with_exclusive_lock(&cancel, move |guard| async move {
                     _ = acquired_tx.send(());
                     _ = release_rx.await;
                     drop(guard);

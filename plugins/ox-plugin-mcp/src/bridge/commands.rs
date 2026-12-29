@@ -197,7 +197,7 @@ impl McpBridge {
             client = guard.resolve_client(server_name)?;
         }
 
-        match get_prompt_cancellable(&client, prompt_name, &arguments, cancel).await {
+        match client.get_prompt(prompt_name, &arguments, cancel).await {
             Ok(output) => Ok(output),
             Err(err) if matches!(err, McpError::Cancelled) || cancel.is_cancelled() => {
                 Err(request_cancelled())
@@ -216,7 +216,8 @@ impl McpBridge {
                             let guard = bridge.lock().await;
                             guard.resolve_client(server_name)?
                         };
-                        match get_prompt_cancellable(&fresh_client, prompt_name, &arguments, cancel)
+                        match fresh_client
+                            .get_prompt(prompt_name, &arguments, cancel)
                             .await
                         {
                             Ok(output) => Ok(output),
@@ -287,6 +288,9 @@ impl McpBridge {
                 .await;
                 if cancel.is_cancelled() {
                     return Err(request_cancelled());
+                }
+                if bridge.lock().await.is_shutting_down() {
+                    return Err(RpcError::invalid_request("bridge is shutting down"));
                 }
                 let mut content = String::from("Reconnected MCP servers:\n");
                 for status in &manifest.services {
@@ -366,6 +370,10 @@ impl McpBridge {
         .await;
         drop(linked_cancel);
         auth_result.map_err(|err| match err {
+            OAuthError::Cancelled if cancel.is_cancelled() => request_cancelled(),
+            OAuthError::Cancelled if shutdown_token.is_cancelled() => {
+                RpcError::invalid_request("bridge is shutting down")
+            }
             OAuthError::Cancelled => request_cancelled(),
             other => RpcError::internal_error(other.to_string()),
         })?;
@@ -388,22 +396,6 @@ impl McpBridge {
             view: None,
             manifest: Some(manifest),
         })
-    }
-}
-
-async fn get_prompt_cancellable(
-    client: &McpClient,
-    prompt_name: &str,
-    arguments: &BTreeMap<String, String>,
-    cancel: &CancellationToken,
-) -> Result<PluginCommandOutput, McpError> {
-    if cancel.is_cancelled() {
-        return Err(McpError::Cancelled);
-    }
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(McpError::Cancelled),
-        res = client.get_prompt(prompt_name, arguments) => res,
     }
 }
 

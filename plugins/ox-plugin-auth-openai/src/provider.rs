@@ -101,9 +101,6 @@ impl AuthProvider {
             () = cancel.cancelled() => return Err(ProviderError::Cancelled),
             guard = self.refresh_lock.lock() => guard,
         };
-        if cancel.is_cancelled() {
-            return Err(ProviderError::Cancelled);
-        }
 
         let now = unix_now_secs();
         let rejected_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
@@ -1513,5 +1510,34 @@ mod tests {
             None,
             "stored token must be cleared on invalid_grant"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_honors_cancel_while_waiting_on_refresh_lock() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: "https://auth.example.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
+
+        let _held = provider.refresh_lock.lock().await;
+        let cancel = CancellationToken::new();
+        let params = resolve_params(false, None);
+        let mut resolve_fut = Box::pin(provider.resolve(&params, &cancel));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            resolve_fut.as_mut().poll(&mut cx).is_pending(),
+            "resolve should wait while refresh_lock is held"
+        );
+
+        cancel.cancel();
+        let err = resolve_fut
+            .await
+            .expect_err("cancelled resolve must return error");
+        assert!(matches!(err, ProviderError::Cancelled));
     }
 }

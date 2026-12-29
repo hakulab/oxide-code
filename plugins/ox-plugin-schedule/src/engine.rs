@@ -120,8 +120,6 @@ struct EngineState {
 pub(crate) struct ScheduleEngine {
     state: Mutex<EngineState>,
     notify: Notify,
-    #[cfg(test)]
-    tick_notify: Notify,
     clock: Arc<dyn Clock>,
     sink: Arc<dyn HostSink>,
 }
@@ -185,16 +183,9 @@ impl ScheduleEngine {
                 generation: 0,
             }),
             notify: Notify::new(),
-            #[cfg(test)]
-            tick_notify: Notify::new(),
             clock,
             sink,
         }))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tick_notify(&self) -> &Notify {
-        &self.tick_notify
     }
 
     /// Returns the most recently reported active standing schedule count.
@@ -500,9 +491,6 @@ impl ScheduleEngine {
                 }
             }
         }
-        drop(state);
-        #[cfg(test)]
-        self.tick_notify.notify_waiters();
         Ok(to_fire)
     }
 
@@ -683,6 +671,7 @@ pub(crate) mod test_support {
         base_ms: i64,
         start: tokio::time::Instant,
         offset_ms: AtomicI64,
+        notify: Notify,
     }
 
     impl TestClock {
@@ -695,16 +684,22 @@ pub(crate) mod test_support {
                 base_ms,
                 start: tokio::time::Instant::now(),
                 offset_ms: AtomicI64::new(0),
+                notify: Notify::new(),
             })
         }
 
         pub(crate) fn jump_wall_clock(&self, delta_ms: i64) {
             self.offset_ms.fetch_add(delta_ms, Ordering::SeqCst);
         }
+
+        pub(crate) fn notify(&self) -> &Notify {
+            &self.notify
+        }
     }
 
     impl Clock for TestClock {
         fn now_ms(&self) -> i64 {
+            self.notify.notify_waiters();
             let elapsed = i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX);
             self.base_ms
                 .saturating_add(elapsed)
@@ -802,22 +797,11 @@ mod tests {
     const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
     async fn wait_for(notify: &Notify, cond: impl Fn() -> bool) {
-        let wait = async {
-            loop {
-                let mut notified = std::pin::pin!(notify.notified());
-                _ = notified.as_mut().enable();
-                if cond() {
-                    return;
-                }
-                notified.await;
-            }
-        };
-        tokio::time::timeout(WAIT_TIMEOUT, wait)
-            .await
-            .expect("timed out waiting for schedule notification");
+        wait_for_either(notify, notify, cond).await;
     }
 
     async fn wait_for_either(first: &Notify, second: &Notify, cond: impl Fn() -> bool) {
+        let before = tokio::time::Instant::now();
         let wait = async {
             loop {
                 let mut n1 = std::pin::pin!(first.notified());
@@ -836,6 +820,11 @@ mod tests {
         tokio::time::timeout(WAIT_TIMEOUT, wait)
             .await
             .expect("timed out waiting for schedule notification");
+        assert_eq!(
+            tokio::time::Instant::now(),
+            before,
+            "virtual clock should not advance while waiting for schedule notification"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -941,7 +930,7 @@ mod tests {
             .expect("add expired");
         clock.jump_wall_clock(ONE_SHOT_GRACE_WINDOW_MS + 60_000);
         tokio::time::advance(Duration::from_secs(10)).await;
-        wait_for(engine.tick_notify(), || {
+        wait_for(sink.notify(), || {
             load_store(&store_path)
                 .ok()
                 .and_then(|f| f.schedules.into_iter().find(|s| s.id == expired.id))
@@ -1106,7 +1095,7 @@ mod tests {
         clock.jump_wall_clock(2 * 60 * 60 * 1_000);
         tokio::time::advance(Duration::from_secs(30)).await;
         let now = clock.now_ms();
-        wait_for(engine.tick_notify(), || {
+        wait_for(clock.notify(), || {
             load_store(&store_path).is_ok_and(|f| {
                 f.schedules
                     .iter()
@@ -1237,13 +1226,6 @@ mod tests {
         tokio::time::advance(Duration::from_secs(10)).await;
         wait_for_either(sink_a.notify(), sink_c.notify(), || {
             sink_a.enqueued().len() + sink_c.enqueued().len() > 0
-        })
-        .await;
-        wait_for_either(engine_a.tick_notify(), engine_c.tick_notify(), || {
-            load_store(&store_path)
-                .ok()
-                .and_then(|f| f.schedules.into_iter().find(|s| s.id == schedule_a.id))
-                .is_some_and(|s| !s.enabled)
         })
         .await;
 

@@ -157,6 +157,54 @@ async fn adopt_with_cancelled_request_terminates_child_and_registers_no_task() {
 }
 
 #[tokio::test]
+async fn cancelling_parent_token_after_adopt_terminates_adopted_task() {
+    let dir = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(dir.path());
+    let slot = ctx.tasks.reserve_slot().expect("reserve slot");
+    let mut cmd = build_bash_command("printf ready; exec sleep 60", dir.path(), None, None)
+        .expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let stdout = child.take_stdout();
+    let stderr = child.take_stderr();
+    let parent_cancel = CancellationToken::new();
+
+    let started = ctx
+        .tasks
+        .adopt(
+            slot,
+            AdoptTaskRequest {
+                command: "printf ready; exec sleep 60",
+                description: None,
+                timeout_secs: None,
+                session_id: None,
+                agent_id: None,
+                sandbox: None,
+                notifications: None,
+                cancel: parent_cancel.child_token(),
+                child,
+                stdout,
+                stderr,
+                stdout_capture: StreamCapture::default(),
+                stderr_capture: StreamCapture::default(),
+            },
+        )
+        .await
+        .expect("adopt live process");
+
+    parent_cancel.cancel();
+
+    let output = execute_output(&ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
+        .await
+        .expect("read cancelled task output");
+    assert!(
+        output.content.contains("status: cancelled"),
+        "expected cancelled status, got: {}",
+        output.content
+    );
+    _ = fs::remove_file(&started.output_path);
+}
+
+#[tokio::test]
 async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
     let dir = tempdir().expect("tempdir");
     let store = Arc::new(BackgroundTaskStore::new());
