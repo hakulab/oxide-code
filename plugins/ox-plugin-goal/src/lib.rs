@@ -13,7 +13,7 @@ mod verdict;
 pub use self::commands::{GOAL_COMMAND_NAME, GoalCommand};
 pub use self::config::{
     CompletenessGateConfig, DEFAULT_COMPLETENESS_MAX_STOP_BLOCKS, DEFAULT_COOLDOWN_SECS,
-    DEFAULT_MAX_BACKOFF_SECS, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_ROUNDS, GoalConfig,
+    DEFAULT_MAX_BACKOFF_SECS, GoalConfig,
 };
 pub use self::server::{MAX_CONSECUTIVE_VERIFIER_ERRORS, serve, serve_with_overlays};
 pub use self::state::{

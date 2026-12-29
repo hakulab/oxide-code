@@ -18,7 +18,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
 - **Compaction prompts**: Project-local `.ox/prompts/compact.md` and relative `[compaction].prompt_file` paths resolved against `cwd` (see [Compaction]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
-- **Goal loop configs**: `.ox/goal.toml` discovered for `ox-plugin-goal` auto-enablement (see [Goal Plugin]).
+- **Goal loop configs**: `.ox/goal.toml` discovered as a project overlay for `ox-plugin-goal` (see [Goal Plugin]).
 - **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
 - **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin]).
 

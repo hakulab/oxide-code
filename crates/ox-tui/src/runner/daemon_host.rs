@@ -235,6 +235,9 @@ pub(super) enum DaemonCommand {
     CancelSideTurn {
         session_id: Option<String>,
     },
+    CloseSideSession {
+        session_id: Option<String>,
+    },
     SwitchSession {
         old_session_id: Option<String>,
         new_session_id: String,
@@ -520,6 +523,15 @@ where
         _ = self
             .cmd_tx
             .send(DaemonCommand::DetachSession { session_id: old_id });
+    }
+
+    fn close_side_session(&mut self, session_id: Option<&str>) {
+        if self.read_only {
+            return;
+        }
+        _ = self.cmd_tx.send(DaemonCommand::CloseSideSession {
+            session_id: session_id.map(str::to_owned),
+        });
     }
 
     fn cancel_active_turn(&mut self) {

@@ -86,8 +86,8 @@ pub enum GoalLifecycleEffect {
         started_at_ms: i64,
         /// Rounds started so far.
         rounds_started: u32,
-        /// Configured round budget.
-        max_rounds: u32,
+        /// Configured round budget, if capped.
+        max_rounds: Option<u32>,
     },
     /// Session goal is no longer active.
     Deactivated {
@@ -108,10 +108,12 @@ pub struct GoalState {
     /// Number of continuation rounds started so far.
     #[serde(default)]
     pub rounds_started: u32,
-    /// Maximum verification / continuation rounds permitted.
-    pub max_rounds: u32,
-    /// Maximum wall-clock duration in seconds.
-    pub max_duration_secs: u64,
+    /// Optional maximum verification / continuation rounds permitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<u32>,
+    /// Optional maximum wall-clock duration in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_duration_secs: Option<u64>,
     /// Optional maximum cumulative session cost in USD.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
@@ -143,12 +145,8 @@ impl GoalState {
             status: GoalStatus::Active,
             started_at_ms,
             rounds_started: 0,
-            max_rounds: overrides
-                .max_rounds
-                .unwrap_or_else(|| config.effective_max_rounds()),
-            max_duration_secs: overrides
-                .max_duration_secs
-                .unwrap_or_else(|| config.effective_max_duration_secs()),
+            max_rounds: overrides.max_rounds.or(config.max_rounds),
+            max_duration_secs: overrides.max_duration_secs.or(config.max_duration_secs),
             max_cost_usd: overrides.max_cost_usd.or(config.max_cost_usd),
             cumulative_cost_usd: 0.0,
             consecutive_errors: 0,

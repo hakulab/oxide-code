@@ -206,10 +206,13 @@ fn cmd_pause(
     state.status = GoalStatus::Paused;
     store.save(session_id, &state)?;
     let rounds_started = state.rounds_started;
-    let max_rounds = state.max_rounds;
+    let rounds_label = match state.max_rounds {
+        Some(cap) => format!("{rounds_started}/{cap} rounds"),
+        None => format!("round {rounds_started}"),
+    };
     Ok((
         system_output(format!(
-            "Goal paused ({rounds_started}/{max_rounds} rounds). Resume with `/goal resume`."
+            "Goal paused ({rounds_label}). Resume with `/goal resume`."
         )),
         GoalLifecycleEffect::Deactivated {
             session_id: session_id.to_owned(),
@@ -308,11 +311,17 @@ fn cmd_start(
         rounds_started: state.rounds_started,
         max_rounds: state.max_rounds,
     };
-    let budget = format_budget_summary(&state);
-    let content = formatdoc! {"
-        Work toward the following session goal until it is verified complete ({budget}):
+    let content = match format_budget_summary(&state) {
+        Some(budget) => formatdoc! {"
+            Work toward the following session goal until it is verified complete ({budget}):
 
-        {objective}"
+            {objective}"
+        },
+        None => formatdoc! {"
+            Work toward the following session goal until it is verified complete:
+
+            {objective}"
+        },
     };
     Ok((
         PluginCommandOutput {
@@ -328,8 +337,14 @@ fn cmd_start(
 
 /// Formats a human-readable Markdown status report for `state`.
 pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
-    let elapsed = format_duration(state.elapsed_secs(now_ms));
-    let max_duration = format_duration(state.max_duration_secs);
+    let elapsed_str = format_duration(state.elapsed_secs(now_ms));
+    let elapsed = match state.max_duration_secs {
+        Some(cap) => {
+            let max_duration = format_duration(cap);
+            format!("{elapsed_str} / {max_duration}")
+        }
+        None => elapsed_str,
+    };
     let cost = match state.max_cost_usd {
         Some(cap) => format!("${:.4} / ${cap:.4}", state.cumulative_cost_usd),
         None => format!("${:.4}", state.cumulative_cost_usd),
@@ -337,15 +352,18 @@ pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
     let status = state.status;
     let objective = &state.objective;
     let rounds_started = state.rounds_started;
-    let max_rounds = state.max_rounds;
+    let rounds = match state.max_rounds {
+        Some(cap) => format!("{rounds_started} / {cap}"),
+        None => rounds_started.to_string(),
+    };
 
     let mut out = String::new();
     _ = writeln!(out, "## Goal Status");
     _ = writeln!(out);
     _ = writeln!(out, "- **Status**: `{status}`");
     _ = writeln!(out, "- **Objective**: {objective}");
-    _ = writeln!(out, "- **Rounds**: {rounds_started} / {max_rounds}");
-    _ = writeln!(out, "- **Elapsed**: {elapsed} / {max_duration}");
+    _ = writeln!(out, "- **Rounds**: {rounds}");
+    _ = writeln!(out, "- **Elapsed**: {elapsed}");
     _ = writeln!(out, "- **Cost**: {cost}");
     if let Some(reason) = &state.last_verdict_reason {
         _ = writeln!(out, "- **Last verdict**: {reason}");
@@ -361,17 +379,19 @@ pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
     out.trim_end().to_owned()
 }
 
-fn format_budget_summary(state: &GoalState) -> String {
-    let max_rounds = state.max_rounds;
-    let max_duration = format_duration(state.max_duration_secs);
-    let mut parts = vec![
-        format!("max {max_rounds} rounds"),
-        format!("max {max_duration}"),
-    ];
+fn format_budget_summary(state: &GoalState) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(max_rounds) = state.max_rounds {
+        parts.push(format!("max {max_rounds} rounds"));
+    }
+    if let Some(max_duration_secs) = state.max_duration_secs {
+        let max_duration = format_duration(max_duration_secs);
+        parts.push(format!("max {max_duration}"));
+    }
     if let Some(cap) = state.max_cost_usd {
         parts.push(format!("max ${cap:.2}"));
     }
-    parts.join(", ")
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn format_duration(secs: u64) -> String {
@@ -519,7 +539,10 @@ mod tests {
         assert!(start_out.content.contains("Ship feature X"));
         assert!(matches!(
             start_effect,
-            GoalLifecycleEffect::Activated { max_rounds: 10, .. }
+            GoalLifecycleEffect::Activated {
+                max_rounds: Some(10),
+                ..
+            }
         ));
 
         let (status_out, _) =
@@ -572,6 +595,42 @@ mod tests {
             GoalLifecycleEffect::Deactivated { .. }
         ));
         assert_eq!(store.load("session-1").expect("load"), None);
+    }
+
+    #[test]
+    fn unlimited_goal_defaults_omit_round_and_duration_caps() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = GoalStore::new(dir.path().to_path_buf());
+        let config = GoalConfig::default();
+
+        let (start_out, start_effect) = execute_goal_command(
+            &invoke("Keep refactoring until green", Some("session-open")),
+            &config,
+            &store,
+        )
+        .expect("start unlimited");
+        assert_eq!(
+            start_out.content,
+            "Work toward the following session goal until it is verified complete:\n\nKeep refactoring until green"
+        );
+        assert!(matches!(
+            start_effect,
+            GoalLifecycleEffect::Activated {
+                max_rounds: None,
+                ..
+            }
+        ));
+
+        let (status_out, _) =
+            execute_goal_command(&invoke("status", Some("session-open")), &config, &store)
+                .expect("status");
+        assert!(status_out.content.contains("- **Rounds**: 0\n"));
+        assert!(!status_out.content.contains(" / "));
+
+        let (pause_out, _) =
+            execute_goal_command(&invoke("pause", Some("session-open")), &config, &store)
+                .expect("pause");
+        assert!(pause_out.content.contains("Goal paused (round 0)."));
     }
 
     #[test]

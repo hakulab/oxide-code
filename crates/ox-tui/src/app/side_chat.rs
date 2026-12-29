@@ -240,6 +240,9 @@ impl SideChatState {
 }
 
 fn forked_divider_label(forked_count: usize) -> String {
+    if forked_count == 0 {
+        return "Forked from main".to_owned();
+    }
     let noun = crate::pluralize(forked_count, "message", "messages");
     format!("Forked from main ({forked_count} {noun})")
 }
@@ -296,10 +299,12 @@ impl App {
     }
 
     /// Clears the in-memory pane while keeping persisted SQLite history intact.
-    pub fn close_side_chat(&mut self) {
-        self.side_chat = None;
+    /// Returns the closed side chat's session ID, if one was bound.
+    pub fn close_side_chat(&mut self) -> Option<String> {
+        let session_id = self.side_chat.take().and_then(|side| side.session_id);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
         self.unfocus_side_chat();
+        session_id
     }
 
     pub fn apply_side_chat_event(&mut self, event: AgentEvent) {
@@ -817,6 +822,24 @@ mod tests {
         assert_eq!(
             app.side_chat().expect("side").input(),
             "first line\nsecond line"
+        );
+    }
+
+    #[test]
+    fn side_chat_fork_divider_omits_zero_message_count() {
+        let mut app = test_app();
+        app.open_side_chat(None, "Daemon side".into(), Vec::new(), 0);
+        assert_eq!(
+            app.side_chat().expect("side").entries.as_slice(),
+            &[TranscriptEntry::System("Forked from main".into())]
+        );
+
+        app.open_side_chat(None, "One msg".into(), vec![Message::user("m1")], 1);
+        assert_eq!(
+            app.side_chat().expect("side").entries.as_slice(),
+            &[TranscriptEntry::System(
+                "Forked from main (1 message)".into()
+            )]
         );
     }
 }

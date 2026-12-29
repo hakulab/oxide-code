@@ -178,14 +178,20 @@ pub fn build_goal_verifier_prompt(
     };
     let objective = &state.objective;
     let next_round = state.rounds_started.saturating_add(1);
-    let max_rounds = state.max_rounds;
-    let max_duration_secs = state.max_duration_secs;
+    let round_line = match state.max_rounds {
+        Some(cap) => format!("{next_round} / {cap}"),
+        None => format!("{next_round} (no cap)"),
+    };
+    let elapsed_line = match state.max_duration_secs {
+        Some(cap) => format!("{elapsed_secs}s / {cap}s"),
+        None => format!("{elapsed_secs}s (no cap)"),
+    };
 
     let mut prompt = formatdoc! {"
         <goal>
         Objective: {objective}
-        Round: {next_round} / {max_rounds}
-        Elapsed: {elapsed_secs}s / {max_duration_secs}s
+        Round: {round_line}
+        Elapsed: {elapsed_line}
         Cumulative cost: {cost_line}
         </goal>
 
@@ -502,6 +508,18 @@ mod tests {
         assert!(goal_prompt.contains("Elapsed: 42s / 600s"));
         assert!(goal_prompt.contains("- Tests green"));
         assert!(goal_prompt.contains("Check formatting too."));
+
+        let uncapped = GoalState::new(
+            "Keep polishing".to_owned(),
+            &GoalConfig::default(),
+            GoalBudgetOverrides::default(),
+            0,
+        );
+        let uncapped_prompt =
+            build_goal_verifier_prompt(&uncapped, 120, Some("Progress"), &messages, None);
+        assert!(uncapped_prompt.contains("Round: 1 (no cap)"));
+        assert!(uncapped_prompt.contains("Elapsed: 120s (no cap)"));
+        assert!(uncapped_prompt.contains("Cumulative cost: $0.0000 (no cap)"));
 
         let gate_prompt = build_completeness_gate_prompt(
             Some("Add unit tests"),

@@ -720,13 +720,15 @@ async fn evaluate_completeness_gate(
 }
 
 fn check_budget_caps(state: &GoalState, elapsed_secs: u64) -> Option<String> {
-    if state.rounds_started >= state.max_rounds {
+    if let Some(max_rounds) = state.max_rounds
+        && state.rounds_started >= max_rounds
+    {
         let rounds = state.rounds_started;
-        let max_rounds = state.max_rounds;
         return Some(format!("round budget reached ({rounds} / {max_rounds})"));
     }
-    if elapsed_secs >= state.max_duration_secs {
-        let max_duration = state.max_duration_secs;
+    if let Some(max_duration) = state.max_duration_secs
+        && elapsed_secs >= max_duration
+    {
         return Some(format!(
             "duration budget reached ({elapsed_secs}s / {max_duration}s)"
         ));
@@ -804,11 +806,15 @@ fn apply_lifecycle_effect(
             max_rounds,
         } => {
             _ = state.active_sessions.insert(session_id.clone());
+            let message = match max_rounds {
+                Some(cap) => format!("Goal active ({rounds_started}/{cap})"),
+                None => format!("Goal active (round {rounds_started})"),
+            };
             _ = peer.send_notification_serialize(
                 HOST_METHOD_NOTICE,
                 &HostNoticeParams {
                     key: notice_key(session_id),
-                    message: Some(format!("Goal active ({rounds_started}/{max_rounds})")),
+                    message: Some(message),
                     started_at_ms: Some(*started_at_ms),
                     severity: PluginNoticeSeverity::Accent,
                     session_id: Some(session_id.clone()),
