@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use ox_core::agent::{
     Agent, AgentEvent, CancellationToken, DetachHandle, SteeringMessage, SteeringMode,
     SteeringOrigin, SteeringReceiver, SteeringSender, steering_channel,
@@ -6,21 +8,21 @@ use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, derive_session_title_from_message,
-    is_placeholder_session_title, is_user_turn,
+    is_placeholder_session_title, is_user_turn, with_session_store,
 };
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::compact::cancel_active_recap;
-use super::session::sync_peer_session_metadata;
-use crate::app::{App, SideChatState, TaskId, with_session_store};
+use super::session::update_peer_session_handle;
+use crate::app::{App, SideChatState, TaskId};
 use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::runner::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext, RunnerHost,
 };
 
-pub(super) fn handle_submit_action<B, H>(
+pub(super) async fn handle_submit_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
     content: Vec<ContentBlock>,
     loaded_skills: Vec<String>,
@@ -38,11 +40,11 @@ pub(super) fn handle_submit_action<B, H>(
         let messages =
             ctx.app
                 .submit_user_blocks_with_display(content, loaded_skills, display_content);
-        start_agent_turn(ctx.app, messages, &mut ctx.state.active_turn, ctx.host);
+        start_agent_turn(ctx.app, messages, &mut ctx.state.active_turn, ctx.host).await;
     }
 }
 
-pub(super) fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     messages: Vec<Message>,
     active_turn: &mut ActiveTurn,
@@ -60,10 +62,11 @@ pub(super) fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
         active_turn,
         host,
         SteeringOrigin::User,
-    );
+    )
+    .await;
 }
 
-pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     pending: &[PeerMessage],
     active_turn: &mut ActiveTurn,
@@ -82,10 +85,11 @@ pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
         active_turn,
         host,
         SteeringOrigin::PeerMail,
-    );
+    )
+    .await;
 }
 
-fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
+async fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     messages: Vec<Message>,
     tx: SteeringSender,
@@ -105,14 +109,17 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
 
     if app.root_session_id().is_none() && app.session_store().is_some() {
         let initial_title = derived_title.as_deref().unwrap_or(DEFAULT_SESSION_TITLE);
-        match host.ensure_session(
-            initial_title,
-            app.root_model(),
-            app.root_cwd().unwrap_or("."),
-        ) {
+        match host
+            .ensure_session(
+                initial_title,
+                app.root_model(),
+                app.root_cwd().unwrap_or("."),
+            )
+            .await
+        {
             Ok(Some(new_id)) => {
                 app.set_session_id(new_id.clone());
-                sync_peer_session_metadata(app, &new_id, Some(initial_title.to_owned()));
+                update_peer_session_handle(app, &new_id, Some(initial_title.to_owned()));
             }
             Ok(None) => {}
             Err(err) => {
@@ -124,19 +131,22 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
         derived_title,
         app.session_store().cloned(),
     ) {
-        let updated = with_session_store(&store, |s| -> Result<bool, SessionError> {
-            let Some(record) = s.get_session(&session_id)? else {
+        let id_for_db = session_id.clone();
+        let title_for_db = title.clone();
+        let updated = with_session_store(&store, move |s| -> Result<bool, SessionError> {
+            let Some(record) = s.get_session(&id_for_db)? else {
                 return Ok(false);
             };
             if is_placeholder_session_title(&record.title) {
-                s.update_title(&session_id, &title)?;
+                s.update_title(&id_for_db, &title_for_db)?;
                 Ok(true)
             } else {
                 Ok(false)
             }
-        });
+        })
+        .await;
         match updated {
-            Ok(true) => sync_peer_session_metadata(app, &session_id, Some(title)),
+            Ok(true) => update_peer_session_handle(app, &session_id, Some(title)),
             Ok(false) => {}
             Err(err) => {
                 tracing::warn!(
@@ -162,7 +172,7 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     app.set_root_busy(true);
 }
 
-pub(in crate::runner) fn persist_agent_turn_messages(
+pub(in crate::runner) async fn persist_agent_turn_messages(
     agent: &Agent,
     messages: &[Message],
     persisted_prefix_len: usize,
@@ -171,9 +181,14 @@ pub(in crate::runner) fn persist_agent_turn_messages(
     let Some((store, session_id)) = agent.session() else {
         return Ok(());
     };
-    with_session_store(store, |s| {
-        s.append_turn_messages(session_id, messages, persisted_prefix_len, compacted)
+    let store = Arc::clone(store);
+    let session_id = session_id.to_owned();
+    let messages = messages.to_vec();
+    with_session_store(&store, move |s| {
+        s.append_turn_messages(&session_id, &messages, persisted_prefix_len, compacted)
     })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 pub(super) fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
@@ -224,7 +239,7 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     session_id: Option<&str>,
 ) {
     if let Some(target_id) = session_id {
-        open_persisted_side_chat(ctx.app, target_id, &mut ctx.state.active_side);
+        open_persisted_side_chat(ctx.app, target_id, &mut ctx.state.active_side).await;
         return;
     }
 
@@ -262,36 +277,34 @@ pub(super) async fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn open_persisted_side_chat(app: &mut App, session_id: &str, active_side: &mut ActiveSideTurn) {
+async fn open_persisted_side_chat(
+    app: &mut App,
+    session_id: &str,
+    active_side: &mut ActiveSideTurn,
+) {
     let Some(store) = app.session_store().cloned() else {
         app.push_system_message("Session persistence is disabled, cannot load side chat.");
         return;
     };
-    let loaded = with_session_store(&store, |guard| {
-        let Some(record) = guard
-            .get_session(session_id)
-            .map_err(|err| err.to_string())?
-        else {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            }
-            .to_string());
+    let id = session_id.to_owned();
+    let loaded = with_session_store(&store, move |guard| {
+        let Some(record) = guard.get_session(&id).map_err(|err| err.to_string())? else {
+            return Err(SessionError::NotFound { id }.to_string());
         };
         let (messages, has_summary) = guard
-            .load_hydrated_active_history(session_id)
+            .load_hydrated_active_history(&id)
             .map_err(|err| err.to_string())?;
         let prefix_len = match record.forked_from_seq {
             Some(fork_seq) => {
-                let stored = guard
-                    .load_messages(session_id)
-                    .map_err(|err| err.to_string())?;
+                let stored = guard.load_messages(&id).map_err(|err| err.to_string())?;
                 let side_count = stored.iter().filter(|m| m.seq > fork_seq).count();
                 messages.len().saturating_sub(side_count)
             }
             None => 0,
         };
         Ok((record.title, messages, prefix_len, has_summary))
-    });
+    })
+    .await;
 
     match loaded {
         Ok((raw_title, messages, prefix_len, has_summary)) => {
@@ -316,7 +329,7 @@ fn open_persisted_side_chat(app: &mut App, session_id: &str, active_side: &mut A
     }
 }
 
-pub(super) fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     prompt: String,
     active_side: &mut ActiveSideTurn,
@@ -331,7 +344,10 @@ pub(super) fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
     };
     let prefix_len = history.len();
     let cancel = CancellationToken::new();
-    match host.start_side_turn(history, prompt, session_id, cancel.clone()) {
+    match host
+        .start_side_turn(history, prompt, session_id, cancel.clone())
+        .await
+    {
         Ok(run) => {
             active_side.stream = Some(run.stream);
             active_side.cancel = Some(cancel);
@@ -416,7 +432,7 @@ pub(in crate::runner) fn handle_send_subagent_message(app: &mut App, to: &str, b
     app.record_sent_subagent_message(to, body);
 }
 
-pub(super) fn handle_side_list(app: &mut App) {
+pub(super) async fn handle_side_list(app: &mut App) {
     let Some(store) = app.session_store().cloned() else {
         app.push_system_message("Session persistence is disabled, cannot list side chats.");
         return;
@@ -425,7 +441,8 @@ pub(super) fn handle_side_list(app: &mut App) {
         app.push_system_message("No side chats for this session.");
         return;
     };
-    let children = with_session_store(&store, |guard| guard.list_child_sessions(&current_id));
+    let children =
+        with_session_store(&store, move |guard| guard.list_child_sessions(&current_id)).await;
     match children {
         Ok(list) if list.is_empty() => {
             app.push_system_message("No side chats for this session.");

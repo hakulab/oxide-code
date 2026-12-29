@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
-use ox_core::compaction::{CompactionError, CompactionOutcome};
+use ox_core::compaction::CompactionError;
 use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 use ox_core::hooks::HookInput;
 use ox_core::message::Message;
@@ -159,23 +159,34 @@ type BoxedInvokeDaemonPluginCommand<'a> = Box<
         + 'a,
 >;
 
+type BoxedAsyncPersistTurn<'a> =
+    Box<dyn FnMut(Vec<Message>, usize, bool) -> super::host::PersistMessagesFuture<'a> + 'a>;
+type BoxedAsyncRewind<'a> = Box<dyn FnMut(usize) -> super::host::RewindFuture<'a> + 'a>;
+type BoxedAsyncEnsureSession<'a> =
+    Box<dyn FnMut(String, String, String) -> super::host::EnsureSessionFuture<'a> + 'a>;
+type BoxedAsyncSwitch<'a> = Box<dyn FnMut(String) -> super::host::SwitchSessionFuture<'a> + 'a>;
+
 pub(super) struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
     start_ephemeral_fork: BoxedEphemeralFork<'a>,
     start_side_turn: BoxedSideTurn<'a>,
     persist_turn_messages: BoxedPersistTurn<'a>,
+    persist_turn_messages_async: Option<BoxedAsyncPersistTurn<'a>>,
     persist_side_messages: BoxedPersistSide<'a>,
     on_rewind: BoxedRewind<'a>,
+    on_rewind_async: Option<BoxedAsyncRewind<'a>>,
     daemon_mode: bool,
     on_inject_daemon_context: BoxedInjectDaemonContext<'a>,
     on_reset_context_fill: BoxedResetContextFill<'a>,
     on_reset_session_state: BoxedResetSessionState<'a>,
     on_sync_context_metadata: Box<dyn Fn(&mut App) + 'a>,
     ensure_session: BoxedEnsureSession<'a>,
+    ensure_session_async: Option<BoxedAsyncEnsureSession<'a>>,
     detach_session: BoxedDetachSession<'a>,
     open_editor: BoxedEditor<'a, B>,
     fork_session: BoxedFork<'a>,
     switch_session: BoxedSwitch<'a>,
+    switch_session_async: Option<BoxedAsyncSwitch<'a>>,
     idle_compaction_config: Option<(Duration, u64)>,
     start_compact: BoxedStartCompact<'a>,
     start_complete: BoxedComplete<'a>,
@@ -210,18 +221,22 @@ impl<B: Backend> Default for TestHost<'_, B> {
                 })
             }),
             persist_turn_messages: Box::new(|_, _, _| Ok(())),
+            persist_turn_messages_async: None,
             persist_side_messages: Box::new(|_, _, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
+            on_rewind_async: None,
             daemon_mode: false,
             on_inject_daemon_context: Box::new(|_| None),
             on_reset_context_fill: Box::new(|| {}),
             on_reset_session_state: Box::new(|| {}),
             on_sync_context_metadata: Box::new(|_| {}),
             ensure_session: Box::new(|_, _, _| Ok(None)),
+            ensure_session_async: None,
             detach_session: Box::new(|| {}),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| bail!("no session store configured")),
+            switch_session_async: None,
             idle_compaction_config: None,
             start_compact: Box::new(|_, _, _, _| None),
             start_complete: Box::new(|_, _| None),
@@ -269,30 +284,39 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         prompt: String,
         session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> Result<ox_core::subagent::SpawnRun, String> {
-        (self.start_side_turn)(history, prompt, session_id, cancel)
+    ) -> super::host::StartSideTurnFuture<'_> {
+        let result = (self.start_side_turn)(history, prompt, session_id, cancel);
+        Box::pin(std::future::ready(result))
     }
 
-    fn persist_turn_messages(
-        &mut self,
-        messages: &[Message],
+    fn persist_turn_messages<'a>(
+        &'a mut self,
+        messages: &'a [Message],
         persisted_prefix_len: usize,
         compacted: bool,
-    ) -> Result<(), String> {
-        (self.persist_turn_messages)(messages, persisted_prefix_len, compacted)
+    ) -> super::host::PersistMessagesFuture<'a> {
+        if let Some(async_fn) = self.persist_turn_messages_async.as_mut() {
+            return async_fn(messages.to_vec(), persisted_prefix_len, compacted);
+        }
+        let result = (self.persist_turn_messages)(messages, persisted_prefix_len, compacted);
+        Box::pin(std::future::ready(result))
     }
 
-    fn persist_side_messages(
-        &mut self,
-        session_id: Option<&str>,
-        messages: &[Message],
+    fn persist_side_messages<'a>(
+        &'a mut self,
+        session_id: Option<&'a str>,
+        messages: &'a [Message],
         prefix_len: usize,
         compacted: bool,
-    ) -> Result<(), String> {
-        (self.persist_side_messages)(session_id, messages, prefix_len, compacted)
+    ) -> super::host::PersistMessagesFuture<'a> {
+        let result = (self.persist_side_messages)(session_id, messages, prefix_len, compacted);
+        Box::pin(std::future::ready(result))
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> super::host::RewindFuture<'_> {
+        if let Some(async_fn) = self.on_rewind_async.as_mut() {
+            return async_fn(turn_index);
+        }
         let result = (self.on_rewind)(turn_index);
         Box::pin(std::future::ready(result))
     }
@@ -325,13 +349,17 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.on_reset_session_state)();
     }
 
-    fn ensure_session(
-        &mut self,
-        title: &str,
-        model: &str,
-        working_dir: &str,
-    ) -> Result<Option<String>, String> {
-        (self.ensure_session)(title, model, working_dir)
+    fn ensure_session<'a>(
+        &'a mut self,
+        title: &'a str,
+        model: &'a str,
+        working_dir: &'a str,
+    ) -> super::host::EnsureSessionFuture<'a> {
+        if let Some(async_fn) = self.ensure_session_async.as_mut() {
+            return async_fn(title.to_owned(), model.to_owned(), working_dir.to_owned());
+        }
+        let result = (self.ensure_session)(title, model, working_dir);
+        Box::pin(std::future::ready(result))
     }
 
     fn detach_session(&mut self) {
@@ -361,6 +389,9 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         &'a mut self,
         session_id: &'a str,
     ) -> super::host::SwitchSessionFuture<'a> {
+        if let Some(async_fn) = self.switch_session_async.as_mut() {
+            return async_fn(session_id.to_owned());
+        }
         let result = (self.switch_session)(session_id);
         Box::pin(std::future::ready(result))
     }
@@ -379,12 +410,12 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         (self.start_compact)(messages, trigger, focus, cancel)
     }
 
-    fn commit_compact(
-        &mut self,
+    fn commit_compact<'a>(
+        &'a mut self,
         prepared: CompactPrepared,
-        messages: &mut Vec<Message>,
-    ) -> Result<CompactionOutcome, CompactionError> {
-        match prepared {
+        messages: &'a mut Vec<Message>,
+    ) -> super::host::CommitCompactFuture<'a> {
+        let result = match prepared {
             CompactPrepared::Mock {
                 next_messages,
                 outcome,
@@ -395,7 +426,8 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
             }
             CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
             CompactPrepared::Daemon { outcome } => Ok(outcome),
-        }
+        };
+        Box::pin(std::future::ready(result))
     }
 
     fn start_complete(

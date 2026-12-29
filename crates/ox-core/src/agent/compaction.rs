@@ -20,9 +20,10 @@ use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
 use crate::retry::exponential_backoff;
-use crate::session::{CompactionInsert, SessionError, SessionStore};
+use crate::session::{CompactionInsert, SessionError, SessionStore, with_session_store};
 
-/// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`].
+/// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`] or
+/// [`Agent::commit_compaction_async`].
 pub struct PreparedCompaction {
     original_messages: Vec<Message>,
     output: CompactOutput,
@@ -127,11 +128,12 @@ impl Agent {
             focus,
         ))
         .await?;
-        self.apply_and_persist_compaction(output, messages)
+        self.apply_and_persist_compaction(output, messages).await
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
-    /// for [`Agent::commit_compaction`] or `None` when `cancel` fires first.
+    /// for [`Agent::commit_compaction`] or [`Agent::commit_compaction_async`], or `None` when
+    /// `cancel` fires first.
     pub fn compact_detached(
         &self,
         messages: Vec<Message>,
@@ -169,6 +171,40 @@ impl Agent {
         prepared: PreparedCompaction,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
+        self.ensure_compaction_matches_history(&prepared, messages)?;
+        let mut output = prepared.output;
+        if let Some((store, session_id)) = &self.runtime.session {
+            let guard = lock_unpoisoned(store);
+            persist_compaction_in_store(
+                &guard,
+                session_id,
+                messages.as_slice(),
+                None,
+                &mut output,
+            )?;
+        }
+        Ok(self.finish_compaction_state(output, messages))
+    }
+
+    /// Persists and applies a [`PreparedCompaction`] without blocking an async worker thread.
+    ///
+    /// Returns [`CompactionError::Session`] wrapping [`SessionError::ConcurrentWrite`] when
+    /// `messages` diverged from the history snapshot `prepared` was computed from.
+    pub async fn commit_compaction_async(
+        &mut self,
+        prepared: PreparedCompaction,
+        messages: &mut Vec<Message>,
+    ) -> Result<CompactionOutcome, CompactionError> {
+        self.ensure_compaction_matches_history(&prepared, messages)?;
+        self.apply_and_persist_compaction(prepared.output, messages)
+            .await
+    }
+
+    fn ensure_compaction_matches_history(
+        &self,
+        prepared: &PreparedCompaction,
+        messages: &[Message],
+    ) -> Result<(), CompactionError> {
         if !prepared.matches_history(messages) {
             let session_id = self
                 .runtime
@@ -180,18 +216,28 @@ impl Agent {
                 actual_len: messages.len(),
             }));
         }
-        self.apply_and_persist_compaction(prepared.output, messages)
+        Ok(())
     }
 
-    fn apply_and_persist_compaction(
+    async fn apply_and_persist_compaction(
         &mut self,
-        mut output: CompactOutput,
+        output: CompactOutput,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(store, session_id, messages.as_slice(), None, &mut output)?;
-        }
+        let output = if let Some((store, session_id)) = &self.runtime.session {
+            persist_compaction(store, session_id, messages.as_slice(), None, output).await?
+        } else {
+            output
+        };
 
+        Ok(self.finish_compaction_state(output, messages))
+    }
+
+    fn finish_compaction_state(
+        &mut self,
+        output: CompactOutput,
+        messages: &mut Vec<Message>,
+    ) -> CompactionOutcome {
         *messages = output.next_messages;
         lock_unpoisoned(&self.runtime.active_deferred_tools).prune(
             &self.runtime.tools,
@@ -201,7 +247,7 @@ impl Agent {
         lock_unpoisoned(&self.runtime.session_start_state).pinned_skills = None;
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
-        Ok(output.outcome)
+        output.outcome
     }
 
     /// Rebuilds [`AgentConfig::system`] and [`AgentConfig::system_breakdown`] via the configured
@@ -276,7 +322,7 @@ impl LoopState {
 
             match result {
                 Ok(output) => {
-                    self.apply_auto_compaction(output, attempt);
+                    self.apply_auto_compaction(output, attempt).await;
                     return;
                 }
 
@@ -315,16 +361,21 @@ impl LoopState {
         }
     }
 
-    fn apply_auto_compaction(&mut self, mut output: CompactOutput, attempt: u32) {
-        if let Some((store, session_id)) = &self.ctx.runtime.session {
+    async fn apply_auto_compaction(&mut self, output: CompactOutput, attempt: u32) {
+        let output = if let Some((store, session_id)) = &self.ctx.runtime.session {
             match persist_compaction(
                 store,
                 session_id,
                 &self.messages,
                 Some(self.persisted_prefix_len),
-                &mut output,
-            ) {
-                Ok(()) => self.persisted_prefix_len = output.next_messages.len(),
+                output,
+            )
+            .await
+            {
+                Ok(output) => {
+                    self.persisted_prefix_len = output.next_messages.len();
+                    output
+                }
                 Err(err) => {
                     lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                         .guard
@@ -337,7 +388,9 @@ impl LoopState {
                     return;
                 }
             }
-        }
+        } else {
+            output
+        };
         self.messages = output.next_messages;
         lock_unpoisoned(&self.ctx.runtime.active_deferred_tools).prune(
             &self.ctx.runtime.tools,
@@ -466,14 +519,35 @@ async fn run_pre_compact_hooks_inner(
     }
 }
 
-fn persist_compaction(
+async fn persist_compaction(
     store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    pre_compaction_messages: &[Message],
+    persisted_prefix_len: Option<usize>,
+    mut output: CompactOutput,
+) -> Result<CompactOutput, SessionError> {
+    let owned_session_id = session_id.to_owned();
+    let owned_messages = pre_compaction_messages.to_vec();
+    with_session_store(store, move |guard| {
+        persist_compaction_in_store(
+            guard,
+            &owned_session_id,
+            &owned_messages,
+            persisted_prefix_len,
+            &mut output,
+        )?;
+        Ok(output)
+    })
+    .await
+}
+
+fn persist_compaction_in_store(
+    guard: &SessionStore,
     session_id: &str,
     pre_compaction_messages: &[Message],
     persisted_prefix_len: Option<usize>,
     output: &mut CompactOutput,
 ) -> Result<(), SessionError> {
-    let guard = lock_unpoisoned(store);
     let Some(record) = guard.persist_compaction(
         session_id,
         pre_compaction_messages,

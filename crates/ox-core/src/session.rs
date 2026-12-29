@@ -10,6 +10,7 @@ mod tree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -17,6 +18,7 @@ use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
 use indoc::{formatdoc, indoc};
+use ox_sys::sync::lock_unpoisoned;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
@@ -1154,6 +1156,30 @@ impl SessionStore {
 
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
         load_active_history_conn(&self.conn, session_id, &self.schema)
+    }
+}
+
+/// Runs a blocking [`SessionStore`] closure on Tokio's blocking thread pool without stalling
+/// async worker threads.
+///
+/// # Panics
+///
+/// Propagates any panic from `op`, or panics if the blocking task is cancelled.
+pub async fn with_session_store<T, F>(store: &Arc<Mutex<SessionStore>>, op: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce(&SessionStore) -> T + Send + 'static,
+{
+    let store = Arc::clone(store);
+    match tokio::task::spawn_blocking(move || {
+        let guard = lock_unpoisoned(&store);
+        op(&guard)
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(err) => panic!("session store blocking task cancelled: {err}"),
     }
 }
 

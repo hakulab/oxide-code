@@ -1,8 +1,10 @@
 //! Interactive TUI chat entrypoint, wiring, and live plugin reloading.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -18,7 +20,9 @@ use ox_core::plugin::{
     PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
-use ox_core::session::{INTERACTIVE_PLACEHOLDER_TITLE, SessionStore, generate_session_id};
+use ox_core::session::{
+    INTERACTIVE_PLACEHOLDER_TITLE, SessionStore, generate_session_id, with_session_store,
+};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
@@ -398,7 +402,8 @@ pub(super) async fn build_chat_agent(
             session_mode: session_mode.as_ref(),
             startup_mode,
         },
-    );
+    )
+    .await;
     let (app, agent, session_title) = match setup {
         Ok(attached) => attached,
         Err(err) => {
@@ -454,7 +459,7 @@ struct ChatRuntimeWiring<'a> {
     startup_mode: InitialSessionMode,
 }
 
-fn setup_chat_app_and_session(
+async fn setup_chat_app_and_session(
     ws: &mut WorkspaceRuntime,
     model_resolver: Arc<ConfigModelResolver>,
     agent: Agent,
@@ -491,6 +496,7 @@ fn setup_chat_app_and_session(
         &ws.runtime.model.wire_model,
         &ws.workdir,
     )
+    .await
 }
 
 async fn resolve_chat_workspace(
@@ -808,43 +814,51 @@ fn apply_optional_app_metadata(
     app
 }
 
-pub(super) fn attach_chat_session(
+pub(super) type AttachChatSessionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(App, Agent, Option<String>)>> + Send + 'a>>;
+
+pub(super) fn attach_chat_session<'a>(
     mut app: App,
     mut agent: Agent,
     session_store: Option<Arc<Mutex<SessionStore>>>,
-    session_mode: Option<&SessionMode>,
-    wire_model: &str,
-    workdir: &Path,
-) -> Result<(App, Agent, Option<String>)> {
-    let (Some(store), Some(session_mode)) = (session_store, session_mode) else {
-        return Ok((app, agent, None));
-    };
-    if matches!(session_mode, SessionMode::New) {
-        app = app.with_session_store(store);
-        return Ok((app, agent, None));
-    }
-    if matches!(session_mode, SessionMode::Pick) {
-        app = app.with_session_store(store);
-        app.open_resume_from_store();
-        return Ok((app, agent, None));
-    }
-    let session_ctx = SessionContext {
-        model: wire_model,
-        workdir,
-        prompt: INTERACTIVE_PLACEHOLDER_TITLE,
-    };
-    let active = {
-        let guard = lock_unpoisoned(&store);
-        prepare_session(&guard, session_mode, &session_ctx, std::io::sink())?
-    };
-    if !active.prior_messages.is_empty() {
-        app =
-            app.with_messages_and_compaction(active.prior_messages, active.has_compaction_summary);
-    }
-    app.set_session_cost_micros(active.cost_micros);
-    app = app.with_session_id(active.id.clone());
-    agent = agent.with_session(store, active.id);
-    Ok((app, agent, Some(active.title)))
+    session_mode: Option<&'a SessionMode>,
+    wire_model: &'a str,
+    workdir: &'a Path,
+) -> AttachChatSessionFuture<'a> {
+    Box::pin(async move {
+        let (Some(store), Some(session_mode)) = (session_store, session_mode) else {
+            return Ok((app, agent, None));
+        };
+        if matches!(session_mode, SessionMode::New) {
+            app = app.with_session_store(store);
+            return Ok((app, agent, None));
+        }
+        if matches!(session_mode, SessionMode::Pick) {
+            app = app.with_session_store(store);
+            app.open_resume_from_store();
+            return Ok((app, agent, None));
+        }
+        let mode = session_mode.clone();
+        let model = wire_model.to_owned();
+        let workdir = workdir.to_path_buf();
+        let active = with_session_store(&store, move |guard| {
+            let session_ctx = SessionContext {
+                model: &model,
+                workdir: &workdir,
+                prompt: INTERACTIVE_PLACEHOLDER_TITLE,
+            };
+            prepare_session(guard, &mode, &session_ctx, std::io::sink())
+        })
+        .await?;
+        if !active.prior_messages.is_empty() {
+            app = app
+                .with_messages_and_compaction(active.prior_messages, active.has_compaction_summary);
+        }
+        app.set_session_cost_micros(active.cost_micros);
+        app = app.with_session_id(active.id.clone());
+        agent = agent.with_session_async(store, active.id).await;
+        Ok((app, agent, Some(active.title)))
+    })
 }
 
 struct WorkspacePluginReloader {

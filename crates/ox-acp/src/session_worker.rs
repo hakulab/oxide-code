@@ -24,7 +24,9 @@ use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginNoticeEvent;
 use ox_core::prompt::PromptSection;
-use ox_core::session::{SessionLease, SessionStore, derive_session_title_from_message};
+use ox_core::session::{
+    SessionLease, SessionStore, derive_session_title_from_message, with_session_store,
+};
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
@@ -711,9 +713,9 @@ impl SessionWorker {
                 ..
             } => {
                 if compacted || saw_steering_injected {
-                    self.reload_session_messages(user_message);
+                    self.reload_session_messages(user_message).await;
                 } else if saw_assistant_output {
-                    self.persist_submitted_user_message(user_message);
+                    self.persist_submitted_user_message(user_message).await;
                 }
                 let status = self
                     .send_error_to(&reply_to, id, RpcError::internal_error(message))
@@ -1168,11 +1170,18 @@ impl SessionWorker {
         } = done;
 
         if let Some(updated) = final_messages {
-            let persist_err = self.session_store.as_ref().and_then(|store| {
-                lock_unpoisoned(store)
-                    .append_turn_messages(&self.session_id, &updated, pre_turn_len, compacted)
-                    .err()
-            });
+            let (updated, persist_err) = if let Some(store) = &self.session_store {
+                let session_id = self.session_id.clone();
+                with_session_store(store, move |guard| {
+                    let err = guard
+                        .append_turn_messages(&session_id, &updated, pre_turn_len, compacted)
+                        .err();
+                    (updated, err)
+                })
+                .await
+            } else {
+                (updated, None)
+            };
             if let Some(err) = persist_err {
                 if stop_reason == "cancelled" || matches!(control, WorkerControl::OutputClosed) {
                     tracing::warn!(
@@ -1199,12 +1208,12 @@ impl SessionWorker {
                         .await;
                 }
             }
-            self.maybe_update_session_title(&user_message);
+            self.maybe_update_session_title(&user_message).await;
             self.messages = updated;
         } else if compacted || saw_steering_injected {
-            self.reload_session_messages(user_message);
+            self.reload_session_messages(user_message).await;
         } else if !prompt_rejected {
-            self.persist_submitted_user_message(user_message);
+            self.persist_submitted_user_message(user_message).await;
         }
 
         if matches!(control, WorkerControl::OutputClosed) {
@@ -1401,11 +1410,16 @@ impl SessionWorker {
         content: String,
     ) -> WriteStatus {
         let msg = Message::user(content);
-        let persist_err = self.session_store.as_ref().and_then(|store| {
-            lock_unpoisoned(store)
-                .append_message(&self.session_id, &msg)
-                .err()
-        });
+        let (msg, persist_err) = if let Some(store) = &self.session_store {
+            let session_id = self.session_id.clone();
+            with_session_store(store, move |guard| {
+                let err = guard.append_message(&session_id, &msg).err();
+                (msg, err)
+            })
+            .await
+        } else {
+            (msg, None)
+        };
         if let Some(err) = persist_err {
             return self
                 .send_error_to(
@@ -1491,46 +1505,68 @@ impl SessionWorker {
         }
     }
 
-    fn persist_submitted_user_message(&mut self, user_message: Message) {
-        if let Some(store) = &self.session_store
-            && let Err(err) = lock_unpoisoned(store).append_message(&self.session_id, &user_message)
-        {
-            tracing::warn!(
-                session_id = %self.session_id,
-                error = %err,
-                "failed to persist ACP prompt message"
-            );
-        }
-        self.maybe_update_session_title(&user_message);
+    async fn persist_submitted_user_message(&mut self, user_message: Message) {
+        let user_message = if let Some(store) = &self.session_store {
+            let session_id = self.session_id.clone();
+            let (user_message, res) = with_session_store(store, move |guard| {
+                let res = guard.append_message(&session_id, &user_message);
+                (user_message, res)
+            })
+            .await;
+            if let Err(err) = res {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %err,
+                    "failed to persist ACP prompt message"
+                );
+            }
+            user_message
+        } else {
+            user_message
+        };
+        self.maybe_update_session_title(&user_message).await;
         self.messages.push(user_message);
     }
 
-    fn maybe_update_session_title(&mut self, user_message: &Message) {
+    async fn maybe_update_session_title(&mut self, user_message: &Message) {
         if !self.needs_title_update {
             return;
         }
         let Some(title) = derive_session_title_from_message(user_message) else {
             return;
         };
-        if let Some(store) = &self.session_store
-            && let Err(err) = lock_unpoisoned(store).update_title(&self.session_id, &title)
-        {
-            tracing::warn!(
-                session_id = %self.session_id,
-                error = %err,
-                "failed to update ACP session title"
-            );
+        if let Some(store) = &self.session_store {
+            let session_id = self.session_id.clone();
+            let title_for_db = title.clone();
+            if let Err(err) = with_session_store(store, move |guard| {
+                guard.update_title(&session_id, &title_for_db)
+            })
+            .await
+            {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    error = %err,
+                    "failed to update ACP session title"
+                );
+            }
         }
         lock_unpoisoned(&self.runtime_meta).title = Some(title);
         self.needs_title_update = false;
     }
 
-    fn reload_session_messages(&mut self, user_message: Message) {
-        self.maybe_update_session_title(&user_message);
-        let reloaded = self
-            .session_store
-            .as_ref()
-            .map(|store| lock_unpoisoned(store).load_hydrated_active_messages(&self.session_id));
+    async fn reload_session_messages(&mut self, user_message: Message) {
+        self.maybe_update_session_title(&user_message).await;
+        let reloaded = if let Some(store) = &self.session_store {
+            let session_id = self.session_id.clone();
+            Some(
+                with_session_store(store, move |guard| {
+                    guard.load_hydrated_active_messages(&session_id)
+                })
+                .await,
+            )
+        } else {
+            None
+        };
         match reloaded {
             Some(Ok(messages)) => {
                 self.messages = messages;

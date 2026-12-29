@@ -227,8 +227,8 @@ async fn run_local_shell_command_bounds_large_output_and_preserves_prefix() {
     assert_eq!(body.len(), MAX_SHELL_OUTPUT_BYTES);
 }
 
-#[test]
-fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
+#[tokio::test]
+async fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     let mut app = App::new(TEST_MODEL)
         .with_provider(TEST_PROVIDER)
         .with_session_id("session-42")
@@ -264,7 +264,8 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
         &mut turn_persistence,
         &mut active_turn,
         &mut host,
-    );
+    )
+    .await;
     assert!(active_turn.active_tool_calls.contains("call_1"));
 
     handle_agent_event(
@@ -279,7 +280,8 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
         &mut turn_persistence,
         &mut active_turn,
         &mut host,
-    );
+    )
+    .await;
     assert!(active_turn.active_tool_calls.is_empty());
     assert!(active_turn.model_turn_started_at.is_some());
 
@@ -667,8 +669,8 @@ fn spawn_plugin_command_and_resize_refresh_route_through_daemon_host() {
     assert_eq!(app.entries(), []);
 }
 
-#[test]
-fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() {
     let cases = [
         (
             "markdown output",
@@ -725,7 +727,8 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
             &mut active_turn,
             &mut ActiveBackgroundOp::default(),
             &mut handlers,
-        );
+        )
+        .await;
 
         if let Some((expected_title, expected_body)) = expected_overlay {
             assert!(
@@ -755,8 +758,8 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
     }
 }
 
-#[test]
-fn apply_plugin_command_outcome_starts_prompt_turn() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_starts_prompt_turn() {
     let mut app = App::new("test-model");
     let mut active_turn = ActiveTurn::default();
     let mut started = Vec::new();
@@ -791,14 +794,15 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut host,
-    );
+    )
+    .await;
     drop(host);
     assert_eq!(started.len(), 1);
     assert!(active_turn.stream.is_some());
 }
 
-#[test]
-fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_plugins() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_plugins() {
     let prompt_outcome = |content: &str| PluginCommandOutcome {
         plugin: "ox-prompts".into(),
         command: "review".into(),
@@ -837,7 +841,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut make_host(),
-    );
+    )
+    .await;
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(active_turn.stream.is_some());
     assert!(busy_app.pending_submit().is_none());
@@ -860,7 +865,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
         &mut idle_turn,
         &mut ActiveBackgroundOp::default(),
         &mut make_host(),
-    );
+    )
+    .await;
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(idle_turn.stream.is_none());
     assert_eq!(
@@ -881,7 +887,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
         &mut ro_turn,
         &mut ActiveBackgroundOp::default(),
         &mut make_host(),
-    );
+    )
+    .await;
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(ro_turn.stream.is_none());
     assert!(ro_app.pending_submit().is_none());
@@ -893,8 +900,8 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     assert!(ro_notice.message.contains("read-only"));
 }
 
-#[test]
-fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_transcript() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_transcript() {
     let mut app = App::new("test-model");
     let mut active_turn = ActiveTurn::default();
     let mut handlers = TestHost::<TestBackend>::default();
@@ -932,7 +939,8 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut handlers,
-    );
+    )
+    .await;
 
     assert_eq!(app.entries(), []);
     assert!(matches!(
@@ -966,7 +974,8 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut handlers,
-    );
+    )
+    .await;
 
     assert_eq!(app.entries(), []);
     assert!(matches!(
@@ -978,8 +987,8 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
     ));
 }
 
-#[test]
-fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     let mut app = App::new("test-model");
     let mut active_turn = ActiveTurn::default();
     let mut handlers = TestHost::<TestBackend>::default();
@@ -1005,7 +1014,8 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut handlers,
-    );
+    )
+    .await;
 
     assert!(app.fullscreen().is_none());
     assert!(matches!(
@@ -1016,8 +1026,8 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     assert_eq!(app.entries(), []);
 }
 
-#[test]
-fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
     let mut app = App::new(TEST_MODEL);
     let mut active_turn = ActiveTurn::default();
     let seen = Arc::new(std::sync::Mutex::new(Vec::<(
@@ -1062,7 +1072,8 @@ fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut host,
-    );
+    )
+    .await;
 
     let recorded = seen.lock().expect("lock seen");
     assert_eq!(recorded.len(), 1);
@@ -1153,8 +1164,8 @@ async fn spawn_plugin_command_fetches_refreshed_prompt_sections_and_degrades_gra
     }
 }
 
-#[test]
-fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
+#[tokio::test]
+async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
     let make_view = |filter: &str| {
         CachedPluginView::from_value(serde_json::json!({
             "title": "Stats",
@@ -1198,13 +1209,16 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
             }),
         };
 
-    assert!(!apply_plugin_command_outcome(
-        &mut app,
-        resize_outcome(current_gen - 1, "stale", (80, 20)),
-        &mut active_turn,
-        &mut ActiveBackgroundOp::default(),
-        &mut host,
-    ));
+    assert!(
+        !apply_plugin_command_outcome(
+            &mut app,
+            resize_outcome(current_gen - 1, "stale", (80, 20)),
+            &mut active_turn,
+            &mut ActiveBackgroundOp::default(),
+            &mut host,
+        )
+        .await
+    );
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(state))
@@ -1213,13 +1227,16 @@ fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() {
                 && state.requested_viewport == Some((120, 30))
     ));
 
-    assert!(apply_plugin_command_outcome(
-        &mut app,
-        resize_outcome(current_gen, "resized", (120, 30)),
-        &mut active_turn,
-        &mut ActiveBackgroundOp::default(),
-        &mut host,
-    ));
+    assert!(
+        apply_plugin_command_outcome(
+            &mut app,
+            resize_outcome(current_gen, "resized", (120, 30)),
+            &mut active_turn,
+            &mut ActiveBackgroundOp::default(),
+            &mut host,
+        )
+        .await
+    );
     assert!(matches!(
         app.fullscreen(),
         Some(FullscreenMode::PluginView(state))
@@ -1718,7 +1735,7 @@ async fn picker_confirmation_rechecks_for_a_turn_started_by_peer_mail() {
             sender_meta: None,
             notification: None,
         };
-        start_mailbox_turn(&mut app, &[mail], &mut state.active_turn, &mut host);
+        start_mailbox_turn(&mut app, &[mail], &mut state.active_turn, &mut host).await;
         let history = app.messages().to_vec();
 
         let action = app.handle_key(confirm).expect("picker action");
@@ -2258,6 +2275,7 @@ async fn quit_with_running_background_tasks_appends_cancellation_record_to_paren
             },
             spec,
         )
+        .await
         .expect("spawn background subagent");
     started.notified().await;
 
@@ -2398,27 +2416,27 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         _prompt: String,
         _session_id: Option<String>,
         _cancel: ox_core::agent::CancellationToken,
-    ) -> std::result::Result<ox_core::subagent::SpawnRun, String> {
-        Err("unused".into())
+    ) -> super::super::host::StartSideTurnFuture<'_> {
+        Box::pin(std::future::ready(Err("unused".into())))
     }
 
-    fn persist_turn_messages(
-        &mut self,
-        _messages: &[ox_core::message::Message],
+    fn persist_turn_messages<'a>(
+        &'a mut self,
+        _messages: &'a [ox_core::message::Message],
         _persisted_prefix_len: usize,
         _compacted: bool,
-    ) -> std::result::Result<(), String> {
-        Ok(())
+    ) -> super::super::host::PersistMessagesFuture<'a> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
-    fn persist_side_messages(
-        &mut self,
-        _session_id: Option<&str>,
-        _messages: &[ox_core::message::Message],
+    fn persist_side_messages<'a>(
+        &'a mut self,
+        _session_id: Option<&'a str>,
+        _messages: &'a [ox_core::message::Message],
         _prefix_len: usize,
         _compacted: bool,
-    ) -> std::result::Result<(), String> {
-        Ok(())
+    ) -> super::super::host::PersistMessagesFuture<'a> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn on_rewind(&mut self, _turn_index: usize) -> super::super::host::RewindFuture<'_> {

@@ -1105,10 +1105,10 @@ async fn root_mailbox_turn_and_completion_persist_root_without_corrupting_focuse
     });
     assert!(app.focus_subagent("worker-1"));
 
-    let persisted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<Message>>::new()));
-    let persisted_capture = std::sync::Arc::clone(&persisted);
-    let started_messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Message>::new()));
-    let started_capture = std::sync::Arc::clone(&started_messages);
+    let persisted = Arc::new(Mutex::new(Vec::<Vec<Message>>::new()));
+    let persisted_capture = Arc::clone(&persisted);
+    let started_messages = Arc::new(Mutex::new(Vec::<Message>::new()));
+    let started_capture = Arc::clone(&started_messages);
 
     let mut host = TestHost::<TestBackend> {
         start_turn: Box::new(move |msgs, _steering, _cancel| {
@@ -1142,7 +1142,8 @@ async fn root_mailbox_turn_and_completion_persist_root_without_corrupting_focuse
     let pending = mailbox.drain_inbox(ox_core::mailbox::ROOT_PEER_ID);
     let mut active_turn = crate::runner::ActiveTurn::default();
     let mut turn_persistence = crate::runner::TurnPersistence::new(0);
-    crate::runner::actions::start_mailbox_turn(&mut app, &pending, &mut active_turn, &mut host);
+    crate::runner::actions::start_mailbox_turn(&mut app, &pending, &mut active_turn, &mut host)
+        .await;
 
     assert_eq!(
         app.focused_target(),
@@ -1163,7 +1164,8 @@ async fn root_mailbox_turn_and_completion_persist_root_without_corrupting_focuse
             &mut turn_persistence,
             &mut active_turn,
             &mut host,
-        );
+        )
+        .await;
     }
 
     assert!(!app.root_is_busy());
@@ -1173,12 +1175,11 @@ async fn root_mailbox_turn_and_completion_persist_root_without_corrupting_focuse
     );
     assert_eq!(app.root_messages().len(), 2);
     let saved = persisted.lock().expect("lock persisted");
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].len(), 2);
+    assert_eq!((saved.len(), saved[0].len()), (1, 2));
 }
 
-#[test]
-fn injected_shell_outcome_records_into_root_while_subagent_is_focused() {
+#[tokio::test]
+async fn injected_shell_outcome_records_into_root_while_subagent_is_focused() {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("in-memory store"),
     ));
@@ -1234,7 +1235,8 @@ fn injected_shell_outcome_records_into_root_while_subagent_is_focused() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
 
     assert_eq!(app.entries(), []);
     assert_eq!(app.root_messages().len(), 1);
@@ -2403,6 +2405,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
                 ..SpawnSpec::new("audit", PathBuf::from("/tmp"))
             },
         )
+        .await
         .expect("spawn persistent teammate");
 
     let mut app = test_app()
@@ -3025,14 +3028,18 @@ async fn run_loop_drops_rejected_prompt_before_next_accepted_prompt() {
                     .with_cancel(cancel),
             )
         }),
-        persist_turn_messages: Box::new(move |messages, prefix_len, compacted| {
-            super::super::persist_agent_turn_messages(
-                &persist_agent,
-                messages,
-                prefix_len,
-                compacted,
-            )
-        }),
+        persist_turn_messages_async: Some(Box::new(move |messages, prefix_len, compacted| {
+            let persist_agent = Arc::clone(&persist_agent);
+            Box::pin(async move {
+                super::super::persist_agent_turn_messages(
+                    &persist_agent,
+                    &messages,
+                    prefix_len,
+                    compacted,
+                )
+                .await
+            })
+        })),
         ..TestHost::default()
     };
 
@@ -3409,7 +3416,8 @@ async fn injected_shell_completing_during_active_turn_buffers_until_done_and_pre
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(app.messages().len(), 1);
     assert_eq!(app.entries().len(), 1);
     assert_eq!(state.pending_injected_shells.len(), 1);
@@ -3420,7 +3428,8 @@ async fn injected_shell_completing_during_active_turn_buffers_until_done_and_pre
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(app.messages().len(), 1);
     assert!(matches!(
         app.entries().last(),
@@ -3523,7 +3532,8 @@ async fn injected_shell_completing_during_active_turn_flushes_on_interrupt() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(state.pending_injected_shells.len(), 1);
     assert_eq!(app.messages().len(), 1);
 
@@ -3579,7 +3589,8 @@ async fn injected_shell_completing_during_manual_compact_flushes_after_compactio
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(state.pending_injected_shells.len(), 1);
     assert_eq!(
         app.messages(),
@@ -3618,7 +3629,8 @@ async fn injected_shell_completing_during_manual_compact_flushes_after_compactio
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
 
     assert!(!app.is_busy());
     assert!(state.pending_injected_shells.is_empty());
@@ -3689,7 +3701,8 @@ async fn shell_completions_from_previous_session_or_rewind_are_cancelled_and_dro
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(app.messages().len(), msg_count_b);
     assert_eq!(app.entries().len(), entry_count_b);
 
@@ -3766,7 +3779,8 @@ async fn daemon_mode_injected_shell_forwards_via_inject_context_and_keeps_local_
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     let expected = indoc! {"
         $ echo hi
         (exit 0)
@@ -3782,7 +3796,8 @@ async fn daemon_mode_injected_shell_forwards_via_inject_context_and_keeps_local_
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(injected.lock().expect("lock").len(), 1);
     assert_eq!(persisted.load(Ordering::SeqCst), 0);
     assert!(app.entries().iter().any(|entry| matches!(
@@ -3815,7 +3830,8 @@ async fn daemon_mode_injected_shell_sync_error_surfaces_notice_without_pushing_u
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
 
     assert!(
         app.messages().is_empty(),
@@ -3855,7 +3871,8 @@ async fn idle_injected_shell_persists_before_fork_and_clear() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert!(state.turn_persistence.has_unsaved_turn());
 
     {
@@ -3888,7 +3905,8 @@ async fn idle_injected_shell_persists_before_fork_and_clear() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     let expected_second = indoc! {"
         $ echo second
         (exit 0)

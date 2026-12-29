@@ -388,6 +388,7 @@ async fn acp_session_factory_persists_sessions_loadable_by_chat_resume() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("chat should resume ACP-created session");
 
     assert_eq!(app.session_id(), Some(session_id.as_str()));
@@ -1218,8 +1219,8 @@ fn resolve_tui_preset_loads_builtin_file_and_rejects_invalid() {
     }
 }
 
-#[test]
-fn attach_chat_session_loads_prior_history_into_app_and_agent() {
+#[tokio::test]
+async fn attach_chat_session_loads_prior_history_into_app_and_agent() {
     let dir = TempDir::new().expect("create temp dir");
     let db_path = dir.path().join("sessions.db");
     let store = SessionStore::open(&db_path).expect("open session store");
@@ -1259,6 +1260,7 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("attach_chat_session should resume existing session");
 
     assert_eq!(app.session_id(), Some("session-42"));
@@ -1277,6 +1279,7 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("ephemeral attach_chat_session should succeed");
     assert_eq!(ephemeral_app.session_id(), None);
     assert_eq!(ephemeral_title, None);
@@ -1284,8 +1287,8 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
     assert!(ephemeral_agent.session().is_none());
 }
 
-#[test]
-fn attach_chat_session_defers_new_session_creation_until_first_turn() {
+#[tokio::test]
+async fn attach_chat_session_defers_new_session_creation_until_first_turn() {
     let dir = TempDir::new().expect("create temp dir");
     let db_path = dir.path().join("sessions.db");
     let store = Arc::new(std::sync::Mutex::new(
@@ -1309,6 +1312,7 @@ fn attach_chat_session_defers_new_session_creation_until_first_turn() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("attach_chat_session for new session should succeed");
 
     assert_eq!(app.session_id(), None);
@@ -1326,8 +1330,8 @@ fn attach_chat_session_defers_new_session_creation_until_first_turn() {
     );
 }
 
-#[test]
-fn attach_chat_session_pick_opens_resume_picker_without_creating_row() {
+#[tokio::test]
+async fn attach_chat_session_pick_opens_resume_picker_without_creating_row() {
     let dir = TempDir::new().expect("create temp dir");
     let db_path = dir.path().join("sessions.db");
     let store = Arc::new(std::sync::Mutex::new(
@@ -1352,6 +1356,7 @@ fn attach_chat_session_pick_opens_resume_picker_without_creating_row() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("attach_chat_session for pick mode should succeed");
 
     assert!(app.is_resume_picker_open());
@@ -1370,8 +1375,8 @@ fn attach_chat_session_pick_opens_resume_picker_without_creating_row() {
     );
 }
 
-#[test]
-fn attach_chat_session_resumes_by_flag_and_continues_latest() {
+#[tokio::test]
+async fn attach_chat_session_resumes_by_flag_and_continues_latest() {
     let dir = TempDir::new().expect("create temp dir");
     let db_path = dir.path().join("sessions.db");
     let store = SessionStore::open(&db_path).expect("open session store");
@@ -1423,6 +1428,7 @@ fn attach_chat_session_resumes_by_flag_and_continues_latest() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("attach_chat_session should resume via --resume <id>");
     assert!(!resumed_app.is_resume_picker_open());
     assert_eq!(resumed_app.session_id(), Some("session-a"));
@@ -1449,6 +1455,7 @@ fn attach_chat_session_resumes_by_flag_and_continues_latest() {
         TEST_MODEL,
         dir.path(),
     )
+    .await
     .expect("attach_chat_session should continue latest via -c");
     assert!(!continued_app.is_resume_picker_open());
     assert_eq!(continued_app.session_id(), Some("session-b"));

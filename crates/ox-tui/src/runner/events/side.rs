@@ -69,7 +69,7 @@ fn handle_btw_event(
     }
 }
 
-pub(in crate::runner) fn handle_side_select<B, H>(
+pub(in crate::runner) async fn handle_side_select<B, H>(
     maybe_side: Option<AgentEvent>,
     app: &mut App,
     state: &mut LoopState,
@@ -80,7 +80,7 @@ pub(in crate::runner) fn handle_side_select<B, H>(
     H: RunnerHost<B>,
 {
     let (immediate, refresh_today_cost) =
-        drain_side_events(maybe_side, app, &mut state.active_side, host);
+        drain_side_events(maybe_side, app, &mut state.active_side, host).await;
     if refresh_today_cost {
         request_today_cost_refresh(app, state);
     }
@@ -88,7 +88,7 @@ pub(in crate::runner) fn handle_side_select<B, H>(
 }
 
 /// Returns `(immediate_redraw, refresh_today_cost)`.
-fn drain_side_events<B: Backend, H: RunnerHost<B>>(
+async fn drain_side_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
     active_side: &mut ActiveSideTurn,
@@ -96,7 +96,7 @@ fn drain_side_events<B: Backend, H: RunnerHost<B>>(
 ) -> (bool, bool) {
     let mut refresh_today_cost =
         matches!(first, Some(AgentEvent::Done { .. } | AgentEvent::Error(_)));
-    let mut immediate = handle_side_event(first, app, active_side, host);
+    let mut immediate = handle_side_event(first, app, active_side, host).await;
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
         let Some(stream) = active_side.stream.as_mut() else {
             break;
@@ -107,14 +107,14 @@ fn drain_side_events<B: Backend, H: RunnerHost<B>>(
         if matches!(next, Some(AgentEvent::Done { .. } | AgentEvent::Error(_))) {
             refresh_today_cost = true;
         }
-        if handle_side_event(next, app, active_side, host) {
+        if handle_side_event(next, app, active_side, host).await {
             immediate = true;
         }
     }
     (immediate, refresh_today_cost)
 }
 
-fn handle_side_event<B: Backend, H: RunnerHost<B>>(
+async fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     maybe_event: Option<AgentEvent>,
     app: &mut App,
     active_side: &mut ActiveSideTurn,
@@ -150,12 +150,9 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         let compacted = active_side.compacted;
         active_side.clear();
         if let Some(side) = app.side_chat()
-            && let Err(err) = host.persist_side_messages(
-                session_id.as_deref(),
-                &side.messages,
-                prefix_len,
-                compacted,
-            )
+            && let Err(err) = host
+                .persist_side_messages(session_id.as_deref(), &side.messages, prefix_len, compacted)
+                .await
         {
             app.push_side_system_message(format!("failed to persist side chat: {err}"));
         }

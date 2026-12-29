@@ -202,8 +202,8 @@ async fn idle_auto_compaction_cancels_immediately_on_user_input() {
     assert_eq!(cancel_app.input(), "h");
 }
 
-#[test]
-fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
+#[tokio::test]
+async fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
     let mut app = test_app().with_messages(sample_history());
     let mut host = TestHost::<TestBackend> {
         idle_compaction_config: Some((Duration::from_mins(1), 0)),
@@ -228,7 +228,8 @@ fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
 
     assert_eq!(app.messages(), sample_history());
     assert!(idle_compaction_deadline(&app, &state, &host).is_none());
@@ -269,7 +270,8 @@ async fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
         },
         &mut state,
         &mut host,
-    );
+    )
+    .await;
 
     assert_eq!(
         app.messages(),
@@ -474,10 +476,14 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
 
     let store_for_switch = Arc::clone(&store);
+    let switched = Arc::new(Notify::new());
+    let switched_ref = Arc::clone(&switched);
     let host = TestHost {
         switch_session: Box::new(move |sid| {
             let guard = store_for_switch.lock().unwrap();
-            Ok(guard.load_hydrated_active_history(sid)?)
+            let result = Ok(guard.load_hydrated_active_history(sid)?);
+            switched_ref.notify_one();
+            result
         }),
         start_complete: Box::new(move |_params, _cancel| {
             let calls = Arc::clone(&calls_ref);
@@ -499,7 +505,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
         for ev in fresh_events {
             _ = ev_tx.send(ev);
         }
-        tokio::task::yield_now().await;
+        switched.notified().await;
         tokio::task::yield_now().await;
 
         let mut old_events = Vec::new();
@@ -507,6 +513,7 @@ async fn resume_of_older_session_triggers_opt_in_recap() {
         for ev in old_events {
             _ = ev_tx.send(ev);
         }
+        switched.notified().await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         drop(ev_tx);
@@ -790,7 +797,8 @@ async fn plugin_prompt_command_cancels_active_idle_compaction() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
 
     assert!(
         cancel_token.is_cancelled(),

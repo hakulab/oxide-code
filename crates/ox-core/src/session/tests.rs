@@ -3889,3 +3889,64 @@ fn seed_pre_archived_at_db(db_path: &Path, user_version: u32) {
     "#})
         .expect("seed pre-archived_at db");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_session_store_runs_on_blocking_thread_and_returns_results() {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let caller_thread = std::thread::current().id();
+
+    let (worker_thread, created) = with_session_store(&store, |guard| {
+        let thread = std::thread::current().id();
+        let record = guard.create_session("async-1", "Async title", TEST_MODEL, "/work");
+        (thread, record)
+    })
+    .await;
+
+    assert_ne!(worker_thread, caller_thread);
+    let record = created.expect("create session on blocking pool");
+    assert_eq!(record.id, "async-1");
+    assert_eq!(record.title, "Async title");
+
+    let missing = with_session_store(&store, |guard| {
+        guard.fork_session("missing", ForkPoint::Head)
+    })
+    .await;
+    assert!(matches!(
+        missing,
+        Err(SessionError::NotFound { id }) if id == "missing"
+    ));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_session_store_propagates_panics() {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let panic_store = Arc::clone(&store);
+
+    let err = tokio::spawn(async move {
+        with_session_store(&panic_store, |_| -> () {
+            panic!("session store closure exploded");
+        })
+        .await;
+    })
+    .await
+    .expect_err("panic inside with_session_store must propagate");
+
+    assert!(err.is_panic());
+    let payload = err.into_panic();
+    let msg = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(msg, Some("session store closure exploded"));
+
+    let created = with_session_store(&store, |guard| {
+        guard.create_session("after-panic", "Recovered", TEST_MODEL, "/work")
+    })
+    .await
+    .expect("follow-up with_session_store call must recover from poisoned mutex");
+    assert_eq!(created.id, "after-panic");
+}

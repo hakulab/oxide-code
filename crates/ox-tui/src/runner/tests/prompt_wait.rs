@@ -784,16 +784,16 @@ async fn assert_denying_queued_subagent_permission(case: DenyCase) {
         runs,
     } = fixture;
 
-    spawn_worker(&team, "denied-worker", case_label);
+    spawn_worker(&team, "denied-worker", case_label).await;
     wait_for_queued_permissions(&permission_rx, 1, case_label).await;
 
-    spawn_worker(&team, "denied-worker-2", case_label);
+    spawn_worker(&team, "denied-worker-2", case_label).await;
     wait_for_queued_permissions(&permission_rx, 2, case_label).await;
 
-    spawn_worker(&team, "allowed-worker", case_label);
+    spawn_worker(&team, "allowed-worker", case_label).await;
     wait_for_queued_permissions(&permission_rx, 3, case_label).await;
 
-    spawn_worker(&team, "readonly-worker", case_label);
+    spawn_worker(&team, "readonly-worker", case_label).await;
 
     let mut app = test_app()
         .with_cwd("/workspace")
@@ -1042,7 +1042,7 @@ impl SiblingPermissionFixture {
     }
 }
 
-fn spawn_worker(team: &TeamHandle, name: &str, case_label: &str) {
+async fn spawn_worker(team: &TeamHandle, name: &str, case_label: &str) {
     let spec = SpawnSpec {
         system_prompt: Some(name.to_owned()),
         ..SpawnSpec::new(format!("run {name}"), "/workspace")
@@ -1055,6 +1055,7 @@ fn spawn_worker(team: &TeamHandle, name: &str, case_label: &str) {
             },
             spec,
         )
+        .await
         .unwrap_or_else(|err| panic!("{case_label}: failed to spawn `{name}`: {err}"));
 }
 

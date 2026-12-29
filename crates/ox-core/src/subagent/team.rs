@@ -17,8 +17,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::progress::SubagentProgressTracker;
 use super::{
-    AgentSpawner, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult, SpawnRun, SpawnSpec,
-    SpawnStreamOutcome, drive_spawn_stream,
+    AgentSpawner, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult, SpawnRun,
+    SpawnSessionGuard, SpawnSpec, SpawnStreamOutcome, drive_spawn_stream,
 };
 use crate::agent::{
     Agent, AgentEvent, AgentStopReason, RunOptions, SteeringOrigin, steering_channel,
@@ -31,6 +31,7 @@ use crate::mailbox::{
 use crate::message::{
     BackgroundNotification, Message, SubagentNotification, SubagentNotificationStatus,
 };
+use crate::session::SessionStore;
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
@@ -75,8 +76,6 @@ pub struct TeammateSnapshot {
     /// Cumulative number of model turns executed across all wake-ups.
     pub turns: usize,
     /// Persisted session identifier when backed by a [`SessionStore`].
-    ///
-    /// [`SessionStore`]: crate::session::SessionStore
     pub session_id: Option<String>,
 }
 
@@ -190,40 +189,29 @@ impl ForegroundSubagentHandle {
         result
     }
 
-    /// Atomically promotes this running foreground subagent to background execution.
+    /// Promotes this running foreground subagent to background execution.
     ///
-    /// If the subagent already finished before the lock was acquired, returns
+    /// Lazily creates a child session before committing the foreground-to-background transition.
+    /// If the subagent finishes before promotion commits, cleans up any created session and returns
     /// [`PromoteOutcome::AlreadyFinished`] so the caller can await [`Self::wait`] without racing.
-    pub fn promote_to_background(&mut self, notify_peer: Option<String>) -> PromoteOutcome {
-        let mut bridge = lock_unpoisoned(&self.bridge);
-        if bridge.finished {
-            return PromoteOutcome::AlreadyFinished;
-        }
-        let BridgeMode::Foreground {
-            buffered_events,
-            parent_session_id,
-            title,
-            cwd,
-            prompt,
-        } = &mut bridge.mode
-        else {
-            return PromoteOutcome::Promoted {
-                name: self.name.clone(),
-                session_id: match &bridge.mode {
-                    BridgeMode::Background { session_id, .. } => session_id.clone(),
-                    BridgeMode::Foreground { .. } => None,
-                },
-            };
+    pub async fn promote_to_background(&mut self, notify_peer: Option<String>) -> PromoteOutcome {
+        let pending_session = match self.prepare_promotion_session() {
+            Ok(pending) => pending,
+            Err(outcome) => return outcome,
         };
 
-        let session_id = if self.spawner.session_store.is_some() {
-            let persistence = SpawnPersistence::PersistNew {
-                parent_session_id: parent_session_id.take(),
-                title: title.take(),
-            };
-            match self
+        let mut session_guard = SpawnSessionGuard::new(self.spawner.session_store.clone());
+        let session_id = match pending_session {
+            Some((persistence, prompt, cwd)) => match self
                 .spawner
-                .resolve_session_id(&persistence, prompt, &self.wire_model, cwd)
+                .resolve_session_id_guarded(
+                    &persistence,
+                    &prompt,
+                    &self.wire_model,
+                    &cwd,
+                    Some(&session_guard),
+                )
+                .await
             {
                 Ok(id) => id,
                 Err(err) => {
@@ -234,27 +222,27 @@ impl ForegroundSubagentHandle {
                     );
                     None
                 }
-            }
-        } else {
-            None
+            },
+            None => None,
         };
 
-        let replay = std::mem::take(buffered_events);
-        bridge.mode = BridgeMode::Background {
-            session_id: session_id.clone(),
-            notify_peer,
-        };
-
-        self.agents.mutate(|agents| {
-            if let Some(entry) = agents.get_mut(&self.name) {
-                entry.is_foreground = false;
-                entry.snapshot.session_id.clone_from(&session_id);
-                emit_event(
-                    self.event_tx.as_ref(),
-                    TeamEvent::Spawned(entry.snapshot.clone()),
-                );
+        let replay = match self.commit_bridge_promotion(session_id.as_deref(), notify_peer) {
+            PromoteStep::AlreadyFinished => {
+                session_guard.cleanup_now().await;
+                return PromoteOutcome::AlreadyFinished;
             }
-        });
+            PromoteStep::AlreadyPromoted(existing) => {
+                session_guard.cleanup_now().await;
+                return PromoteOutcome::Promoted {
+                    name: self.name.clone(),
+                    session_id: existing,
+                };
+            }
+            PromoteStep::Promoted(replay) => {
+                session_guard.disarm();
+                replay
+            }
+        };
 
         for event in replay {
             emit_event(
@@ -272,6 +260,88 @@ impl ForegroundSubagentHandle {
             session_id,
         }
     }
+
+    fn prepare_promotion_session(
+        &self,
+    ) -> Result<Option<(SpawnPersistence, String, PathBuf)>, PromoteOutcome> {
+        let bridge = lock_unpoisoned(&self.bridge);
+        if bridge.finished {
+            return Err(PromoteOutcome::AlreadyFinished);
+        }
+        let BridgeMode::Foreground {
+            parent_session_id,
+            title,
+            cwd,
+            prompt,
+            ..
+        } = &bridge.mode
+        else {
+            return Err(PromoteOutcome::Promoted {
+                name: self.name.clone(),
+                session_id: match &bridge.mode {
+                    BridgeMode::Background { session_id, .. } => session_id.clone(),
+                    BridgeMode::Foreground { .. } => None,
+                },
+            });
+        };
+
+        Ok(self.spawner.session_store.is_some().then(|| {
+            (
+                SpawnPersistence::PersistNew {
+                    parent_session_id: parent_session_id.clone(),
+                    title: title.clone(),
+                },
+                prompt.clone(),
+                cwd.clone(),
+            )
+        }))
+    }
+
+    fn commit_bridge_promotion(
+        &self,
+        session_id: Option<&str>,
+        notify_peer: Option<String>,
+    ) -> PromoteStep {
+        let mut bridge = lock_unpoisoned(&self.bridge);
+        if bridge.finished {
+            return PromoteStep::AlreadyFinished;
+        }
+        let BridgeMode::Foreground {
+            buffered_events, ..
+        } = &mut bridge.mode
+        else {
+            let existing = match &bridge.mode {
+                BridgeMode::Background { session_id, .. } => session_id.clone(),
+                BridgeMode::Foreground { .. } => None,
+            };
+            return PromoteStep::AlreadyPromoted(existing);
+        };
+
+        let replay = std::mem::take(buffered_events);
+        let owned_session_id = session_id.map(str::to_owned);
+        bridge.mode = BridgeMode::Background {
+            session_id: owned_session_id.clone(),
+            notify_peer,
+        };
+
+        self.agents.mutate(|agents| {
+            if let Some(entry) = agents.get_mut(&self.name) {
+                entry.is_foreground = false;
+                entry.snapshot.session_id = owned_session_id;
+                emit_event(
+                    self.event_tx.as_ref(),
+                    TeamEvent::Spawned(entry.snapshot.clone()),
+                );
+            }
+        });
+        PromoteStep::Promoted(replay)
+    }
+}
+
+enum PromoteStep {
+    AlreadyFinished,
+    AlreadyPromoted(Option<String>),
+    Promoted(VecDeque<AgentEvent>),
 }
 
 impl Drop for ForegroundSubagentHandle {
@@ -307,6 +377,7 @@ struct AgentEntry {
     cancelled_individually: Arc<AtomicBool>,
     task: Option<JoinHandle<()>>,
     is_foreground: bool,
+    committed: bool,
 }
 
 impl AgentEntry {
@@ -415,12 +486,12 @@ impl TeamHandle {
 
     /// Spawns a background one-shot subagent or persistent teammate according to `options` and
     /// `spec.lifecycle`, returning its assigned unique name.
-    pub fn spawn_agent(
+    pub async fn spawn_agent(
         &self,
         options: TeamSpawnOptions,
         spec: SpawnSpec,
     ) -> Result<String, SpawnError> {
-        let prepared = self.prepare_spawn(options, spec, false)?;
+        let prepared = self.prepare_spawn(options, spec, false).await?;
         let name = prepared.name.clone();
         self.commit_spawn(prepared, None, None)?;
         Ok(name)
@@ -428,7 +499,7 @@ impl TeamHandle {
 
     /// Spawns a foreground one-shot subagent managed by this team so it can be promoted to
     /// background execution via [`ForegroundSubagentHandle::promote_to_background`].
-    pub fn spawn_foreground(
+    pub async fn spawn_foreground(
         &self,
         options: TeamSpawnOptions,
         mut spec: SpawnSpec,
@@ -447,7 +518,7 @@ impl TeamHandle {
         let prompt_for_title = spec.prompt.clone();
         let cwd_for_session = spec.cwd.clone();
 
-        let prepared = self.prepare_spawn(options, spec, true)?;
+        let prepared = self.prepare_spawn(options, spec, true).await?;
         let bridge = Arc::new(Mutex::new(ForegroundBridge {
             mode: BridgeMode::Foreground {
                 buffered_events: VecDeque::new(),
@@ -479,7 +550,7 @@ impl TeamHandle {
         Ok(handle)
     }
 
-    fn prepare_spawn(
+    async fn prepare_spawn(
         &self,
         options: TeamSpawnOptions,
         mut spec: SpawnSpec,
@@ -521,20 +592,22 @@ impl TeamHandle {
 
         let (steering_tx, steering_rx) = steering_channel();
         let notify = self.mailbox.register(name.clone(), steering_tx);
+        let reservation = SpawnReservationGuard::new(
+            Arc::clone(&self.agents),
+            Arc::clone(&self.mailbox),
+            name.clone(),
+            previous_entry,
+            spawner.session_store.clone(),
+        );
 
         let cancelled_messages = Arc::new(Mutex::new(None));
         let run_options = RunOptions::default()
             .with_steering(steering_rx)
             .with_cancel(cancel.clone())
             .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
-        let (agent, initial_run) = match spawner.start_agent(&mut spec, run_options) {
-            Ok(run) => run,
-            Err(err) => {
-                self.mailbox.unregister(&name);
-                self.rollback_slot(&name, previous_entry);
-                return Err(err);
-            }
-        };
+        let (agent, initial_run) = spawner
+            .start_agent_guarded(&mut spec, run_options, Some(&reservation.session_guard))
+            .await?;
 
         Ok(PreparedSpawn {
             name,
@@ -548,7 +621,7 @@ impl TeamHandle {
             initial_run,
             initial_prefix_len,
             cancelled_messages,
-            previous_entry,
+            reservation,
             is_foreground,
         })
     }
@@ -571,7 +644,7 @@ impl TeamHandle {
             initial_run,
             initial_prefix_len,
             cancelled_messages,
-            previous_entry,
+            mut reservation,
             is_foreground,
         } = prepared;
 
@@ -590,18 +663,17 @@ impl TeamHandle {
         };
 
         // Re-check cancellation while holding `agents` so a concurrent `shutdown_all` cannot miss
-        // the newly spawned task handle.
-        let mut previous_entry = previous_entry;
+        // the newly spawned task handle. On error, `reservation` drops outside this lock to roll
+        // back the slot, mailbox peer, and any newly created session.
         self.agents.mutate(|agents| {
             if self.cancel.is_cancelled() {
-                self.mailbox.unregister(&name);
-                rollback_slot_locked(agents, &name, previous_entry.take());
                 return Err(SpawnError::AgentError("team is shutting down".to_owned()));
             }
 
             let entry = agents
                 .get_mut(&name)
                 .expect("reserved agent entry must remain present until team shutdown");
+            entry.committed = true;
             if !is_foreground {
                 entry
                     .snapshot
@@ -629,18 +701,12 @@ impl TeamHandle {
             Ok(())
         })?;
 
-        if let Some(prev) = previous_entry
+        if let Some(prev) = reservation.disarm()
             && let Some(old_task) = prev.task
         {
             lock_unpoisoned(&self.retired_tasks).push(old_task);
         }
         Ok(())
-    }
-
-    fn rollback_slot(&self, name: &str, previous_entry: Option<AgentEntry>) {
-        self.agents.mutate(|agents| {
-            rollback_slot_locked(agents, name, previous_entry);
-        });
     }
 
     fn reserve_agent_slot(
@@ -713,6 +779,7 @@ impl TeamHandle {
                     cancelled_individually,
                     task: None,
                     is_foreground,
+                    committed: false,
                 },
             );
             Ok((name, prev))
@@ -726,7 +793,11 @@ impl TeamHandle {
             let Some(entry) = agents.get(name) else {
                 return false;
             };
-            if entry.is_foreground || !entry.is_active() || entry.cancel.is_cancelled() {
+            if !entry.committed
+                || entry.is_foreground
+                || !entry.is_active()
+                || entry.cancel.is_cancelled()
+            {
                 return false;
             }
             entry.cancelled_individually.store(true, Ordering::Release);
@@ -740,7 +811,8 @@ impl TeamHandle {
     pub fn has_active_oneshot(&self) -> bool {
         self.agents.read(|agents| {
             agents.values().any(|entry| {
-                !entry.is_foreground
+                entry.committed
+                    && !entry.is_foreground
                     && entry.snapshot.lifecycle == SpawnLifecycle::OneShot
                     && entry.is_active()
             })
@@ -753,7 +825,7 @@ impl TeamHandle {
         self.agents.read(|agents| {
             agents
                 .get(name)
-                .filter(|entry| !entry.is_foreground)
+                .filter(|entry| entry.committed && !entry.is_foreground)
                 .map(|entry| entry.snapshot.clone())
         })
     }
@@ -764,7 +836,7 @@ impl TeamHandle {
         self.agents.read(|agents| {
             agents
                 .values()
-                .filter(|entry| !entry.is_foreground)
+                .filter(|entry| entry.committed && !entry.is_foreground)
                 .map(|entry| entry.snapshot.clone())
                 .collect()
         })
@@ -793,6 +865,53 @@ impl TeamHandle {
     }
 }
 
+struct SpawnReservationGuard {
+    agents: Arc<AgentRegistry>,
+    mailbox: Arc<AgentMailbox>,
+    name: String,
+    previous_entry: Option<AgentEntry>,
+    session_guard: SpawnSessionGuard,
+    armed: bool,
+}
+
+impl SpawnReservationGuard {
+    fn new(
+        agents: Arc<AgentRegistry>,
+        mailbox: Arc<AgentMailbox>,
+        name: String,
+        previous_entry: Option<AgentEntry>,
+        store: Option<Arc<Mutex<SessionStore>>>,
+    ) -> Self {
+        Self {
+            agents,
+            mailbox,
+            name,
+            previous_entry,
+            session_guard: SpawnSessionGuard::new(store),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) -> Option<AgentEntry> {
+        self.armed = false;
+        self.session_guard.disarm();
+        self.previous_entry.take()
+    }
+}
+
+impl Drop for SpawnReservationGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.mailbox.unregister(&self.name);
+        let prev = self.previous_entry.take();
+        self.agents.mutate(|agents| {
+            rollback_slot_locked(agents, &self.name, prev);
+        });
+    }
+}
+
 struct PreparedSpawn {
     name: String,
     base_spec: SpawnSpec,
@@ -805,7 +924,7 @@ struct PreparedSpawn {
     initial_run: SpawnRun,
     initial_prefix_len: usize,
     cancelled_messages: Arc<Mutex<Option<Vec<Message>>>>,
-    previous_entry: Option<AgentEntry>,
+    reservation: SpawnReservationGuard,
     is_foreground: bool,
 }
 
@@ -1029,7 +1148,9 @@ async fn run_agent_loop(
                     compacted,
                     turns,
                     fallback_text,
-                ) {
+                )
+                .await
+                {
                     Ok(text) => text,
                     Err(msg) => break (TeammateState::Failed(msg.clone()), Some(Err(msg))),
                 };
@@ -1043,18 +1164,16 @@ async fn run_agent_loop(
                 messages,
                 compacted,
             } => {
-                flush_cancelled_messages(&ctx, session_id.as_deref(), &messages, prefix, compacted);
+                flush_cancelled_messages(&ctx, session_id.as_deref(), &messages, prefix, compacted)
+                    .await;
                 break (cancelled_state(&ctx), None);
             }
-            TurnOutcome::Failed(err) => {
-                break (TeammateState::Failed(err.clone()), Some(Err(err)));
-            }
+            TurnOutcome::Failed(err) => break (TeammateState::Failed(err.clone()), Some(Err(err))),
         };
 
         if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot {
             break (TeammateState::Completed, Some(Ok(turn_text)));
         }
-
         if ctx.cancel.is_cancelled() {
             break (cancelled_state(&ctx), None);
         }
@@ -1092,7 +1211,7 @@ struct PersistPrefix {
     unpersisted: usize,
 }
 
-fn persist_completed_turn(
+async fn persist_completed_turn(
     ctx: &AgentTaskContext,
     session_id: Option<&str>,
     messages: &[Message],
@@ -1109,6 +1228,7 @@ fn persist_completed_turn(
             prefix.unpersisted,
             compacted,
         )
+        .await
         .map_err(|err| err.to_string())?;
     if compacted {
         prefix.unpersisted = 0;
@@ -1117,20 +1237,24 @@ fn persist_completed_turn(
     Ok(super::extract_final_assistant_text(messages).unwrap_or(fallback_text))
 }
 
-fn flush_cancelled_messages(
+async fn flush_cancelled_messages(
     ctx: &AgentTaskContext,
     session_id: Option<&str>,
     messages: &[Message],
     prefix: PersistPrefix,
     compacted: bool,
 ) {
-    if let Err(err) = ctx.spawner.persist_spawn_messages_with_unpersisted_prefix(
-        session_id,
-        messages,
-        prefix.len,
-        prefix.unpersisted,
-        compacted,
-    ) {
+    if let Err(err) = ctx
+        .spawner
+        .persist_spawn_messages_with_unpersisted_prefix(
+            session_id,
+            messages,
+            prefix.len,
+            prefix.unpersisted,
+            compacted,
+        )
+        .await
+    {
         tracing::warn!(
             agent = %ctx.name,
             session_id = ?session_id,

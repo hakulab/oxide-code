@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
 use super::{AgentEvent, LoopState, extract_user_prompt};
 use crate::message::{ContentBlock, Message, MessageDisplay};
+use crate::session::with_session_store;
 
 /// Delivery mode for a mid-stream steering message.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -358,19 +359,28 @@ impl LoopState {
             if self.ctx.runtime.persist_steering_messages
                 && let Some((store, session_id)) = &self.ctx.runtime.session
             {
-                let guard = lock_unpoisoned(store);
-                for pending in self.messages.iter().skip(self.persisted_prefix_len) {
-                    if let Err(err) = guard.append_message(session_id, pending) {
+                let id = session_id.clone();
+                let mut batch: Vec<Message> = self.messages[self.persisted_prefix_len..].to_vec();
+                batch.push(message.clone());
+                let result = with_session_store(store, move |guard| {
+                    let mut appended = 0usize;
+                    for msg in &batch {
+                        if let Err(err) = guard.append_message(&id, msg) {
+                            return Err((appended, err));
+                        }
+                        appended += 1;
+                    }
+                    Ok(appended)
+                })
+                .await;
+                match result {
+                    Ok(appended) => self.persisted_prefix_len += appended,
+                    Err((appended, err)) => {
+                        self.persisted_prefix_len += appended;
                         _ = self.ctx.tx.send(AgentEvent::Error(err.to_string()));
                         return Err(());
                     }
-                    self.persisted_prefix_len += 1;
                 }
-                if let Err(err) = guard.append_message(session_id, &message) {
-                    _ = self.ctx.tx.send(AgentEvent::Error(err.to_string()));
-                    return Err(());
-                }
-                self.persisted_prefix_len += 1;
             }
             self.messages.push(message.clone());
             self.loaded_skills

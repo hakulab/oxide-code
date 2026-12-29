@@ -1,6 +1,6 @@
 //! Slash, doctor, plugin, and compaction command execution for [`SessionWorker`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use ox_core::agent::{
@@ -20,7 +20,8 @@ use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginClient, PluginCommandOutputMode, PromptSectionsParams};
 use ox_core::prompt::PromptSection;
 use ox_core::session::{
-    ConflictPolicy, FileRestoreOutcome, FileRestoreReport, RewindTarget, SessionError, is_user_turn,
+    ConflictPolicy, FileRestoreOutcome, FileRestoreReport, RewindTarget, SessionError,
+    SessionStore, is_user_turn, with_session_store,
 };
 use ox_core::skills::format_skill_prompt;
 use ox_core::subagent::{AgentSpawner, SpawnSpec};
@@ -698,11 +699,15 @@ impl SessionWorker {
                 .await;
         };
 
-        let result = prepared.and_then(|prepared| {
-            self.session
-                .agent_mut()
-                .commit_compaction(prepared, &mut self.messages)
-        });
+        let result = match prepared {
+            Ok(prepared) => {
+                self.session
+                    .agent_mut()
+                    .commit_compaction_async(prepared, &mut self.messages)
+                    .await
+            }
+            Err(err) => Err(err),
+        };
         match result {
             Ok(outcome) => {
                 self.event_bus.set_committed_messages(self.messages.clone());
@@ -827,7 +832,14 @@ impl SessionWorker {
         };
 
         let restore_report = if restore_files {
-            match self.execute_rewind_file_restore(turn_index, policy) {
+            match execute_rewind_file_restore(
+                self.session_store.as_ref(),
+                &self.session_id,
+                turn_index,
+                policy,
+            )
+            .await
+            {
                 Ok(report) => report,
                 Err(err) => return self.send_error_to(reply_to, id, err).await,
             }
@@ -836,7 +848,7 @@ impl SessionWorker {
         };
 
         if !files_only {
-            if let Err(err) = self.rewind_session_history(turn_index) {
+            if let Err(err) = self.rewind_session_history(turn_index).await {
                 return self.send_error_to(reply_to, id, err).await;
             }
             self.session.agent_mut().reset_context_fill();
@@ -878,40 +890,20 @@ impl SessionWorker {
         }
     }
 
-    fn execute_rewind_file_restore(
-        &self,
-        turn_index: usize,
-        policy: ConflictPolicy,
-    ) -> Result<FileRestoreReport, RpcError> {
-        let Some(store) = &self.session_store else {
-            return Ok(FileRestoreReport::default());
-        };
-        let guard = lock_unpoisoned(store);
-        let plan = guard
-            .plan_file_restore(
-                &self.session_id,
-                RewindTarget::BeforeActiveUserTurn(turn_index),
-            )
-            .map_err(map_rewind_session_error)?;
-        guard
-            .execute_file_restore(&plan, policy)
-            .map_err(|err| crate::internal_error(format!("failed to restore files: {err}")))
-    }
-
-    fn rewind_session_history(&mut self, turn_index: usize) -> Result<(), RpcError> {
+    async fn rewind_session_history(&mut self, turn_index: usize) -> Result<(), RpcError> {
         if let Some(store) = &self.session_store {
-            let guard = lock_unpoisoned(store);
-            guard
-                .rewind(
-                    &self.session_id,
-                    RewindTarget::BeforeActiveUserTurn(turn_index),
-                )
-                .map_err(map_rewind_session_error)?;
-            let reloaded = guard
-                .load_hydrated_active_messages(&self.session_id)
-                .map_err(|err| {
-                    crate::internal_error(format!("failed to reload rewound messages: {err}"))
-                })?;
+            let session_id = self.session_id.clone();
+            let reloaded = with_session_store(store, move |guard| {
+                guard
+                    .rewind(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+                    .map_err(map_rewind_session_error)?;
+                guard
+                    .load_hydrated_active_messages(&session_id)
+                    .map_err(|err| {
+                        crate::internal_error(format!("failed to reload rewound messages: {err}"))
+                    })
+            })
+            .await?;
             self.messages = reloaded;
             return Ok(());
         }
@@ -1360,6 +1352,36 @@ async fn finish_command_reply_with_bus(
     }
 }
 
+async fn execute_rewind_file_restore(
+    session_store: Option<&Arc<Mutex<SessionStore>>>,
+    session_id: &str,
+    turn_index: usize,
+    policy: ConflictPolicy,
+) -> Result<FileRestoreReport, RpcError> {
+    let Some(store) = session_store else {
+        return Ok(FileRestoreReport::default());
+    };
+    let session_id = session_id.to_owned();
+    with_session_store(store, move |guard| {
+        let plan = guard
+            .plan_file_restore(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
+            .map_err(map_rewind_session_error)?;
+        guard
+            .execute_file_restore(&plan, policy)
+            .map_err(|err| crate::internal_error(format!("failed to restore files: {err}")))
+    })
+    .await
+}
+
+fn map_rewind_session_error(err: SessionError) -> RpcError {
+    match err {
+        SessionError::NotFound { .. }
+        | SessionError::MessageNotFound { .. }
+        | SessionError::InvalidRewindTarget { .. } => RpcError::invalid_params(err.to_string()),
+        other => crate::internal_error(format!("failed to rewind session: {other}")),
+    }
+}
+
 fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<RestoredFileEntry> {
     report
         .entries
@@ -1381,15 +1403,6 @@ fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<RestoredFileEn
             }
         })
         .collect()
-}
-
-fn map_rewind_session_error(err: SessionError) -> RpcError {
-    match err {
-        SessionError::NotFound { .. }
-        | SessionError::MessageNotFound { .. }
-        | SessionError::InvalidRewindTarget { .. } => RpcError::invalid_params(err.to_string()),
-        other => crate::internal_error(format!("failed to rewind session: {other}")),
-    }
 }
 
 async fn drive_btw_stream(

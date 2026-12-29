@@ -202,6 +202,18 @@ pub(super) type CompleteFuture = Pin<
     >,
 >;
 
+pub(super) type StartSideTurnFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<SpawnRun, String>> + 'a>>;
+
+pub(super) type PersistMessagesFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<(), String>> + 'a>>;
+
+pub(super) type EnsureSessionFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<String>, String>> + 'a>>;
+
+pub(super) type CommitCompactFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<CompactionOutcome, CompactionError>> + 'a>>;
+
 pub(super) type RewindFuture<'a> =
     Pin<Box<dyn Future<Output = std::result::Result<(), String>> + 'a>>;
 
@@ -254,22 +266,22 @@ pub(super) trait RunnerHost<B: Backend> {
         prompt: String,
         session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<SpawnRun, String>;
+    ) -> StartSideTurnFuture<'_>;
 
-    fn persist_turn_messages(
-        &mut self,
-        messages: &[Message],
+    fn persist_turn_messages<'a>(
+        &'a mut self,
+        messages: &'a [Message],
         persisted_prefix_len: usize,
         compacted: bool,
-    ) -> std::result::Result<(), String>;
+    ) -> PersistMessagesFuture<'a>;
 
-    fn persist_side_messages(
-        &mut self,
-        session_id: Option<&str>,
-        messages: &[Message],
+    fn persist_side_messages<'a>(
+        &'a mut self,
+        session_id: Option<&'a str>,
+        messages: &'a [Message],
         prefix_len: usize,
         compacted: bool,
-    ) -> std::result::Result<(), String>;
+    ) -> PersistMessagesFuture<'a>;
 
     fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_>;
 
@@ -350,13 +362,13 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn reset_session_state(&mut self) {}
 
-    fn ensure_session(
-        &mut self,
-        _title: &str,
-        _model: &str,
-        _working_dir: &str,
-    ) -> std::result::Result<Option<String>, String> {
-        Ok(None)
+    fn ensure_session<'a>(
+        &'a mut self,
+        _title: &'a str,
+        _model: &'a str,
+        _working_dir: &'a str,
+    ) -> EnsureSessionFuture<'a> {
+        Box::pin(std::future::ready(Ok(None)))
     }
 
     fn detach_session(&mut self) {}
@@ -391,12 +403,12 @@ pub(super) trait RunnerHost<B: Backend> {
         None
     }
 
-    fn commit_compact(
-        &mut self,
+    fn commit_compact<'a>(
+        &'a mut self,
         _prepared: CompactPrepared,
-        _messages: &mut Vec<Message>,
-    ) -> std::result::Result<CompactionOutcome, CompactionError> {
-        Err(CompactionError::NothingToCompact)
+        _messages: &'a mut Vec<Message>,
+    ) -> CommitCompactFuture<'a> {
+        Box::pin(std::future::ready(Err(CompactionError::NothingToCompact)))
     }
 
     fn start_complete(
@@ -531,46 +543,58 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         prompt: String,
         session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<SpawnRun, String> {
-        let persistence =
-            session_id.map_or(SpawnPersistence::Ephemeral, SpawnPersistence::AttachSession);
-        let spec = SpawnSpec {
-            context: SpawnContext::Fork(history),
-            lifecycle: SpawnLifecycle::Persistent,
-            persistence,
-            read_only: true,
-            fire_hooks: false,
-            ..SpawnSpec::new(prompt, self.cwd.clone())
-        };
-        self.spawner()
-            .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
-            .map_err(|err| err.to_string())
+    ) -> StartSideTurnFuture<'_> {
+        Box::pin(async move {
+            let persistence =
+                session_id.map_or(SpawnPersistence::Ephemeral, SpawnPersistence::AttachSession);
+            let spec = SpawnSpec {
+                context: SpawnContext::Fork(history),
+                lifecycle: SpawnLifecycle::Persistent,
+                persistence,
+                read_only: true,
+                fire_hooks: false,
+                ..SpawnSpec::new(prompt, self.cwd.clone())
+            };
+            self.spawner()
+                .spawn_stream_async(spec, RunOptions::default().with_cancel(cancel))
+                .await
+                .map_err(|err| err.to_string())
+        })
     }
 
-    fn persist_turn_messages(
-        &mut self,
-        messages: &[Message],
+    fn persist_turn_messages<'a>(
+        &'a mut self,
+        messages: &'a [Message],
         persisted_prefix_len: usize,
         compacted: bool,
-    ) -> std::result::Result<(), String> {
-        persist_agent_turn_messages(&self.agent, messages, persisted_prefix_len, compacted)
+    ) -> PersistMessagesFuture<'a> {
+        Box::pin(persist_agent_turn_messages(
+            &self.agent,
+            messages,
+            persisted_prefix_len,
+            compacted,
+        ))
     }
 
-    fn persist_side_messages(
-        &mut self,
-        session_id: Option<&str>,
-        messages: &[Message],
+    fn persist_side_messages<'a>(
+        &'a mut self,
+        session_id: Option<&'a str>,
+        messages: &'a [Message],
         prefix_len: usize,
         compacted: bool,
-    ) -> std::result::Result<(), String> {
-        self.spawner()
-            .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
-            .map_err(|err| err.to_string())
+    ) -> PersistMessagesFuture<'a> {
+        Box::pin(async move {
+            self.spawner()
+                .persist_spawn_messages_with_compaction_async(
+                    session_id, messages, prefix_len, compacted,
+                )
+                .await
+                .map_err(|err| err.to_string())
+        })
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_> {
-        let result = rewind_agent_session(&mut self.agent, turn_index);
-        Box::pin(std::future::ready(result))
+        Box::pin(rewind_agent_session(&mut self.agent, turn_index))
     }
 
     fn reset_context_fill(&mut self) {
@@ -581,19 +605,19 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         self.agent.reset_session_state();
     }
 
-    fn ensure_session(
-        &mut self,
-        title: &str,
-        model: &str,
-        working_dir: &str,
-    ) -> std::result::Result<Option<String>, String> {
-        ensure_agent_session(
+    fn ensure_session<'a>(
+        &'a mut self,
+        title: &'a str,
+        model: &'a str,
+        working_dir: &'a str,
+    ) -> EnsureSessionFuture<'a> {
+        Box::pin(ensure_agent_session(
             &mut self.agent,
             self.session_store.as_ref(),
             title,
             model,
             working_dir,
-        )
+        ))
     }
 
     fn detach_session(&mut self) {
@@ -615,23 +639,30 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         title: Option<&'a str>,
         _read_only: bool,
     ) -> ForkSessionFuture<'a> {
-        let result = (|| {
+        Box::pin(async move {
             if self.session_store.is_none() {
                 return Ok(None);
             }
-            let Some(source_id) = source_id.or_else(|| self.agent.session().map(|(_, id)| id))
+            let Some(source_id) = source_id
+                .map(str::to_owned)
+                .or_else(|| self.agent.session().map(|(_, id)| id.to_owned()))
             else {
                 return Err(anyhow!("nothing to fork yet, send a message first"));
             };
-            let forked = self.spawner().fork_session(source_id, at, title)?;
+            let forked = self
+                .spawner()
+                .fork_session_async(&source_id, at, title)
+                .await?;
             Ok(Some(forked))
-        })();
-        Box::pin(std::future::ready(result))
+        })
     }
 
     fn switch_session<'a>(&'a mut self, session_id: &'a str) -> SwitchSessionFuture<'a> {
-        let result = switch_agent_session(&mut self.agent, self.session_store.as_ref(), session_id);
-        Box::pin(std::future::ready(result))
+        Box::pin(switch_agent_session(
+            &mut self.agent,
+            self.session_store.as_ref(),
+            session_id,
+        ))
     }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {
@@ -660,24 +691,28 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         }))
     }
 
-    fn commit_compact(
-        &mut self,
+    fn commit_compact<'a>(
+        &'a mut self,
         prepared: CompactPrepared,
-        messages: &mut Vec<Message>,
-    ) -> std::result::Result<CompactionOutcome, CompactionError> {
-        match prepared {
-            CompactPrepared::Agent(prepared) => self.agent.commit_compaction(prepared, messages),
-            CompactPrepared::Daemon { outcome } => Ok(outcome),
-            #[cfg(test)]
-            CompactPrepared::Mock {
-                next_messages,
-                outcome,
-                ..
-            } => {
-                *messages = next_messages;
-                Ok(outcome)
+        messages: &'a mut Vec<Message>,
+    ) -> CommitCompactFuture<'a> {
+        Box::pin(async move {
+            match prepared {
+                CompactPrepared::Agent(prepared) => {
+                    self.agent.commit_compaction_async(prepared, messages).await
+                }
+                CompactPrepared::Daemon { outcome } => Ok(outcome),
+                #[cfg(test)]
+                CompactPrepared::Mock {
+                    next_messages,
+                    outcome,
+                    ..
+                } => {
+                    *messages = next_messages;
+                    Ok(outcome)
+                }
             }
-        }
+        })
     }
 
     fn start_complete(

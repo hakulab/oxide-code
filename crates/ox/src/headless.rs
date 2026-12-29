@@ -13,10 +13,9 @@ use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
-use ox_core::session::{SessionLease, SessionStore, generate_session_id};
+use ox_core::session::{SessionLease, SessionStore, generate_session_id, with_session_store};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
-use ox_sys::sync::lock_unpoisoned;
 use tokio::sync::mpsc;
 
 use crate::RunArgs;
@@ -151,7 +150,7 @@ async fn run_agent_with_io(
     let mut prepared = if defer_session_prepare {
         PreparedHeadlessSession::empty()
     } else {
-        prepare_headless_session(session, &session_ctx, &mut stderr)?
+        prepare_headless_session(session, &session_ctx, &mut stderr).await?
     };
 
     let mailbox = Arc::new(AgentMailbox::new());
@@ -178,6 +177,7 @@ async fn run_agent_with_io(
     let team = assembled.team;
     if defer_session_prepare {
         match prepare_deferred_headless_session(session, &session_ctx, is_new_session, &mut stderr)
+            .await
         {
             Ok(created) => prepared = created,
             Err(err) => {
@@ -190,7 +190,9 @@ async fn run_agent_with_io(
         .messages
         .push(Message::user_with_attachments(prompt, attachments));
     if let (Some((store, _)), Some(id)) = (session, &prepared.session_id) {
-        agent = agent.with_session(Arc::clone(store), id.clone());
+        agent = agent
+            .with_session_async(Arc::clone(store), id.clone())
+            .await;
     }
     let peer_handle = enable_peer_ipc
         .then(|| {
@@ -220,10 +222,10 @@ async fn run_agent_with_io(
         drain_active_oneshot_agents(team, &mut team_event_rx).await;
     }
     shutdown_headless_runtime(team, peer_handle, &plugin_clients).await;
-    finalize_headless_session(session, is_new_session, prepared, run_result, &mut stderr)
+    finalize_headless_session(session, is_new_session, prepared, run_result, &mut stderr).await
 }
 
-fn finalize_headless_session(
+async fn finalize_headless_session(
     session: SessionArg<'_>,
     is_new_session: bool,
     prepared: PreparedHeadlessSession,
@@ -236,14 +238,14 @@ fn finalize_headless_session(
             if is_new_session
                 && let (Some((store, _)), Some(id)) = (session, prepared.session_id.as_deref())
             {
-                cleanup_empty_new_session(store, id);
+                cleanup_empty_new_session(store, id).await;
             }
             return Err(err);
         }
     };
 
     if let (Some((store, _)), Some(id)) = (session, prepared.session_id) {
-        persist_run_messages(store, &id, &final_messages, prepared.prior_count, compacted)?;
+        persist_run_messages(store, &id, &final_messages, prepared.prior_count, compacted).await?;
         if is_new_session {
             writeln!(stderr, "[session] created {id}")?;
         }
@@ -310,7 +312,7 @@ impl PreparedHeadlessSession {
     }
 }
 
-fn prepare_deferred_headless_session(
+async fn prepare_deferred_headless_session(
     session: SessionArg<'_>,
     ctx: &SessionContext<'_>,
     silence_stderr: bool,
@@ -318,13 +320,13 @@ fn prepare_deferred_headless_session(
 ) -> Result<PreparedHeadlessSession> {
     if silence_stderr {
         let mut sink = std::io::sink();
-        prepare_headless_session(session, ctx, &mut sink)
+        prepare_headless_session(session, ctx, &mut sink).await
     } else {
-        prepare_headless_session(session, ctx, stderr)
+        prepare_headless_session(session, ctx, stderr).await
     }
 }
 
-fn prepare_headless_session(
+async fn prepare_headless_session(
     session: SessionArg<'_>,
     ctx: &SessionContext<'_>,
     stderr: &mut impl Write,
@@ -332,45 +334,71 @@ fn prepare_headless_session(
     let Some((store, session_mode)) = session else {
         return Ok(PreparedHeadlessSession::empty());
     };
-    let guard = lock_unpoisoned(store);
-    let session = prepare_session(&guard, session_mode, ctx, stderr)?;
-    let session_lease = guard
-        .acquire_lease(&session.id)
-        .with_context(|| format!("failed to acquire lease for session {}", session.id))?;
-    let prior_count = session.prior_messages.len();
-    Ok(PreparedHeadlessSession {
-        messages: session.prior_messages,
-        prior_count,
-        session_id: Some(session.id),
-        session_title: Some(session.title),
-        session_lease,
+    let session_mode = session_mode.clone();
+    let model = ctx.model.to_owned();
+    let workdir = ctx.workdir.to_path_buf();
+    let prompt = ctx.prompt.to_owned();
+    let (result, notice_bytes) = with_session_store(store, move |guard| {
+        let mut notice_buf = Vec::new();
+        let owned_ctx = SessionContext {
+            model: &model,
+            workdir: &workdir,
+            prompt: &prompt,
+        };
+        let prepared = prepare_session(guard, &session_mode, &owned_ctx, &mut notice_buf).and_then(
+            |session| {
+                let session_lease = guard.acquire_lease(&session.id).with_context(|| {
+                    format!("failed to acquire lease for session {}", session.id)
+                })?;
+                let prior_count = session.prior_messages.len();
+                Ok(PreparedHeadlessSession {
+                    messages: session.prior_messages,
+                    prior_count,
+                    session_id: Some(session.id),
+                    session_title: Some(session.title),
+                    session_lease,
+                })
+            },
+        );
+        (prepared, notice_buf)
     })
-}
-
-fn cleanup_empty_new_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
-    let guard = lock_unpoisoned(store);
-    let has_messages = guard
-        .load_messages(session_id)
-        .map_or(true, |msgs| !msgs.is_empty());
-    let has_children = guard
-        .list_child_sessions(session_id)
-        .map_or(true, |children| !children.is_empty());
-    if !has_messages && !has_children {
-        _ = guard.delete_session(session_id);
+    .await;
+    if !notice_bytes.is_empty() {
+        stderr.write_all(&notice_bytes)?;
     }
+    result
 }
 
-fn persist_run_messages(
+async fn cleanup_empty_new_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
+    let id = session_id.to_owned();
+    with_session_store(store, move |guard| {
+        let has_messages = guard
+            .load_messages(&id)
+            .map_or(true, |msgs| !msgs.is_empty());
+        let has_children = guard
+            .list_child_sessions(&id)
+            .map_or(true, |children| !children.is_empty());
+        if !has_messages && !has_children {
+            _ = guard.delete_session(&id);
+        }
+    })
+    .await;
+}
+
+async fn persist_run_messages(
     store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
     final_messages: &[Message],
     prior_count: usize,
     compacted: bool,
 ) -> Result<()> {
-    let guard = lock_unpoisoned(store);
-    guard
-        .append_turn_messages(session_id, final_messages, prior_count, compacted)
-        .with_context(|| format!("failed to persist messages to session {session_id}"))
+    let id = session_id.to_owned();
+    let messages = final_messages.to_vec();
+    with_session_store(store, move |guard| {
+        guard.append_turn_messages(&id, &messages, prior_count, compacted)
+    })
+    .await
+    .with_context(|| format!("failed to persist messages to session {session_id}"))
 }
 
 async fn render_agent_stream_with_cancel(
@@ -995,8 +1023,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cleanup_empty_new_session_deletes_only_empty_childless_sessions() {
+    #[tokio::test]
+    async fn cleanup_empty_new_session_deletes_only_empty_childless_sessions() {
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
@@ -1019,9 +1047,9 @@ mod tests {
                 .expect("create child session");
         }
 
-        cleanup_empty_new_session(&store, "empty");
-        cleanup_empty_new_session(&store, "with-msg");
-        cleanup_empty_new_session(&store, "with-child");
+        cleanup_empty_new_session(&store, "empty").await;
+        cleanup_empty_new_session(&store, "with-msg").await;
+        cleanup_empty_new_session(&store, "with-child").await;
 
         let guard = store.lock().expect("lock store");
         assert!(guard.get_session("empty").expect("lookup empty").is_none());
@@ -1039,8 +1067,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn persist_run_messages_skips_active_messages_after_compaction() {
+    #[tokio::test]
+    async fn persist_run_messages_skips_active_messages_after_compaction() {
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
@@ -1082,6 +1110,7 @@ mod tests {
             prior_count,
             true,
         )
+        .await
         .expect("persist compacted run messages");
 
         let active = store
