@@ -454,7 +454,7 @@ pub const fn platform_open_program() -> &'static str {
 }
 
 /// Launches `target` in the platform browser or default viewer and waits up to
-/// [`DEFAULT_LAUNCHER_WAIT_TIMEOUT`] for fast launcher errors before detaching a background reaper.
+/// `DEFAULT_LAUNCHER_WAIT_TIMEOUT` for fast launcher errors before detaching a background reaper.
 pub async fn open_in_browser(target: impl AsRef<OsStr>) -> io::Result<()> {
     open_with_program(
         platform_open_program(),

@@ -88,10 +88,11 @@ impl OAuthTokenProvider {
             }
         }
 
-        let _refresh_guard = self.refresh_lock.lock().await;
-        if cancel.is_cancelled() {
-            return Err(McpError::Cancelled);
-        }
+        let _refresh_guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            guard = self.refresh_lock.lock() => guard,
+        };
 
         let now = unix_now_secs();
         {
@@ -112,14 +113,11 @@ impl OAuthTokenProvider {
         failed_generation: u64,
         cancel: &CancellationToken,
     ) -> Result<String, McpError> {
-        if cancel.is_cancelled() {
-            return Err(McpError::Cancelled);
-        }
-
-        let _refresh_guard = self.refresh_lock.lock().await;
-        if cancel.is_cancelled() {
-            return Err(McpError::Cancelled);
-        }
+        let _refresh_guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            guard = self.refresh_lock.lock() => guard,
+        };
 
         let failed_access_token = {
             let guard = self.state.lock().await;
@@ -148,11 +146,10 @@ impl OAuthTokenProvider {
         let oauth_config = self.oauth_config.clone();
         let http_client = self.http_client.clone();
         let rejected = rejected_access_token.map(str::to_owned);
-        let cancel = cancel.clone();
-
+        let refresh_cancel = cancel.clone();
         let refresh_outcome: Result<StoredToken, OAuthRefreshOutcome> = self
             .token_store
-            .with_exclusive_lock(move |guard| async move {
+            .with_exclusive_lock(cancel, move |guard| async move {
                 refresh_under_store_lock(
                     guard,
                     store_key,
@@ -160,7 +157,7 @@ impl OAuthTokenProvider {
                     &oauth_config,
                     &http_client,
                     rejected.as_deref(),
-                    &cancel,
+                    &refresh_cancel,
                 )
                 .await
             })
@@ -182,7 +179,9 @@ impl OAuthTokenProvider {
                     server: server_name,
                 })
             }
-            Err(OAuthRefreshOutcome::Other(OAuthError::Cancelled)) => Err(McpError::Cancelled),
+            Err(OAuthRefreshOutcome::Other(
+                OAuthError::Cancelled | OAuthError::TokenStore(TokenStoreError::Cancelled),
+            )) => Err(McpError::Cancelled),
             Err(OAuthRefreshOutcome::Other(err)) => Err(McpError::AuthCommand {
                 reason: err.to_string(),
             }),

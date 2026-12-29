@@ -1,4 +1,4 @@
-//! Standalone ANSI statusline rendering engine for [`StatusLineStyle`] layouts.
+//! Standalone ANSI statusline rendering engine for `StatusLineStyle` layouts.
 
 mod pill;
 mod plain;
@@ -33,7 +33,7 @@ const DIR_NERD_ICON: &str = "\u{f024b}";
 const GIT_NERD_ICON: &str = "\u{e0a0}";
 const GIT_WORKTREE_NERD_ICON: &str = "\u{f062c}";
 
-/// Stateful statusline engine owning the shared [`CommandCache`] and Git status cache.
+/// Stateful statusline engine owning the shared `CommandCache` and Git status cache.
 #[derive(Debug, Clone)]
 pub struct StatuslineEngine {
     cache: CommandCache,

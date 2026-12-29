@@ -361,15 +361,22 @@ impl McpClient {
         &self,
         name: &str,
         arguments: &BTreeMap<String, String>,
+        cancel: &CancellationToken,
     ) -> Result<PluginCommandOutput, McpError> {
+        if cancel.is_cancelled() {
+            return Err(McpError::Cancelled);
+        }
         let args: Map<String, Value> = arguments
             .iter()
             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
             .collect();
         let params = GetPromptRequestParams::new(name.to_owned()).with_arguments(args);
-        let result = with_timeout(self.timeout, "prompts/get", self.service.get_prompt(params))
-            .await?
-            .map_err(|err| self.service_error(err))?;
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            res = with_timeout(self.timeout, "prompts/get", self.service.get_prompt(params)) => res,
+        }?
+        .map_err(|err| self.service_error(err))?;
         Ok(convert_get_prompt_result(result))
     }
 

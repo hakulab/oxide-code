@@ -44,6 +44,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 
 | Path                                  | Purpose                                                                                                                                               |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$XDG_STATE_HOME/ox/goals/`           | Private (`0600`) per-session autonomous goal state files managed by [`ox-plugin-goal`][Goal Plugin]                                                   |
 | `$XDG_STATE_HOME/ox/schedules.json`   | Private (`0600`) persisted timers and cron jobs managed by [`ox-plugin-schedule`][Schedule Plugin] (`OX_SCHEDULE_STORE`)                              |
 | `$XDG_STATE_HOME/ox/stats.db`         | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`)                                                          |
 | `$XDG_STATE_HOME/ox/reports/`         | Offline analytics reports written by `/stats report` (`OX_STATS_REPORT_DIR`)                                                                          |
@@ -402,6 +403,7 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
 [Daemon]: daemon.md
 [Extensions]: #extensions
+[Goal Plugin]: ../../../plugins/ox-plugin-goal/README.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Logging]: cli.md#logging
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md

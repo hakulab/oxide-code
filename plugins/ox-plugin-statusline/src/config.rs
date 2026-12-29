@@ -449,13 +449,13 @@ impl TryFrom<SegmentRepr> for StatusSegment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StatusLineConfigRepr", into = "StatusLineConfigRepr")]
 pub struct StatusLineConfig {
-    /// Visual layout style (see [`StatusLineStyle`]).
+    /// Visual layout style (`StatusLineStyle`).
     pub style: StatusLineStyle,
     /// Single-row shorthand left-aligned segments (mutually exclusive with [`Self::rows`]).
     pub left: Option<Vec<StatusSegment>>,
     /// Single-row shorthand right-aligned segments (mutually exclusive with [`Self::rows`]).
     pub right: Option<Vec<StatusSegment>>,
-    /// Explicit multi-row layout (up to [`MAX_STATUSLINE_ROWS`] rows, mutually exclusive with
+    /// Explicit multi-row layout (up to `MAX_STATUSLINE_ROWS` rows, mutually exclusive with
     /// [`Self::left`] and [`Self::right`]).
     pub rows: Option<Vec<StatusLineRow>>,
     /// Percentage thresholds for context usage color tiers.
@@ -582,7 +582,7 @@ impl StatusLineConfig {
         self
     }
 
-    /// Returns the effective rows to render, clamped to [`MAX_STATUSLINE_ROWS`].
+    /// Returns the effective rows to render, clamped to `MAX_STATUSLINE_ROWS`.
     pub fn resolved_rows(&self) -> Vec<StatusLineRow> {
         if let Some(rows) = &self.rows {
             return rows.iter().take(MAX_STATUSLINE_ROWS).cloned().collect();

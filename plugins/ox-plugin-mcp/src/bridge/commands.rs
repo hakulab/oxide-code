@@ -13,8 +13,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::auth::{resolve_oauth_http_server, run_oauth_for_http_server};
-use super::{McpBridge, warn_host_log};
-use crate::mcp::{McpClient, format_stderr_suffix, is_transient_mcp_error};
+use super::lifecycle::link_cancellation;
+use super::{McpBridge, request_cancelled, warn_host_log};
+use crate::auth::oauth::OAuthError;
+use crate::mcp::{McpClient, McpError, format_stderr_suffix, is_transient_mcp_error};
 use crate::protocol::{
     CommandInvokeParams, HostLogParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
     PluginCommandOutputMode, PluginServiceState, PluginServiceStatus, RpcError, RpcResponse,
@@ -96,8 +98,11 @@ impl McpBridge {
                 "attempting mid-session HTTP reconnect after transient prompts/list failure"
             );
             if let Err(reconnect_err) =
-                Self::reconnect_server(bridge, &name, Some(&client), logs, None).await
+                Self::reconnect_server(bridge, &name, Some(&client), logs, Some(cancel)).await
             {
+                if cancel.is_cancelled() {
+                    return RpcResponse::err(id, request_cancelled());
+                }
                 logs.push(warn_host_log(format!(
                     "failed to reconnect MCP server `{name}` during command/list: {}",
                     reconnect_err.message
@@ -140,7 +145,7 @@ impl McpBridge {
         cancel: &CancellationToken,
     ) -> Result<PluginCommandOutput, RpcError> {
         if params.name == MCP_COMMAND_NAME {
-            return Self::handle_mcp_command(bridge, &params.args, logs).await;
+            return Self::handle_mcp_command(bridge, &params.args, logs, cancel).await;
         }
 
         let Some((server_name, prompt_name)) = split_command_name(&params.name) else {
@@ -186,33 +191,49 @@ impl McpBridge {
         }
 
         if client.is_http() && client.is_closed() {
-            _ = Self::reconnect_server(bridge, server_name, Some(&client), logs, None).await?;
+            _ = Self::reconnect_server(bridge, server_name, Some(&client), logs, Some(cancel))
+                .await?;
             let guard = bridge.lock().await;
             client = guard.resolve_client(server_name)?;
         }
 
-        match client.get_prompt(prompt_name, &arguments).await {
+        match client.get_prompt(prompt_name, &arguments, cancel).await {
             Ok(output) => Ok(output),
+            Err(err) if matches!(err, McpError::Cancelled) || cancel.is_cancelled() => {
+                Err(request_cancelled())
+            }
             Err(err)
                 if client.is_http() && (client.is_closed() || is_transient_mcp_error(&err)) =>
             {
                 logs.push(warn_host_log(format!(
                     "MCP HTTP server `{server_name}` failed transiently during command/invoke, reconnecting and retrying once: {err}"
                 )));
-                match Self::reconnect_server(bridge, server_name, Some(&client), logs, None).await {
+                match Self::reconnect_server(bridge, server_name, Some(&client), logs, Some(cancel))
+                    .await
+                {
                     Ok((status, _)) if status.state == PluginServiceState::Ready => {
                         let fresh_client = {
                             let guard = bridge.lock().await;
                             guard.resolve_client(server_name)?
                         };
-                        fresh_client
-                            .get_prompt(prompt_name, &arguments)
+                        match fresh_client
+                            .get_prompt(prompt_name, &arguments, cancel)
                             .await
-                            .map_err(|retry_err| RpcError::internal_error(retry_err.to_string()))
+                        {
+                            Ok(output) => Ok(output),
+                            Err(retry_err)
+                                if matches!(retry_err, McpError::Cancelled)
+                                    || cancel.is_cancelled() =>
+                            {
+                                Err(request_cancelled())
+                            }
+                            Err(retry_err) => Err(RpcError::internal_error(retry_err.to_string())),
+                        }
                     }
                     Ok((status, _)) => Err(RpcError::internal_error(
                         status.error.unwrap_or_else(|| err.to_string()),
                     )),
+                    Err(reconnect_err) if cancel.is_cancelled() => Err(reconnect_err),
                     Err(_) => Err(RpcError::internal_error(err.to_string())),
                 }
             }
@@ -232,12 +253,17 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         raw_args: &str,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> Result<PluginCommandOutput, RpcError> {
         let tokens: Vec<&str> = raw_args.split_whitespace().collect();
         match tokens.as_slice() {
             ["reconnect"] => {
                 let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
-                let _lifecycle_guard = lifecycle.lock().await;
+                let Some(_lifecycle_guard) =
+                    Self::acquire_lifecycle_lock(&lifecycle, Some(cancel)).await
+                else {
+                    return Err(request_cancelled());
+                };
                 {
                     let guard = bridge.lock().await;
                     if guard.is_shutting_down() {
@@ -254,8 +280,18 @@ impl McpBridge {
                     }
                 }
 
-                let manifest =
-                    Box::pin(Self::initialize_locked_lifecycle(bridge, logs, None)).await;
+                let manifest = Box::pin(Self::initialize_locked_lifecycle(
+                    bridge,
+                    logs,
+                    Some(cancel),
+                ))
+                .await;
+                if cancel.is_cancelled() {
+                    return Err(request_cancelled());
+                }
+                if bridge.lock().await.is_shutting_down() {
+                    return Err(RpcError::invalid_request("bridge is shutting down"));
+                }
                 let mut content = String::from("Reconnected MCP servers:\n");
                 for status in &manifest.services {
                     _ = writeln!(content, "- {}", format_service_status_bullet(status));
@@ -281,7 +317,7 @@ impl McpBridge {
                 }
 
                 let (status, manifest) =
-                    Self::reconnect_server(bridge, server, None, logs, None).await?;
+                    Self::reconnect_server(bridge, server, None, logs, Some(cancel)).await?;
                 let content = format_single_reconnect_summary(&status);
                 Ok(PluginCommandOutput {
                     content,
@@ -292,7 +328,7 @@ impl McpBridge {
                 })
             }
 
-            ["auth", server] => Self::handle_mcp_auth_command(bridge, server, logs).await,
+            ["auth", server] => Self::handle_mcp_auth_command(bridge, server, logs, cancel).await,
 
             _ => Err(RpcError::invalid_params(
                 "usage: /mcp reconnect [server] | /mcp auth <server>",
@@ -304,7 +340,11 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         server: &str,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> Result<PluginCommandOutput, RpcError> {
+        if cancel.is_cancelled() {
+            return Err(request_cancelled());
+        }
         let (http_config, token_store, oauth_url_hook, shutdown_token) = {
             let guard = bridge.lock().await;
             if guard.is_shutting_down() {
@@ -320,11 +360,26 @@ impl McpBridge {
             )
         };
 
-        run_oauth_for_http_server(&http_config, token_store, oauth_url_hook, &shutdown_token)
-            .await
-            .map_err(RpcError::internal_error)?;
+        let linked_cancel = link_cancellation(&shutdown_token, Some(cancel));
+        let auth_result = run_oauth_for_http_server(
+            &http_config,
+            token_store,
+            oauth_url_hook,
+            &linked_cancel.token,
+        )
+        .await;
+        drop(linked_cancel);
+        auth_result.map_err(|err| match err {
+            OAuthError::Cancelled if cancel.is_cancelled() => request_cancelled(),
+            OAuthError::Cancelled if shutdown_token.is_cancelled() => {
+                RpcError::invalid_request("bridge is shutting down")
+            }
+            OAuthError::Cancelled => request_cancelled(),
+            other => RpcError::internal_error(other.to_string()),
+        })?;
 
-        let (status, manifest) = Self::reconnect_server(bridge, server, None, logs, None).await?;
+        let (status, manifest) =
+            Self::reconnect_server(bridge, server, None, logs, Some(cancel)).await?;
         let content = match status.state {
             PluginServiceState::Ready => match status.summary.as_deref() {
                 Some(summary) => {

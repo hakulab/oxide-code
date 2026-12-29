@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
@@ -903,6 +904,190 @@ async fn single_http_tool_call_timeout_does_not_reconnect_open_client() {
     assert_eq!(init_calls.load(Ordering::SeqCst), 1);
 
     bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_inflight_prompt_invoke_returns_cancelled_without_reconnect() {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let prompt_entered = Arc::new(Notify::new());
+    let prompt_release = Arc::new(Notify::new());
+
+    let init_hook = Arc::clone(&init_calls);
+    let entered_hook = Arc::clone(&prompt_entered);
+    let release_hook = Arc::clone(&prompt_release);
+    let server = AsyncMcpTestServer::start(move |body| {
+        let init_calls = Arc::clone(&init_hook);
+        let prompt_entered = Arc::clone(&entered_hook);
+        let prompt_release = Arc::clone(&release_hook);
+        async move {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match body["method"].as_str().unwrap_or("") {
+                "initialize" => {
+                    init_calls.fetch_add(1, Ordering::SeqCst);
+                    mcp_init_reply(&id, "prompt-cancel-srv", &json!({ "prompts": {} }))
+                }
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+                "tools/list" => {
+                    AsyncMcpResponse::json(200, json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }))
+                }
+                "prompts/list" => AsyncMcpResponse::json(
+                    200,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "prompts": [{ "name": "slow", "description": "Blocks" }] } }),
+                ),
+                "prompts/get" => {
+                    prompt_entered.notify_one();
+                    prompt_release.notified().await;
+                    AsyncMcpResponse::json(
+                        200,
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "messages": [{ "role": "user", "content": { "type": "text", "text": "done" } }] } }),
+                    )
+                }
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.url()));
+    let bridge = Arc::new(TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    }));
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    let cancel = CancellationToken::new();
+    let bridge_task = Arc::clone(&bridge);
+    let cancel_task = cancel.clone();
+    let invoke = tokio::spawn(async move {
+        bridge_task
+            .handle_request_with_cancel(
+                RpcRequest::new(
+                    2,
+                    "command/invoke",
+                    json!({ "name": "svc:slow", "args": "" }),
+                ),
+                cancel_task,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), prompt_entered.notified())
+        .await
+        .expect("prompt request reached server");
+    cancel.cancel();
+
+    let (resp, logs) = tokio::time::timeout(Duration::from_secs(5), invoke)
+        .await
+        .expect("cancelled prompt invoke timed out")
+        .expect("join prompt invoke");
+    prompt_release.notify_one();
+
+    assert_eq!(
+        resp.error.expect("cancelled error").code,
+        ox_jsonrpc::REQUEST_CANCELLED
+    );
+    assert!(logs.is_empty(), "cancellation must not emit logs: {logs:?}");
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_mcp_reconnect_command_returns_cancelled() {
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let reconnect_entered = Arc::new(Notify::new());
+    let reconnect_release = Arc::new(Notify::new());
+
+    let init_hook = Arc::clone(&init_calls);
+    let entered_hook = Arc::clone(&reconnect_entered);
+    let release_hook = Arc::clone(&reconnect_release);
+    let server = AsyncMcpTestServer::start(move |body| {
+        let init_calls = Arc::clone(&init_hook);
+        let reconnect_entered = Arc::clone(&entered_hook);
+        let reconnect_release = Arc::clone(&release_hook);
+        async move {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match body["method"].as_str().unwrap_or("") {
+                "initialize" => {
+                    let count = init_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == 2 {
+                        reconnect_entered.notify_one();
+                        reconnect_release.notified().await;
+                    }
+                    mcp_init_reply(&id, "reconnect-cancel-srv", &json!({ "tools": {} }))
+                }
+                "notifications/initialized" | "notifications/cancelled" => {
+                    AsyncMcpResponse::empty(202)
+                }
+                "tools/list" => AsyncMcpResponse::json(
+                    200,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }),
+                ),
+                _ => AsyncMcpResponse::empty(400),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.url()));
+    let bridge = Arc::new(TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    }));
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+
+    let cancel = CancellationToken::new();
+    let bridge_task = Arc::clone(&bridge);
+    let cancel_task = cancel.clone();
+    let reconnect = tokio::spawn(async move {
+        bridge_task
+            .handle_request_with_cancel(
+                RpcRequest::new(
+                    2,
+                    "command/invoke",
+                    json!({ "name": "mcp", "args": "reconnect" }),
+                ),
+                cancel_task,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), reconnect_entered.notified())
+        .await
+        .expect("reconnect request reached server");
+    cancel.cancel();
+
+    let (resp, _logs) = tokio::time::timeout(Duration::from_secs(5), reconnect)
+        .await
+        .expect("cancelled /mcp reconnect timed out")
+        .expect("join /mcp reconnect");
+    reconnect_release.notify_one();
+    assert_eq!(
+        resp.error.expect("cancelled error").code,
+        ox_jsonrpc::REQUEST_CANCELLED
+    );
+
+    bridge.shutdown().await;
+    let shutdown_resp = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect" }),
+        ))
+        .await;
+    assert_eq!(
+        shutdown_resp.error.expect("shutdown error").code,
+        ox_jsonrpc::INVALID_REQUEST
+    );
 }
 
 #[test]

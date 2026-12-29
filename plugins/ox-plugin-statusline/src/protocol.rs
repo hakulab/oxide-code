@@ -7,8 +7,9 @@ pub use ox_protocol::tui::{
 };
 use serde::Deserialize as _;
 
-use crate::color::{Effects, Style, resolve_theme_style, rgb};
-use crate::config::StatusLineConfig;
+pub use crate::color::Style;
+use crate::color::{Effects, resolve_theme_style, rgb};
+pub use crate::config::StatusLineConfig;
 
 /// Resolved concrete styles derived from [`ThemeInput`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

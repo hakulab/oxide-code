@@ -552,12 +552,12 @@ impl Drop for AbortOnDrop {
     }
 }
 
-struct LinkedCancel {
-    token: CancellationToken,
+pub(super) struct LinkedCancel {
+    pub(super) token: CancellationToken,
     _forward: Option<AbortOnDrop>,
 }
 
-fn link_cancellation(
+pub(super) fn link_cancellation(
     shutdown_token: &CancellationToken,
     request_cancel: Option<&CancellationToken>,
 ) -> LinkedCancel {
