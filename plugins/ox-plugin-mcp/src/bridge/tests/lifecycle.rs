@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokio::sync::{Barrier, Notify};
+use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -13,7 +15,7 @@ use crate::config::{
     CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, OAuthConfig, StdioServerConfig,
 };
 use crate::protocol::{PluginCommandOutput, PluginManifest, PluginServiceState, RpcRequest};
-use crate::test_support::MockMcpServerBuilder;
+use crate::test_support::{AsyncMcpTestServer, MockMcpServerBuilder};
 
 #[tokio::test]
 async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers() {
@@ -63,6 +65,7 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
     let manifest: PluginManifest =
         serde_json::from_value(resp.expect("response").result.expect("manifest"))
             .expect("deserialize manifest");
+    assert!(manifest.capabilities.cancellation);
     assert_eq!(manifest.tools.len(), 2);
     let eager_tool = manifest
         .tools
@@ -739,17 +742,8 @@ async fn shutdown_closes_unresponsive_servers_concurrently_within_bounded_timeou
 }
 
 #[tokio::test]
-async fn handle_request_covers_notifications_invalid_params_and_unknown_command_server() {
+async fn handle_request_covers_invalid_params_and_unknown_command_server() {
     let bridge = TestBridge::new(McpConfig::default());
-
-    let (resp, should_exit) = bridge
-        .handle_request(RpcRequest::notification(
-            "notifications/cancelled",
-            json!({}),
-        ))
-        .await;
-    assert!(resp.is_none());
-    assert!(!should_exit);
 
     let cases = [
         (
@@ -1149,4 +1143,212 @@ async fn drive_oauth_callback(url_rx: tokio::sync::oneshot::Receiver<String>) {
         .await
         .expect("send callback");
     assert_eq!(resp.status(), 200);
+}
+
+#[tokio::test]
+async fn initialize_overlaps_tools_list_and_prompts_list_discovery() {
+    let barrier = Arc::new(Barrier::new(2));
+    let server = AsyncMcpTestServer::start(move |body| {
+        let barrier = Arc::clone(&barrier);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {}, "prompts": {} },
+                            "serverInfo": { "name": "barrier-mcp", "version": "1.0.0" }
+                        }
+                    })),
+                ),
+
+                "notifications/initialized" => (202, None),
+
+                "tools/list" => {
+                    _ = barrier.wait().await;
+                    (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "ping",
+                                    "description": "Ping",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                }]
+                            }
+                        })),
+                    )
+                }
+
+                "prompts/list" => {
+                    _ = barrier.wait().await;
+                    (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "prompts": [{
+                                    "name": "review",
+                                    "description": "Review changes"
+                                }]
+                            }
+                        })),
+                    )
+                }
+
+                _ => (400, None),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.url()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+
+    assert!(manifest.capabilities.cancellation);
+    assert_eq!(manifest.services.len(), 1);
+    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+    assert_eq!(manifest.tools.len(), 1);
+    assert_eq!(manifest.tools[0].name, "svc__ping");
+    assert!(manifest.tools[0].read_only);
+    assert!(manifest.tools[0].parallel_safe);
+    assert!(manifest.commands.iter().any(|cmd| cmd.name == "svc:review"));
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_preserves_tools_list_error_precedence_when_prompts_fails_first() {
+    let prompts_failed = Arc::new(Notify::new());
+    let server = AsyncMcpTestServer::start(move |body| {
+        let prompts_failed = Arc::clone(&prompts_failed);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {}, "prompts": {} },
+                            "serverInfo": { "name": "failing-mcp", "version": "1.0.0" }
+                        }
+                    })),
+                ),
+
+                "notifications/initialized" => (202, None),
+
+                "prompts/list" => {
+                    prompts_failed.notify_one();
+                    (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32000, "message": "prompts exploded" }
+                        })),
+                    )
+                }
+
+                "tools/list" => {
+                    prompts_failed.notified().await;
+                    (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32000, "message": "tools exploded" }
+                        })),
+                    )
+                }
+
+                _ => (400, None),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.url()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    });
+
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+
+    assert_eq!(manifest.services.len(), 1);
+    assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
+    let err = manifest.services[0]
+        .error
+        .as_deref()
+        .expect("service failure message");
+    assert!(
+        err.contains("failed to list tools") && err.contains("tools exploded"),
+        "expected tools/list error precedence, got: {err}"
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn pre_cancelled_tool_call_bails_before_lazy_initialization() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "svc".to_owned(),
+        http_server_config("http://127.0.0.1:1/mcp".to_owned()),
+    );
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let (resp, logs) = bridge
+        .handle_request_with_cancel(
+            RpcRequest::new(
+                1,
+                "tool/call",
+                json!({ "name": "svc__ping", "arguments": {} }),
+            ),
+            cancel,
+        )
+        .await;
+
+    let err = resp.error.expect("cancelled error");
+    assert_eq!(err.code, ox_jsonrpc::REQUEST_CANCELLED);
+    assert!(logs.is_empty(), "unexpected logs: {logs:?}");
+    assert!(!bridge.lock().await.initialized);
 }

@@ -201,14 +201,18 @@ Subcommand: `ox-plugin-mcp auth <server>` runs the interactive OAuth 2.1 + PKCE 
 
 | Method            | Behavior                                                                                                                                                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest                            |
+| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), overlaps `tools/list` and `prompts/list` discovery[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest   |
 | `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                                                          |
-| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)                                  |
+| `tool/call`       | Dispatches `tools/call` concurrently to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)                   |
 | `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                                                     |
 | `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns `/mcp` plus discovered prompt slash commands                                                                                                  |
 | `command/invoke`  | Handles `/mcp reconnect [server]` and `/mcp auth <server>`, or splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks |
 | `service/restart` | Validates and reconnects the named server (or completes initial startup) and returns the updated service status and refreshed plugin manifest                                                                             |
-| `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                                                        |
+| `shutdown`        | Cancels and drains in-flight requests, closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                 |
+
+- **Concurrency and cancellation**: Handles JSON-RPC requests concurrently on stdio and Unix socket connections, advertises `cancellation` in `capabilities`, and honors `$/cancelRequest` for in-flight `tool/call` requests with JSON-RPC error `-32800` (`request cancelled`) without triggering HTTP reconnection or disconnecting sibling calls.
+
+- **Tool annotations**: Maps MCP `annotations.readOnlyHint: true` to both `read_only: true` and `parallel_safe: true` on discovered tool definitions, defaulting both flags to `false` when the hint is `false` or omitted.
 
 - **Error isolation**: Only invalid configuration fails `initialize`. Per-server connection, discovery, or timeout failures log a warning and mark only that server `failed` in `services`.
 

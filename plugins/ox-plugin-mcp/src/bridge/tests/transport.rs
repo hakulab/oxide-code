@@ -1,18 +1,22 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use indoc::indoc;
+use ox_jsonrpc::CANCEL_REQUEST_METHOD;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
-use tokio::sync::oneshot;
+use tokio::sync::{Barrier, Notify, oneshot};
 
 use super::super::serve;
 use super::super::server::serve_with_ready;
-use super::mock_mcp_command;
+use super::{TestStdioClient, http_server_config, mock_mcp_command};
 use crate::config::{CommandSpec, McpConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{HOST_METHOD_LOG, PluginManifest, PluginServiceState};
+use crate::test_support::AsyncMcpTestServer;
 
 #[tokio::test]
 async fn serve_rejects_ambiguous_server_names_in_deserialized_config() {
@@ -31,23 +35,27 @@ async fn serve_rejects_ambiguous_server_names_in_deserialized_config() {
 
 #[tokio::test]
 async fn serve_reports_parse_error_unknown_method_and_invalid_tool_name() {
-    let input = indoc! {r#"
-        not valid json
-        {"jsonrpc":"2.0","id":1,"method":"tool/call","params":{"name":"unqualified","arguments":{}}}
-        {"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"missing__tool","arguments":{}}}
-        {"jsonrpc":"2.0","id":3,"method":"unknown/method","params":{}}
-        {"jsonrpc":"1.0","id":7,"method":"tools/list"}
-    "#};
-    let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, McpConfig::default(), None)
-        .await
-        .expect("serve succeeds");
+    let mut client = TestStdioClient::spawn(McpConfig::default());
 
-    let lines: Vec<Value> = String::from_utf8(output)
-        .expect("utf8")
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("json line"))
-        .collect();
+    let inputs = [
+        "not valid json",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tool/call","params":{"name":"unqualified","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"missing__tool","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"unknown/method","params":{}}"#,
+        r#"{"jsonrpc":"1.0","id":7,"method":"tools/list"}"#,
+    ];
+
+    client
+        .send_line(r#"{"jsonrpc":"2.0","method":"notifications/unknown","params":{}}"#)
+        .await;
+
+    let mut lines = Vec::with_capacity(inputs.len());
+    for line in inputs {
+        client.send_line(line).await;
+        lines.push(client.read_json().await);
+    }
+    _ = client.shutdown_and_join(99).await;
+
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[0]["error"]["code"], json!(ox_jsonrpc::PARSE_ERROR));
     assert_eq!(lines[1]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
@@ -240,23 +248,20 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
         ..McpConfig::default()
     };
 
-    let input = indoc! {r#"
-        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
-        {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
-    "#};
-    let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, config, None)
-        .await
-        .expect("serve succeeds");
+    let mut client = TestStdioClient::spawn(config);
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
 
-    let lines: Vec<Value> = String::from_utf8(output)
-        .expect("utf8")
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("json line"))
-        .collect();
-    assert_eq!(lines.len(), 3);
+    let log_note = client.read_json().await;
+    let init_resp = client.read_json().await;
+    let shutdown_resp = client.shutdown_and_join(2).await;
 
-    let log_note = &lines[0];
     assert_eq!(log_note["method"], json!(HOST_METHOD_LOG));
     assert!(log_note.get("id").is_none());
     assert_eq!(log_note["params"]["level"], json!("warn"));
@@ -269,7 +274,7 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
     );
 
     let manifest: PluginManifest =
-        serde_json::from_value(lines[1]["result"].clone()).expect("manifest");
+        serde_json::from_value(init_resp["result"].clone()).expect("manifest");
     assert_eq!(manifest.services.len(), 1);
     assert_eq!(manifest.services[0].name, "chrome");
     assert_eq!(manifest.services[0].state, PluginServiceState::Failed);
@@ -281,7 +286,7 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
         service_err.contains("Error: No such option '--executable-path'"),
         "service error: {service_err}"
     );
-    assert_eq!(lines[2]["result"], json!({}));
+    assert_eq!(shutdown_resp["result"], json!({}));
 }
 
 #[tokio::test]
@@ -364,6 +369,251 @@ async fn serve_with_socket_omits_host_log_notifications_on_socket_stream() {
         .expect("serve_with_ready succeeds");
 }
 
+#[tokio::test]
+async fn serve_dispatches_concurrent_tool_calls_across_servers() {
+    let barrier = Arc::new(Barrier::new(2));
+    let alpha = start_barrier_tool_server("slow_a", "from-alpha", Arc::clone(&barrier)).await;
+    let beta = start_barrier_tool_server("slow_b", "from-beta", barrier).await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("alpha".to_owned(), http_server_config(alpha.url()));
+    servers.insert("beta".to_owned(), http_server_config(beta.url()));
+    let config = McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    };
+
+    let mut client = TestStdioClient::spawn(config);
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
+    let init_resp = client.read_json().await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp["result"].clone()).expect("manifest");
+    assert!(manifest.capabilities.cancellation);
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tool/call",
+            "params": { "name": "alpha__slow_a", "arguments": {} },
+        }))
+        .await;
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tool/call",
+            "params": { "name": "beta__slow_b", "arguments": {} },
+        }))
+        .await;
+
+    let mut replies = BTreeMap::new();
+    for _ in 0..2 {
+        let frame = client.read_json().await;
+        let id = frame["id"].as_u64().expect("response id");
+        replies.insert(id, frame);
+    }
+
+    assert_eq!(replies[&2]["result"]["content"], json!("from-alpha"));
+    assert_eq!(replies[&3]["result"]["content"], json!("from-beta"));
+
+    let shutdown = client.shutdown_and_join(4).await;
+    assert_eq!(shutdown["result"], json!({}));
+}
+
+#[tokio::test]
+async fn serve_dispatches_concurrent_tool_calls_on_same_server() {
+    let barrier = Arc::new(Barrier::new(2));
+    let svc = AsyncMcpTestServer::start(move |body| {
+        let barrier = Arc::clone(&barrier);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => mcp_init_reply(&id, "same-srv"),
+
+                "notifications/initialized" => (202, None),
+
+                "tools/list" => (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "work",
+                                "description": "Concurrent tool",
+                                "inputSchema": { "type": "object" },
+                                "annotations": { "readOnlyHint": true }
+                            }]
+                        }
+                    })),
+                ),
+
+                "tools/call" => {
+                    _ = barrier.wait().await;
+                    let tag = body["params"]["arguments"]["tag"]
+                        .as_str()
+                        .unwrap_or("missing");
+                    mcp_text_reply(&id, &format!("done:{tag}"))
+                }
+
+                _ => (400, None),
+            }
+        }
+    })
+    .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(svc.url()));
+    let config = McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    };
+
+    let mut client = TestStdioClient::spawn(config);
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
+    _ = client.read_json().await;
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tool/call",
+            "params": { "name": "svc__work", "arguments": { "tag": "first" } },
+        }))
+        .await;
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tool/call",
+            "params": { "name": "svc__work", "arguments": { "tag": "second" } },
+        }))
+        .await;
+
+    let mut replies = BTreeMap::new();
+    for _ in 0..2 {
+        let frame = client.read_json().await;
+        let id = frame["id"].as_u64().expect("response id");
+        replies.insert(id, frame);
+    }
+
+    assert_eq!(replies[&2]["result"]["content"], json!("done:first"));
+    assert_eq!(replies[&3]["result"]["content"], json!("done:second"));
+
+    let shutdown = client.shutdown_and_join(4).await;
+    assert_eq!(shutdown["result"], json!({}));
+}
+
+#[tokio::test]
+async fn serve_cancel_request_cancels_in_flight_tool_call_without_affecting_sibling_or_reconnecting()
+ {
+    let cancel_srv = start_cancel_tool_server().await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "svc".to_owned(),
+        http_server_config(cancel_srv.server.url()),
+    );
+    let config = McpConfig {
+        defer_tools: false,
+        servers,
+        ..McpConfig::default()
+    };
+
+    let mut client = TestStdioClient::spawn(config);
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }))
+        .await;
+    let init_resp = client.read_json().await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp["result"].clone()).expect("manifest");
+    assert!(manifest.capabilities.cancellation);
+    assert_eq!(cancel_srv.init_count.load(Ordering::SeqCst), 1);
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tool/call",
+            "params": { "name": "svc__hang", "arguments": {} },
+        }))
+        .await;
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tool/call",
+            "params": { "name": "svc__quick", "arguments": {} },
+        }))
+        .await;
+
+    tokio::join!(
+        cancel_srv.hang_started.notified(),
+        cancel_srv.quick_started.notified()
+    );
+
+    client
+        .send_json(&json!({
+            "jsonrpc": "2.0",
+            "method": CANCEL_REQUEST_METHOD,
+            "params": { "id": 2 },
+        }))
+        .await;
+
+    let cancelled_resp = client.read_json().await;
+    assert!(
+        cancelled_resp.get("method").is_none(),
+        "cancellation must not emit a host/log warning: {cancelled_resp}"
+    );
+    assert_eq!(cancelled_resp["id"], json!(2));
+    assert_eq!(
+        cancelled_resp["error"]["code"],
+        json!(ox_jsonrpc::REQUEST_CANCELLED)
+    );
+
+    cancel_srv.quick_release.notify_one();
+
+    let sibling_resp = client.read_json().await;
+    assert!(
+        sibling_resp.get("method").is_none(),
+        "sibling call must not emit a host/log warning: {sibling_resp}"
+    );
+    assert_eq!(sibling_resp["id"], json!(3));
+    assert_eq!(sibling_resp["result"]["content"], json!("quick-ok"));
+    assert_eq!(
+        cancel_srv.init_count.load(Ordering::SeqCst),
+        1,
+        "cancellation must not trigger HTTP reconnection"
+    );
+
+    cancel_srv.hang_release.notify_one();
+    let shutdown = client.shutdown_and_join(4).await;
+    assert_eq!(shutdown["result"], json!({}));
+}
+
 async fn start_test_socket_server(
     sock_path: PathBuf,
 ) -> (
@@ -385,4 +635,171 @@ async fn start_test_socket_server(
 
     ready_rx.await.expect("socket listener bound");
     (stdio_client, server_task)
+}
+
+async fn start_barrier_tool_server(
+    tool_name: &'static str,
+    reply_text: &'static str,
+    barrier: Arc<Barrier>,
+) -> AsyncMcpTestServer {
+    AsyncMcpTestServer::start(move |body| {
+        let barrier = Arc::clone(&barrier);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => mcp_init_reply(&id, "barrier-srv"),
+
+                "notifications/initialized" => (202, None),
+
+                "tools/list" => (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": tool_name,
+                                "description": "Barrier tool",
+                                "inputSchema": { "type": "object" },
+                                "annotations": { "readOnlyHint": true }
+                            }]
+                        }
+                    })),
+                ),
+
+                "tools/call" => {
+                    _ = barrier.wait().await;
+                    mcp_text_reply(&id, reply_text)
+                }
+
+                _ => (400, None),
+            }
+        }
+    })
+    .await
+}
+
+struct CancelToolServer {
+    server: AsyncMcpTestServer,
+    init_count: Arc<AtomicUsize>,
+    hang_started: Arc<Notify>,
+    hang_release: Arc<Notify>,
+    quick_started: Arc<Notify>,
+    quick_release: Arc<Notify>,
+}
+
+async fn start_cancel_tool_server() -> CancelToolServer {
+    let init_count = Arc::new(AtomicUsize::new(0));
+    let hang_started = Arc::new(Notify::new());
+    let hang_release = Arc::new(Notify::new());
+    let quick_started = Arc::new(Notify::new());
+    let quick_release = Arc::new(Notify::new());
+
+    let init_count_hook = Arc::clone(&init_count);
+    let hang_started_hook = Arc::clone(&hang_started);
+    let hang_release_hook = Arc::clone(&hang_release);
+    let quick_started_hook = Arc::clone(&quick_started);
+    let quick_release_hook = Arc::clone(&quick_release);
+
+    let server = AsyncMcpTestServer::start(move |body| {
+        let init_count = Arc::clone(&init_count_hook);
+        let hang_started = Arc::clone(&hang_started_hook);
+        let hang_release = Arc::clone(&hang_release_hook);
+        let quick_started = Arc::clone(&quick_started_hook);
+        let quick_release = Arc::clone(&quick_release_hook);
+        async move {
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => {
+                    init_count.fetch_add(1, Ordering::SeqCst);
+                    mcp_init_reply(&id, "cancel-srv")
+                }
+
+                "notifications/initialized" | "notifications/cancelled" => (202, None),
+
+                "tools/list" => (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "hang",
+                                    "description": "Blocks until cancelled",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                },
+                                {
+                                    "name": "quick",
+                                    "description": "Waits for sibling release",
+                                    "inputSchema": { "type": "object" },
+                                    "annotations": { "readOnlyHint": true }
+                                }
+                            ]
+                        }
+                    })),
+                ),
+
+                "tools/call" => match body["params"]["name"].as_str().unwrap_or("") {
+                    "hang" => {
+                        hang_started.notify_one();
+                        hang_release.notified().await;
+                        mcp_text_reply(&id, "hang-done")
+                    }
+
+                    "quick" => {
+                        quick_started.notify_one();
+                        quick_release.notified().await;
+                        mcp_text_reply(&id, "quick-ok")
+                    }
+
+                    _ => (400, None),
+                },
+
+                _ => (400, None),
+            }
+        }
+    })
+    .await;
+
+    CancelToolServer {
+        server,
+        init_count,
+        hang_started,
+        hang_release,
+        quick_started,
+        quick_release,
+    }
+}
+
+fn mcp_init_reply(id: &Value, server_name: &str) -> (u16, Option<Value>) {
+    (
+        200,
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": server_name, "version": "1.0.0" }
+            }
+        })),
+    )
+}
+
+fn mcp_text_reply(id: &Value, text: &str) -> (u16, Option<Value>) {
+    (
+        200,
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }],
+                "isError": false
+            }
+        })),
+    )
 }

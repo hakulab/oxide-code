@@ -342,7 +342,7 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
 
     let mut logs = Vec::new();
     let (dedup_status, _) =
-        McpBridge::reconnect_server(&bridge.0, "svc", Some(&first_client), &mut logs)
+        McpBridge::reconnect_server(&bridge.0, "svc", Some(&first_client), &mut logs, None)
             .await
             .expect("stale expected client should short-circuit");
     assert_eq!(dedup_status.state, PluginServiceState::Ready);

@@ -9,7 +9,7 @@ use indoc::indoc;
 use ox_jsonrpc::parse_optional_params;
 use ox_protocol::display::sanitize_single_line;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use super::commands::mcp_management_command;
@@ -55,9 +55,12 @@ impl McpBridge {
         name: &str,
         expected: Option<&Arc<McpClient>>,
         logs: &mut Vec<HostLogParams>,
+        cancel: Option<&CancellationToken>,
     ) -> Result<(PluginServiceStatus, PluginManifest), RpcError> {
         let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
-        let _lifecycle_guard = lifecycle.lock().await;
+        let Some(_lifecycle_guard) = acquire_lifecycle_lock(lifecycle, cancel).await else {
+            return Err(RpcError::request_cancelled("request cancelled"));
+        };
         let (already_initialized, server_known) = {
             let guard = bridge.lock().await;
             if guard.shutting_down {
@@ -208,15 +211,24 @@ impl McpBridge {
         service
     }
 
-    pub(super) async fn ensure_initialized(bridge: &Mutex<Self>, logs: &mut Vec<HostLogParams>) {
+    pub(super) async fn ensure_initialized(
+        bridge: &Mutex<Self>,
+        logs: &mut Vec<HostLogParams>,
+        cancel: Option<&CancellationToken>,
+    ) -> bool {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return false;
+        }
         let lifecycle = {
             let guard = bridge.lock().await;
             if guard.initialized || guard.shutting_down {
-                return;
+                return true;
             }
             Arc::clone(&guard.lifecycle)
         };
-        let _lifecycle_guard = lifecycle.lock().await;
+        let Some(_lifecycle_guard) = acquire_lifecycle_lock(lifecycle, cancel).await else {
+            return false;
+        };
         let should_init = {
             let guard = bridge.lock().await;
             !guard.initialized && !guard.shutting_down
@@ -224,6 +236,7 @@ impl McpBridge {
         if should_init {
             _ = Self::initialize_locked_lifecycle(bridge, logs).await;
         }
+        !cancel.is_some_and(CancellationToken::is_cancelled)
     }
 
     pub(super) async fn initialize_locked_lifecycle(
@@ -390,6 +403,7 @@ impl McpBridge {
 
         PluginManifest {
             capabilities: PluginCapabilities {
+                cancellation: true,
                 dynamic_commands: true,
                 dynamic_prompt_sections: true,
                 service_restart: true,
@@ -406,6 +420,24 @@ impl McpBridge {
 
 async fn shutdown_clients(clients: impl IntoIterator<Item = Arc<McpClient>>) {
     join_all(clients.into_iter().map(McpClient::shutdown_shared)).await;
+}
+
+async fn acquire_lifecycle_lock(
+    lifecycle: Arc<Mutex<()>>,
+    cancel: Option<&CancellationToken>,
+) -> Option<OwnedMutexGuard<()>> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return None;
+    }
+    let guard = match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            () = token.cancelled() => return None,
+            guard = lifecycle.lock_owned() => guard,
+        },
+        None => lifecycle.lock_owned().await,
+    };
+    (!cancel.is_some_and(CancellationToken::is_cancelled)).then_some(guard)
 }
 
 async fn initialize_server(
@@ -438,11 +470,13 @@ async fn initialize_server(
         },
     })?;
 
-    let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let tools = match client
-        .list_tools(deferred, subagent_only, Some(tools_timeout))
-        .await
-    {
+    let list_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let (tools_result, prompts_result) = tokio::join!(
+        client.list_tools(deferred, subagent_only, Some(list_timeout)),
+        client.list_prompts(Some(list_timeout)),
+    );
+
+    let tools = match tools_result {
         Ok(tools) => tools,
 
         Err(err) => {
@@ -455,8 +489,7 @@ async fn initialize_server(
         }
     };
 
-    let prompts_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let commands = match client.list_prompts(Some(prompts_timeout)).await {
+    let commands = match prompts_result {
         Ok(commands) => commands,
 
         Err(err) => {

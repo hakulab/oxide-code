@@ -1,6 +1,13 @@
-//! Shared `wiremock` helpers for `ox-plugin-mcp` unit tests.
+//! Shared `wiremock` and async HTTP helpers for `ox-plugin-mcp` unit tests.
+
+use std::future::Future;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -134,4 +141,150 @@ impl MockMcpServerBuilder {
         .mount(server)
         .await;
     }
+}
+
+/// Minimal async HTTP/1.1 MCP JSON-RPC test server supporting `tokio::sync::Barrier` and
+/// `tokio::sync::Notify` coordination across concurrent requests.
+pub(crate) struct AsyncMcpTestServer {
+    url: String,
+    shutdown: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl AsyncMcpTestServer {
+    pub(crate) async fn start<F, Fut>(handler: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = (u16, Option<Value>)> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind async mock MCP listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let shutdown = CancellationToken::new();
+        let loop_shutdown = shutdown.clone();
+        let handler = Arc::new(handler);
+
+        let task = tokio::spawn(async move {
+            loop {
+                let stream = tokio::select! {
+                    biased;
+                    () = loop_shutdown.cancelled() => break,
+                    accepted = listener.accept() => match accepted {
+                        Ok((stream, _)) => stream,
+                        Err(_) => break,
+                    },
+                };
+                let req_handler = Arc::clone(&handler);
+                let conn_shutdown = loop_shutdown.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        biased;
+                        () = conn_shutdown.cancelled() => {}
+                        () = serve_http_connection(stream, req_handler) => {}
+                    }
+                });
+            }
+        });
+
+        Self {
+            url: format!("http://{addr}/mcp"),
+            shutdown,
+            task,
+        }
+    }
+
+    pub(crate) fn url(&self) -> String {
+        self.url.clone()
+    }
+}
+
+impl Drop for AsyncMcpTestServer {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+        self.task.abort();
+    }
+}
+
+async fn serve_http_connection<F, Fut>(stream: TcpStream, handler: Arc<F>)
+where
+    F: Fn(Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = (u16, Option<Value>)> + Send + 'static,
+{
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    let http_method = request_line.split_whitespace().next().unwrap_or("");
+
+    let mut content_length = 0usize;
+    loop {
+        let mut header_line = String::new();
+        if reader.read_line(&mut header_line).await.unwrap_or(0) == 0 {
+            return;
+        }
+        let trimmed = header_line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = value.trim().parse().unwrap_or(0);
+        }
+    }
+
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 && reader.read_exact(&mut body).await.is_err() {
+        return;
+    }
+
+    let mut stream = reader.into_inner();
+    if http_method != "POST" {
+        _ = stream
+            .write_all(
+                b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        _ = stream.flush().await;
+        return;
+    }
+
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        _ = stream
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        _ = stream.flush().await;
+        return;
+    };
+
+    let (status, response_body) = handler(payload).await;
+    let reason = match status {
+        200 => "OK",
+        202 => "Accepted",
+        400 => "Bad Request",
+        500 => "Internal Server Error",
+        _ => "Status",
+    };
+    let encoded =
+        response_body.map(|value| serde_json::to_vec(&value).expect("serialize mock MCP response"));
+    let headers = match &encoded {
+        Some(bytes) => {
+            let content_len = bytes.len();
+            format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+            )
+        }
+        None => {
+            format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+    };
+    _ = stream.write_all(headers.as_bytes()).await;
+    if let Some(bytes) = encoded {
+        _ = stream.write_all(&bytes).await;
+    }
+    _ = stream.flush().await;
 }

@@ -23,7 +23,7 @@ use self::commands::parse_command_args;
 pub use self::server::serve;
 use crate::auth::token_store::TokenStore;
 use crate::config::McpConfig;
-use crate::mcp::{McpClient, format_stderr_suffix, is_transient_mcp_error};
+use crate::mcp::{McpClient, McpError, format_stderr_suffix, is_transient_mcp_error};
 use crate::protocol::{
     HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART, PluginCommand, PluginServiceState,
     PromptSection, RpcError, RpcRequest, RpcResponse, ServiceRestartParams, ServiceRestartResult,
@@ -33,34 +33,13 @@ use crate::protocol::{
 const LOG_TARGET: &str = "ox_plugin_mcp";
 
 struct DispatchResult {
-    response: Option<RpcResponse>,
-    shutdown: bool,
+    response: RpcResponse,
     logs: Vec<HostLogParams>,
 }
 
 impl DispatchResult {
     fn reply(response: RpcResponse, logs: Vec<HostLogParams>) -> Self {
-        Self {
-            response: Some(response),
-            shutdown: false,
-            logs,
-        }
-    }
-
-    fn shutdown(response: RpcResponse) -> Self {
-        Self {
-            response: Some(response),
-            shutdown: true,
-            logs: Vec::new(),
-        }
-    }
-
-    fn ignore() -> Self {
-        Self {
-            response: None,
-            shutdown: false,
-            logs: Vec::new(),
-        }
+        Self { response, logs }
     }
 }
 
@@ -129,10 +108,14 @@ impl McpBridge {
     }
 
     /// Handles one incoming JSON-RPC request without holding the mutex across upstream I/O.
-    async fn dispatch_request(bridge: &Mutex<Self>, req: RpcRequest) -> DispatchResult {
-        let Some(id) = req.id else {
-            return DispatchResult::ignore();
-        };
+    async fn dispatch_request(
+        bridge: &Mutex<Self>,
+        req: RpcRequest,
+        cancel: CancellationToken,
+    ) -> DispatchResult {
+        let id = req
+            .id
+            .expect("serve_ndjson_concurrent filters notifications");
 
         let mut logs = Vec::new();
         match req.method.as_str() {
@@ -156,6 +139,7 @@ impl McpBridge {
                     id,
                     req.params.unwrap_or(Value::Null),
                     &mut logs,
+                    &cancel,
                 )
                 .await;
                 DispatchResult::reply(resp, logs)
@@ -188,10 +172,6 @@ impl McpBridge {
                 .await;
                 DispatchResult::reply(resp, logs)
             }
-            "shutdown" => {
-                Self::begin_shutdown(bridge).await;
-                DispatchResult::shutdown(RpcResponse::ok(id, json!({})))
-            }
             other => DispatchResult::reply(
                 RpcResponse::err(id, RpcError::method_not_found(other)),
                 logs,
@@ -222,7 +202,7 @@ impl McpBridge {
         id: Value,
         logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
-        Self::ensure_initialized(bridge, logs).await;
+        _ = Self::ensure_initialized(bridge, logs, None).await;
         let guard = bridge.lock().await;
         RpcResponse::ok(id, json!({ "tools": &guard.tools }))
     }
@@ -232,6 +212,7 @@ impl McpBridge {
         id: Value,
         raw_params: Value,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> RpcResponse {
         let params: ToolCallParams = match parse_params("tool/call", raw_params) {
             Ok(parsed) => parsed,
@@ -248,7 +229,10 @@ impl McpBridge {
             );
         };
 
-        Self::ensure_initialized(bridge, logs).await;
+        if !Self::ensure_initialized(bridge, logs, Some(cancel)).await {
+            return RpcResponse::err(id, RpcError::request_cancelled("request cancelled"));
+        }
+
         let mut client = {
             let guard = bridge.lock().await;
             match guard.resolve_client(server_name) {
@@ -258,8 +242,16 @@ impl McpBridge {
         };
 
         if client.is_http() && client.is_closed() {
-            match Self::reconnect_server(bridge, server_name, Some(&client), logs).await {
+            match Self::reconnect_server(bridge, server_name, Some(&client), logs, Some(cancel))
+                .await
+            {
                 Ok(_) => {
+                    if cancel.is_cancelled() {
+                        return RpcResponse::err(
+                            id,
+                            RpcError::request_cancelled("request cancelled"),
+                        );
+                    }
                     let guard = bridge.lock().await;
                     match guard.resolve_client(server_name) {
                         Ok(fresh) => client = fresh,
@@ -270,14 +262,21 @@ impl McpBridge {
             }
         }
 
-        match client.call_tool(tool_name, params.arguments).await {
+        match client.call_tool(tool_name, params.arguments, cancel).await {
             Ok(result) => RpcResponse::ok_serialize(id, &result),
+            Err(McpError::Cancelled) => {
+                RpcResponse::err(id, RpcError::request_cancelled("request cancelled"))
+            }
+            Err(_) if cancel.is_cancelled() => {
+                RpcResponse::err(id, RpcError::request_cancelled("request cancelled"))
+            }
             Err(err) => {
                 if client.is_http() && (client.is_closed() || is_transient_mcp_error(&err)) {
                     logs.push(warn_host_log(format!(
                         "MCP HTTP server `{server_name}` failed transiently during tool/call, reconnecting without replaying the call: {err}"
                     )));
-                    _ = Self::reconnect_server(bridge, server_name, Some(&client), logs).await;
+                    _ = Self::reconnect_server(bridge, server_name, Some(&client), logs, None)
+                        .await;
                 } else if client.is_closed() {
                     let stderr_suffix = format_stderr_suffix(client.stderr_tail().as_deref());
                     logs.push(warn_host_log(format!(
@@ -294,7 +293,7 @@ impl McpBridge {
         id: Value,
         logs: &mut Vec<HostLogParams>,
     ) -> RpcResponse {
-        Self::ensure_initialized(bridge, logs).await;
+        _ = Self::ensure_initialized(bridge, logs, None).await;
         let guard = bridge.lock().await;
         RpcResponse::ok(id, json!({ "sections": &guard.prompt_sections }))
     }
@@ -310,7 +309,7 @@ impl McpBridge {
             Err(err) => return RpcResponse::err(id, err),
         };
 
-        match Self::reconnect_server(bridge, &params.name, None, logs).await {
+        match Self::reconnect_server(bridge, &params.name, None, logs, None).await {
             Ok((service, manifest)) => {
                 let result = ServiceRestartResult {
                     service,
