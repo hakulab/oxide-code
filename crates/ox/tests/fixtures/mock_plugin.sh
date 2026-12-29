@@ -141,6 +141,48 @@ run_slow_shutdown() {
   done
 }
 
+run_barrier_wait_init() {
+  fifo_path="$1"
+  shutdown_path="$2"
+  plugin_name="${3-barrier-wait}"
+
+  while IFS= read -r line; do
+    id="$(extract_id "$line")"
+    case "$line" in
+      *'"method":"initialize"'*)
+        IFS= read -r _ <"$fifo_path"
+        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
+        ;;
+      *'"method":"shutdown"'*)
+        touch "$shutdown_path"
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
+run_barrier_signal_shutdown() {
+  fifo_path="$1"
+  shutdown_path="$2"
+  plugin_name="${3-barrier-signal}"
+
+  while IFS= read -r line; do
+    id="$(extract_id "$line")"
+    case "$line" in
+      *'"method":"initialize"'*)
+        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
+        ;;
+      *'"method":"shutdown"'*)
+        printf 'ready\n' >"$fifo_path"
+        touch "$shutdown_path"
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
 mode="${1-}"
 case "$mode:$#" in
   echo_shutdown:2) run_echo_shutdown "$2" ;;
@@ -152,6 +194,16 @@ case "$mode:$#" in
     ;;
   dynamic_prompt:1) run_dynamic_prompt ;;
   slow_shutdown:2) run_slow_shutdown "$2" ;;
+  barrier_wait_init:3) run_barrier_wait_init "$2" "$3" ;;
+  barrier_wait_init:5)
+    [ "$4" = --plugin-name ] || exit 2
+    run_barrier_wait_init "$2" "$3" "$5"
+    ;;
+  barrier_signal_shutdown:3) run_barrier_signal_shutdown "$2" "$3" ;;
+  barrier_signal_shutdown:5)
+    [ "$4" = --plugin-name ] || exit 2
+    run_barrier_signal_shutdown "$2" "$3" "$5"
+    ;;
   *)
     printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
     exit 2

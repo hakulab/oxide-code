@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use indoc::{formatdoc, indoc};
 use ox_core::config::{Config, LoadedConfig, SandboxConfig};
@@ -33,12 +34,14 @@ use super::storage::{
     EXPECTED_STATS_SCHEMA_VERSION, SQLITE_WAL_WARN_BYTES, default_stats_db_path,
     resolve_stats_db_path, storage_check_from_inspection_with_wal_threshold,
 };
-use super::workspace::{PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts};
+use super::workspace::{
+    MAX_DOCTOR_PLUGIN_PROBES, PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts,
+};
 use super::{
     CheckStatus, DiagnosticCheck, DoctorArgs, DoctorEnv, DoctorReport, DoctorSummary,
     collect_report_with_env, run_doctor_with_env, write_report,
 };
-use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
+use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_command, mock_plugin_script};
 
 #[tokio::test]
 async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db() {
@@ -896,6 +899,160 @@ fn check_prompts_deduplicates_duplicate_roots_and_warns_on_dangling_symlink() {
             .any(|d| d.contains("dangling prompt directory symlink")),
         "expected dangling symlink detail, got {:?}",
         dangling.details
+    );
+}
+
+#[tokio::test]
+async fn check_plugins_probes_enabled_plugins_concurrently_without_disabled_consuming_slots() {
+    let dir = TempDir::new().expect("tempdir");
+    let fifo = dir.path().join("probe-barrier.fifo");
+    make_fifo(&fifo);
+    let shutdown_first = dir.path().join("shutdown-first");
+    let shutdown_second = dir.path().join("shutdown-second");
+
+    let mut plugins = vec![plugin_config(
+        "first",
+        barrier_plugin_command(
+            "barrier_wait_init",
+            &fifo,
+            &shutdown_first,
+            "first-manifest",
+        ),
+    )];
+    for idx in 0..MAX_DOCTOR_PLUGIN_PROBES {
+        let mut disabled = plugin_config(&format!("disabled-{idx}"), Vec::new());
+        disabled.enabled = Some(false);
+        plugins.push(disabled);
+    }
+    plugins.push(plugin_config(
+        "second",
+        barrier_plugin_command(
+            "barrier_signal_shutdown",
+            &fifo,
+            &shutdown_second,
+            "second-manifest",
+        ),
+    ));
+
+    let (checks, probes) = check_plugins(&plugins).await;
+
+    let check_names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(check_names, vec!["plugin:first", "plugin:second"]);
+    assert_eq!(
+        checks.iter().map(|c| c.status).collect::<Vec<_>>(),
+        vec![CheckStatus::Pass, CheckStatus::Pass]
+    );
+
+    let probe_names: Vec<&str> = probes.iter().map(|p| p.config_name.as_str()).collect();
+    assert_eq!(probe_names, vec!["first", "second"]);
+    assert_eq!(
+        probes
+            .iter()
+            .map(|p| (p.manifest_name.as_deref(), &p.status))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some("first-manifest"), &PluginProbeStatus::Ready),
+            (Some("second-manifest"), &PluginProbeStatus::Ready),
+        ]
+    );
+    assert!(
+        shutdown_first.exists(),
+        "first plugin must be shut down after probe"
+    );
+    assert!(
+        shutdown_second.exists(),
+        "second plugin must be shut down after probe"
+    );
+}
+
+#[tokio::test]
+async fn check_plugins_preserves_config_order_across_mixed_outcomes() {
+    let dir = TempDir::new().expect("tempdir");
+    let fifo = dir.path().join("order-barrier.fifo");
+    make_fifo(&fifo);
+    let shutdown_slow = dir.path().join("shutdown-slow");
+    let shutdown_fast = dir.path().join("shutdown-fast");
+
+    let mut disabled_before = plugin_config("disabled-before", Vec::new());
+    disabled_before.enabled = Some(false);
+    let mut disabled_middle = plugin_config("disabled-middle", vec!["false".to_owned()]);
+    disabled_middle.enabled = Some(false);
+    let mut disabled_after = plugin_config("disabled-after", Vec::new());
+    disabled_after.enabled = Some(false);
+
+    let plugins = vec![
+        plugin_config(
+            "first-slow",
+            barrier_plugin_command(
+                "barrier_wait_init",
+                &fifo,
+                &shutdown_slow,
+                "first-slow-manifest",
+            ),
+        ),
+        disabled_before,
+        plugin_config("empty-cmd", Vec::new()),
+        plugin_config("broken-exit", vec!["false".to_owned()]),
+        disabled_middle,
+        plugin_config(
+            "last-fast",
+            barrier_plugin_command(
+                "barrier_signal_shutdown",
+                &fifo,
+                &shutdown_fast,
+                "last-fast-manifest",
+            ),
+        ),
+        disabled_after,
+    ];
+
+    let (checks, probes) = check_plugins(&plugins).await;
+
+    let check_summary: Vec<(&str, CheckStatus)> = checks
+        .iter()
+        .map(|check| (check.name.as_str(), check.status))
+        .collect();
+    assert_eq!(
+        check_summary,
+        vec![
+            ("plugin:first-slow", CheckStatus::Pass),
+            ("plugin:empty-cmd", CheckStatus::Fail),
+            ("plugin:broken-exit", CheckStatus::Fail),
+            ("plugin:last-fast", CheckStatus::Pass),
+        ]
+    );
+    assert_eq!(checks[1].summary, "plugin command is empty");
+    assert_eq!(checks[2].summary, "failed to start or initialize plugin");
+
+    let probe_names: Vec<&str> = probes.iter().map(|p| p.config_name.as_str()).collect();
+    assert_eq!(
+        probe_names,
+        vec!["first-slow", "empty-cmd", "broken-exit", "last-fast"]
+    );
+    assert_eq!(
+        probes[0].manifest_name.as_deref(),
+        Some("first-slow-manifest")
+    );
+    assert_eq!(probes[0].status, PluginProbeStatus::Ready);
+    assert_eq!(probes[1].manifest_name, None);
+    assert_eq!(
+        probes[1].status,
+        PluginProbeStatus::Failed("plugin command is empty".to_owned())
+    );
+    assert_eq!(probes[2].manifest_name, None);
+    assert!(matches!(probes[2].status, PluginProbeStatus::Failed(_)));
+    assert_eq!(
+        probes[3].manifest_name.as_deref(),
+        Some("last-fast-manifest")
+    );
+    assert_eq!(probes[3].status, PluginProbeStatus::Ready);
+    assert!(
+        shutdown_slow.exists(),
+        "first-slow plugin must be shut down after probe"
+    );
+    assert!(
+        shutdown_fast.exists(),
+        "last-fast plugin must be shut down after probe"
     );
 }
 
@@ -2225,6 +2382,38 @@ fn check_config(
     default_config_path: Option<PathBuf>,
 ) -> (DiagnosticCheck, Option<LoadedConfig>) {
     check_config_with_bundled(config_path, default_config_path, &[], |_| None)
+}
+
+fn make_fifo(path: &Path) {
+    let status = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("spawn mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", path.display());
+}
+
+fn plugin_config(name: &str, command: Vec<String>) -> PluginConfig {
+    PluginConfig {
+        name: name.to_owned(),
+        command,
+        enabled: None,
+        timeout_ms: Some(5_000),
+        startup_timeout_ms: Some(5_000),
+        env: BTreeMap::new(),
+        config: serde_json::Value::Null,
+    }
+}
+
+fn barrier_plugin_command(
+    mode: &str,
+    fifo: &Path,
+    shutdown_marker: &Path,
+    plugin_name: &str,
+) -> Vec<String> {
+    let mut command = mock_plugin_command(mode, &[fifo, shutdown_marker]);
+    command.push("--plugin-name".to_owned());
+    command.push(plugin_name.to_owned());
+    command
 }
 
 fn sample_guard_probe() -> PluginProbeResult {
