@@ -251,6 +251,20 @@ pub(crate) enum SessionCommand {
     Shutdown,
 }
 
+/// Host callback invoked after a prompt completes to atomically claim idle-detached auto-close
+/// under host state. Returns a teardown completion callback when claimed.
+pub(crate) type AutoCloseClaimFn = Box<dyn Fn() -> Option<Box<dyn FnOnce() + Send>> + Send + Sync>;
+
+struct CallOnDrop(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for CallOnDrop {
+    fn drop(&mut self) {
+        if let Some(callback) = self.0.take() {
+            callback();
+        }
+    }
+}
+
 /// Handle retained by [`SessionHost`](crate::host::SessionHost) for an active session worker task.
 pub(crate) struct SessionHandle {
     pub(crate) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
@@ -276,6 +290,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
+    pub(crate) try_claim_auto_close: Option<AutoCloseClaimFn>,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -307,6 +322,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
+        try_claim_auto_close: init.try_claim_auto_close,
         cleaned_up: false,
         on_exit: init.on_exit,
     };
@@ -339,6 +355,7 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
+    try_claim_auto_close: Option<AutoCloseClaimFn>,
     cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -742,7 +759,11 @@ impl SessionWorker {
             meta.is_running = false;
             meta.updated_at_ms = Timestamp::now().as_millisecond();
         }
-        should_exit
+        if should_exit {
+            return true;
+        }
+        self.maybe_auto_close_idle_detached(session_close_count_before)
+            .await
     }
 
     async fn drive_prompt_stream(
@@ -1281,6 +1302,80 @@ impl SessionWorker {
                 _ = self.cancel_queued_prompts().await;
                 self.cleanup_session().await;
                 true
+            }
+        }
+    }
+
+    async fn maybe_auto_close_idle_detached(&mut self, session_close_count_before: u64) -> bool {
+        if self.drain_ready_commands().await {
+            return true;
+        }
+        if !self.prompt_queue.is_empty() || self.client_router.attached_client_count() > 0 {
+            return false;
+        }
+        let Some(teardown_complete) = self.try_claim_auto_close.as_ref().and_then(|claim| claim())
+        else {
+            return false;
+        };
+        let _teardown_guard = CallOnDrop(Some(teardown_complete));
+
+        // Close and drain any commands buffered after `drain_ready_commands`: reply to client RPC
+        // requests with an error while dropping `EnqueuePrompt` silently so `SessionHost` reloads
+        // cleanly from SQLite.
+        self.cmd_rx.close();
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            self.reject_drained_command_on_auto_close(cmd).await;
+        }
+
+        self.session_cancel.cancel();
+        self.cleanup_session().await;
+        if self.session.agent().session_close_hook_count() == session_close_count_before {
+            self.session.agent().run_session_close_hooks().await;
+        }
+        self.session_lease = None;
+        self.on_exit = None;
+        true
+    }
+
+    async fn reject_drained_command_on_auto_close(&mut self, cmd: SessionCommand) {
+        let session_id = &self.session_id;
+        let unknown_session_msg = format!("unknown session `{session_id}`");
+        match cmd {
+            SessionCommand::EnqueuePrompt { .. }
+            | SessionCommand::RefreshCommands
+            | SessionCommand::RefreshPluginManifest { .. }
+            | SessionCommand::PluginUnavailable { .. }
+            | SessionCommand::PublishPluginNotice(_)
+            | SessionCommand::CancelRequest { .. }
+            | SessionCommand::Shutdown => {}
+
+            SessionCommand::Steer { id, reply_to, .. } => {
+                let err = RpcError::invalid_request(unknown_session_msg);
+                _ = self.send_error_to(&reply_to, id, err).await;
+            }
+
+            SessionCommand::Prompt(queued) => {
+                let err = RpcError::invalid_params(unknown_session_msg);
+                _ = self.send_error_to(&queued.reply_to, queued.id, err).await;
+            }
+
+            SessionCommand::InvokePluginCommand(req) => {
+                let err = RpcError::invalid_params(unknown_session_msg);
+                _ = self.send_error_to(&req.reply_to, req.id, err).await;
+            }
+
+            SessionCommand::Rewind { id, reply_to, .. }
+            | SessionCommand::Compact { id, reply_to, .. }
+            | SessionCommand::Btw { id, reply_to, .. }
+            | SessionCommand::DetachTask { id, reply_to }
+            | SessionCommand::ContextMetadata { id, reply_to }
+            | SessionCommand::InjectContext { id, reply_to, .. }
+            | SessionCommand::SetMode { id, reply_to, .. }
+            | SessionCommand::SetConfigOption { id, reply_to, .. }
+            | SessionCommand::CancelSession { id, reply_to }
+            | SessionCommand::Close { id, reply_to } => {
+                let err = RpcError::invalid_params(unknown_session_msg);
+                _ = self.send_error_to(&reply_to, id, err).await;
             }
         }
     }

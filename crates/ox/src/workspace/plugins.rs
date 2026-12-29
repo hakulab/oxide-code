@@ -12,10 +12,10 @@ pub(crate) use self::discovery::{
     resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
 };
 pub(super) use self::discovery::{find_plugin_config, inject_tools_sandbox_config};
-pub(super) use self::lifecycle::spawn_plugins_best_effort;
 pub(crate) use self::lifecycle::{
     PluginSpawnInputs, shutdown_plugins, spawn_plugins_and_hooks, spawn_single_plugin,
 };
+pub(super) use self::lifecycle::{spawn_plugins, spawn_plugins_best_effort};
 pub(super) use self::prompts::collect_plugin_prompt_sections;
 pub(crate) use self::prompts::{
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,

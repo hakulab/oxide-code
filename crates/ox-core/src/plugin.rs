@@ -7,7 +7,7 @@ mod transport;
 
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -237,6 +237,7 @@ struct PluginInitOptions {
 
 struct SpawnSource {
     config: PluginConfig,
+    workdir: Option<PathBuf>,
     callback: Arc<dyn HostCallback>,
 }
 
@@ -280,7 +281,7 @@ impl PluginClient {
         config: &PluginConfig,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
-        Self::spawn_cancellable(config, callback, None).await
+        Self::spawn_in_dir_cancellable(config, None, callback, None).await
     }
 
     /// Spawns a plugin subprocess and completes `initialize` with optional cancellation.
@@ -293,14 +294,43 @@ impl PluginClient {
         callback: Arc<dyn HostCallback>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Self, PluginError> {
+        Self::spawn_in_dir_cancellable(config, None, callback, cancel).await
+    }
+
+    /// Spawns a plugin subprocess in an optional working directory and completes `initialize`.
+    ///
+    /// When `workdir` is `Some(dir)` and `dir` exists as a directory, the subprocess runs with
+    /// `dir` as its working directory and preserves that directory across automatic crash restarts
+    /// and [`Self::reload`]. When `workdir` is `None` or does not exist as a directory, the child
+    /// inherits the host process working directory.
+    pub async fn spawn_in_dir(
+        config: &PluginConfig,
+        workdir: Option<&Path>,
+        callback: Arc<dyn HostCallback>,
+    ) -> Result<Self, PluginError> {
+        Self::spawn_in_dir_cancellable(config, workdir, callback, None).await
+    }
+
+    /// Spawns a plugin subprocess in an optional working directory and completes `initialize` with
+    /// optional cancellation.
+    ///
+    /// Combines the working-directory semantics of [`Self::spawn_in_dir`] with the cancellation
+    /// semantics of [`Self::spawn_cancellable`].
+    pub async fn spawn_in_dir_cancellable(
+        config: &PluginConfig,
+        workdir: Option<&Path>,
+        callback: Arc<dyn HostCallback>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Self, PluginError> {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(PluginError::Cancelled);
         }
-        let transport = PluginTransport::spawn(config, Arc::clone(&callback))?;
+        let transport = PluginTransport::spawn(config, workdir, Arc::clone(&callback))?;
         Self::from_transport(
             transport,
             Some(SpawnSource {
                 config: config.clone(),
+                workdir: workdir.map(Path::to_path_buf),
                 callback,
             }),
             PluginInitOptions {

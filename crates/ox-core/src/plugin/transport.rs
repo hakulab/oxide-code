@@ -1,6 +1,7 @@
 //! Low-level NDJSON JSON-RPC 2.0 transport for plugin subprocesses and async streams.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -124,6 +125,7 @@ impl Drop for PluginTransport {
 impl PluginTransport {
     pub(super) fn spawn(
         config: &PluginConfig,
+        workdir: Option<&Path>,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
         let (program, args) = config
@@ -131,11 +133,20 @@ impl PluginTransport {
             .split_first()
             .ok_or(PluginError::EmptyCommand)?;
 
-        let mut command = Command::new(program);
+        let effective_workdir = workdir.filter(|dir| dir.is_dir());
+        let resolved_program = if effective_workdir.is_some() {
+            anchor_relative_program(program)
+        } else {
+            PathBuf::from(program)
+        };
+        let mut command = Command::new(&resolved_program);
         command
             .args(args)
             .env(OX_VERSION_ENV, env!("CARGO_PKG_VERSION"))
             .envs(&config.env);
+        if let Some(dir) = effective_workdir {
+            command.current_dir(dir);
+        }
 
         command
             .stdin(Stdio::piped())
@@ -400,6 +411,15 @@ impl PluginTransport {
         }
         exit_status
     }
+}
+
+fn anchor_relative_program(program: &str) -> PathBuf {
+    let program_path = Path::new(program);
+    if !program_path.is_absolute() && program.contains(std::path::is_separator) {
+        return std::env::current_dir()
+            .map_or_else(|_| program_path.to_path_buf(), |cwd| cwd.join(program_path));
+    }
+    program_path.to_path_buf()
 }
 
 struct PendingGuard<'a> {
@@ -822,6 +842,7 @@ where
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::fmt::{self, Write as _};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -829,6 +850,7 @@ mod tests {
     use async_trait::async_trait;
     use ox_jsonrpc::{Notification, REQUEST_CANCELLED, Request, Response};
     use serde_json::{Value, json};
+    use tempfile::TempDir;
     use tokio::io::{AsyncWriteExt as _, BufReader};
     use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
@@ -838,7 +860,8 @@ mod tests {
     use super::super::{HostCallback, NoopHostCallback, PluginClient, RpcError};
     use super::{
         MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
-        PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
+        PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, anchor_relative_program,
+        forward_stderr_lines,
     };
 
     #[tokio::test]
@@ -977,7 +1000,7 @@ mod tests {
             config: Value::Null,
         };
 
-        let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
+        let _transport = PluginTransport::spawn(&config, None, Arc::new(NoopHostCallback))
             .expect("spawn plugin transport");
 
         wait_for_captured_events(&events, &notify, 2, "piped plugin stderr events").await;
@@ -1061,7 +1084,7 @@ mod tests {
                 config: Value::Null,
             };
 
-            let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
+            let _transport = PluginTransport::spawn(&config, None, Arc::new(NoopHostCallback))
                 .expect("spawn plugin transport");
 
             wait_for_captured_events(&events, &notify, 1, &format!("OX_VERSION event ({label})"))
@@ -1074,6 +1097,94 @@ mod tests {
                 "OX_VERSION propagation case: {label}"
             );
         }
+    }
+
+    #[test]
+    fn anchor_relative_program_resolves_only_relative_paths_with_separators() {
+        let cwd = std::env::current_dir().expect("current dir");
+
+        assert_eq!(
+            anchor_relative_program("./bin/my-plugin"),
+            cwd.join("./bin/my-plugin")
+        );
+        assert_eq!(
+            anchor_relative_program("ox-plugin-tools"),
+            Path::new("ox-plugin-tools")
+        );
+        assert_eq!(
+            anchor_relative_program("/usr/local/bin/plugin"),
+            Path::new("/usr/local/bin/plugin")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_in_dir_sets_child_workdir_preserves_across_reload_and_falls_back_when_missing() {
+        let dir = TempDir::new().expect("tempdir");
+        let canonical = std::fs::canonicalize(dir.path()).expect("canonicalize workdir");
+        let pwd_log = dir.path().join("pwd.log");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join("mock_plugin.sh");
+
+        let config = PluginConfig {
+            name: "sh-pwd".to_owned(),
+            command: vec![
+                "sh".to_owned(),
+                fixture.display().to_string(),
+                "pwd".to_owned(),
+                pwd_log.display().to_string(),
+            ],
+            enabled: None,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+
+        let client =
+            PluginClient::spawn_in_dir(&config, Some(dir.path()), Arc::new(NoopHostCallback))
+                .await
+                .expect("spawn_in_dir");
+        client.reload().await.expect("reload preserves workdir");
+        client.shutdown().await.expect("shutdown");
+
+        let recorded: Vec<String> = std::fs::read_to_string(&pwd_log)
+            .expect("read pwd log")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let expected = canonical.display().to_string();
+        assert_eq!(recorded, vec![expected.clone(), expected]);
+
+        // A nonexistent workdir falls back cleanly to inheriting the host working directory.
+        let fallback_log = dir.path().join("fallback.log");
+        let fallback_cfg = PluginConfig {
+            command: vec![
+                "sh".to_owned(),
+                fixture.display().to_string(),
+                "pwd".to_owned(),
+                fallback_log.display().to_string(),
+            ],
+            ..config
+        };
+        let missing_dir = dir.path().join("does-not-exist");
+        let fallback_client = PluginClient::spawn_in_dir(
+            &fallback_cfg,
+            Some(&missing_dir),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("spawn_in_dir falls back when dir is missing");
+        fallback_client.shutdown().await.expect("shutdown fallback");
+
+        let host_cwd = std::fs::canonicalize(std::env::current_dir().expect("host cwd"))
+            .expect("canonical host cwd");
+        assert_eq!(
+            std::fs::read_to_string(&fallback_log)
+                .expect("read fallback log")
+                .trim(),
+            host_cwd.display().to_string()
+        );
     }
 
     fn stderr_plugin(mode: &str) -> Vec<String> {

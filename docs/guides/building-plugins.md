@@ -73,18 +73,18 @@ Surface lightweight, contextual tips in the TUI hint bar either statically throu
 
 While handling an in-flight request or asynchronously after `initialize`, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin Callbacks] for full parameter and result schemas, and [Plugin-to-Host Callbacks] for concurrency and error rules:
 
-| Method                | Purpose                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------- |
-| `host/log`            | Emit structured diagnostic logs to the host log stream                                |
-| `host/ask_permission` | Prompt the user through the [host permission gate][Permissions] before sensitive work |
-| `host/invoke_tool`    | Call another registered tool through the host                                         |
-| `host/complete`       | Request a one-shot LLM completion from the configured provider                        |
-| `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                                    |
-| `host/send_message`   | Deliver a direct or broadcast message through the active [agent mailbox][Subagents]   |
-| `host/list_peers`     | List registered peer identifiers and live cross-process `ox` sessions                 |
-| `host/standing_state` | Report active standing hook count to keep daemons and workspaces alive                |
-| `host/notice`         | Update or clear a keyed plugin status notice                                          |
-| `host/enqueue_prompt` | Enqueue a prompt into a live session (waking idle or steering busy)                   |
+| Method                | Purpose                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `host/log`            | Emit structured diagnostic logs to the host log stream                                               |
+| `host/ask_permission` | Prompt the user through the [host permission gate][Permissions] before sensitive work                |
+| `host/invoke_tool`    | Call another registered tool through the host                                                        |
+| `host/complete`       | Request a one-shot LLM completion from the configured provider                                       |
+| `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                                                   |
+| `host/send_message`   | Deliver a direct or broadcast message through the active [agent mailbox][Subagents]                  |
+| `host/list_peers`     | List registered peer identifiers and live cross-process `ox` sessions                                |
+| `host/standing_state` | Report active standing hook count to keep daemons and workspaces alive                               |
+| `host/notice`         | Update or clear a keyed plugin status notice                                                         |
+| `host/enqueue_prompt` | Enqueue a prompt into a live or persisted session (waking idle, hydrating stopped, or steering busy) |
 
 ## Next Steps
 

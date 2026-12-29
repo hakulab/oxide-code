@@ -824,6 +824,163 @@ async fn daemon_session_close_pauses_goal_and_restarted_daemon_idles_out_with_st
     .await;
 }
 
+#[tokio::test]
+async fn daemon_detached_session_receives_scheduled_wake_with_history() {
+    ensure_schedule_plugin_built();
+
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let session_db = dir.path().join("sessions.db");
+    let session_db_str = session_db.display().to_string();
+    let socket_path = dir.path().join("detached-schedule.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(SequenceTextResponder::new(&[
+            "Initial detached answer.",
+            "Scheduled wake handled.",
+        ]))
+        .mount(&server)
+        .await;
+
+    let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), "");
+    start_isolated_daemon(
+        dir.path(),
+        &socket_path,
+        &config_path,
+        &["--session-db", &session_db_str],
+    )
+    .await;
+
+    let sid = run_detached_prompt(
+        dir.path(),
+        &socket_path,
+        &workdir,
+        "Remember token ALPHA-42",
+    )
+    .await;
+
+    wait_for_session_message_count(&session_db, &sid, 2, Duration::from_secs(10)).await;
+
+    let mut client = connect_initialized_daemon(&socket_path).await;
+    let schedule_out =
+        invoke_schedule_command(&mut client, &sid, "add in 3s Follow up on ALPHA-42").await;
+    let schedule_content = &schedule_out.content;
+    assert!(
+        schedule_content.contains("schedule-1"),
+        "unexpected /schedule output: {schedule_content}"
+    );
+    let armed_status = client.status().await.expect("status after schedule add");
+    assert_eq!(armed_status.active_standing_hooks, 1);
+    assert_eq!(armed_status.live_sessions, 1);
+    client
+        .close_connection()
+        .await
+        .expect("close client connection");
+
+    wait_for_session_message_count(&session_db, &sid, 4, Duration::from_secs(15)).await;
+    wait_until(
+        Duration::from_secs(5),
+        "activeStandingHooks == 0 and liveSessions == 1 after one-shot schedule fires",
+        || async {
+            let status = fetch_daemon_status(dir.path(), &socket_path).await;
+            status["status"]["activeStandingHooks"] == json!(0)
+                && status["status"]["liveSessions"] == json!(1)
+        },
+    )
+    .await;
+
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(
+        requests.len(),
+        2,
+        "expected initial detached turn followed by scheduled wake turn"
+    );
+    let wake_body = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        wake_body.contains("Remember token ALPHA-42")
+            && wake_body.contains("Initial detached answer.")
+            && wake_body.contains("Follow up on ALPHA-42"),
+        "scheduled wake request must include prior history and scheduled prompt: {wake_body}"
+    );
+
+    let texts = read_persisted_session_texts(&session_db, &sid);
+    assert_eq!(
+        texts,
+        vec![
+            "Remember token ALPHA-42",
+            "Initial detached answer.",
+            "Follow up on ALPHA-42",
+            "Scheduled wake handled.",
+        ]
+    );
+
+    stop_isolated_daemon_gracefully(dir.path(), &socket_path).await;
+}
+
+#[tokio::test]
+async fn daemon_restart_from_different_cwd_hydrates_stopped_session_and_idles_out() {
+    ensure_schedule_plugin_built();
+
+    let dir = TempDir::new().expect("tempdir");
+    let workdir_a = dir.path().join("workspace_a");
+    let workdir_b = dir.path().join("workspace_b");
+    std::fs::create_dir_all(&workdir_a).expect("create workspace_a");
+    std::fs::create_dir_all(&workdir_b).expect("create workspace_b");
+    let session_db = dir.path().join("sessions.db");
+    let socket_path = dir.path().join("hydrate-schedule.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(SequenceTextResponder::new(&[
+            "First turn from workspace A.",
+            "Hydrated turn after restart.",
+        ]))
+        .mount(&server)
+        .await;
+
+    let config_path = write_mock_config(
+        dir.path(),
+        "anthropic",
+        &server.uri(),
+        indoc! {"
+            [daemon]
+            idle_timeout_secs = 1
+        "},
+    );
+
+    let sid = arm_schedule_in_workspace_and_stop(
+        dir.path(),
+        &workdir_a,
+        &socket_path,
+        &config_path,
+        &session_db,
+    )
+    .await;
+
+    restart_auto_daemon_in_other_cwd_and_verify_hydration(
+        dir.path(),
+        &workdir_b,
+        &socket_path,
+        &config_path,
+        &session_db,
+        &sid,
+        &server,
+    )
+    .await;
+}
+
 async fn run_ox_with_env_config(
     workdir: &Path,
     socket_path: &Path,
@@ -1334,6 +1491,222 @@ async fn exercise_restarted_daemon_idles_with_stale_goal(
     assert_eq!(stale_after["status"], json!("active"));
 }
 
+fn ensure_schedule_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| build_sibling_plugin("ox-plugin-schedule"));
+}
+
+async fn run_detached_prompt(
+    root: &Path,
+    socket_path: &Path,
+    workdir: &Path,
+    prompt: &str,
+) -> String {
+    let mut detach_cmd = isolated_ox_cmd(root);
+    detach_cmd.args([
+        "run",
+        "--daemon",
+        "--detach",
+        "--socket",
+        &socket_path.display().to_string(),
+        "-C",
+        &workdir.display().to_string(),
+        "-p",
+        prompt,
+    ]);
+    let detach_out = run_blocking_output(detach_cmd, "ox run --daemon --detach").await;
+    let detach_stderr = String::from_utf8_lossy(&detach_out.stderr);
+    assert!(
+        detach_out.status.success(),
+        "ox run --detach failed: stderr={detach_stderr}"
+    );
+    let sid = String::from_utf8_lossy(&detach_out.stdout)
+        .trim()
+        .to_owned();
+    assert!(!sid.is_empty(), "expected detached session ID");
+    sid
+}
+
+struct SequenceTextResponder {
+    call_count: AtomicUsize,
+    replies: Vec<String>,
+}
+
+impl SequenceTextResponder {
+    fn new(replies: &[&str]) -> Self {
+        Self {
+            call_count: AtomicUsize::new(0),
+            replies: replies.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+}
+
+impl Respond for SequenceTextResponder {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let idx = self.call_count.fetch_add(1, Ordering::AcqRel);
+        if let Some(reply) = self.replies.get(idx) {
+            sse_response(anthropic_text_sse(reply))
+        } else {
+            ResponseTemplate::new(500).set_body_string("unexpected extra LLM request")
+        }
+    }
+}
+
+async fn arm_schedule_in_workspace_and_stop(
+    root: &Path,
+    workdir_a: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+    session_db: &Path,
+) -> String {
+    let mut start_cmd = isolated_ox_cmd(root);
+    start_cmd.current_dir(workdir_a).args([
+        "daemon",
+        "start",
+        "--socket",
+        &socket_path.display().to_string(),
+        "--config",
+        &config_path.display().to_string(),
+        "--session-db",
+        &session_db.display().to_string(),
+    ]);
+    let start_out = run_blocking_output(start_cmd, "ox daemon start in workdir_a").await;
+    let start_stderr = String::from_utf8_lossy(&start_out.stderr);
+    assert!(
+        start_out.status.success(),
+        "start in workdir_a failed: stderr={start_stderr}"
+    );
+
+    let mut client = connect_initialized_daemon(socket_path).await;
+    let sid = open_session_in_workdir(&mut client, workdir_a).await;
+    prompt_daemon_session(&mut client, &sid, "Context from workspace A: BRAVO-99").await;
+    let schedule_out =
+        invoke_schedule_command(&mut client, &sid, "add in 60s Wake after daemon restart").await;
+    let schedule_content = &schedule_out.content;
+    assert!(
+        schedule_content.contains("schedule-1"),
+        "unexpected /schedule output: {schedule_content}"
+    );
+    client
+        .close_connection()
+        .await
+        .expect("close initial client");
+
+    let canonical_a = std::fs::canonicalize(workdir_a).expect("canonicalize workdir_a");
+    let schedule_file = root.join("xdg_state").join("ox").join("schedules.json");
+    let mut persisted_schedules: Value = serde_json::from_str(
+        &std::fs::read_to_string(&schedule_file).expect("read schedules.json"),
+    )
+    .expect("parse schedules.json");
+    assert_eq!(
+        persisted_schedules["schedules"][0]["workspace"],
+        json!(canonical_a.display().to_string()),
+        "schedule must record canonical session workspace: {persisted_schedules}"
+    );
+
+    stop_isolated_daemon_gracefully(root, socket_path).await;
+
+    // Reset the one-shot fire time relative to post-stop wall clock (past `idle_timeout_secs`)
+    // so the restarted daemon reliably observes `activeStandingHooks == 1` before firing.
+    let fire_at_ms = jiff::Timestamp::now().as_millisecond() + 4_500;
+    persisted_schedules["schedules"][0]["trigger"]["fire_at_ms"] = json!(fire_at_ms);
+    persisted_schedules["schedules"][0]["next_fire_at_ms"] = json!(fire_at_ms);
+    std::fs::write(
+        &schedule_file,
+        serde_json::to_vec_pretty(&persisted_schedules).expect("serialize schedules.json"),
+    )
+    .expect("update schedules.json");
+
+    sid
+}
+
+async fn restart_auto_daemon_in_other_cwd_and_verify_hydration(
+    root: &Path,
+    workdir_b: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+    session_db: &Path,
+    sid: &str,
+    server: &MockServer,
+) {
+    let mut auto_cmd = isolated_ox_cmd(root);
+    auto_cmd
+        .current_dir(workdir_b)
+        .args([
+            "daemon",
+            "start",
+            "--foreground",
+            "--auto-started",
+            "--socket",
+            &socket_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--session-db",
+            &session_db.display().to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let daemon_guard = ForegroundDaemonGuard::new(
+        tokio::process::Command::from(auto_cmd)
+            .spawn()
+            .expect("spawn auto-started daemon in workdir_b"),
+    );
+
+    let mut restarted_client =
+        ox_daemon::wait_for_daemon_connect(socket_path, Duration::from_secs(10))
+            .await
+            .expect("connect restarted daemon");
+    let restarted_status = restarted_client.status().await.expect("restarted status");
+    assert!(restarted_status.auto_started);
+    assert_eq!(restarted_status.live_sessions, 0);
+    assert_eq!(
+        restarted_status.active_standing_hooks, 1,
+        "global daemon schedule plugin must report armed schedule from workdir_a when started in workdir_b"
+    );
+    restarted_client
+        .close_connection()
+        .await
+        .expect("close restarted client");
+
+    wait_for_session_message_count(session_db, sid, 4, Duration::from_secs(15)).await;
+
+    // Clean idle exit proves `liveSessions`, `activeStandingHooks`, and `attachedClients` all
+    // stayed 0 for `idle_timeout_secs` after the hydrated turn auto-closed.
+    let exit_status = daemon_guard
+        .wait_for_clean_exit(Duration::from_secs(15))
+        .await;
+    assert!(
+        exit_status.success(),
+        "auto-started daemon exited with non-zero status: {exit_status}"
+    );
+
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(
+        requests.len(),
+        2,
+        "expected initial turn plus hydrated scheduled turn"
+    );
+    let hydrated_body = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        hydrated_body.contains("Context from workspace A: BRAVO-99")
+            && hydrated_body.contains("First turn from workspace A.")
+            && hydrated_body.contains("Wake after daemon restart"),
+        "hydrated request must include prior history and scheduled prompt: {hydrated_body}"
+    );
+
+    let texts = read_persisted_session_texts(session_db, sid);
+    assert_eq!(
+        texts,
+        vec![
+            "Context from workspace A: BRAVO-99",
+            "First turn from workspace A.",
+            "Wake after daemon restart",
+            "Hydrated turn after restart.",
+        ]
+    );
+}
+
 struct ForegroundDaemonGuard {
     child: Option<tokio::process::Child>,
 }
@@ -1395,16 +1768,70 @@ async fn invoke_goal_command(
     session_id: &str,
     args: &str,
 ) -> SessionInvokePluginCommandResult {
+    invoke_plugin_command(client, session_id, "ox-plugin-goal", "goal", args).await
+}
+
+async fn invoke_schedule_command(
+    client: &mut ox_daemon::DaemonClient,
+    session_id: &str,
+    args: &str,
+) -> SessionInvokePluginCommandResult {
+    invoke_plugin_command(client, session_id, "ox-plugin-schedule", "schedule", args).await
+}
+
+async fn invoke_plugin_command(
+    client: &mut ox_daemon::DaemonClient,
+    session_id: &str,
+    plugin: &str,
+    command: &str,
+    args: &str,
+) -> SessionInvokePluginCommandResult {
     client
         .session_invoke_plugin_command(SessionInvokePluginCommandParams {
             session_id: session_id.to_owned(),
-            plugin: "ox-plugin-goal".to_owned(),
-            command: "goal".to_owned(),
+            plugin: plugin.to_owned(),
+            command: command.to_owned(),
             args: args.to_owned(),
             render: None,
         })
         .await
-        .expect("invoke /goal")
+        .unwrap_or_else(|err| panic!("invoke /{command} failed: {err}"))
+}
+
+async fn wait_for_session_message_count(
+    session_db: &Path,
+    session_id: &str,
+    expected_count: usize,
+    timeout: Duration,
+) {
+    let label = format!("session `{session_id}` message count >= {expected_count}");
+    wait_until(timeout, &label, || async {
+        let Ok(store) = ox_core::session::SessionStore::open(session_db) else {
+            return false;
+        };
+        store
+            .load_hydrated_active_messages(session_id)
+            .is_ok_and(|msgs| msgs.len() >= expected_count)
+    })
+    .await;
+}
+
+fn read_persisted_session_texts(session_db: &Path, session_id: &str) -> Vec<String> {
+    let store = ox_core::session::SessionStore::open(session_db).expect("open session db");
+    store
+        .load_hydrated_active_messages(session_id)
+        .expect("load persisted session messages")
+        .into_iter()
+        .map(|msg| {
+            msg.content
+                .into_iter()
+                .filter_map(|block| match block {
+                    ox_core::message::ContentBlock::Text { text } => Some(text),
+                    _ => None,
+                })
+                .collect::<String>()
+        })
+        .collect()
 }
 
 fn goal_state_path(root: &Path, session_id: &str) -> PathBuf {

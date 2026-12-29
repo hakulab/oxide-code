@@ -1526,7 +1526,7 @@
       },
       {
         "const": "session_not_found",
-        "description": "No matching live session or enqueue handler was available.",
+        "description": "Target session was unavailable, archived, missing its working directory, or idle or stopped\nwith `wake_if_idle: false`.",
         "type": "string"
       }
     ],
@@ -2591,7 +2591,7 @@
           },
           {
             "const": "session_not_found",
-            "description": "No matching live session or enqueue handler was available.",
+            "description": "Target session was unavailable, archived, missing its working directory, or idle or stopped\nwith `wake_if_idle: false`.",
             "type": "string"
           }
         ]

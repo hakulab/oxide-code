@@ -320,7 +320,8 @@ pub enum EnqueueDelivery {
     StartedTurn,
     /// Target session was busy and queued the prompt as mid-turn steering.
     QueuedSteering,
-    /// No matching live session or enqueue handler was available.
+    /// Target session was unavailable, archived, missing its working directory, or idle or stopped
+    /// with `wake_if_idle: false`.
     SessionNotFound,
 }
 

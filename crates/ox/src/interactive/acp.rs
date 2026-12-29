@@ -36,7 +36,7 @@ use crate::runtime::{
 };
 use crate::sessions::open_shared_session_store;
 use crate::workspace::{
-    AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs,
+    AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, GlobalPluginMode,
     PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionCallbackSet, SessionContextUpdate,
     SessionPluginLease, SessionToolOverlay, SubagentWiring, WorkspacePlugins, WorkspaceRuntime,
     build_attachment_resolver, build_tool_registry_with_overlay,
@@ -81,9 +81,11 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
 
     // Start process-global plugins once while pooling workspace-scoped plugins per `(cwd, trust)`.
-    let pooled_plugins = Arc::new(PooledWorkspacePlugins::start(&ws, plugin_lifecycle_tx).await?);
-    let drain_shutdown = CancellationToken::new();
-    let drain_task = pooled_plugins.spawn_drain_task(drain_shutdown.clone());
+    let pooled_plugins = Arc::new(PooledWorkspacePlugins::new(
+        &ws,
+        GlobalPluginMode::StandaloneAcp,
+        plugin_lifecycle_tx,
+    ));
 
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let startup_workdir = ws.workdir.clone();
@@ -109,6 +111,14 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
     let host = SessionHost::new(host_config, Arc::clone(&factory) as Arc<dyn SessionFactory>);
     pooled_plugins.attach_session_host(&host);
+    if let Err(err) = pooled_plugins.start_global_plugins(&factory.base_ws).await {
+        host.shutdown_all().await;
+        pooled_plugins.shutdown().await;
+        return Err(err);
+    }
+
+    let drain_shutdown = CancellationToken::new();
+    let drain_task = pooled_plugins.spawn_drain_task(drain_shutdown.clone());
 
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.
@@ -412,6 +422,7 @@ impl AcpSessionBuilder<'_> {
         let (mailbox, team, team_event_rx) = self.build_session_team();
         let session_overlay = self
             .build_session_overlay(
+                &workdir,
                 req.mcp_servers,
                 req.tool_overrides,
                 req.elicitation_handler,
@@ -613,6 +624,7 @@ impl AcpSessionBuilder<'_> {
 
     async fn build_session_overlay(
         &self,
+        workdir: &Path,
         mcp_servers: Vec<AcpMcpServer>,
         tool_overrides: Vec<Arc<dyn ox_core::tools::Tool>>,
         elicitation_handler: Option<Arc<dyn ox_core::elicitation::ElicitationHandler>>,
@@ -626,7 +638,7 @@ impl AcpSessionBuilder<'_> {
         let session_mcp_client = if mcp_servers.is_empty() {
             None
         } else {
-            Some(self.spawn_session_mcp(&mcp_servers).await?)
+            Some(self.spawn_session_mcp(workdir, &mcp_servers).await?)
         };
         Ok(SessionToolOverlay {
             overridden_mcp_servers,
@@ -638,7 +650,11 @@ impl AcpSessionBuilder<'_> {
         })
     }
 
-    async fn spawn_session_mcp(&self, servers: &[AcpMcpServer]) -> Result<Arc<PluginClient>> {
+    async fn spawn_session_mcp(
+        &self,
+        workdir: &Path,
+        servers: &[AcpMcpServer],
+    ) -> Result<Arc<PluginClient>> {
         let Some(binary_path) = resolve_official_plugin_binary("mcp") else {
             bail!("ox-plugin-mcp binary not found; cannot start session-scoped MCP servers");
         };
@@ -651,9 +667,14 @@ impl AcpSessionBuilder<'_> {
             env: BTreeMap::new(),
             config: build_session_mcp_plugin_config(servers),
         };
-        spawn_single_plugin(&plugin_cfg, &self.plugins.host_callback, None)
-            .await
-            .context("failed to start session-scoped ox-plugin-mcp")
+        spawn_single_plugin(
+            &plugin_cfg,
+            Some(workdir),
+            &self.plugins.host_callback,
+            None,
+        )
+        .await
+        .context("failed to start session-scoped ox-plugin-mcp")
     }
 
     fn build_session_tools(

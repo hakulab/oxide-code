@@ -45,9 +45,11 @@ pub(crate) use self::plugins::{
 };
 use self::plugins::{
     attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
-    find_plugin_config, inject_tools_sandbox_config, spawn_plugins_best_effort,
+    find_plugin_config, inject_tools_sandbox_config, spawn_plugins, spawn_plugins_best_effort,
 };
-pub(crate) use self::pooled_plugins::{PooledWorkspacePlugins, SessionPluginLease};
+pub(crate) use self::pooled_plugins::{
+    GlobalPluginMode, PooledWorkspacePlugins, SessionPluginLease,
+};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
@@ -429,6 +431,7 @@ impl WorkspaceRuntime {
         });
         let (host_callback, hook_runner, clients) = spawn_plugins_and_hooks(PluginSpawnInputs {
             workdir: &self.workdir,
+            plugin_workdir: Some(&self.workdir),
             plugins: &self.runtime.extensions.plugins,
             hooks: self.runtime.extensions.hooks.clone(),
             wire: &self.wire,
@@ -636,8 +639,13 @@ impl WorkspaceRuntime {
             .map_or(self.runtime.extensions.plugins.as_slice(), |ext| {
                 ext.plugins.as_slice()
             });
-        let (spawned, failed) =
-            spawn_plugins_best_effort(plugin_configs, host_callback, lifecycle_tx).await;
+        let (spawned, failed) = spawn_plugins_best_effort(
+            plugin_configs,
+            Some(&self.workdir),
+            host_callback,
+            lifecycle_tx,
+        )
+        .await;
         let mut clients = Vec::with_capacity(spawned.len());
         let mut config_names = Vec::with_capacity(spawned.len());
         for (config_name, client) in spawned {
@@ -667,7 +675,14 @@ impl WorkspaceRuntime {
             bail!("plugin `{target}` is not configured");
         };
         let config_name = plugin_cfg.name.clone();
-        match spawn_single_plugin(plugin_cfg, &host_callback, lifecycle_tx).await {
+        match spawn_single_plugin(
+            plugin_cfg,
+            Some(&self.workdir),
+            &host_callback,
+            lifecycle_tx,
+        )
+        .await
+        {
             Ok(client) => {
                 let prompt_sections = collect_plugin_prompt_sections(
                     std::slice::from_ref(&client),
