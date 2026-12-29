@@ -141,7 +141,9 @@ impl DaemonPump {
 
             TranslatedSessionUpdate::ConfigOptionsUpdated { session_id, update } => {
                 if self.is_primary_session(&session_id) {
-                    self.emit_config_update(update);
+                    _ = self
+                        .daemon_tx
+                        .send(DaemonHostEvent::ConfigOptionsUpdated(update));
                 }
             }
 
@@ -331,7 +333,9 @@ impl DaemonPump {
             session_id: sid.clone(),
         });
         let extracted = extract_modes_and_config_from_value(res);
-        self.emit_config_update(extracted);
+        _ = self
+            .daemon_tx
+            .send(DaemonHostEvent::ConfigOptionsUpdated(extracted));
         if !self.query_context_metadata(sid.clone()).await {
             return false;
         }
@@ -421,7 +425,9 @@ impl DaemonPump {
                 }
                 let extracted =
                     extract_modes_and_config(Some(&attached.modes), Some(&attached.config_options));
-                self.emit_config_update(extracted);
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::ConfigOptionsUpdated(extracted));
             } else {
                 for notification in &buffered {
                     self.dispatch_notification(notification);
@@ -459,7 +465,9 @@ impl DaemonPump {
         }
         if let Some(res) = resp.result {
             let extracted = extract_modes_and_config_from_value(&res);
-            self.emit_config_update(extracted);
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ConfigOptionsUpdated(extracted));
         }
         _ = self
             .daemon_tx
@@ -511,15 +519,19 @@ impl DaemonPump {
         {
             let parsed = parse_config_options(opts);
             resolved_model.clone_from(&parsed.model);
-            self.emit_config_update(parsed);
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ConfigOptionsUpdated(parsed));
         } else if config_id == ACP_CONFIG_ID_MODEL
             && let Some(val) = requested_value.as_str().filter(|v| !v.is_empty())
         {
             resolved_model = Some(val.to_owned());
-            self.emit_config_update(DaemonConfigUpdate {
-                model: Some(val.to_owned()),
-                ..DaemonConfigUpdate::default()
-            });
+            _ = self
+                .daemon_tx
+                .send(DaemonHostEvent::ConfigOptionsUpdated(DaemonConfigUpdate {
+                    model: Some(val.to_owned()),
+                    ..DaemonConfigUpdate::default()
+                }));
         }
 
         if config_id == ACP_CONFIG_ID_MODEL {

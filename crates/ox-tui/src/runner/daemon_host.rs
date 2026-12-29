@@ -291,7 +291,6 @@ pub(super) struct DaemonRunnerHost {
     cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
     daemon_rx: Option<mpsc::UnboundedReceiver<DaemonHostEvent>>,
     session_id: Arc<Mutex<Option<String>>>,
-    has_permission_classifier: Arc<AtomicBool>,
     cwd: PathBuf,
     read_only: bool,
     untrusted: bool,
@@ -360,9 +359,6 @@ impl DaemonRunnerHost {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (daemon_tx, daemon_rx) = mpsc::unbounded_channel();
         let shared_session_id = Arc::new(Mutex::new(startup.session_id.clone()));
-        let shared_has_permission_classifier = Arc::new(AtomicBool::new(
-            startup.config.has_permission_classifier.unwrap_or(false),
-        ));
         let disconnected = Arc::new(AtomicBool::new(false));
         let read_only = startup.read_only;
 
@@ -374,7 +370,6 @@ impl DaemonRunnerHost {
             cmd_tx: cmd_tx.clone(),
             daemon_tx,
             shared_session_id: Arc::clone(&shared_session_id),
-            shared_has_permission_classifier: Arc::clone(&shared_has_permission_classifier),
             disconnected: Arc::clone(&disconnected),
             primary_session_id: startup.session_id.clone(),
             read_only,
@@ -389,7 +384,6 @@ impl DaemonRunnerHost {
             cmd_tx,
             daemon_rx: Some(daemon_rx),
             session_id: shared_session_id,
-            has_permission_classifier: shared_has_permission_classifier,
             cwd: options.cwd,
             read_only,
             untrusted: options.untrusted,
@@ -1008,10 +1002,6 @@ where
                 .cmd_tx
                 .send(DaemonCommand::QueryContextMetadata { session_id });
         }
-    }
-
-    fn has_permission_classifier(&self) -> bool {
-        self.has_permission_classifier.load(Ordering::Acquire)
     }
 
     fn set_session_mode(&mut self, mode: SessionMode) {

@@ -25,7 +25,6 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
 use super::handshake::{StartupReplay, session_load_params};
-use super::translate::DaemonConfigUpdate;
 use super::{DaemonCommand, DaemonHostEvent, DaemonTuiExit};
 use crate::runner::state::BackgroundEvent;
 
@@ -114,7 +113,6 @@ pub(super) struct DaemonPump {
     cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
     daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
     shared_session_id: Arc<Mutex<Option<String>>>,
-    shared_has_permission_classifier: Arc<AtomicBool>,
     disconnected: Arc<AtomicBool>,
     primary_session_id: Option<String>,
     read_only: bool,
@@ -139,7 +137,6 @@ pub(super) struct DaemonPumpInit {
     pub(super) cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
     pub(super) daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
     pub(super) shared_session_id: Arc<Mutex<Option<String>>>,
-    pub(super) shared_has_permission_classifier: Arc<AtomicBool>,
     pub(super) disconnected: Arc<AtomicBool>,
     pub(super) primary_session_id: Option<String>,
     pub(super) read_only: bool,
@@ -157,7 +154,6 @@ impl DaemonPump {
             cmd_tx: init.cmd_tx,
             daemon_tx: init.daemon_tx,
             shared_session_id: init.shared_session_id,
-            shared_has_permission_classifier: init.shared_has_permission_classifier,
             disconnected: init.disconnected,
             primary_session_id: init.primary_session_id,
             read_only: init.read_only,
@@ -237,16 +233,6 @@ impl DaemonPump {
     fn set_primary_session_id(&mut self, session_id: Option<String>) {
         self.primary_session_id.clone_from(&session_id);
         *lock_unpoisoned(&self.shared_session_id) = session_id;
-    }
-
-    fn emit_config_update(&self, update: DaemonConfigUpdate) {
-        if let Some(has_classifier) = update.has_permission_classifier {
-            self.shared_has_permission_classifier
-                .store(has_classifier, Ordering::Release);
-        }
-        _ = self
-            .daemon_tx
-            .send(DaemonHostEvent::ConfigOptionsUpdated(update));
     }
 
     async fn send_prompt_on_session(

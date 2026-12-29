@@ -603,7 +603,7 @@ impl App {
 
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
-        self.active_session().meta.has_permission_classifier
+        self.sessions.root().meta.has_permission_classifier
     }
 
     pub fn set_permission_classifier(&mut self, available: bool) {

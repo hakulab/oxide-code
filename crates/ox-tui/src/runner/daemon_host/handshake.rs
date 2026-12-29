@@ -172,27 +172,22 @@ pub(super) fn extract_modes_and_config(
     modes_val: Option<&Value>,
     config_options: Option<&Value>,
 ) -> DaemonConfigUpdate {
-    let mut extracted = DaemonConfigUpdate::default();
+    let mut extracted = config_options
+        .and_then(Value::as_array)
+        .map(|opts| parse_config_options(opts))
+        .unwrap_or_default();
     if let Some(modes) = modes_val {
-        if let Some(mode_id) = modes.get("currentModeId").and_then(Value::as_str) {
-            extracted.mode = mode_id.parse::<SessionMode>().ok();
+        if let Some(mode) = modes
+            .get("currentModeId")
+            .and_then(Value::as_str)
+            .and_then(|raw| raw.parse::<SessionMode>().ok())
+        {
+            extracted.mode = Some(mode);
         }
         if let Some(available) = modes.get("availableModes").and_then(Value::as_array) {
             extracted.has_permission_classifier = Some(available.iter().any(|entry| {
                 entry.get("id").and_then(Value::as_str) == Some(SessionMode::Auto.as_str())
             }));
-        }
-    }
-    if let Some(opts) = config_options.and_then(Value::as_array) {
-        let parsed = parse_config_options(opts);
-        extracted.model = parsed.model;
-        extracted.model_options = parsed.model_options;
-        extracted.effort = parsed.effort;
-        if extracted.mode.is_none() {
-            extracted.mode = parsed.mode;
-        }
-        if extracted.has_permission_classifier.is_none() {
-            extracted.has_permission_classifier = parsed.has_permission_classifier;
         }
     }
     extracted
