@@ -46,7 +46,16 @@ pub(crate) enum ProviderError {
     Jwt(#[from] JwtError),
     /// Persistent token store error.
     #[error(transparent)]
-    Store(#[from] TokenStoreError),
+    Store(TokenStoreError),
+}
+
+impl From<TokenStoreError> for ProviderError {
+    fn from(err: TokenStoreError) -> Self {
+        match err {
+            TokenStoreError::Cancelled => Self::Cancelled,
+            other => Self::Store(other),
+        }
+    }
 }
 
 /// Manages OpenAI OAuth tokens, interactive login flows, and cross-process locked refresh.
@@ -119,11 +128,7 @@ impl AuthProvider {
             snapshot_access_token.filter(|_| params.force_refresh)
         };
 
-        let store_guard = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            guard = self.store.lock() => guard?,
-        };
+        let store_guard = self.store.lock(cancel).await?;
         let token = self
             .resolve_under_store_lock(
                 &store_guard,
@@ -974,7 +979,7 @@ mod tests {
             .expect("initial resolve");
         assert_eq!(first.token.as_deref(), Some("token-v1"));
 
-        let peer_guard = store.lock().await.expect("peer lock");
+        let peer_guard = store.lock(&cancel).await.expect("peer lock");
         let resolve_task = {
             let provider = Arc::clone(&provider);
             let cancel = cancel.clone();
@@ -1537,6 +1542,55 @@ mod tests {
         cancel.cancel();
         let err = resolve_fut
             .await
+            .expect_err("cancelled resolve must return error");
+        assert!(matches!(err, ProviderError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn resolve_honors_cancel_while_waiting_on_store_lock() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let store = TokenStore::new(store_path.clone());
+        let provider = Arc::new(
+            AuthProvider::new(PluginConfig {
+                issuer: "https://auth.openai.com".to_owned(),
+                client_id: "app_test".to_owned(),
+                store_path: Some(store_path),
+                ..PluginConfig::default()
+            })
+            .expect("provider"),
+        );
+
+        let _held = store
+            .lock(&CancellationToken::new())
+            .await
+            .expect("hold store lock");
+        let cancel = CancellationToken::new();
+        let cancel_resolve = cancel.clone();
+        let provider_task = Arc::clone(&provider);
+        let task = tokio::spawn(async move {
+            provider_task
+                .resolve(&resolve_params(false, None), &cancel_resolve)
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while provider.refresh_lock.try_lock().is_ok() {
+                assert!(
+                    !task.is_finished(),
+                    "resolve task exited before blocking on store lock"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for resolve task to reach store lock");
+
+        cancel.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("cancelled resolve timed out")
+            .expect("join resolve")
             .expect_err("cancelled resolve must return error");
         assert!(matches!(err, ProviderError::Cancelled));
     }

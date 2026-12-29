@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ox_sys::fs::{
-    acquire_private_lock, atomic_write_private, ensure_private_parent_dir, lock_path_for,
+    acquire_private_lock_until, atomic_write_private, ensure_private_parent_dir, lock_path_for,
     read_optional,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_STORE_VERSION: u32 = 1;
@@ -20,6 +21,9 @@ const TOKEN_STORE_VERSION: u32 = 1;
 /// Errors returned while reading, writing, or locking the OpenAI OAuth token store.
 #[derive(Debug, Error)]
 pub(crate) enum TokenStoreError {
+    /// Waiting for the exclusive lock file was cancelled.
+    #[error("token store lock acquisition cancelled")]
+    Cancelled,
     /// Timed out waiting for the exclusive lock file.
     #[error("timed out waiting for token store lock `{}`", path.display())]
     LockTimeout {
@@ -140,28 +144,49 @@ impl TokenStoreGuard {
 #[derive(Debug, Clone)]
 pub(crate) struct TokenStore {
     path: PathBuf,
+    lock_timeout: Duration,
 }
 
 impl TokenStore {
     /// Creates a token store backed by `path`.
     pub(crate) const fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            lock_timeout: DEFAULT_LOCK_TIMEOUT,
+        }
+    }
+
+    /// Overrides the maximum duration to wait when acquiring the exclusive `.lock` file.
+    #[cfg(test)]
+    pub(crate) const fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
     }
 
     /// Acquires an exclusive cross-process OS lock on `<path>.lock` and returns a lock guard.
     ///
     /// Acquires the blocking OS lock inside `spawn_blocking` so Tokio worker threads are never
-    /// blocked on file-lock contention.
-    pub(crate) async fn lock(&self) -> Result<TokenStoreGuard, TokenStoreError> {
+    /// blocked on file-lock contention, and exits the blocking wait cleanly when `cancel` is
+    /// triggered.
+    pub(crate) async fn lock(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<TokenStoreGuard, TokenStoreError> {
+        if cancel.is_cancelled() {
+            return Err(TokenStoreError::Cancelled);
+        }
+
         let path = self.path.clone();
         let lock_path = lock_path_for(&self.path);
+        let timeout = self.lock_timeout;
+        let lock_cancel = cancel.clone();
 
         let lock_file = tokio::task::spawn_blocking(move || {
             ensure_private_parent_dir(&path).map_err(|source| TokenStoreError::Io {
                 path: path.clone(),
                 source,
             })?;
-            acquire_exclusive_lock(&lock_path, DEFAULT_LOCK_TIMEOUT)
+            acquire_exclusive_lock(&lock_path, timeout, &lock_cancel)
         })
         .await
         .map_err(|err| TokenStoreError::Io {
@@ -186,34 +211,41 @@ impl TokenStore {
 
     /// Loads the stored token for `key` under an exclusive lock.
     pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
-        let guard = self.lock().await?;
+        let cancel = CancellationToken::new();
+        let guard = self.lock(&cancel).await?;
         guard.get(key)
     }
 
     /// Persists `token` under `key` with an exclusive lock and atomic `0600` write.
     pub(crate) async fn save(&self, key: &str, token: StoredToken) -> Result<(), TokenStoreError> {
-        let guard = self.lock().await?;
+        let cancel = CancellationToken::new();
+        let guard = self.lock(&cancel).await?;
         guard.set(key.to_owned(), token)
     }
 
     /// Removes any stored token for `key` under an exclusive lock.
     pub(crate) async fn delete(&self, key: &str) -> Result<bool, TokenStoreError> {
-        let guard = self.lock().await?;
+        let cancel = CancellationToken::new();
+        let guard = self.lock(&cancel).await?;
         guard.remove(key)
     }
 }
 
-fn acquire_exclusive_lock(lock_path: &Path, timeout: Duration) -> Result<File, TokenStoreError> {
-    acquire_private_lock(lock_path, timeout).map_err(|source| {
-        if source.kind() == ErrorKind::TimedOut {
-            TokenStoreError::LockTimeout {
+fn acquire_exclusive_lock(
+    lock_path: &Path,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<File, TokenStoreError> {
+    acquire_private_lock_until(lock_path, timeout, || cancel.is_cancelled()).map_err(|source| {
+        match source.kind() {
+            ErrorKind::Interrupted if cancel.is_cancelled() => TokenStoreError::Cancelled,
+            ErrorKind::TimedOut => TokenStoreError::LockTimeout {
                 path: lock_path.to_path_buf(),
-            }
-        } else {
-            TokenStoreError::Io {
+            },
+            _ => TokenStoreError::Io {
                 path: lock_path.to_path_buf(),
                 source,
-            }
+            },
         }
     })
 }
@@ -251,10 +283,12 @@ fn write_store_file(path: &Path, store: &TokenStoreFile) -> Result<(), TokenStor
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
 
     use tempfile::TempDir;
+    use tokio_util::sync::CancellationToken;
 
-    use super::{StoredToken, TokenStore};
+    use super::{StoredToken, TokenStore, TokenStoreError};
 
     fn sample_token() -> StoredToken {
         StoredToken {
@@ -305,13 +339,60 @@ mod tests {
         store.save("default", token.clone()).await.expect("save");
         assert_eq!(store.read_unlocked("other").expect("missing key"), None);
 
-        let _guard = store.lock().await.expect("exclusive lock");
+        let _guard = store
+            .lock(&CancellationToken::new())
+            .await
+            .expect("exclusive lock");
         assert_eq!(
             store
                 .read_unlocked("default")
                 .expect("unlocked read while locked"),
             Some(token)
         );
+    }
+
+    #[tokio::test]
+    async fn lock_honors_cancellation_and_timeout() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("openai-auth.json");
+        let store = TokenStore::new(path).with_lock_timeout(Duration::from_millis(80));
+
+        let pre_cancelled = CancellationToken::new();
+        pre_cancelled.cancel();
+        let err = store
+            .lock(&pre_cancelled)
+            .await
+            .err()
+            .expect("pre-cancelled lock must fail");
+        assert!(matches!(err, TokenStoreError::Cancelled));
+
+        let _held = store
+            .lock(&CancellationToken::new())
+            .await
+            .expect("initial lock");
+
+        let timeout_err = store
+            .lock(&CancellationToken::new())
+            .await
+            .err()
+            .expect("contended lock must time out");
+        assert!(matches!(timeout_err, TokenStoreError::LockTimeout { .. }));
+
+        let cancel = CancellationToken::new();
+        let cancel_contender = cancel.clone();
+        let slow_store = store.clone().with_lock_timeout(Duration::from_secs(5));
+        let contender = tokio::spawn(async move { slow_store.lock(&cancel_contender).await });
+
+        tokio::task::yield_now().await;
+        cancel.cancel();
+
+        let err = tokio::time::timeout(Duration::from_secs(2), contender)
+            .await
+            .expect("cancelled lock wait timed out")
+            .expect("join contender")
+            .err()
+            .expect("cancelled lock wait must fail");
+        assert!(matches!(err, TokenStoreError::Cancelled));
     }
 
     #[test]

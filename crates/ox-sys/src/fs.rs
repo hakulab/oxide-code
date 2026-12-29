@@ -181,9 +181,34 @@ pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
 /// Acquires an exclusive advisory lock on a private (`0o600`, `O_NOFOLLOW`) lock file at
 /// `lock_path`, polling until `timeout` elapses and returning [`ErrorKind::TimedOut`] on expiry.
 pub fn acquire_private_lock(lock_path: &Path, timeout: Duration) -> io::Result<File> {
+    acquire_private_lock_until(lock_path, timeout, || false)
+}
+
+/// Acquires an exclusive advisory lock on a private (`0o600`, `O_NOFOLLOW`) lock file at
+/// `lock_path`, polling until `timeout` elapses or `should_cancel` returns `true`.
+///
+/// Returns [`ErrorKind::Interrupted`] if `should_cancel` triggers before the lock is acquired, and
+/// [`ErrorKind::TimedOut`] if `timeout` expires first.
+pub fn acquire_private_lock_until(
+    lock_path: &Path,
+    timeout: Duration,
+    mut should_cancel: impl FnMut() -> bool,
+) -> io::Result<File> {
+    let cancelled_err = || {
+        io::Error::new(
+            ErrorKind::Interrupted,
+            format!("cancelled waiting for lock `{}`", lock_path.display()),
+        )
+    };
+    if should_cancel() {
+        return Err(cancelled_err());
+    }
     let file = open_private_lock_file(lock_path)?;
     let deadline = Instant::now() + timeout;
     loop {
+        if should_cancel() {
+            return Err(cancelled_err());
+        }
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => {
@@ -531,18 +556,20 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     use indoc::indoc;
     use rustix::fs::{OFlags, fcntl_getfl};
     use tempfile::TempDir;
 
     use super::{
-        acquire_private_lock, atomic_create, atomic_write, atomic_write_private,
-        atomic_write_with_mode_bits, canonicalize_best_effort, collapse_tilde, ensure_private_dir,
-        ensure_private_parent_dir, expand_tilde, list_files_with_extension, lock_path_for,
-        normalize_lexical_path, open_private_append, open_private_lock_file,
-        open_regular_nofollow_nonblocking, open_regular_nonblocking,
+        acquire_private_lock, acquire_private_lock_until, atomic_create, atomic_write,
+        atomic_write_private, atomic_write_with_mode_bits, canonicalize_best_effort,
+        collapse_tilde, ensure_private_dir, ensure_private_parent_dir, expand_tilde,
+        list_files_with_extension, lock_path_for, normalize_lexical_path, open_private_append,
+        open_private_lock_file, open_regular_nofollow_nonblocking, open_regular_nonblocking,
         path_starts_with_case_insensitive, read_optional, set_private_file_mode,
     };
 
@@ -1167,5 +1194,44 @@ mod tests {
         let link = dir.path().join("symlink.lock");
         symlink(&target, &link).expect("create symlink");
         assert!(acquire_private_lock(&link, Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn acquire_private_lock_until_honors_cancellation() {
+        let dir = TempDir::new().expect("tempdir");
+        let untouched = dir.path().join("pre-cancelled.lock");
+
+        let err = acquire_private_lock_until(&untouched, Duration::from_secs(5), || true)
+            .expect_err("pre-cancelled acquisition must fail");
+
+        assert_eq!(err.kind(), ErrorKind::Interrupted);
+        assert!(
+            !untouched.exists(),
+            "pre-cancelled lock must not create the lock file"
+        );
+
+        let lock_path = dir.path().join("contended.lock");
+        let _held = acquire_private_lock(&lock_path, Duration::from_millis(50))
+            .expect("initial lock acquisition");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = Arc::clone(&cancelled);
+        let trigger_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            cancel_trigger.store(true, Ordering::Release);
+        });
+
+        let start = Instant::now();
+        let err = acquire_private_lock_until(&lock_path, Duration::from_secs(5), || {
+            cancelled.load(Ordering::Acquire)
+        })
+        .expect_err("cancelled lock wait must fail");
+        let elapsed = start.elapsed();
+
+        trigger_thread.join().expect("join trigger thread");
+        assert_eq!(err.kind(), ErrorKind::Interrupted);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancellation should exit well before timeout, elapsed: {elapsed:?}"
+        );
     }
 }
