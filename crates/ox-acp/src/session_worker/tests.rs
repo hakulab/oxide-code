@@ -27,7 +27,7 @@ use ox_core::test_support::{
 use ox_core::tools::ToolRegistry;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::{
     ActiveTurnState, ClientSessionCapabilities, CompactReplyMode, CompletedPromptTurn,
@@ -340,6 +340,90 @@ async fn maybe_auto_close_idle_detached_defers_while_queued_and_fires_session_en
         std::fs::read_to_string(&marker).expect("read marker"),
         "ended\n",
         "auto-close must run SessionEnd close hooks once"
+    );
+}
+
+#[tokio::test]
+async fn maybe_auto_close_idle_detached_replies_to_racing_client_rpcs_and_drops_enqueue() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, cmd_tx, mut out_rx, (writer, client_router), _) =
+        make_worker(dir.path(), "s-auto-close-race", Vec::new(), None, false);
+    client_router.detach(1);
+
+    let (delivery_tx, delivery_rx) = oneshot::channel();
+    let delivery_slot = Arc::new(Mutex::new(Some(delivery_tx)));
+    let writer_for_claim = writer.clone();
+    worker.try_claim_auto_close = Some(Box::new(move || {
+        // Simulate commands buffered after `drain_ready_commands` and before `cmd_rx.close()`.
+        cmd_tx
+            .send(SessionCommand::SetMode {
+                id: Some(json!(41)),
+                reply_to: writer_for_claim.clone(),
+                mode_id: "auto".to_owned(),
+            })
+            .expect("buffer SetMode");
+        cmd_tx
+            .send(SessionCommand::Steer {
+                id: Some(json!(42)),
+                reply_to: writer_for_claim.clone(),
+                message: SteeringMessage::text("late steer"),
+                mode: SteeringMode::Interrupt,
+            })
+            .expect("buffer Steer");
+        let delivery_tx = delivery_slot.lock().expect("lock delivery slot").take();
+        cmd_tx
+            .send(SessionCommand::EnqueuePrompt {
+                queued: QueuedPrompt {
+                    client_id: 0,
+                    id: None,
+                    reply_to: writer_for_claim.clone(),
+                    user_message: Message::user("racing wake"),
+                },
+                cancel: CancellationToken::new(),
+                steer_if_busy: true,
+                wake_if_idle: true,
+                delivery_tx,
+            })
+            .expect("buffer EnqueuePrompt");
+        Some(Box::new(|| {}))
+    }));
+
+    let before = worker.session.agent().session_close_hook_count();
+    assert!(worker.maybe_auto_close_idle_detached(before).await);
+
+    let frames = drain_outbound(&mut out_rx);
+    assert_eq!(
+        frames.len(),
+        2,
+        "expected error replies for SetMode and Steer: {frames:?}"
+    );
+    let set_mode_frame = &frames[0];
+    assert_eq!(set_mode_frame["id"], json!(41));
+    assert_eq!(
+        set_mode_frame["error"]["code"],
+        json!(ox_jsonrpc::INVALID_PARAMS)
+    );
+    assert!(
+        set_mode_frame["error"]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("unknown session `s-auto-close-race`")),
+        "unexpected SetMode error frame: {set_mode_frame}"
+    );
+    let steer_frame = &frames[1];
+    assert_eq!(steer_frame["id"], json!(42));
+    assert_eq!(
+        steer_frame["error"]["code"],
+        json!(ox_jsonrpc::INVALID_REQUEST)
+    );
+    assert!(
+        steer_frame["error"]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("unknown session `s-auto-close-race`")),
+        "unexpected Steer error frame: {steer_frame}"
+    );
+    assert!(
+        delivery_rx.await.is_err(),
+        "EnqueuePrompt delivery channel must close silently so SessionHost reloads from SQLite"
     );
 }
 

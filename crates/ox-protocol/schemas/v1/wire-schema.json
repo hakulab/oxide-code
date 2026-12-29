@@ -1526,7 +1526,7 @@
       },
       {
         "const": "session_not_found",
-        "description": "Target session was unavailable, archived, missing its working directory, or idle/stopped\nwith `wake_if_idle: false`.",
+        "description": "Target session was unavailable, archived, missing its working directory, or idle or stopped\nwith `wake_if_idle: false`.",
         "type": "string"
       }
     ],
@@ -2591,7 +2591,7 @@
           },
           {
             "const": "session_not_found",
-            "description": "Target session was unavailable, archived, missing its working directory, or idle/stopped\nwith `wake_if_idle: false`.",
+            "description": "Target session was unavailable, archived, missing its working directory, or idle or stopped\nwith `wake_if_idle: false`.",
             "type": "string"
           }
         ]

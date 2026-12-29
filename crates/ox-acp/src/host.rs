@@ -289,16 +289,24 @@ struct HostState {
     lifecycle_monitor: Option<JoinHandle<()>>,
 }
 
+impl HostState {
+    fn retire_task(&mut self, session_id: String, join: JoinHandle<()>) {
+        self.closing_tasks.retain(|_, handles| {
+            handles.retain(|handle| !handle.is_finished());
+            !handles.is_empty()
+        });
+        self.closing_tasks.entry(session_id).or_default().push(join);
+    }
+}
+
 struct SessionActivationGuard {
     host: Arc<SessionHost>,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-    lock: Option<Arc<AsyncMutex<()>>>,
 }
 
 impl Drop for SessionActivationGuard {
     fn drop(&mut self) {
         drop(self.guard.take());
-        drop(self.lock.take());
         self.host.prune_unused_activation_locks();
     }
 }
@@ -959,12 +967,10 @@ impl SessionHost {
         self: &Arc<Self>,
         session_id: &str,
     ) -> SessionActivationGuard {
-        let lock = self.session_activation_lock(session_id);
-        let guard = Arc::clone(&lock).lock_owned().await;
+        let guard = self.session_activation_lock(session_id).lock_owned().await;
         SessionActivationGuard {
             host: Arc::clone(self),
             guard: Some(guard),
-            lock: Some(lock),
         }
     }
 
@@ -1297,16 +1303,7 @@ impl SessionHost {
     }
 
     fn retire_task(&self, session_id: String, join: JoinHandle<()>) {
-        let mut guard = lock_unpoisoned(&self.state);
-        guard.closing_tasks.retain(|_, handles| {
-            handles.retain(|handle| !handle.is_finished());
-            !handles.is_empty()
-        });
-        guard
-            .closing_tasks
-            .entry(session_id)
-            .or_default()
-            .push(join);
+        lock_unpoisoned(&self.state).retire_task(session_id, join);
     }
 
     async fn shutdown_and_await_session(&self, session_id: &str) {
@@ -3114,12 +3111,8 @@ fn make_auto_close_claim_hook(
     let host_weak = Arc::downgrade(host);
     Box::new(move || {
         let host = host_weak.upgrade()?;
-        let claimed = {
+        {
             let mut guard = lock_unpoisoned(&host.state);
-            guard.closing_tasks.retain(|_, handles| {
-                handles.retain(|handle| !handle.is_finished());
-                !handles.is_empty()
-            });
             let can_auto_close = guard.sessions.get(&claim_session_id).is_some_and(|hosted| {
                 Arc::ptr_eq(&hosted.event_bus, &claim_bus)
                     && hosted.auto_close_when_idle_detached
@@ -3132,16 +3125,8 @@ fn make_auto_close_claim_hook(
             for set in guard.client_attachments.values_mut() {
                 set.remove(&claim_session_id);
             }
-            guard
-                .closing_tasks
-                .entry(claim_session_id.clone())
-                .or_default()
-                .push(hosted.handle.join);
+            guard.retire_task(claim_session_id.clone(), hosted.handle.join);
             guard.closing_sessions += 1;
-            true
-        };
-        if !claimed {
-            return None;
         }
         let finish_host = Arc::downgrade(&host);
         Some(Box::new(move || {
@@ -4639,79 +4624,6 @@ mod tests {
         assert_eq!(host.live_session_count(), 0);
     }
 
-    async fn wait_for_persisted_message_count(
-        store: &Mutex<SessionStore>,
-        session_id: &str,
-        expected: usize,
-    ) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let messages = lock_unpoisoned(store)
-                .load_hydrated_active_messages(session_id)
-                .expect("load messages");
-            if messages.len() >= expected {
-                return;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for persisted message count >= {expected}"
-            );
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    }
-
-    struct ConcurrentHydrationFactory {
-        calls: Arc<AtomicUsize>,
-        factory_entered: Arc<Notify>,
-        factory_release: Arc<Notify>,
-        turn_entered: Arc<Notify>,
-        turn_release: Arc<Notify>,
-    }
-
-    #[async_trait]
-    impl SessionFactory for ConcurrentHydrationFactory {
-        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-            self.calls.fetch_add(1, Ordering::AcqRel);
-            self.factory_entered.notify_one();
-            self.factory_release.notified().await;
-            let cwd = req.cwd.expect("hydrated cwd");
-            let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
-                calls: AtomicUsize::new(0),
-                first_entered: Arc::clone(&self.turn_entered),
-                first_release: Arc::clone(&self.turn_release),
-            });
-            let agent = AgentTestBuilder::new(cwd)
-                .wire(wire)
-                .build()
-                .with_permission_handler(req.permission_handler);
-            Ok(AcpSession::new(agent))
-        }
-    }
-
-    struct SlowHydrationFactory {
-        entered: Arc<Notify>,
-        release: Arc<Notify>,
-        shutdown_called: Arc<AtomicBool>,
-    }
-
-    #[async_trait]
-    impl SessionFactory for SlowHydrationFactory {
-        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-            self.entered.notify_one();
-            self.release.notified().await;
-            let cwd = req.cwd.expect("hydrated cwd");
-            let wire = Arc::new(ScriptedWire::from_turns([text_turn("never")]));
-            let agent = AgentTestBuilder::new(cwd)
-                .wire(wire)
-                .build()
-                .with_permission_handler(req.permission_handler);
-            let flag = Arc::clone(&self.shutdown_called);
-            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
-                flag.store(true, Ordering::SeqCst);
-            }))
-        }
-    }
-
     #[tokio::test]
     async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mode() {
         let dir = TempDir::new().expect("tempdir");
@@ -4805,6 +4717,79 @@ mod tests {
             EnqueueDelivery::SessionNotFound
         );
         assert_eq!(stdio_host.live_session_count(), 0);
+    }
+
+    async fn wait_for_persisted_message_count(
+        store: &Mutex<SessionStore>,
+        session_id: &str,
+        expected: usize,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let messages = lock_unpoisoned(store)
+                .load_hydrated_active_messages(session_id)
+                .expect("load messages");
+            if messages.len() >= expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for persisted message count >= {expected}"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    struct ConcurrentHydrationFactory {
+        calls: Arc<AtomicUsize>,
+        factory_entered: Arc<Notify>,
+        factory_release: Arc<Notify>,
+        turn_entered: Arc<Notify>,
+        turn_release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for ConcurrentHydrationFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            self.factory_entered.notify_one();
+            self.factory_release.notified().await;
+            let cwd = req.cwd.expect("hydrated cwd");
+            let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
+                calls: AtomicUsize::new(0),
+                first_entered: Arc::clone(&self.turn_entered),
+                first_release: Arc::clone(&self.turn_release),
+            });
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }
+    }
+
+    struct SlowHydrationFactory {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        shutdown_called: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for SlowHydrationFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            let cwd = req.cwd.expect("hydrated cwd");
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("never")]));
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            let flag = Arc::clone(&self.shutdown_called);
+            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+                flag.store(true, Ordering::SeqCst);
+            }))
+        }
     }
 
     fn message_text(msg: &ox_core::message::Message) -> String {

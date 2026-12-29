@@ -113,6 +113,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     pooled_plugins.attach_session_host(&host);
     if let Err(err) = pooled_plugins.start_global_plugins(&factory.base_ws).await {
         host.shutdown_all().await;
+        pooled_plugins.shutdown().await;
         return Err(err);
     }
 

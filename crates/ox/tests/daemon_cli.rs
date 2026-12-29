@@ -1608,7 +1608,7 @@ async fn arm_schedule_in_workspace_and_stop(
 
     // Reset the one-shot fire time relative to post-stop wall clock (past `idle_timeout_secs`)
     // so the restarted daemon reliably observes `activeStandingHooks == 1` before firing.
-    let fire_at_ms = jiff::Timestamp::now().as_millisecond() + 2_500;
+    let fire_at_ms = jiff::Timestamp::now().as_millisecond() + 4_500;
     persisted_schedules["schedules"][0]["trigger"]["fire_at_ms"] = json!(fire_at_ms);
     persisted_schedules["schedules"][0]["next_fire_at_ms"] = json!(fire_at_ms);
     std::fs::write(
@@ -1671,8 +1671,9 @@ async fn restart_auto_daemon_in_other_cwd_and_verify_hydration(
 
     wait_for_session_message_count(session_db, sid, 4, Duration::from_secs(15)).await;
 
-    // Clean idle exit proves `liveSessions == 0 && activeStandingHooks == 0 && attachedClients == 0`
-    // held continuously for `idle_timeout_secs` after the hydrated turn auto-closed.
+    // Clean idle exit proves `liveSessions == 0`, `activeStandingHooks == 0`, and
+    // `attachedClients == 0` held continuously for `idle_timeout_secs` after the hydrated turn
+    // auto-closed.
     let exit_status = daemon_guard
         .wait_for_clean_exit(Duration::from_secs(15))
         .await;
