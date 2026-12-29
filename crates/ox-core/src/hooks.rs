@@ -19,7 +19,7 @@ use crate::plugin::{PluginClient, PluginError};
 
 pub use ox_protocol::plugin::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionDecision,
-    PermissionHookStage, PromptWaitKind,
+    PermissionHookStage, PromptWaitKind, SESSION_END_REASON_CLOSE,
 };
 
 /// Maximum number of characters logged for a command hook's `source`.

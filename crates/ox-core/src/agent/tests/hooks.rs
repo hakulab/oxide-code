@@ -1922,6 +1922,88 @@ fn build_stop_hook_recent_messages_prioritizes_newest_strips_signatures_and_boun
     ));
 }
 
+#[tokio::test]
+async fn session_end_tags_is_subagent_and_close_reason() {
+    let dir = tempdir().expect("tempdir");
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_ref = Arc::clone(&seen);
+    let mut manifest = test_manifest("session-end-probe");
+    manifest.hooks.push(PluginHookSubscription {
+        event: HookEvent::SessionEnd,
+        matchers: Vec::new(),
+        on_error: HookErrorPolicy::Allow,
+        stage: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                seen_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let hooks = HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&client)]);
+
+    let root_agent = Agent::new(
+        Arc::new(ScriptedWire::from_turns([text_turn("done")])),
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(hooks.clone());
+    let _: Vec<AgentEvent> = root_agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
+    assert_eq!(root_agent.session_close_hook_count(), 0);
+
+    root_agent.run_session_close_hooks().await;
+    assert_eq!(root_agent.session_close_hook_count(), 1);
+
+    let closing_agent = Agent::new(
+        Arc::new(ScriptedWire::from_turns([text_turn("closing")])),
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(hooks.clone());
+    closing_agent.mark_closing();
+    let _: Vec<AgentEvent> = closing_agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
+    assert_eq!(closing_agent.session_close_hook_count(), 1);
+
+    let mut subagent_ctx = ToolContext::new(dir.path());
+    subagent_ctx.agent_id = Some("subagent:1".to_owned());
+    let subagent = Agent::new(
+        Arc::new(ScriptedWire::from_turns([text_turn("sub done")])),
+        Arc::new(ToolRegistry::new()),
+        subagent_ctx,
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(hooks);
+    let _: Vec<AgentEvent> = subagent
+        .run(vec![Message::user("sub")], RunOptions::default())
+        .collect()
+        .await;
+
+    _ = client.shutdown().await;
+
+    let recorded = seen.lock().unwrap();
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(recorded[0]["is_subagent"], json!(false));
+    assert_eq!(recorded[0].get("reason"), None);
+    assert_eq!(recorded[1]["is_subagent"], json!(false));
+    assert_eq!(recorded[1]["reason"], json!("close"));
+    assert_eq!(recorded[2]["is_subagent"], json!(false));
+    assert_eq!(recorded[2]["reason"], json!("close"));
+    assert_eq!(recorded[3]["is_subagent"], json!(true));
+    assert_eq!(recorded[3].get("reason"), None);
+}
+
 struct HugeOutputTool;
 
 #[async_trait]

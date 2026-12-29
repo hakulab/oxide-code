@@ -291,7 +291,7 @@ impl SessionWorker {
     where
         F: std::future::Future<Output = T>,
     {
-        let session_end_count_before = self.session.agent().session_end_hook_count();
+        let session_close_count_before = self.session.agent().session_close_hook_count();
         let output_closed = self.output_closed.clone();
         tokio::pin!(future);
 
@@ -359,7 +359,7 @@ impl SessionWorker {
             return IdleFutureOutcome::Interrupted { should_exit: true };
         }
         let should_exit = self
-            .finish_worker_control(session_end_count_before, control)
+            .finish_worker_control(session_close_count_before, control)
             .await;
         IdleFutureOutcome::Interrupted { should_exit }
     }

@@ -101,9 +101,6 @@ pub enum GoalLifecycleEffect {
 pub struct GoalState {
     /// Natural-language objective for the goal loop.
     pub objective: String,
-    /// Optional workspace path that owns this goal session, used to scope startup recovery.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
     /// Current lifecycle status.
     pub status: GoalStatus,
     /// Unix epoch millisecond timestamp when the goal started.
@@ -143,7 +140,6 @@ impl GoalState {
     ) -> Self {
         Self {
             objective,
-            workspace: None,
             status: GoalStatus::Active,
             started_at_ms,
             rounds_started: 0,
@@ -291,60 +287,6 @@ impl GoalStore {
             }
         }
     }
-
-    /// Scans the store root for regular `*.json` files whose persisted goal is
-    /// [`GoalStatus::Active`].
-    pub fn list_active_sessions(&self) -> Result<Vec<String>> {
-        self.list_active_sessions_for_workspace(None)
-    }
-
-    /// Scans the store root for regular `*.json` files whose persisted goal is
-    /// [`GoalStatus::Active`] and belongs to `workspace` (or has no recorded workspace).
-    pub fn list_active_sessions_for_workspace(
-        &self,
-        workspace: Option<&str>,
-    ) -> Result<Vec<String>> {
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("failed to read goal store {}", self.root.display()));
-            }
-        };
-
-        let mut active = Vec::new();
-        for entry in entries {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if validate_session_id(stem).is_err() {
-                continue;
-            }
-            if let Ok(Some(state)) = self.load(stem)
-                && state.status.is_active()
-                && matches_workspace(state.workspace.as_deref(), workspace)
-            {
-                active.push(stem.to_owned());
-            }
-        }
-        active.sort();
-        Ok(active)
-    }
-}
-
-fn matches_workspace(state_workspace: Option<&str>, current_workspace: Option<&str>) -> bool {
-    match (state_workspace, current_workspace) {
-        (Some(recorded), Some(current)) => recorded == current,
-        (None, _) | (_, None) => true,
-    }
 }
 
 #[cfg(test)]
@@ -389,11 +331,6 @@ mod tests {
             .expect("load state")
             .expect("state present");
         assert_eq!(loaded, state);
-
-        assert_eq!(
-            store.list_active_sessions().expect("list active"),
-            vec!["session-abc_1.2".to_owned()]
-        );
 
         assert!(store.delete("session-abc_1.2").expect("delete"));
         assert!(!store.delete("session-abc_1.2").expect("delete missing"));
@@ -443,10 +380,6 @@ mod tests {
 
         let store = GoalStore::new(dir.path().to_path_buf());
         assert!(store.load("session-link").is_err());
-        assert_eq!(
-            store.list_active_sessions().expect("list ignores symlink"),
-            Vec::<String>::new()
-        );
     }
 
     #[test]

@@ -252,7 +252,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
             .build()
             .with_hooks(make_hooks()),
     );
-    let before = worker.session.agent().session_end_hook_count();
+    let before = worker.session.agent().session_close_hook_count();
 
     let exit = worker
         .finish_worker_control(before, WorkerControl::Close(Some(json!(10)), writer))
@@ -261,7 +261,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
     assert_eq!(
         std::fs::read_to_string(&marker).expect("read marker"),
         "ended\n",
-        "WorkerControl::Close must fire SessionEnd when Agent::run exited before running hooks"
+        "WorkerControl::Close must fire SessionEnd when Agent::run exited before running close hooks"
     );
     let lines = drain_outbound(&mut out_rx);
     assert_eq!(lines[0]["id"], json!(10));
@@ -273,8 +273,8 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
             .build()
             .with_hooks(make_hooks()),
     );
-    let before2 = worker2.session.agent().session_end_hook_count();
-    worker2.session.agent().run_session_end_hooks().await;
+    let before2 = worker2.session.agent().session_close_hook_count();
+    worker2.session.agent().run_session_close_hooks().await;
 
     let exit2 = worker2
         .finish_worker_control(before2, WorkerControl::Close(Some(json!(11)), writer2))
@@ -283,7 +283,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
     assert_eq!(
         std::fs::read_to_string(&marker).expect("read marker"),
         "ended\nended\n",
-        "WorkerControl::Close must not double-fire SessionEnd when Agent::run already ran it"
+        "WorkerControl::Close must not double-fire SessionEnd when Agent::run already ran close hooks"
     );
 }
 

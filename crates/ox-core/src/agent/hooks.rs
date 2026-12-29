@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::{AgentEvent, AgentRuntime, RunContext, SteeringOrigin};
 use crate::attachments::decoded_base64_len;
 use crate::cancelled_or_pending;
-use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
+use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage, SESSION_END_REASON_CLOSE};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
 use crate::plugin::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};
 
@@ -212,18 +212,27 @@ pub(super) async fn run_stop_hook(
 }
 
 pub(super) async fn run_session_end_hook(ctx: &RunContext) {
-    run_session_end_for_runtime(&ctx.runtime).await;
+    let reason = ctx
+        .runtime
+        .closing
+        .load(Ordering::Acquire)
+        .then_some(SESSION_END_REASON_CLOSE);
+    run_session_end_for_runtime(&ctx.runtime, reason).await;
 }
 
-pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime) {
-    runtime.session_end_count.fetch_add(1, Ordering::AcqRel);
+pub(super) async fn run_session_end_for_runtime(runtime: &AgentRuntime, reason: Option<&str>) {
+    if reason == Some(SESSION_END_REASON_CLOSE) {
+        runtime.session_close_count.fetch_add(1, Ordering::AcqRel);
+    }
     if runtime.hooks.has_hooks_for(HookEvent::SessionEnd) {
         _ = runtime
             .hooks
             .run(
                 &HookInput::session_end(&runtime.tool_ctx.cwd)
                     .with_trusted(runtime.tool_ctx.trusted)
-                    .with_session_id(runtime.session_id()),
+                    .with_session_id(runtime.session_id())
+                    .with_is_subagent(!runtime.is_root_agent())
+                    .with_reason(reason.map(str::to_owned)),
             )
             .await;
     }

@@ -10,16 +10,22 @@ mod common;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once, mpsc};
+use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
+use ox_daemon::{SessionInvokePluginCommandParams, SessionInvokePluginCommandResult};
+use ox_protocol::plugin::PluginCommandOutputMode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use crate::common::{
-    DaemonCleanupGuard, anthropic_text_sse, isolated_ox_cmd, run_blocking_output, sse_response,
-    write_mock_config,
+    DaemonCleanupGuard, anthropic_text_sse, build_sibling_plugin, isolated_ox_cmd,
+    run_blocking_output, sse_response, write_mock_config,
 };
 
 #[test]
@@ -676,6 +682,148 @@ async fn untrusted_session_restricts_trust_flag_daemon() {
     _ = client.close_connection().await;
 }
 
+#[tokio::test]
+async fn daemon_detached_goal_loop_completes_across_rounds_without_client() {
+    ensure_goal_plugin_built();
+
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    write_xdg_goal_config(
+        dir.path(),
+        indoc! {"
+            cooldown_secs = 0
+            max_rounds = 3
+        "},
+    );
+
+    let round1_started = Arc::new(Notify::new());
+    let (release_tx, release_rx) = mpsc::channel();
+    let responder = DetachedGoalResponder {
+        call_count: AtomicUsize::new(0),
+        round1_started: Arc::clone(&round1_started),
+        release_round1: Mutex::new(Some(release_rx)),
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(responder)
+        .mount(&server)
+        .await;
+
+    let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), "");
+    let socket_path = dir.path().join("detached-goal.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    start_isolated_daemon(dir.path(), &socket_path, &config_path, &["--no-session"]).await;
+
+    let mut client = connect_initialized_daemon(&socket_path).await;
+    let sid = open_session_in_workdir(&mut client, &workdir).await;
+
+    let goal_out = invoke_goal_command(&mut client, &sid, "Finish detached goal").await;
+    assert_eq!(goal_out.mode, PluginCommandOutputMode::Prompt);
+    assert!(goal_out.content.contains("Finish detached goal"));
+
+    _ = client
+        .send_request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": goal_out.content }],
+            }),
+        )
+        .await
+        .expect("send session/prompt");
+
+    tokio::time::timeout(Duration::from_secs(10), round1_started.notified())
+        .await
+        .expect("round 1 request did not reach mock LLM in time");
+
+    client.detach(&sid).await.expect("daemon/detach");
+    client
+        .close_connection()
+        .await
+        .expect("close client connection");
+
+    wait_until(
+        Duration::from_secs(5),
+        "detached session with activeStandingHooks == 1",
+        || async {
+            let status = fetch_daemon_status(dir.path(), &socket_path).await;
+            let standing = status["status"]["activeStandingHooks"].as_u64();
+            let detached = status["sessions"]
+                .as_array()
+                .and_then(|sessions| {
+                    sessions
+                        .iter()
+                        .find(|s| s["sessionId"].as_str() == Some(sid.as_str()))
+                })
+                .and_then(|s| s["attachedClients"].as_u64())
+                == Some(0);
+            standing == Some(1) && detached
+        },
+    )
+    .await;
+
+    release_tx.send(()).expect("release round 1 gate");
+
+    let goal_path = goal_state_path(dir.path(), &sid);
+    wait_for_goal_status_and_idle_hooks(dir.path(), &socket_path, &goal_path, "completed", 15)
+        .await;
+
+    let final_state = read_goal_state_json(&goal_path).expect("persisted goal JSON");
+    assert_eq!(final_state["status"], json!("completed"));
+    assert_eq!(final_state["rounds_started"], json!(1));
+
+    assert_detached_goal_requests(&server).await;
+    stop_isolated_daemon_gracefully(dir.path(), &socket_path).await;
+}
+
+#[tokio::test]
+async fn daemon_session_close_pauses_goal_and_restarted_daemon_idles_out_with_stale_goal() {
+    ensure_goal_plugin_built();
+
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    write_xdg_goal_config(
+        dir.path(),
+        indoc! {"
+            cooldown_secs = 0
+            max_rounds = 3
+        "},
+    );
+
+    let server = MockServer::start().await;
+    let config_path = write_mock_config(
+        dir.path(),
+        "anthropic",
+        &server.uri(),
+        indoc! {"
+            [daemon]
+            idle_timeout_secs = 1
+        "},
+    );
+    let socket_path = dir.path().join("goal-lifecycle.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    exercise_session_close_pauses_goal(dir.path(), &workdir, &socket_path, &config_path).await;
+    exercise_restarted_daemon_idles_with_stale_goal(
+        dir.path(),
+        &workdir,
+        &socket_path,
+        &config_path,
+    )
+    .await;
+}
+
 async fn run_ox_with_env_config(
     workdir: &Path,
     socket_path: &Path,
@@ -999,4 +1147,332 @@ async fn exercise_standalone_acp_shutdown(workdir: &Path, socket_path: &Path) {
     })
     .await
     .expect("acp task ok");
+}
+
+fn ensure_goal_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| build_sibling_plugin("ox-plugin-goal"));
+}
+
+fn write_xdg_goal_config(root: &Path, contents: &str) {
+    let ox_config_dir = root.join("xdg_config").join("ox");
+    std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
+    std::fs::write(ox_config_dir.join("goal.toml"), contents).expect("write goal.toml");
+}
+
+struct DetachedGoalResponder {
+    call_count: AtomicUsize,
+    round1_started: Arc<Notify>,
+    release_round1: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl Respond for DetachedGoalResponder {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let idx = self.call_count.fetch_add(1, Ordering::AcqRel);
+        match idx {
+            0 => {
+                self.round1_started.notify_one();
+                if let Some(rx) = self.release_round1.lock().expect("lock gate").take() {
+                    _ = rx.recv_timeout(Duration::from_secs(15));
+                }
+                sse_response(anthropic_text_sse("Completed round 1 implementation."))
+            }
+            1 => sse_response(anthropic_text_sse(
+                r#"{"verdict": "continue", "reason": "Verification suite has not run yet.", "next_step": "Run the verification suite now."}"#,
+            )),
+            2 => sse_response(anthropic_text_sse("Verification suite passed.")),
+            3 => sse_response(anthropic_text_sse(
+                r#"{"verdict": "completed", "reason": "All checks verified complete."}"#,
+            )),
+            _ => ResponseTemplate::new(500).set_body_string("unexpected extra LLM request"),
+        }
+    }
+}
+
+async fn assert_detached_goal_requests(server: &MockServer) {
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(
+        requests.len(),
+        4,
+        "expected round 1 -> verifier continue -> round 2 -> verifier completed"
+    );
+    assert!(String::from_utf8_lossy(&requests[0].body).contains("Finish detached goal"));
+    let verifier_1 = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        verifier_1.contains("<goal>") && verifier_1.contains("Completed round 1 implementation."),
+        "unexpected verifier 1 body: {verifier_1}"
+    );
+    assert!(String::from_utf8_lossy(&requests[2].body).contains("Run the verification suite now."));
+    let verifier_2 = String::from_utf8_lossy(&requests[3].body);
+    assert!(
+        verifier_2.contains("<goal>") && verifier_2.contains("Verification suite passed."),
+        "unexpected verifier 2 body: {verifier_2}"
+    );
+}
+
+async fn exercise_session_close_pauses_goal(
+    root: &Path,
+    workdir: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+) {
+    start_isolated_daemon(root, socket_path, config_path, &["--no-session"]).await;
+
+    let mut client = connect_initialized_daemon(socket_path).await;
+    let sid = open_session_in_workdir(&mut client, workdir).await;
+    _ = invoke_goal_command(&mut client, &sid, "Pause on session close").await;
+
+    wait_until(
+        Duration::from_secs(5),
+        "activeStandingHooks == 1 after /goal start",
+        || async {
+            let status = fetch_daemon_status(root, socket_path).await;
+            status["status"]["activeStandingHooks"] == json!(1)
+        },
+    )
+    .await;
+
+    let goal_path = goal_state_path(root, &sid);
+    let active_state = read_goal_state_json(&goal_path).expect("active goal JSON");
+    assert_eq!(active_state["status"], json!("active"));
+
+    _ = client
+        .session_close(&sid, false)
+        .await
+        .expect("session/close");
+    wait_for_goal_status_and_idle_hooks(root, socket_path, &goal_path, "paused", 5).await;
+
+    client
+        .close_connection()
+        .await
+        .expect("close client connection");
+    stop_isolated_daemon_gracefully(root, socket_path).await;
+}
+
+async fn exercise_restarted_daemon_idles_with_stale_goal(
+    root: &Path,
+    workdir: &Path,
+    socket_path: &Path,
+    config_path: &Path,
+) {
+    let stale_path = goal_state_path(root, "stale-crashed-session");
+    std::fs::create_dir_all(stale_path.parent().expect("goals dir")).expect("create goals dir");
+    let stale_goal = json!({
+        "objective": "Stale goal left behind by a crashed daemon",
+        "status": "active",
+        "started_at_ms": jiff::Timestamp::now().as_millisecond(),
+        "rounds_started": 1,
+        "max_rounds": 3,
+        "max_duration_secs": 3600,
+        "cumulative_cost_usd": 0.0,
+        "consecutive_errors": 0,
+    });
+    std::fs::write(
+        &stale_path,
+        serde_json::to_vec_pretty(&stale_goal).expect("serialize stale goal"),
+    )
+    .expect("write stale goal");
+
+    let mut auto_cmd = isolated_ox_cmd(root);
+    auto_cmd
+        .args([
+            "daemon",
+            "start",
+            "--foreground",
+            "--auto-started",
+            "--no-session",
+            "--socket",
+            &socket_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let daemon_guard = ForegroundDaemonGuard::new(
+        tokio::process::Command::from(auto_cmd)
+            .spawn()
+            .expect("spawn auto-started daemon"),
+    );
+
+    let mut client = ox_daemon::wait_for_daemon_connect(socket_path, Duration::from_secs(10))
+        .await
+        .expect("connect auto-started daemon");
+    _ = client.initialize(None).await.expect("initialize client");
+
+    // Workspace-scoped plugins initialize lazily on the first session in `workdir`.
+    let sid = open_session_in_workdir(&mut client, workdir).await;
+    let status_cmd = invoke_goal_command(&mut client, &sid, "status").await;
+    let status_output = &status_cmd.content;
+    assert!(
+        status_output.contains("No goal is configured"),
+        "unexpected /goal status output: {status_output}"
+    );
+
+    let daemon_status = client.status().await.expect("daemon/status");
+    assert!(daemon_status.auto_started);
+    assert_eq!(daemon_status.active_standing_hooks, 0);
+
+    _ = client
+        .session_close(&sid, false)
+        .await
+        .expect("close session on restarted daemon");
+    client
+        .close_connection()
+        .await
+        .expect("close client connection");
+
+    let exit_status = daemon_guard
+        .wait_for_clean_exit(Duration::from_secs(10))
+        .await;
+    assert!(
+        exit_status.success(),
+        "auto-started daemon exited with non-zero status: {exit_status}"
+    );
+
+    let stale_after = read_goal_state_json(&stale_path).expect("stale goal remains on disk");
+    assert_eq!(stale_after["status"], json!("active"));
+}
+
+struct ForegroundDaemonGuard {
+    child: Option<tokio::process::Child>,
+}
+
+impl ForegroundDaemonGuard {
+    fn new(child: tokio::process::Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    async fn wait_for_clean_exit(mut self, timeout: Duration) -> std::process::ExitStatus {
+        let mut child = self.child.take().expect("daemon child present");
+        match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(err)) => panic!("failed waiting for auto-started daemon: {err}"),
+            Err(_) => {
+                self.child = Some(child);
+                panic!("auto-started daemon did not exit within idle_timeout_secs");
+            }
+        }
+    }
+}
+
+impl Drop for ForegroundDaemonGuard {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        if let Some(pid) = child.id() {
+            _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+async fn open_session_in_workdir(client: &mut ox_daemon::DaemonClient, workdir: &Path) -> String {
+    let created = client
+        .call(
+            "session/new",
+            json!({ "cwd": workdir.display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    created["sessionId"].as_str().expect("sessionId").to_owned()
+}
+
+async fn invoke_goal_command(
+    client: &mut ox_daemon::DaemonClient,
+    session_id: &str,
+    args: &str,
+) -> SessionInvokePluginCommandResult {
+    client
+        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
+            session_id: session_id.to_owned(),
+            plugin: "ox-plugin-goal".to_owned(),
+            command: "goal".to_owned(),
+            args: args.to_owned(),
+            render: None,
+        })
+        .await
+        .expect("invoke /goal")
+}
+
+fn goal_state_path(root: &Path, session_id: &str) -> PathBuf {
+    root.join("xdg_state")
+        .join("ox")
+        .join("goals")
+        .join(format!("{session_id}.json"))
+}
+
+async fn wait_for_goal_status_and_idle_hooks(
+    root: &Path,
+    socket_path: &Path,
+    goal_path: &Path,
+    expected_status: &str,
+    timeout_secs: u64,
+) {
+    wait_until(
+        Duration::from_secs(timeout_secs),
+        "goal status transition and activeStandingHooks == 0",
+        || async {
+            let Some(state) = read_goal_state_json(goal_path) else {
+                return false;
+            };
+            if state["status"] != json!(expected_status) {
+                return false;
+            }
+            let status = fetch_daemon_status(root, socket_path).await;
+            status["status"]["activeStandingHooks"] == json!(0)
+        },
+    )
+    .await;
+}
+
+async fn wait_until<F, Fut>(timeout: Duration, label: &str, mut predicate: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if predicate().await {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {label}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn read_goal_state_json(path: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+async fn stop_isolated_daemon_gracefully(workdir: &Path, socket_path: &Path) {
+    let mut stop_cmd = isolated_ox_cmd(workdir);
+    stop_cmd.args([
+        "daemon",
+        "stop",
+        "--socket",
+        &socket_path.display().to_string(),
+    ]);
+    let out = run_blocking_output(stop_cmd, "ox daemon stop").await;
+    assert!(
+        out.status.success(),
+        "graceful daemon stop failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

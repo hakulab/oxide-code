@@ -73,7 +73,7 @@ Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (defa
 attached_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
 ```
 
-Plugins with active standing hooks (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals) report active work to the daemon so an auto-started daemon stays alive while background work is armed. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
+Plugins with active standing hooks (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals in live sessions) report active work to the daemon so an auto-started daemon stays alive while background work is armed. `ox-plugin-goal` pauses active goals on session close and starts with zero standing state on restart so stale goal files never block idle shutdown. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
 
 ## Detached Permission Policy
 

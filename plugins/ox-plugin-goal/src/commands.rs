@@ -144,22 +144,13 @@ fn take_flag_value<'a>(
 }
 
 /// Executes a `/goal` command invocation against `store` and `config`.
-pub fn execute_goal_command(
+pub(crate) fn execute_goal_command(
     params: &CommandInvokeParams,
     config: &GoalConfig,
     store: &GoalStore,
-    workspace: Option<&str>,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
     let session_id = trim_non_empty(params.context.session_id.as_deref())
         .ok_or_else(|| anyhow!("cannot manage a goal without an active session_id"))?;
-    let effective_workspace = workspace.map(str::to_owned).or_else(|| {
-        params
-            .context
-            .cwd
-            .as_ref()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.to_string_lossy().into_owned())
-    });
 
     match parse_goal_command(&params.args)? {
         GoalCommand::Status => cmd_status(session_id, store),
@@ -169,14 +160,7 @@ pub fn execute_goal_command(
         GoalCommand::Start {
             objective,
             overrides,
-        } => cmd_start(
-            session_id,
-            &objective,
-            config,
-            store,
-            overrides,
-            effective_workspace,
-        ),
+        } => cmd_start(session_id, &objective, config, store, overrides),
     }
 }
 
@@ -314,10 +298,8 @@ fn cmd_start(
     config: &GoalConfig,
     store: &GoalStore,
     overrides: GoalBudgetOverrides,
-    workspace: Option<String>,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
-    let mut state = GoalState::new(objective.to_owned(), config, overrides, now_epoch_ms());
-    state.workspace = workspace;
+    let state = GoalState::new(objective.to_owned(), config, overrides, now_epoch_ms());
     store.save(session_id, &state)?;
 
     let effect = GoalLifecycleEffect::Activated {
@@ -520,7 +502,7 @@ mod tests {
         let config = GoalConfig::default();
 
         let (_, empty_clear_effect) =
-            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store)
                 .expect("clear when absent");
         assert_eq!(empty_clear_effect, GoalLifecycleEffect::None);
 
@@ -531,7 +513,6 @@ mod tests {
             ),
             &config,
             &store,
-            None,
         )
         .expect("start");
         assert_eq!(start_out.mode, PluginCommandOutputMode::Prompt);
@@ -542,14 +523,14 @@ mod tests {
         ));
 
         let (status_out, _) =
-            execute_goal_command(&invoke("status", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("status", Some("session-1")), &config, &store)
                 .expect("status");
         assert_eq!(status_out.mode, PluginCommandOutputMode::Markdown);
         assert!(status_out.content.contains("Ship feature X"));
         assert!(status_out.content.contains("`active`"));
 
         let (pause_out, pause_effect) =
-            execute_goal_command(&invoke("pause", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("pause", Some("session-1")), &config, &store)
                 .expect("pause");
         assert_eq!(pause_out.mode, PluginCommandOutputMode::System);
         assert!(matches!(
@@ -566,7 +547,7 @@ mod tests {
         );
 
         let (resume_out, resume_effect) =
-            execute_goal_command(&invoke("resume", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("resume", Some("session-1")), &config, &store)
                 .expect("resume");
         assert_eq!(resume_out.mode, PluginCommandOutputMode::Prompt);
         assert!(matches!(
@@ -583,7 +564,7 @@ mod tests {
         );
 
         let (clear_out, clear_effect) =
-            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store, None)
+            execute_goal_command(&invoke("clear", Some("session-1")), &config, &store)
                 .expect("clear");
         assert_eq!(clear_out.mode, PluginCommandOutputMode::System);
         assert!(matches!(
@@ -613,13 +594,9 @@ mod tests {
             state.status = terminal;
             store.save("session-term", &state).expect("save terminal");
 
-            let (out, effect) = execute_goal_command(
-                &invoke("resume", Some("session-term")),
-                &config,
-                &store,
-                None,
-            )
-            .expect("resume terminal");
+            let (out, effect) =
+                execute_goal_command(&invoke("resume", Some("session-term")), &config, &store)
+                    .expect("resume terminal");
             assert_eq!(out.mode, PluginCommandOutputMode::System);
             assert!(out.content.contains("cannot be resumed"));
             assert_eq!(effect, GoalLifecycleEffect::None);
@@ -643,13 +620,9 @@ mod tests {
         paused.consecutive_errors = 4;
         store.save("session-paused", &paused).expect("save paused");
 
-        let (out, effect) = execute_goal_command(
-            &invoke("resume", Some("session-paused")),
-            &config,
-            &store,
-            None,
-        )
-        .expect("resume paused");
+        let (out, effect) =
+            execute_goal_command(&invoke("resume", Some("session-paused")), &config, &store)
+                .expect("resume paused");
         assert_eq!(out.mode, PluginCommandOutputMode::Prompt);
         assert!(matches!(effect, GoalLifecycleEffect::Activated { .. }));
 
