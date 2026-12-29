@@ -1,3 +1,5 @@
+//! Background task records, compact elapsed formatting, and bounded preview buffers.
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -10,9 +12,8 @@ use crate::app::events::cancel_running_tool_calls;
 use crate::app::{TaskId, TaskState, ToolCallStatus, TrackedEntries, TranscriptEntry};
 use crate::sanitize_single_line_text;
 
-pub const MAX_TASK_PREVIEW_ENTRIES: usize = 128;
-
-pub const MAX_TASK_PREVIEW_BYTES: usize = 128 * 1024;
+pub(in crate::app) const MAX_TASK_PREVIEW_ENTRIES: usize = 128;
+pub(in crate::app) const MAX_TASK_PREVIEW_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskKind {
@@ -50,7 +51,7 @@ pub struct BackgroundTaskRecord {
 }
 
 impl BackgroundTaskRecord {
-    pub(crate) fn from_snapshot_at(snapshot: TeammateSnapshot, now: Instant) -> Self {
+    pub(super) fn from_snapshot_at(snapshot: TeammateSnapshot, now: Instant) -> Self {
         let state = map_teammate_state(snapshot.state);
         let finished_at = state.is_finished().then_some(now);
         Self {
@@ -76,7 +77,7 @@ impl BackgroundTaskRecord {
         }
     }
 
-    pub(crate) fn from_plugin_started_at(
+    pub(super) fn from_plugin_started_at(
         plugin_name: String,
         params: TaskStartedParams,
         now: Instant,
@@ -394,7 +395,7 @@ pub(super) fn last_non_empty_line(text: &str) -> Option<String> {
     text.lines().rev().find_map(sanitize_single_line_text)
 }
 
-pub(super) fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
+fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
     match entry {
         TranscriptEntry::User(message) => message.byte_len(),
         TranscriptEntry::Thinking(s)
@@ -454,7 +455,7 @@ fn notification_metadata_bytes(item: &BackgroundNotification) -> usize {
     }
 }
 
-pub(super) fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
+fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
     match entry {
         TranscriptEntry::User(message) => message.truncate_to_bytes(max_bytes),
         TranscriptEntry::Thinking(s)
@@ -521,10 +522,184 @@ fn truncate_tail_utf8(s: &mut String, max_bytes: usize) {
     s.drain(..start);
 }
 
-pub(super) fn truncate_head_utf8(s: &mut String, max_bytes: usize) {
+fn truncate_head_utf8(s: &mut String, max_bytes: usize) {
     if s.len() <= max_bytes {
         return;
     }
     let end = s.floor_char_boundary(max_bytes);
     s.truncate(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use ox_core::message::{AttachmentSource, ContentBlock};
+    use ox_core::plugin::TaskStartedParams;
+
+    use super::{
+        BackgroundTaskRecord, transcript_entry_bytes, truncate_entry_to_bytes, truncate_head_utf8,
+    };
+    use crate::app::{ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart};
+
+    #[test]
+    fn from_plugin_started_falls_back_from_blank_label_to_kind_then_task_id() {
+        let now = Instant::now();
+        let with_kind = BackgroundTaskRecord::from_plugin_started_at(
+            "demo".into(),
+            TaskStartedParams {
+                task_id: "task-1".into(),
+                kind: "build".into(),
+                label: "   ".into(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+                session_id: None,
+            },
+            now,
+        );
+        assert_eq!(with_kind.name, "build");
+
+        let with_id_fallback = BackgroundTaskRecord::from_plugin_started_at(
+            "demo".into(),
+            TaskStartedParams {
+                task_id: "task-2".into(),
+                kind: " \t ".into(),
+                label: String::new(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+                session_id: None,
+            },
+            now,
+        );
+        assert_eq!(with_id_fallback.name, "task-2");
+    }
+
+    #[test]
+    fn truncate_entry_to_bytes_and_head_utf8_preserve_multibyte_char_boundaries() {
+        let mut head = "é🦀abc".to_owned();
+        truncate_head_utf8(&mut head, 5);
+        assert_eq!(head, "é");
+
+        let mut assistant = TranscriptEntry::Assistant("aé🦀z".into());
+        truncate_entry_to_bytes(&mut assistant, 5);
+        assert_eq!(assistant, TranscriptEntry::Assistant("🦀z".into()));
+
+        let mut tool = TranscriptEntry::ToolCall {
+            id: "1".into(),
+            name: "t".into(),
+            arguments: "é🦀".into(),
+            summary: None,
+            status: ToolCallStatus::Ok("🦀ok".into()),
+            display: None,
+            started_at: None,
+            duration: None,
+        };
+        truncate_entry_to_bytes(&mut tool, 8);
+        match tool {
+            TranscriptEntry::ToolCall {
+                arguments,
+                status: ToolCallStatus::Ok(out),
+                ..
+            } => {
+                assert_eq!(arguments, "é🦀");
+                assert_eq!(out, "");
+            }
+            other => panic!("unexpected tool entry: {other:?}"),
+        }
+
+        let mut running_tool = TranscriptEntry::ToolCall {
+            id: "1".into(),
+            name: "t".into(),
+            arguments: "ab".into(),
+            summary: None,
+            status: ToolCallStatus::Running(Some("é🦀".into())),
+            display: None,
+            started_at: None,
+            duration: None,
+        };
+        assert_eq!(transcript_entry_bytes(&running_tool), 10);
+        truncate_entry_to_bytes(&mut running_tool, 8);
+        assert_eq!(transcript_entry_bytes(&running_tool), 6);
+        assert!(matches!(
+            &running_tool,
+            TranscriptEntry::ToolCall {
+                status: ToolCallStatus::Running(Some(progress)),
+                ..
+            } if progress == "é"
+        ));
+
+        let mut shell = TranscriptEntry::Shell {
+            command: "cmd".into(),
+            output: "x🦀y".into(),
+            exit_code: None,
+            injected: false,
+        };
+        truncate_entry_to_bytes(&mut shell, 8);
+        assert_eq!(
+            shell,
+            TranscriptEntry::Shell {
+                command: "cmd".into(),
+                output: "🦀y".into(),
+                exit_code: None,
+                injected: false,
+            }
+        );
+    }
+
+    #[test]
+    fn user_message_truncate_to_bytes_handles_attachments_and_multibyte_boundaries() {
+        let img = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("a.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "AAAA".into(),
+            },
+        };
+
+        let mut user = TranscriptEntry::User(UserMessage::from_blocks(&[
+            img.clone(),
+            ContentBlock::Text {
+                text: "aé🦀z".into(),
+            },
+        ]));
+        assert!(transcript_entry_bytes(&user) > 5);
+        truncate_entry_to_bytes(&mut user, 5);
+        assert!(transcript_entry_bytes(&user) <= 5);
+        assert_eq!(user, TranscriptEntry::User("🦀z".into()));
+
+        // Partial-excess attachment drop preserves trailing text intact.
+        let mut att_drop =
+            UserMessage::from_blocks(&[img.clone(), ContentBlock::Text { text: " ok".into() }]);
+        assert_eq!(att_drop.byte_len(), 17);
+        att_drop.truncate_to_bytes(10);
+        assert_eq!(att_drop, UserMessage::from_text(" ok".into()));
+
+        // Mid-multibyte excess rounds up via `ceil_char_boundary`, and full drain leaves empty.
+        let mut multibyte = UserMessage::from_text("é🦀".into());
+        multibyte.truncate_to_bytes(5);
+        assert_eq!(multibyte, UserMessage::from_text("🦀".into()));
+        multibyte.truncate_to_bytes(3);
+        assert!(multibyte.is_empty());
+
+        // Partial leading-text truncation keeps a surviving trailing attachment.
+        let mut keep_att = UserMessage::from_blocks(&[
+            ContentBlock::Text {
+                text: "prefix ".into(),
+            },
+            img,
+        ]);
+        keep_att.truncate_to_bytes(17);
+        assert_eq!(
+            keep_att.parts(),
+            &[
+                UserMessagePart::Text("ix ".into()),
+                UserMessagePart::Attachment {
+                    media_type: "image/png".into(),
+                    filename: Some("a.png".into()),
+                },
+            ]
+        );
+    }
 }

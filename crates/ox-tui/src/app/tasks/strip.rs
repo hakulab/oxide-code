@@ -1,3 +1,5 @@
+//! Background task strip ordering, selection, and finished-group state.
+
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::mem;
@@ -5,14 +7,14 @@ use std::time::Instant;
 
 use ox_core::agent::AgentEvent;
 use ox_core::plugin::PluginTaskEvent;
-use ox_core::subagent::TeamEvent;
+use ox_core::subagent::{TeammateSnapshot, TeammateState};
 
 use super::BackgroundTaskRecord;
 use crate::app::{TaskId, TaskState};
 use crate::render::markdown::MarkdownCache;
 use crate::render::transcript_cache::TranscriptRenderCache;
 
-pub const MAX_FINISHED_TASKS: usize = 6;
+pub(in crate::app) const MAX_FINISHED_TASKS: usize = 6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FinishedTaskCounts {
@@ -239,53 +241,44 @@ impl BackgroundTaskStripState {
         removed
     }
 
-    pub(super) fn apply_team_event_at(
+    pub(super) fn apply_subagent_spawned(
         &mut self,
-        event: TeamEvent,
+        snapshot: TeammateSnapshot,
         now: Instant,
     ) -> (Option<TaskId>, Vec<TaskId>) {
-        match event {
-            TeamEvent::Spawned(snapshot) => {
-                let prev = self.capture_selection();
-                let mut record = BackgroundTaskRecord::from_snapshot_at(snapshot, now);
-                if record.is_finished() {
-                    record.finished_seq = Some(self.take_finished_seq());
-                }
-                let replaced = self.upsert_record(record);
-                let evicted = self.sort_records_preserving_selection(prev);
-                (replaced, evicted)
-            }
-
-            TeamEvent::StateChanged {
-                name,
-                model,
-                state,
-                turns,
-                session_id,
-            } => {
-                let prev = self.capture_selection();
-                let target_id = TaskId::Subagent(name);
-                let Some(idx) = self.records.iter().position(|r| r.id == target_id) else {
-                    return (None, Vec::new());
-                };
-                self.records[idx].apply_state_change(model, state, turns, session_id, now);
-                if self.records[idx].is_finished() {
-                    if self.records[idx].finished_seq.is_none() {
-                        self.records[idx].finished_seq = Some(self.take_finished_seq());
-                    }
-                } else {
-                    self.records[idx].finished_seq = None;
-                }
-                let evicted = self.sort_records_preserving_selection(prev);
-                (None, evicted)
-            }
-
-            TeamEvent::AgentEvent { name, event } => {
-                self.apply_subagent_agent_event(&name, &event);
-                (None, Vec::new())
-            }
-            TeamEvent::TurnCost { .. } => (None, Vec::new()),
+        let prev = self.capture_selection();
+        let mut record = BackgroundTaskRecord::from_snapshot_at(snapshot, now);
+        if record.is_finished() {
+            record.finished_seq = Some(self.take_finished_seq());
         }
+        let replaced = self.upsert_record(record);
+        let evicted = self.sort_records_preserving_selection(prev);
+        (replaced, evicted)
+    }
+
+    pub(super) fn apply_subagent_state_change(
+        &mut self,
+        name: String,
+        model: String,
+        state: TeammateState,
+        turns: usize,
+        session_id: Option<String>,
+        now: Instant,
+    ) -> Vec<TaskId> {
+        let prev = self.capture_selection();
+        let target_id = TaskId::Subagent(name);
+        let Some(idx) = self.records.iter().position(|r| r.id == target_id) else {
+            return Vec::new();
+        };
+        self.records[idx].apply_state_change(model, state, turns, session_id, now);
+        if self.records[idx].is_finished() {
+            if self.records[idx].finished_seq.is_none() {
+                self.records[idx].finished_seq = Some(self.take_finished_seq());
+            }
+        } else {
+            self.records[idx].finished_seq = None;
+        }
+        self.sort_records_preserving_selection(prev)
     }
 
     pub(super) fn apply_subagent_agent_event(&mut self, name: &str, event: &AgentEvent) {

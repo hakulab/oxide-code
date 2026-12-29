@@ -1,3 +1,5 @@
+//! Bottom-anchored and top-anchored vertical scroll state with render-time clamping.
+
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -5,8 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
 
-/// Bottom-anchored vertical scroll state (`0` = bottom) with interior mutability for render-time
-/// clamping.
+/// Bottom-anchored scroll state (`0` = bottom) with interior mutability for render-time clamping.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScrollState {
     scroll: Cell<u16>,

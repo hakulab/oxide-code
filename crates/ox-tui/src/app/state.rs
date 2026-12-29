@@ -2,8 +2,6 @@
 
 mod composer;
 mod scroll;
-#[cfg(test)]
-mod tests;
 mod transcript;
 
 use std::borrow::Cow;
@@ -428,3 +426,6 @@ impl Default for PermissionQueue {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

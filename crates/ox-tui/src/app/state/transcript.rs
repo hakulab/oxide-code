@@ -1,3 +1,5 @@
+//! Transcript entries, expansion overrides, and visible-window tracking state.
+
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -327,8 +329,7 @@ impl TrackedEntries {
     }
 }
 
-/// Active transcript view mode with per-entry and Focus group overrides keyed by absolute entry
-/// index.
+/// Active transcript view mode with per-entry and Focus group overrides by absolute entry index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExpandState {
     view: TranscriptViewMode,

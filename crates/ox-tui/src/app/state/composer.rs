@@ -1,3 +1,5 @@
+//! Composer text input, inline attachment tokens, prompt history, and trigger state.
+
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::ContentBlock;
 
@@ -37,16 +39,6 @@ impl Default for ComposerState {
 impl ComposerState {
     pub(in crate::app) const fn is_empty(&self) -> bool {
         self.input.is_empty()
-    }
-
-    fn prune_unreferenced_tokens(&mut self) {
-        let input = &self.input;
-        let history_draft = self.history.draft();
-        let is_referenced = |placeholder: &str| {
-            input.references_substring(placeholder)
-                || history_draft.is_some_and(|draft| draft.contains(placeholder))
-        };
-        self.attachment_store.retain_referenced(is_referenced);
     }
 
     pub(in crate::app) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
@@ -154,6 +146,16 @@ impl ComposerState {
             let combined = format!("{prefix}\n{existing}");
             self.set_input(combined);
         }
+    }
+
+    fn prune_unreferenced_tokens(&mut self) {
+        let input = &self.input;
+        let history_draft = self.history.draft();
+        let is_referenced = |placeholder: &str| {
+            input.references_substring(placeholder)
+                || history_draft.is_some_and(|draft| draft.contains(placeholder))
+        };
+        self.attachment_store.retain_referenced(is_referenced);
     }
 
     fn render_blocks_to_inline_text(
