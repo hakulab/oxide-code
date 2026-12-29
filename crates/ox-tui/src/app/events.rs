@@ -908,25 +908,27 @@ fn apply_tool_result_to_entries(
     }
 }
 
-pub(super) fn latest_running_tool_name(entries: &[TranscriptEntry]) -> Option<&str> {
-    latest_running_tool_name_excluding(entries, None)
+fn latest_running_tool_name(entries: &[TranscriptEntry]) -> Option<&str> {
+    current_turn_running_tools(entries)
+        .next()
+        .map(|(name, _)| name)
 }
 
-pub(super) fn latest_running_tool_name_excluding<'a>(
-    entries: &'a [TranscriptEntry],
-    exclude_call_id: Option<&str>,
-) -> Option<&'a str> {
+/// Yields `(name, started_at)` for each running tool call in the current turn, newest first.
+pub(crate) fn current_turn_running_tools(
+    entries: &[TranscriptEntry],
+) -> impl Iterator<Item = (&str, Option<Instant>)> {
     entries
         .iter()
         .rev()
-        .take_while(|entry| !matches!(entry, TranscriptEntry::User(_)))
-        .find_map(|entry| match entry {
+        .take_while(|entry| !entry.is_user_turn_entry())
+        .filter_map(|entry| match entry {
             TranscriptEntry::ToolCall {
-                id,
                 name,
+                started_at,
                 status: ToolCallStatus::Running(_),
                 ..
-            } if exclude_call_id != Some(id.as_str()) => Some(name.as_str()),
+            } => Some((name.as_str(), *started_at)),
             _ => None,
         })
 }

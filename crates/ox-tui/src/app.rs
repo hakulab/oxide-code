@@ -53,6 +53,7 @@ pub use self::diff_pane::DiffPaneState;
 use self::doctor_inspector::DoctorInspectorState;
 #[cfg(test)]
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
+pub(crate) use self::events::current_turn_running_tools;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 use self::session_view::SessionViews;

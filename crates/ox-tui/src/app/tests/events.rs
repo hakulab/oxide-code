@@ -2137,10 +2137,15 @@ fn concurrent_tool_results_preserve_running_status_until_last_tool_finishes() {
         },
     ];
 
-    for case in cases {
+    for Case {
+        label,
+        starts,
+        results,
+    } in cases
+    {
         let mut app = test_app();
         app.submit_user_message("run tools".into(), Vec::new());
-        for &(id, name) in case.starts {
+        for &(id, name) in starts {
             app.apply_agent_event(AgentEvent::ToolCallStart {
                 id: id.into(),
                 name: name.into(),
@@ -2149,7 +2154,7 @@ fn concurrent_tool_results_preserve_running_status_until_last_tool_finishes() {
             });
         }
 
-        for &(id, name, expected_remaining) in case.results {
+        for &(id, name, expected_remaining) in results {
             app.apply_agent_event(AgentEvent::ToolResult {
                 call_id: id.into(),
                 name: name.into(),
@@ -2165,8 +2170,7 @@ fn concurrent_tool_results_preserve_running_status_until_last_tool_finishes() {
             assert_eq!(
                 app.status(),
                 &expected_status,
-                "case `{}` after result `{id}`",
-                case.label
+                "case `{label}` after result `{id}`"
             );
         }
     }

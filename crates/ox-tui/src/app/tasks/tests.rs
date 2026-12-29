@@ -198,7 +198,13 @@ fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_f
         },
     ];
 
-    for case in cases {
+    for Case {
+        label,
+        first_result,
+        expected_remaining,
+        second_result,
+    } in cases
+    {
         let mut app = spawn_running_subagent_with_tools(
             "worker-1",
             "audit crate",
@@ -208,39 +214,40 @@ fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_f
         app.apply_team_event(TeamEvent::AgentEvent {
             name: "worker-1".into(),
             event: AgentEvent::ToolResult {
-                call_id: case.first_result.0.into(),
-                name: case.first_result.1.into(),
+                call_id: first_result.0.into(),
+                name: first_result.1.into(),
                 content: "ok".into(),
                 is_error: false,
                 display: None,
             },
         });
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-1".into(),
+            event: AgentEvent::TextDelta(String::new()),
+        });
 
         let target = SessionTarget::Subagent("worker-1".into());
         assert_eq!(
             app.tasks.records()[0].state,
-            TaskState::Running(case.expected_remaining.into()),
-            "case `{}` record state after first ToolResult",
-            case.label
+            TaskState::Running(expected_remaining.into()),
+            "case `{label}` record state after first ToolResult"
         );
         assert_eq!(
             app.tasks.records()[0].live_summary().as_deref(),
-            Some(case.expected_remaining),
-            "case `{}` live_summary after first ToolResult",
-            case.label
+            Some(expected_remaining),
+            "case `{label}` live_summary after first ToolResult"
         );
         assert_eq!(
             app.session(&target).expect("worker-1 session").status(),
-            &AppStatus::RunningTool(case.expected_remaining.into()),
-            "case `{}` subagent session status after first ToolResult",
-            case.label
+            &AppStatus::RunningTool(expected_remaining.into()),
+            "case `{label}` subagent session status after first ToolResult"
         );
 
         app.apply_team_event(TeamEvent::AgentEvent {
             name: "worker-1".into(),
             event: AgentEvent::ToolResult {
-                call_id: case.second_result.0.into(),
-                name: case.second_result.1.into(),
+                call_id: second_result.0.into(),
+                name: second_result.1.into(),
                 content: "ok".into(),
                 is_error: false,
                 display: None,
@@ -250,20 +257,17 @@ fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_f
         assert_eq!(
             app.tasks.records()[0].state,
             TaskState::Running(String::new()),
-            "case `{}` record state after final ToolResult",
-            case.label
+            "case `{label}` record state after final ToolResult"
         );
         assert_eq!(
             app.tasks.records()[0].live_summary().as_deref(),
             Some("audit crate"),
-            "case `{}` live_summary falls back to description after final ToolResult",
-            case.label
+            "case `{label}` live_summary falls back to description after final ToolResult"
         );
         assert_eq!(
             app.session(&target).expect("worker-1 session").status(),
             &AppStatus::Thinking,
-            "case `{}` subagent session status after final ToolResult",
-            case.label
+            "case `{label}` subagent session status after final ToolResult"
         );
     }
 }

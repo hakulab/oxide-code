@@ -687,6 +687,33 @@ fn activity_indicator_summarizes_concurrent_tools_and_transitions_on_completion(
         none_remaining.contains("Thinking... (10s)"),
         "expected Thinking after final concurrent tool completes:\n{none_remaining}"
     );
+
+    // A stale running tool before a User turn boundary must not inflate count or elapsed.
+    let mut bounded = test_app();
+    bounded.set_task_clock_override(Some(base));
+    bounded.submit_user_message("prior turn".into(), Vec::new());
+    bounded.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "stale_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "sleep 60" }),
+        summary: Some("sleep 60".into()),
+    });
+    bounded.set_task_clock_override(Some(base + Duration::from_secs(20)));
+    bounded.submit_user_message("current turn".into(), Vec::new());
+    bounded.set_task_clock_override(Some(base + Duration::from_secs(25)));
+    bounded.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "cur_1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({ "path": "src/lib.rs" }),
+        summary: Some("src/lib.rs".into()),
+    });
+    bounded.set_task_clock_override(Some(base + Duration::from_secs(30)));
+    bounded.set_elapsed_turn_secs_override(Some(10));
+    let bounded_screen = render_to_string(&bounded, 80, 12);
+    assert!(
+        bounded_screen.contains("Running read... (turn 10s)"),
+        "prior-turn running tool must not inflate count or max elapsed:\n{bounded_screen}"
+    );
 }
 
 #[test]

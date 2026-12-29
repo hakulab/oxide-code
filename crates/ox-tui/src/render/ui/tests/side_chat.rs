@@ -380,6 +380,95 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
 }
 
 #[test]
+fn side_chat_activity_indicator_summarizes_concurrent_tools_and_transitions_on_completion() {
+    let base = Instant::now();
+    let mut app = test_app().with_messages(vec![Message::user("main")]);
+    app.set_task_clock_override(Some(base));
+    app.open_side_chat(None, "Concurrent tools".into(), app.messages().to_vec(), 1);
+    app.handle_paste("check repo".into());
+    _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
+
+    app.set_task_clock_override(Some(base + Duration::from_secs(1)));
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({ "path": "src/lib.rs" }),
+        summary: Some("src/lib.rs".into()),
+    });
+    app.set_task_clock_override(Some(base + Duration::from_secs(7)));
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "grep".into(),
+        arguments: serde_json::json!({ "pattern": "main" }),
+        summary: Some("main".into()),
+    });
+
+    app.set_task_clock_override(Some(base + Duration::from_secs(10)));
+    let two_reconciled = render_to_string(&app, 150, 24);
+    assert!(
+        two_reconciled.contains("Running 2 tools... (10s)"),
+        "expected earliest tool elapsed (9s) to reconcile with side turn (10s):\n{two_reconciled}"
+    );
+
+    app.apply_side_chat_event(AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "read".into(),
+        content: "fn main() {}".into(),
+        is_error: false,
+        display: None,
+    });
+    let one_remaining = render_to_string(&app, 150, 24);
+    assert!(
+        one_remaining.contains("Running grep... (turn 10s)"),
+        "expected remaining single tool label with 3s vs 10s elapsed:\n{one_remaining}"
+    );
+
+    app.apply_side_chat_event(AgentEvent::ToolResult {
+        call_id: "c2".into(),
+        name: "grep".into(),
+        content: "src/lib.rs:1".into(),
+        is_error: false,
+        display: None,
+    });
+    let none_remaining = render_to_string(&app, 150, 24);
+    assert!(
+        none_remaining.contains("Thinking... (10s)"),
+        "expected Thinking after final concurrent side-chat tool completes:\n{none_remaining}"
+    );
+
+    app.apply_side_chat_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("check repo"), Message::assistant("done")],
+    });
+
+    let turn2 = base + Duration::from_secs(20);
+    app.set_task_clock_override(Some(turn2));
+    app.handle_paste("check again".into());
+    _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
+    app.set_task_clock_override(Some(turn2 + Duration::from_secs(4)));
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "c3".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({ "path": "Cargo.toml" }),
+        summary: Some("Cargo.toml".into()),
+    });
+    app.set_task_clock_override(Some(turn2 + Duration::from_secs(6)));
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "c4".into(),
+        name: "grep".into(),
+        arguments: serde_json::json!({ "pattern": "ox" }),
+        summary: Some("ox".into()),
+    });
+    app.set_task_clock_override(Some(turn2 + Duration::from_secs(10)));
+    let two_diverged = render_to_string(&app, 150, 24);
+    assert!(
+        two_diverged.contains("Running 2 tools... (turn 10s)"),
+        "expected `(turn 10s)` when side turn exceeds earliest tool elapsed (6s) by >= 2s:\n{two_diverged}"
+    );
+}
+
+#[test]
 fn side_chat_done_and_error_finalize_orphaned_running_tool_calls() {
     let start = Instant::now();
     let mut app = test_app().with_messages(vec![Message::user("main")]);
