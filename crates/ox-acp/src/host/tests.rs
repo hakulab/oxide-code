@@ -994,10 +994,15 @@ async fn stop_hook_enqueue_prompt_with_steer_if_busy_false_runs_next_turn() {
     let dir = TempDir::new().expect("tempdir");
     let host_slot: Arc<OnceLock<Weak<SessionHost>>> = Arc::new(OnceLock::new());
     let stop_calls = Arc::new(AtomicUsize::new(0));
+    let second_stop_done = Arc::new(Notify::new());
     let wire_calls = Arc::new(AtomicUsize::new(0));
 
-    let (plugin_client, plugin_server) =
-        spawn_stop_enqueue_plugin(Arc::clone(&host_slot), Arc::clone(&stop_calls)).await;
+    let (plugin_client, plugin_server) = spawn_stop_enqueue_plugin(
+        Arc::clone(&host_slot),
+        Arc::clone(&stop_calls),
+        Arc::clone(&second_stop_done),
+    )
+    .await;
 
     let factory_dir = dir.path().to_path_buf();
     let factory_wire_calls = Arc::clone(&wire_calls);
@@ -1050,6 +1055,10 @@ async fn stop_hook_enqueue_prompt_with_steer_if_busy_false_runs_next_turn() {
         .expect("sessionId")
         .to_owned();
 
+    let second_stop_wait = second_stop_done.notified();
+    tokio::pin!(second_stop_wait);
+    second_stop_wait.as_mut().enable();
+
     write_test_rpc(
         &mut writer,
         &json!({
@@ -1065,6 +1074,9 @@ async fn stop_hook_enqueue_prompt_with_steer_if_busy_false_runs_next_turn() {
     .await;
 
     wait_for_broadcast_texts(&mut reader, &["round-1-reply", "round-2-reply"]).await;
+    tokio::time::timeout(Duration::from_secs(5), second_stop_wait)
+        .await
+        .expect("timed out waiting for second Stop hook");
     assert_eq!(stop_calls.load(Ordering::SeqCst), 2);
     assert_eq!(wire_calls.load(Ordering::SeqCst), 1);
 
@@ -1116,6 +1128,7 @@ impl HostCallback for StopEnqueueHostCallback {
 async fn spawn_stop_enqueue_plugin(
     host_slot: Arc<OnceLock<Weak<SessionHost>>>,
     stop_calls: Arc<AtomicUsize>,
+    second_stop_done: Arc<Notify>,
 ) -> (Arc<PluginClient>, tokio::task::JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (client_read, client_write) = tokio::io::split(client_io);
@@ -1145,11 +1158,13 @@ async fn spawn_stop_enqueue_plugin(
                     }
                     "hook/invoke" => {
                         let stops = Arc::clone(&stop_calls);
+                        let second_stop_done = Arc::clone(&second_stop_done);
                         let peer = peer.clone();
                         ConcurrentAction::Spawn(Box::pin(async move {
                             let input: HookInput =
                                 serde_json::from_value(params).expect("decode hook input");
-                            if stops.fetch_add(1, Ordering::SeqCst) == 0 {
+                            let call_num = stops.fetch_add(1, Ordering::SeqCst);
+                            if call_num == 0 {
                                 let enq = HostEnqueuePromptParams {
                                     prompt: "continue round 2".to_owned(),
                                     session_id: input.session_id,
@@ -1163,6 +1178,8 @@ async fn spawn_stop_enqueue_plugin(
                                     .expect("enqueue_prompt ok");
                                 assert!(reply.accepted);
                                 assert_eq!(reply.delivery, EnqueueDelivery::StartedTurn);
+                            } else if call_num == 1 {
+                                second_stop_done.notify_one();
                             }
                             Response::ok_serialize(id, &PluginHookResult::default())
                         }))
