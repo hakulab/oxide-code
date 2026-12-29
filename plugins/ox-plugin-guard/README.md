@@ -41,7 +41,7 @@ When a rule fails with an error, timeout, or malformed verdict, `ox-plugin-guard
 
 - A `guard.toml` file exists in `$XDG_CONFIG_HOME/ox/guard.toml` or a trusted `<workdir>/.ox/guard.toml`. `ox` passes `$XDG_CONFIG_HOME/ox/guard.toml` via `--config` (Layer 1) and trusted `<workdir>/.ox/guard.toml` via `--overlay` (Layer 2 non-weakening).
 - A top-level `[guard]` table is present in `config.toml` (set `enabled = false` inside `[guard]` to opt out).
-- Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "guard"`.
+- Inline `[[plugins]]` configuration sets a non-empty `config` table or `enabled = true` for `name = "guard"`.
 
 To point to one or more custom config paths (layered in order):
 

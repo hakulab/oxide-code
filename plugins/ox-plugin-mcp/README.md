@@ -27,7 +27,7 @@ After the model loads a tool's schema, `ox` includes it in subsequent turns. Dur
 
 - `mcp.toml` or `mcp.json` exists in an auto-discovered path (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`).
 - A top-level `[mcp]` table is present in `config.toml` (set `enabled = false` inside `[mcp]` to opt out).
-- Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "mcp"`.
+- Inline `[[plugins]]` configuration sets a non-empty `config` table or `enabled = true` for `name = "mcp"`.
 
 To override discovery or point to a custom config path, add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
 

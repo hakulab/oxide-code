@@ -325,7 +325,7 @@ async fn initialize_does_not_emit_disk_standing_state_and_enforces_overlay_and_v
         .load("session-clamped")
         .expect("load from trusted dir")
         .expect("state saved in trusted dir, not overlay state_dir");
-    assert_eq!(saved.max_rounds, 15);
+    assert_eq!(saved.max_rounds, Some(15));
     assert_eq!(saved.max_cost_usd, Some(2.0));
     assert_eq!(
         harness.standing_states.last().map(|s| s.active_count),
@@ -576,7 +576,7 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
     round_capped.status = GoalStatus::Active;
     round_capped.max_cost_usd = None;
     round_capped.rounds_started = 10;
-    round_capped.max_rounds = 10;
+    round_capped.max_rounds = Some(10);
     store.save("session-cost", &round_capped).expect("save");
     assert_budget_cap(&mut harness, &store, "session-cost", "round budget reached").await;
 
@@ -584,7 +584,7 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
     time_capped.status = GoalStatus::Active;
     time_capped.rounds_started = 0;
     time_capped.started_at_ms = 0;
-    time_capped.max_duration_secs = 60;
+    time_capped.max_duration_secs = Some(60);
     store.save("session-cost", &time_capped).expect("save");
     assert_budget_cap(
         &mut harness,

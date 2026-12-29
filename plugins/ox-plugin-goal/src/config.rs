@@ -7,12 +7,6 @@ use anyhow::{Context as _, Result, bail};
 use ox_protocol::plugin::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 
-/// Default maximum verification rounds per goal run.
-pub const DEFAULT_MAX_ROUNDS: u32 = 50;
-
-/// Default maximum wall-clock duration per goal run in seconds (24 hours).
-pub const DEFAULT_MAX_DURATION_SECS: u64 = 86_400;
-
 /// Default cooldown delay in seconds before invoking the goal verifier.
 pub const DEFAULT_COOLDOWN_SECS: u64 = 5;
 
@@ -118,10 +112,11 @@ impl CompletenessGateConfig {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoalConfig {
-    /// Default maximum verification rounds per goal run.
+    /// Optional default maximum verification rounds per goal run (`None` means unlimited).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<u32>,
-    /// Default maximum wall-clock duration in seconds per goal run.
+    /// Optional default maximum wall-clock duration in seconds per goal run (`None` means
+    /// unlimited).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_duration_secs: Option<u64>,
     /// Optional default maximum cumulative session cost in USD per goal run.
@@ -247,12 +242,16 @@ impl GoalConfig {
     /// overriding `state_dir`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         if let Some(overlay_rounds) = overlay.max_rounds {
-            let clamped = self.effective_max_rounds().min(overlay_rounds);
-            self.max_rounds = Some(clamped);
+            self.max_rounds = Some(match self.max_rounds {
+                Some(base_rounds) => base_rounds.min(overlay_rounds),
+                None => overlay_rounds,
+            });
         }
         if let Some(overlay_duration) = overlay.max_duration_secs {
-            let clamped = self.effective_max_duration_secs().min(overlay_duration);
-            self.max_duration_secs = Some(clamped);
+            self.max_duration_secs = Some(match self.max_duration_secs {
+                Some(base_duration) => base_duration.min(overlay_duration),
+                None => overlay_duration,
+            });
         }
         if let Some(overlay_cost) = overlay.max_cost_usd {
             self.max_cost_usd = Some(match self.max_cost_usd {
@@ -301,14 +300,14 @@ impl GoalConfig {
         }
     }
 
-    /// Returns the effective default `max_rounds`.
-    pub fn effective_max_rounds(&self) -> u32 {
-        self.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS)
+    /// Returns the effective default `max_rounds` (`None` means unlimited).
+    pub const fn effective_max_rounds(&self) -> Option<u32> {
+        self.max_rounds
     }
 
-    /// Returns the effective default `max_duration_secs`.
-    pub fn effective_max_duration_secs(&self) -> u64 {
-        self.max_duration_secs.unwrap_or(DEFAULT_MAX_DURATION_SECS)
+    /// Returns the effective default `max_duration_secs` (`None` means unlimited).
+    pub const fn effective_max_duration_secs(&self) -> Option<u64> {
+        self.max_duration_secs
     }
 
     /// Returns the effective default `cooldown_secs`.
@@ -359,8 +358,10 @@ mod tests {
         base.merge_override(override_cfg);
         base.validate().expect("merged config must remain valid");
 
-        assert_eq!(base.effective_max_rounds(), 40);
-        assert_eq!(base.effective_max_duration_secs(), 7200);
+        assert_eq!(base.effective_max_rounds(), Some(40));
+        assert_eq!(base.effective_max_duration_secs(), Some(7200));
+        assert_eq!(GoalConfig::default().effective_max_rounds(), None);
+        assert_eq!(GoalConfig::default().effective_max_duration_secs(), None);
         assert_eq!(base.max_cost_usd, Some(5.0));
         assert_eq!(base.verifier_model.as_deref(), Some("test-model"));
         assert_eq!(base.verifier_profile, None);
@@ -406,6 +407,22 @@ mod tests {
         assert_eq!(base.max_rounds, Some(10));
         assert_eq!(base.max_duration_secs, Some(1_800));
         assert_eq!(base.max_cost_usd, Some(2.0));
+
+        let mut unlimited = GoalConfig::default();
+        unlimited.merge_overlay(GoalConfig {
+            max_rounds: Some(12),
+            max_duration_secs: Some(900),
+            max_cost_usd: Some(1.5),
+            ..GoalConfig::default()
+        });
+        assert_eq!(unlimited.max_rounds, Some(12));
+        assert_eq!(unlimited.max_duration_secs, Some(900));
+        assert_eq!(unlimited.max_cost_usd, Some(1.5));
+
+        unlimited.merge_overlay(GoalConfig::default());
+        assert_eq!(unlimited.max_rounds, Some(12));
+        assert_eq!(unlimited.max_duration_secs, Some(900));
+        assert_eq!(unlimited.max_cost_usd, Some(1.5));
     }
 
     #[test]

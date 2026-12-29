@@ -28,6 +28,10 @@ pub(crate) const DISABLE_OFFICIAL_PLUGINS_TOML: &str = indoc! {r#"
     enabled = false
 
     [[plugins]]
+    name = "goal"
+    enabled = false
+
+    [[plugins]]
     name = "guard"
     enabled = false
 

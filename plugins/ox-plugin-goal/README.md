@@ -11,10 +11,13 @@ nix build '.#ox-plugin-goal'
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-goal` under `name = "goal"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
+`ox` auto-enables `ox-plugin-goal` under `name = "goal"` with `timeout_ms = 0` whenever the binary is installed, and stays idle until `/goal <objective>` is invoked or `[completeness_gate]` is enabled. Set `enabled = false` under `[[plugins]]` to opt out.
 
-- A `goal.toml` file exists in `$XDG_CONFIG_HOME/ox/goal.toml` or a trusted `<workdir>/.ox/goal.toml`. `ox` passes `$XDG_CONFIG_HOME/ox/goal.toml` via `--config` (Layer 1) and trusted `<workdir>/.ox/goal.toml` via `--overlay` (Layer 2).
-- Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "goal"`.
+Optional configuration files are layered automatically when present:
+
+- `$XDG_CONFIG_HOME/ox/goal.toml` is passed via `--config` (Layer 1).
+- Trusted `<workdir>/.ox/goal.toml` is passed via `--overlay` (Layer 2).
+- Inline `[[plugins]].config` for `name = "goal"` merges into Layer 1.
 
 Configuration composes in order:
 
@@ -39,8 +42,8 @@ max_stop_blocks = 3
 
 | Field                       | Type      | Default  | Description                                                                            |
 | --------------------------- | --------- | -------- | -------------------------------------------------------------------------------------- |
-| `max_rounds`                | `integer` | `50`     | Default maximum verification rounds per goal run                                       |
-| `max_duration_secs`         | `integer` | `86400`  | Default maximum wall-clock duration in seconds (24 hours)                              |
+| `max_rounds`                | `integer` | None     | Optional default maximum verification rounds per goal run (unlimited when omitted)     |
+| `max_duration_secs`         | `integer` | None     | Optional default maximum wall-clock duration in seconds (unlimited when omitted)       |
 | `max_cost_usd`              | `number`  | None     | Optional default cumulative session spend cap in USD                                   |
 | `verifier_model`            | `string`  | None     | Verifier model key or wire ID (mutually exclusive with `verifier_profile`)             |
 | `verifier_profile`          | `string`  | None     | Host `[profiles]` name for the verifier (mutually exclusive with `verifier_model`)     |
