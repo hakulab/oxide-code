@@ -21,9 +21,9 @@ use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
     AuthPluginRegistry, ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_DELAY, MAX_RETRY_DELAY,
     MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser, StopReason, Usage,
-    base_retry_delay, build_http_client, build_wire, build_wire_with_auth, collect_sse_chunks,
-    format_http_error, map_sse_error, normalize_media_type, parse_retry_after, retry_delay,
-    retry_delay_with_jitter, send_with_retry, sse_event_stream_from_bytes,
+    build_http_client, build_wire, build_wire_with_auth, collect_sse_chunks, format_http_error,
+    map_sse_error, normalize_media_type, parse_retry_after, retry_backoff_policy, retry_delay,
+    send_with_retry, sse_event_stream_from_bytes,
 };
 use crate::catalog::ModelCatalog;
 use crate::config::{ModelConfig, ProviderConfig, ProviderWire, ProviderWireHints};
@@ -467,43 +467,11 @@ fn parse_retry_after_and_retry_delay_compute_backoff() {
     headers.insert(RETRY_AFTER, HeaderValue::from_static("not-a-number"));
     assert_eq!(parse_retry_after(&headers), None);
 
-    assert_eq!(base_retry_delay(100, 0, None), Duration::from_millis(100));
-    assert_eq!(base_retry_delay(100, 1, None), Duration::from_millis(200));
-    assert_eq!(base_retry_delay(100, 2, None), Duration::from_millis(400));
-    assert_eq!(base_retry_delay(1_000, 10, None), MAX_RETRY_DELAY);
-    assert_eq!(
-        base_retry_delay(100, 0, Some(Duration::from_secs(60))),
-        Duration::from_secs(60)
-    );
-    assert_eq!(
-        base_retry_delay(100, 0, Some(Duration::from_secs(240))),
-        MAX_RETRY_AFTER_DELAY
-    );
-
-    assert_eq!(
-        retry_delay_with_jitter(1_000, 2, None, 0.0),
-        Duration::from_millis(3_000)
-    );
-    assert_eq!(
-        retry_delay_with_jitter(1_000, 2, None, 0.5),
-        Duration::from_millis(4_000)
-    );
-    assert_eq!(
-        retry_delay_with_jitter(1_000, 2, None, 1.0),
-        Duration::from_millis(5_000)
-    );
-    assert_eq!(
-        retry_delay_with_jitter(1_000, 0, Some(Duration::from_secs(60)), 0.0),
-        Duration::from_secs(60)
-    );
-    assert_eq!(
-        retry_delay_with_jitter(1_000, 0, Some(Duration::from_secs(60)), 1.0),
-        Duration::from_secs(75)
-    );
-    assert_eq!(
-        retry_delay_with_jitter(1_000, 0, Some(Duration::from_secs(120)), 1.0),
-        MAX_RETRY_AFTER_DELAY
-    );
+    let policy = retry_backoff_policy(1_000);
+    assert_eq!(policy.base, Duration::from_secs(1));
+    assert_eq!(policy.max, MAX_RETRY_DELAY);
+    assert_eq!(policy.max_retry_after, Some(MAX_RETRY_AFTER_DELAY));
+    assert!(policy.jitter);
 
     let jittered = retry_delay(1_000, 1, None);
     assert!(

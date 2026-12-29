@@ -23,13 +23,13 @@ flowchart TD
   Plugin -->|Success| Wrap["6. Wrap, persist & refresh prompt"]
   Plugin -->|"Transient error (auto)"| Retry("Retries left?")
   Retry -->|"Yes (backoff)"| Plugin
-  Retry -->|No| Breaker["Trip high-water breaker (pause auto)"]
+  Retry -->|No| Cooldown["Enter 60s failure cooldown"]
   Wrap --> NextTurn("Next turn at threshold?")
   NextTurn -->|No| Ready(["Resume turns"])
-  NextTurn -->|"Yes (auto)"| Breaker
+  NextTurn -->|"Yes (auto)"| Breaker["Trip high-water breaker (pause auto)"]
 ```
 
-1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and neither the high-water breaker nor the transient failure cooldown is active), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.

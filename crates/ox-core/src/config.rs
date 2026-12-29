@@ -608,4 +608,21 @@ mod tests {
             "TOML schema error leaked credential: display={display} debug={debug}"
         );
     }
+
+    #[test]
+    fn from_toml_parses_and_validates_max_parallel_tool_calls() {
+        let omitted = Config::from_toml("").expect("empty config");
+        assert_eq!(omitted.max_parallel_tool_calls, None);
+
+        let capped = Config::from_toml("max_parallel_tool_calls = 4").expect("capped config");
+        assert_eq!(capped.max_parallel_tool_calls, Some(4));
+
+        let err = Config::from_toml("max_parallel_tool_calls = 0")
+            .expect_err("zero max_parallel_tool_calls must fail");
+        assert!(
+            err.to_string()
+                .contains("max_parallel_tool_calls must be at least 1"),
+            "unexpected error: {err}"
+        );
+    }
 }

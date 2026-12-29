@@ -1802,23 +1802,22 @@ async fn consecutive_restart_counter_escalates_within_window_and_resets_after_he
         .await
         .expect("initial spawn")
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS])
-        .with_healthy_reset_duration(Duration::from_millis(50))
         .with_lifecycle_sender(lifecycle_tx);
 
-    // First restart starts at attempt 1.
+    // First restart starts at attempt 1; an immediate second restart escalates to attempt 2.
     _ = client
         .ensure_restarted(0, None)
         .await
         .expect("first restart");
-
-    // Immediate second restart within healthy_reset_duration escalates to attempt 2.
     _ = client
         .ensure_restarted(1, None)
         .await
         .expect("second restart within window");
 
-    // Staying healthy past healthy_reset_duration resets the counter back to attempt 1.
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Staying healthy past HEALTHY_RESTART_RESET_DURATION resets the counter back to attempt 1.
+    tokio::time::pause();
+    tokio::time::advance(HEALTHY_RESTART_RESET_DURATION + Duration::from_secs(1)).await;
+    tokio::time::resume();
     _ = client
         .ensure_restarted(2, None)
         .await
@@ -1857,6 +1856,38 @@ async fn consecutive_restart_counter_escalates_within_window_and_resets_after_he
             },
         ]
     );
+
+    // Rapid restarts exhausting the remaining attempts within the healthy window mark the plugin
+    // unavailable on the (MAX_PLUGIN_RESTART_ATTEMPTS + 1)th crash.
+    for generation in 3..=(MAX_PLUGIN_RESTART_ATTEMPTS as u64 + 1) {
+        _ = client
+            .ensure_restarted(generation, None)
+            .await
+            .expect("rapid restart within budget");
+    }
+    while lifecycle_rx.try_recv().is_ok() {}
+
+    let err = client
+        .ensure_restarted(MAX_PLUGIN_RESTART_ATTEMPTS as u64 + 2, None)
+        .await
+        .err()
+        .expect("crash after exhausting rapid restart budget must mark unavailable");
+    assert!(
+        matches!(
+            err,
+            PluginError::Unavailable {
+                ref plugin,
+                attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+                ..
+            } if plugin == "healthy-reset"
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(client.is_unavailable());
+    assert!(matches!(
+        lifecycle_rx.try_recv(),
+        Ok(PluginLifecycleEvent::Unavailable { ref plugin, .. }) if plugin == "healthy-reset"
+    ));
 
     client.shutdown().await.expect("shutdown");
 }

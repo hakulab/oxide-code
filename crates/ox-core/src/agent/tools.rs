@@ -471,7 +471,8 @@ async fn dispatch_parallel_wave(
     let detach = state.detach;
     let concurrency = state
         .max_parallel_tool_calls
-        .map_or_else(|| ready_calls.len().max(1), |cap| cap.max(1));
+        .unwrap_or(ready_calls.len())
+        .max(1);
     let mut in_flight =
         futures_util::stream::iter(ready_calls.into_iter().map(|ready| async move {
             let dispatched = dispatch_allowed_tool(

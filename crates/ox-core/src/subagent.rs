@@ -103,6 +103,7 @@ pub struct AgentSpawner {
     default_system: Option<String>,
     default_max_turns: Option<usize>,
     default_max_stop_blocks: usize,
+    default_max_parallel_tool_calls: Option<usize>,
     default_max_depth: usize,
     default_compaction: CompactionConfig,
     current_depth: usize,
@@ -138,6 +139,7 @@ impl AgentSpawner {
             default_system: None,
             default_max_turns: None,
             default_max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+            default_max_parallel_tool_calls: None,
             default_max_depth: DEFAULT_MAX_DEPTH,
             default_compaction: CompactionConfig::default(),
             current_depth: 0,
@@ -169,6 +171,7 @@ impl AgentSpawner {
         .with_default_system(config.system.clone())
         .with_max_turns(config.max_turns)
         .with_max_stop_blocks(config.max_stop_blocks)
+        .with_max_parallel_tool_calls(config.max_parallel_tool_calls)
         .with_hooks(agent.hooks().clone())
         .with_skills(Arc::clone(agent.skills()));
 
@@ -214,6 +217,14 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_max_stop_blocks(mut self, max_stop_blocks: usize) -> Self {
         self.default_max_stop_blocks = max_stop_blocks;
+        self
+    }
+
+    /// Overrides the default parallel tool-wave concurrency cap for spawned agents (`None` runs
+    /// each parallel wave unbounded).
+    #[must_use]
+    pub fn with_max_parallel_tool_calls(mut self, max_parallel_tool_calls: Option<usize>) -> Self {
+        self.default_max_parallel_tool_calls = max_parallel_tool_calls;
         self
     }
 
@@ -885,6 +896,7 @@ impl AgentSpawner {
         config.pinned_skills.clone_from(&spec.pinned_skills);
         config.max_turns = spec.max_turns.or(self.default_max_turns);
         config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
+        config.max_parallel_tool_calls = self.default_max_parallel_tool_calls;
         config.compaction = self.default_compaction.clone();
         if spec.lifecycle == SpawnLifecycle::OneShot {
             config.compaction.enabled = false;

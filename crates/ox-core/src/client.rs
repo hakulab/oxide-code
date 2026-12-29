@@ -865,42 +865,15 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
+/// Computes the jittered delay before retry `attempt` (0-indexed).
+fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
+    retry_backoff_policy(base_delay_ms).delay(attempt as usize, retry_after)
+}
+
 const fn retry_backoff_policy(base_delay_ms: u64) -> BackoffPolicy {
     BackoffPolicy::new(Duration::from_millis(base_delay_ms), MAX_RETRY_DELAY)
         .with_max_retry_after(MAX_RETRY_AFTER_DELAY)
         .with_jitter()
-}
-
-/// Computes the base delay before retry `attempt` (0-indexed) without jitter, preferring
-/// `retry_after` (capped at [`MAX_RETRY_AFTER_DELAY`]) and otherwise using exponential backoff
-/// capped at [`MAX_RETRY_DELAY`].
-#[cfg(test)]
-const fn base_retry_delay(
-    base_delay_ms: u64,
-    attempt: u32,
-    retry_after: Option<Duration>,
-) -> Duration {
-    retry_backoff_policy(base_delay_ms).base_delay(attempt as usize, retry_after)
-}
-
-/// Applies bounded jitter to [`base_retry_delay`] using a unit sample in `[0.0, 1.0]`.
-#[cfg(test)]
-fn retry_delay_with_jitter(
-    base_delay_ms: u64,
-    attempt: u32,
-    retry_after: Option<Duration>,
-    jitter_unit: f64,
-) -> Duration {
-    retry_backoff_policy(base_delay_ms).delay_with_jitter(
-        attempt as usize,
-        retry_after,
-        jitter_unit,
-    )
-}
-
-/// Computes the jittered delay before retry `attempt` (0-indexed).
-fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
-    retry_backoff_policy(base_delay_ms).delay(attempt as usize, retry_after)
 }
 
 #[cfg(test)]

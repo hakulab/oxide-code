@@ -328,7 +328,8 @@ impl PluginClient {
                     return Ok(RestartPrep::AlreadyRestarted(Arc::clone(&state.transport)));
                 }
                 let now = tokio::time::Instant::now();
-                if now.saturating_duration_since(state.healthy_since) > self.healthy_reset_duration
+                if now.saturating_duration_since(state.healthy_since)
+                    > HEALTHY_RESTART_RESET_DURATION
                 {
                     state.consecutive_restart_failures = 0;
                 }

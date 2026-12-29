@@ -261,7 +261,6 @@ pub struct PluginClient {
     next_id: AtomicU64,
     spawn_source: Option<SpawnSource>,
     restart_backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
-    healthy_reset_duration: Duration,
     lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
     restart_lock: TokioMutex<()>,
     shutdown: CancellationToken,
@@ -383,13 +382,6 @@ impl PluginClient {
         backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
     ) -> Self {
         self.restart_backoffs = backoffs;
-        self
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn with_healthy_reset_duration(mut self, duration: Duration) -> Self {
-        self.healthy_reset_duration = duration;
         self
     }
 
@@ -786,7 +778,6 @@ impl PluginClient {
             next_id: AtomicU64::new(2),
             spawn_source,
             restart_backoffs: DEFAULT_RESTART_BACKOFFS,
-            healthy_reset_duration: HEALTHY_RESTART_RESET_DURATION,
             lifecycle_tx: None,
             restart_lock: TokioMutex::new(()),
             shutdown: CancellationToken::new(),

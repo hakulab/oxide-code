@@ -63,10 +63,7 @@ pub(super) struct AutoCompactionGuard {
 
 impl AutoCompactionGuard {
     pub(super) fn can_attempt(&self) -> bool {
-        self.can_attempt_at(Instant::now())
-    }
-
-    pub(super) fn can_attempt_at(&self, now: Instant) -> bool {
+        let now = Instant::now();
         !self.high_water_locked && self.failure_cooldown_until.is_none_or(|until| now >= until)
     }
 
@@ -76,12 +73,8 @@ impl AutoCompactionGuard {
     }
 
     pub(super) fn trip_failure_cooldown(&mut self) {
-        self.trip_failure_cooldown_at(Instant::now());
-    }
-
-    pub(super) fn trip_failure_cooldown_at(&mut self, now: Instant) {
         self.awaiting_post_compaction_usage = false;
-        self.failure_cooldown_until = Some(now + FAILURE_COOLDOWN);
+        self.failure_cooldown_until = Some(Instant::now() + FAILURE_COOLDOWN);
     }
 
     /// Updates breaker state from the latest turn's `context_fill` against `threshold`.

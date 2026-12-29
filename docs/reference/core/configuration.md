@@ -389,9 +389,9 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 | ---------------------------------- | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                          | `"auto" \| boolean` | `"auto"` | Route local `ox` / `ox chat` and `ox run` via daemon (`"auto"`), always route including `ox acp` (`true`), or never (`false`) |
 | `socket_path`                      | `path`              | None     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`)      |
-| `idle_timeout_secs`                | `integer`           | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks            |
+| `idle_timeout_secs`                | `integer`           | `1800`   | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks            |
 | `detached_permission_policy`       | `string`            | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                          |
-| `detached_permission_timeout_secs` | `integer`           | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                                  |
+| `detached_permission_timeout_secs` | `integer`           | `0`      | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                                  |
 
 See [Daemon] for routing modes, CI fallback, standalone-only flags, socket precedence, idle shutdown, and plugin pooling.
 

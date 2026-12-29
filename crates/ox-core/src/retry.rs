@@ -53,7 +53,7 @@ impl BackoffPolicy {
     pub const fn base_delay(&self, attempt: usize, retry_after: Option<Duration>) -> Duration {
         match retry_after {
             Some(delay) => min_duration(delay, self.effective_max_retry_after()),
-            None => min_duration(mul_pow2(self.base, attempt), self.max),
+            None => mul_pow2(self.base, attempt, self.max),
         }
     }
 
@@ -67,10 +67,19 @@ impl BackoffPolicy {
         }
     }
 
-    /// Computes the delay for zero-based `attempt` using a deterministic `jitter_unit` sample in
-    /// `[0.0, 1.0]`.
+    /// Builds a fixed-size schedule of base exponential backoff delays (`0..N`) without jitter.
     #[must_use]
-    pub fn delay_with_jitter(
+    pub const fn schedule<const N: usize>(&self) -> [Duration; N] {
+        let mut schedule = [Duration::ZERO; N];
+        let mut i = 0;
+        while i < N {
+            schedule[i] = self.base_delay(i, None);
+            i += 1;
+        }
+        schedule
+    }
+
+    fn delay_with_jitter(
         &self,
         attempt: usize,
         retry_after: Option<Duration>,
@@ -86,19 +95,9 @@ impl BackoffPolicy {
             (0.75, 1.25, self.max)
         };
         let scale = min_scale + jitter_unit.clamp(0.0, 1.0) * (max_scale - min_scale);
-        base.mul_f64(scale).min(cap)
-    }
-
-    /// Builds a fixed-size schedule of base exponential backoff delays (`0..N`) without jitter.
-    #[must_use]
-    pub const fn schedule<const N: usize>(&self) -> [Duration; N] {
-        let mut schedule = [Duration::ZERO; N];
-        let mut i = 0;
-        while i < N {
-            schedule[i] = self.base_delay(i, None);
-            i += 1;
-        }
-        schedule
+        Duration::try_from_secs_f64(base.as_secs_f64() * scale)
+            .unwrap_or(cap)
+            .min(cap)
     }
 
     const fn effective_max_retry_after(&self) -> Duration {
@@ -107,23 +106,6 @@ impl BackoffPolicy {
             None => self.max,
         }
     }
-}
-
-const DEFAULT_SECONDS_BACKOFF: BackoffPolicy =
-    BackoffPolicy::new(Duration::from_secs(1), Duration::from_secs(u64::MAX));
-
-/// Computes the exponential backoff delay for zero-based `attempt`: `1s`, `2s`, `4s`, ...
-///
-/// Saturates at `u64::MAX` seconds for large attempt indices.
-#[must_use]
-pub const fn exponential_backoff(attempt: usize) -> Duration {
-    DEFAULT_SECONDS_BACKOFF.base_delay(attempt, None)
-}
-
-/// Builds a fixed-size schedule of exponential backoff delays (`1s`, `2s`, `4s`, ...).
-#[must_use]
-pub const fn exponential_backoff_schedule<const N: usize>() -> [Duration; N] {
-    DEFAULT_SECONDS_BACKOFF.schedule()
 }
 
 const fn min_duration(a: Duration, b: Duration) -> Duration {
@@ -136,16 +118,24 @@ const fn min_duration(a: Duration, b: Duration) -> Duration {
     }
 }
 
-const fn mul_pow2(base: Duration, attempt: usize) -> Duration {
+const fn mul_pow2(base: Duration, attempt: usize, max: Duration) -> Duration {
     if base.is_zero() {
         return Duration::ZERO;
     }
-    let steps = if attempt < 64 { attempt } else { 64 };
-    let mut result = base;
-    let mut i = 0;
-    while i < steps {
-        result = result.saturating_add(result);
-        i += 1;
+    let mut result = min_duration(base, max);
+    let mut remaining = attempt;
+    while remaining > 0 {
+        let next = result.saturating_add(result);
+        if next.as_secs() > max.as_secs()
+            || (next.as_secs() == max.as_secs() && next.subsec_nanos() >= max.subsec_nanos())
+        {
+            return max;
+        }
+        if next.as_secs() == result.as_secs() && next.subsec_nanos() == result.subsec_nanos() {
+            return result;
+        }
+        result = next;
+        remaining -= 1;
     }
     result
 }
@@ -162,10 +152,11 @@ fn random_jitter_unit() -> f64 {
 mod tests {
     use std::time::Duration;
 
-    use super::{BackoffPolicy, exponential_backoff, exponential_backoff_schedule};
+    use super::BackoffPolicy;
 
     #[test]
-    fn exponential_backoff_doubles_per_attempt_and_saturates() {
+    fn backoff_policy_doubles_saturates_and_builds_schedule() {
+        let uncapped = BackoffPolicy::new(Duration::from_secs(1), Duration::from_secs(u64::MAX));
         let cases = [
             (0, Duration::from_secs(1)),
             (1, Duration::from_secs(2)),
@@ -178,11 +169,19 @@ mod tests {
         ];
 
         for (attempt, expected) in cases {
-            assert_eq!(exponential_backoff(attempt), expected, "attempt={attempt}");
+            assert_eq!(
+                uncapped.base_delay(attempt, None),
+                expected,
+                "attempt={attempt}"
+            );
         }
 
+        let subsecond = BackoffPolicy::new(Duration::from_nanos(1), Duration::MAX);
+        assert_eq!(subsecond.base_delay(usize::MAX, None), Duration::MAX);
+
+        let schedule_policy = BackoffPolicy::new(Duration::from_secs(1), Duration::from_secs(16));
         assert_eq!(
-            exponential_backoff_schedule::<5>(),
+            schedule_policy.schedule::<5>(),
             [
                 Duration::from_secs(1),
                 Duration::from_secs(2),
@@ -234,6 +233,10 @@ mod tests {
         assert_eq!(
             policy.delay_with_jitter(0, Some(Duration::from_secs(120)), 1.0),
             Duration::from_secs(120)
+        );
+        assert_eq!(
+            policy.delay_with_jitter(2, None, f64::NAN),
+            Duration::from_secs(60)
         );
     }
 }
