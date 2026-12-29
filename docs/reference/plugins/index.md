@@ -37,7 +37,7 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 `ox` automatically enables core official plugins from a built-in allowlist when their binaries exist beside `ox` or on `PATH`. The TUI manages TUI plugins under their own configuration sections.
 
-Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[guard]` / `[mcp]`), a non-empty inline `[[plugins]].config` table, or `enabled = true` is set:
+Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[mcp]`), a non-empty inline `[[plugins]].config` table, or `enabled = true` is set:
 
 | Name          | Binary                  | Host | Default timeout                            | Auto-enable policy                                                                        |
 | ------------- | ----------------------- | ---- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
@@ -48,7 +48,7 @@ Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_C
 | `tools`       | `ox-plugin-tools`       | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
 | `auth-openai` | `ox-plugin-auth-openai` | Core | Host default (`30000`)                     | Enabled when any provider sets `auth_plugin = "auth-openai"` or `[[plugins]]` declares it |
 | `goal`        | `ox-plugin-goal`        | Core | `timeout_ms = 0`                           | Always enabled when installed (layers optional `goal.toml` configs when present)          |
-| `guard`       | `ox-plugin-guard`       | Core | `timeout_ms = 0`                           | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present           |
+| `guard`       | `ox-plugin-guard`       | Core | `timeout_ms = 0`                           | Always enabled when installed (layers optional `guard.toml` configs when present)         |
 | `mcp`         | `ox-plugin-mcp`         | Core | `timeout_ms = 0`, `startup_timeout_ms = 0` | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present  |
 | `statusline`  | `ox-plugin-statusline`  | TUI  | N/A                                        | Launched by the TUI unless `[statusline].enabled = false` or `command` is set             |
 

@@ -464,7 +464,7 @@ fn resolve_effective_plugins_auto_enables_goal_and_layers_trusted_configs() {
 }
 
 #[test]
-fn resolve_effective_plugins_gates_layered_plugins_on_trust_files_inline_config_and_enabled() {
+fn resolve_effective_plugins_auto_enables_guard_and_layers_trusted_configs() {
     let workdir = TempDir::new().expect("workdir");
     let exe_dir = TempDir::new().expect("exe dir");
     let xdg_dir = TempDir::new().expect("xdg dir");
@@ -479,13 +479,19 @@ fn resolve_effective_plugins_gates_layered_plugins_on_trust_files_inline_config_
         xdg_config_home: Some(xdg_dir.path()),
         referenced_auth_plugins: &[],
     };
-    assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
+    let auto = resolve_effective_plugins_with_ctx(&[], &base_ctx);
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0].name, "guard");
+    assert_eq!(auto[0].command, vec![bin_str.clone()]);
+    assert_eq!(auto[0].timeout_ms, Some(0));
 
     let project_ox = workdir.path().join(".ox");
     std::fs::create_dir_all(&project_ox).expect("create .ox");
     let project_cfg = project_ox.join("guard.toml");
     std::fs::write(&project_cfg, "rules = []\n").expect("write project config");
-    assert_eq!(resolve_effective_plugins_with_ctx(&[], &base_ctx), []);
+    let untrusted = resolve_effective_plugins_with_ctx(&[], &base_ctx);
+    assert_eq!(untrusted.len(), 1);
+    assert_eq!(untrusted[0].command, vec![bin_str.clone()]);
 
     let trusted_ctx = PluginDiscoveryContext {
         trust: TrustDecision::Allowed,
@@ -525,7 +531,7 @@ fn resolve_effective_plugins_gates_layered_plugins_on_trust_files_inline_config_
     assert_eq!(
         layered_resolved[0].command,
         vec![
-            bin_str.clone(),
+            bin_str,
             "--config".to_owned(),
             user_cfg.to_string_lossy().into_owned(),
             "--overlay".to_owned(),
@@ -541,26 +547,6 @@ fn resolve_effective_plugins_gates_layered_plugins_on_trust_files_inline_config_
         resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
         []
     );
-
-    let no_files_ctx = PluginDiscoveryContext {
-        xdg_config_home: None,
-        ..base_ctx
-    };
-    for entry in [
-        PluginConfig {
-            config: json!({ "rules": [{ "event": "Stop", "prompt": "Check." }] }),
-            ..plugin_entry("guard")
-        },
-        PluginConfig {
-            enabled: Some(true),
-            ..plugin_entry("guard")
-        },
-    ] {
-        let resolved = resolve_effective_plugins_with_ctx(&[entry], &no_files_ctx);
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].command, vec![bin_str.clone()]);
-        assert_eq!(resolved[0].timeout_ms, Some(0));
-    }
 }
 
 #[test]

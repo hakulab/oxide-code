@@ -336,7 +336,7 @@ Each `[[plugins]]` entry defines or overrides a stdio JSON-RPC 2.0 plugin proces
 
 Top-level `[mcp]` and `[guard]` tables configure the official MCP and guard plugins directly inside `config.toml`, layering across package roots, `config.toml`, and `config.d/*.toml`.
 
-- Any non-empty table auto-enables its plugin, and setting `enabled = false` opts out.
+- `guard` is auto-enabled when installed, while `mcp` activates when any `[mcp]` setting is present. Set `enabled = false` inside either table to opt out.
 - An explicit `[[plugins]]` entry with the same plugin name overrides the top-level table.
 
 ```toml title="config.toml"
@@ -347,11 +347,7 @@ startup_timeout_ms = 15000
 [mcp.servers.docs]
 url = "https://mcp.example.com/rpc"
 
-[guard.file_edits]
-enabled = true
-
 [guard.auto_classifier]
-enabled = true
 profile = "fast"
 ```
 
@@ -389,9 +385,9 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 | ---------------------------------- | ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                          | `"auto" \| boolean` | `"auto"` | Route local `ox` / `ox chat` and `ox run` via daemon (`"auto"`), always route including `ox acp` (`true`), or never (`false`) |
 | `socket_path`                      | `path`              | None     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`)      |
-| `idle_timeout_secs`                | `integer`           | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks            |
+| `idle_timeout_secs`                | `integer`           | `1800`   | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks            |
 | `detached_permission_policy`       | `string`            | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                          |
-| `detached_permission_timeout_secs` | `integer`           | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                                  |
+| `detached_permission_timeout_secs` | `integer`           | `0`      | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                                  |
 
 See [Daemon] for routing modes, CI fallback, standalone-only flags, socket precedence, idle shutdown, and plugin pooling.
 

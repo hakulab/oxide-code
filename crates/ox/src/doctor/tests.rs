@@ -1384,7 +1384,7 @@ fn check_guard_policy_composes_three_layers_with_non_weakening_overlays_and_dedu
         .find(|e| e.kind == GuardRuleKind::FileEdits)
         .expect("file-edits entry");
     assert_eq!(file_edits.status, PolicyEntryStatus::Active);
-    assert_eq!(file_edits.effective_decision, "allow 1, ask 4, deny 0");
+    assert_eq!(file_edits.effective_decision, "allow 1, ask 5, deny 0");
     assert_eq!(
         file_edits.sources,
         vec![
@@ -1711,13 +1711,42 @@ fn doctor_guard_policy_schema_stays_in_sync_with_ox_plugin_guard() {
         timeout_ms: Some(0),
         startup_timeout_ms: None,
         env: BTreeMap::new(),
-        config: json!({ "file_edits": { "enabled": true } }),
+        config: serde_json::Value::Null,
     };
     let entries = collect_guard_plugin_inventory(&default_plugin, false, std::path::Path::new("."));
     let file_edits_entry = entries
         .iter()
         .find(|e| e.kind == GuardRuleKind::FileEdits)
         .expect("file-edits entry");
+    assert_eq!(file_edits_entry.status, PolicyEntryStatus::Active);
+    assert_eq!(file_edits_entry.sources, vec![PolicySource::BuiltinDefault]);
+    let auto_entry = entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::AutoClassifier)
+        .expect("auto-classifier entry");
+    assert_eq!(auto_entry.status, PolicyEntryStatus::Active);
+    assert_eq!(auto_entry.sources, vec![PolicySource::BuiltinDefault]);
+
+    // Partial Layer 1 [auto_classifier] override preserves enabled = true.
+    let partial_plugin = PluginConfig {
+        config: json!({ "auto_classifier": { "model": TEST_MODEL, "on_error": "block" } }),
+        ..default_plugin.clone()
+    };
+    let partial_entries =
+        collect_guard_plugin_inventory(&partial_plugin, false, std::path::Path::new("."));
+    let partial_auto = partial_entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::AutoClassifier)
+        .expect("partial auto-classifier entry");
+    assert_eq!(partial_auto.status, PolicyEntryStatus::Active);
+    assert_eq!(
+        partial_auto.effective_decision,
+        "llm-classifier (on_error: block)"
+    );
+    assert_eq!(
+        partial_auto.sources,
+        vec![PolicySource::BuiltinDefault, PolicySource::InlineConfig]
+    );
     let mut expected_modes = builtin_file_edits.effective_session_modes();
     expected_modes.sort_by_key(|m| match m {
         SessionMode::Auto => 0,
@@ -1841,7 +1870,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
             overlay_allow_paths: Vec::new(),
         }),
         auto_classifier: Some(AutoClassifierConfig {
-            enabled: true,
+            enabled: Some(true),
             profile: Some("fast".to_owned()),
             model: Some(TEST_MODEL.to_owned()),
             reasoning_effort: Some(ox_core::client::ReasoningEffort::Low),

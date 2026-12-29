@@ -8,8 +8,11 @@
 # out-of-workspace `allow_paths_append`, and `[auto_classifier]` (global-only).
 
 [file_edits]
-enabled = false
+enabled = true
 session_modes = ["manual", "auto"]
 allow_paths = ["$WORKSPACE"]
-ask_paths = ["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]
+ask_paths = ["**/.git/hooks/**", "**/.git/config", "**/.ox/**", "~/.ssh/**"]
 deny_paths = []
+
+[auto_classifier]
+enabled = true

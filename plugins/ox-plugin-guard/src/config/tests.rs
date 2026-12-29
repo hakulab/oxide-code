@@ -466,10 +466,15 @@ fn auto_classifier_validates_settings_even_when_disabled() {
 fn builtin_default_loads_isomorphic_default_toml() {
     let base = GuardConfig::builtin_default();
     assert_eq!(base.rules, Vec::new());
-    assert_eq!(base.auto_classifier, None);
+
+    let auto = base
+        .auto_classifier
+        .as_ref()
+        .expect("default [auto_classifier]");
+    assert!(auto.is_enabled());
 
     let fe = base.file_edits.as_ref().expect("default [file_edits]");
-    assert!(!fe.is_enabled());
+    assert!(fe.is_enabled());
     assert_eq!(
         fe.effective_session_modes(),
         vec![SessionMode::Manual, SessionMode::Auto]
@@ -477,13 +482,104 @@ fn builtin_default_loads_isomorphic_default_toml() {
     assert_eq!(fe.effective_allow_paths(), vec!["$WORKSPACE"]);
     assert_eq!(
         fe.effective_ask_paths(),
-        vec!["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]
+        vec![
+            "**/.git/hooks/**",
+            "**/.git/config",
+            "**/.ox/**",
+            "~/.ssh/**"
+        ]
     );
     assert_eq!(fe.effective_deny_paths(), Vec::<String>::new());
 
     let empty_files = GuardConfig::from_override_files::<&str>(&[]).expect("empty paths");
     assert_eq!(empty_files, base);
-    assert_eq!(empty_files.subscriptions(), Vec::new());
+    let subs = empty_files.subscriptions();
+    assert_eq!(subs.len(), 2);
+    assert_eq!(subs[0].event, HookEvent::PermissionRequest);
+    assert_eq!(subs[0].matchers, vec!["edit", "write"]);
+    assert_eq!(subs[1].event, HookEvent::PermissionRequest);
+    assert_eq!(subs[1].matchers, Vec::<String>::new());
+
+    let compiled = empty_files.compile().expect("compile builtin defaults");
+    assert!(compiled.has_permission_classifier());
+}
+
+#[test]
+fn global_partial_auto_classifier_override_preserves_enabled_and_explicit_false_disables() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let model_only_path = dir.path().join("model-only.toml");
+    let disabled_path = dir.path().join("disabled.toml");
+
+    std::fs::write(
+        &model_only_path,
+        indoc! {r#"
+            [auto_classifier]
+            model = "test-model"
+            allow = ["$defaults", "Running local docker compose."]
+        "#},
+    )
+    .expect("write model-only config");
+
+    let partial = GuardConfig::from_override_files(&[&model_only_path]).expect("load partial");
+    let auto = partial
+        .auto_classifier
+        .as_ref()
+        .expect("auto_classifier present");
+    assert!(
+        auto.is_enabled(),
+        "partial Layer 1 [auto_classifier] override must preserve Layer 0 enabled = true"
+    );
+    assert_eq!(auto.model.as_deref(), Some("test-model"));
+    assert_eq!(partial.effective_rules().len(), 1);
+    assert!(
+        partial
+            .compile()
+            .expect("compile")
+            .has_permission_classifier()
+    );
+
+    std::fs::write(
+        &disabled_path,
+        indoc! {"
+            [auto_classifier]
+            enabled = false
+        "},
+    )
+    .expect("write disabled config");
+
+    let disabled = GuardConfig::from_override_files(&[&disabled_path]).expect("load disabled");
+    assert!(
+        !disabled
+            .auto_classifier
+            .as_ref()
+            .expect("auto_classifier present")
+            .is_enabled()
+    );
+    assert_eq!(disabled.effective_rules(), Vec::new());
+
+    // Sequential Layer 1 overrides cleanly replace profile with model without validation conflict.
+    let mut layered = GuardConfig::builtin_default();
+    layered.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            profile = "fast"
+        "#})
+        .expect("profile override"),
+    );
+    layered.merge_override(
+        GuardConfig::from_toml_str(indoc! {r#"
+            [auto_classifier]
+            model = "test-model"
+        "#})
+        .expect("model override"),
+    );
+    layered
+        .validate()
+        .expect("switched profile->model validates");
+    let switched = layered.auto_classifier.as_ref().expect("auto_classifier");
+    assert!(switched.is_enabled());
+    assert_eq!(switched.profile, None);
+    assert_eq!(switched.model.as_deref(), Some("test-model"));
 }
 
 #[test]
@@ -505,7 +601,13 @@ fn file_edits_defaults_validation_subscriptions_and_classifier_capability() {
     assert_eq!(fe.effective_allow_paths(), vec!["$WORKSPACE", "../shared"]);
     assert_eq!(
         fe.effective_ask_paths(),
-        vec!["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**", "**/prod/**"]
+        vec![
+            "**/.git/hooks/**",
+            "**/.git/config",
+            "**/.ox/**",
+            "~/.ssh/**",
+            "**/prod/**"
+        ]
     );
     assert_eq!(fe.effective_deny_paths(), vec!["**/secrets/**"]);
 
@@ -691,7 +793,12 @@ fn merge_overlay_on_default_guard_config_preserves_builtin_ask_paths() {
     assert!(fe.is_enabled());
     assert_eq!(
         fe.effective_ask_paths(),
-        vec!["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"],
+        vec![
+            "**/.git/hooks/**",
+            "**/.git/config",
+            "**/.ox/**",
+            "~/.ssh/**"
+        ],
         "overlay on GuardConfig::default() must not weaken default.toml ask_paths"
     );
     assert_eq!(fe.effective_deny_paths(), vec!["**/secrets/**"]);
@@ -892,16 +999,17 @@ fn project_overlay_cannot_disable_or_replace_enabled_auto_classifier() {
 }
 
 #[test]
-fn project_overlay_always_ignores_auto_classifier_even_when_global_unset_or_disabled() {
+fn project_overlay_always_ignores_auto_classifier_when_global_disabled() {
     let dir = tempfile::TempDir::new().expect("temp dir");
-    let unset_global_path = dir.path().join("global-unset.toml");
     let disabled_global_path = dir.path().join("global-disabled.toml");
     let project_path = dir.path().join("project.toml");
 
-    std::fs::write(&unset_global_path, "").expect("write unset global config");
     std::fs::write(
         &disabled_global_path,
         indoc! {"
+            [file_edits]
+            enabled = false
+
             [auto_classifier]
             enabled = false
         "},
@@ -918,22 +1026,17 @@ fn project_overlay_always_ignores_auto_classifier_even_when_global_unset_or_disa
     )
     .expect("write project config");
 
-    for (label, global_path) in [
-        ("global unset", &unset_global_path),
-        ("global disabled", &disabled_global_path),
-    ] {
-        let layered = load_layered(global_path, &project_path);
-        let compiled = layered.compile().expect("compile layered config");
+    let layered = load_layered(&disabled_global_path, &project_path);
+    let compiled = layered.compile().expect("compile layered config");
 
-        assert!(
-            !compiled.has_permission_classifier(),
-            "{label}: project overlay must not enable auto_classifier"
-        );
-        assert!(
-            compiled.rules().is_empty(),
-            "{label}: expected no auto_classifier rule"
-        );
-    }
+    assert!(
+        !compiled.has_permission_classifier(),
+        "project overlay must not re-enable globally disabled auto_classifier"
+    );
+    assert!(
+        compiled.rules().is_empty(),
+        "expected no auto_classifier rule when disabled globally"
+    );
 }
 
 #[test]
@@ -1089,7 +1192,17 @@ fn project_overlay_permission_rules_cannot_unlock_auto_mode() {
     let global_path = dir.path().join("global.toml");
     let overlay_path = dir.path().join("overlay.toml");
 
-    std::fs::write(&global_path, "").expect("write global");
+    std::fs::write(
+        &global_path,
+        indoc! {"
+            [file_edits]
+            enabled = false
+
+            [auto_classifier]
+            enabled = false
+        "},
+    )
+    .expect("write global");
     std::fs::write(
         &overlay_path,
         indoc! {r#"
@@ -1125,6 +1238,12 @@ fn project_overlay_permission_rules_cannot_unlock_auto_mode() {
     std::fs::write(
         &global_path,
         indoc! {r#"
+            [file_edits]
+            enabled = false
+
+            [auto_classifier]
+            enabled = false
+
             [[rules]]
             name = "global-perm"
             event = "PermissionRequest"

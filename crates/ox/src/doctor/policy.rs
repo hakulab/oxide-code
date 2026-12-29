@@ -17,7 +17,12 @@ use super::{CheckStatus, DiagnosticCheck};
 
 const DEFAULT_FILE_EDIT_MODES: &[SessionMode] = &[SessionMode::Manual, SessionMode::Auto];
 const DEFAULT_FILE_EDIT_ALLOW_PATHS: &[&str] = &["$WORKSPACE"];
-const DEFAULT_FILE_EDIT_ASK_PATHS: &[&str] = &["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"];
+const DEFAULT_FILE_EDIT_ASK_PATHS: &[&str] = &[
+    "**/.git/hooks/**",
+    "**/.git/config",
+    "**/.ox/**",
+    "~/.ssh/**",
+];
 
 /// Origin of a hook subscription reported by `ox doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -624,8 +629,7 @@ struct RawFileEditsConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAutoClassifierConfig {
-    #[serde(default)]
-    enabled: bool,
+    enabled: Option<bool>,
     profile: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -703,7 +707,7 @@ struct ComposedFileEdits {
 impl ComposedFileEdits {
     fn builtin_default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             session_modes: DEFAULT_FILE_EDIT_MODES.to_vec(),
             allow_paths: DEFAULT_FILE_EDIT_ALLOW_PATHS
                 .iter()
@@ -806,9 +810,29 @@ struct ComposedAutoClassifier {
     sources: Vec<PolicySource>,
 }
 
+impl ComposedAutoClassifier {
+    fn builtin_default() -> Self {
+        Self {
+            enabled: true,
+            on_error: RawGuardErrorPolicy::Ask,
+            sources: vec![PolicySource::BuiltinDefault],
+        }
+    }
+
+    fn merge_override(&mut self, cfg: &RawAutoClassifierConfig, source: PolicySource) {
+        push_unique(&mut self.sources, source);
+        if let Some(enabled) = cfg.enabled {
+            self.enabled = enabled;
+        }
+        if let Some(on_error) = cfg.on_error {
+            self.on_error = on_error;
+        }
+    }
+}
+
 struct GuardCompositionState {
     file_edits: ComposedFileEdits,
-    auto_classifier: Option<ComposedAutoClassifier>,
+    auto_classifier: ComposedAutoClassifier,
     rules: Vec<(RawGuardRule, PolicySource)>,
 }
 
@@ -816,7 +840,7 @@ impl GuardCompositionState {
     fn builtin_default() -> Self {
         Self {
             file_edits: ComposedFileEdits::builtin_default(),
-            auto_classifier: None,
+            auto_classifier: ComposedAutoClassifier::builtin_default(),
             rules: Vec::new(),
         }
     }
@@ -829,17 +853,7 @@ impl GuardCompositionState {
             self.file_edits.merge_override(file_edits, source.clone());
         }
         if let Some(auto) = cfg.auto_classifier {
-            let mut sources = self
-                .auto_classifier
-                .as_ref()
-                .map(|existing| existing.sources.clone())
-                .unwrap_or_default();
-            push_unique(&mut sources, source);
-            self.auto_classifier = Some(ComposedAutoClassifier {
-                enabled: auto.enabled,
-                on_error: auto.on_error.unwrap_or(RawGuardErrorPolicy::Ask),
-                sources,
-            });
+            self.auto_classifier.merge_override(&auto, source);
         }
     }
 
@@ -889,30 +903,29 @@ impl GuardCompositionState {
 
         entries.extend(dedup_explicit_guard_rules(self.rules, plugin_unavailable));
 
-        if let Some(auto) = self.auto_classifier {
-            let status = if !auto.enabled {
-                PolicyEntryStatus::Disabled
-            } else if plugin_unavailable {
-                PolicyEntryStatus::PluginUnavailable
-            } else {
-                PolicyEntryStatus::Active
-            };
-            let effective_decision = if auto.enabled {
-                format!("llm-classifier (on_error: {})", auto.on_error.label())
-            } else {
-                "disabled".to_owned()
-            };
-            entries.push(GuardRuleInventoryEntry {
-                name: "auto-classifier".to_owned(),
-                kind: GuardRuleKind::AutoClassifier,
-                event: HookEvent::PermissionRequest,
-                matchers: vec!["*".to_owned()],
-                session_modes: vec![SessionMode::Auto],
-                effective_decision,
-                sources: auto.sources,
-                status,
-            });
-        }
+        let auto = self.auto_classifier;
+        let status = if !auto.enabled {
+            PolicyEntryStatus::Disabled
+        } else if plugin_unavailable {
+            PolicyEntryStatus::PluginUnavailable
+        } else {
+            PolicyEntryStatus::Active
+        };
+        let effective_decision = if auto.enabled {
+            format!("llm-classifier (on_error: {})", auto.on_error.label())
+        } else {
+            "disabled".to_owned()
+        };
+        entries.push(GuardRuleInventoryEntry {
+            name: "auto-classifier".to_owned(),
+            kind: GuardRuleKind::AutoClassifier,
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["*".to_owned()],
+            session_modes: vec![SessionMode::Auto],
+            effective_decision,
+            sources: auto.sources,
+            status,
+        });
 
         entries
     }

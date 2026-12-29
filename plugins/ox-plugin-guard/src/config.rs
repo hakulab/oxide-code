@@ -75,7 +75,7 @@ pub struct FileEditsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_paths: Option<Vec<String>>,
     /// Protected path roots or globs that always require explicit confirmation (`ask`). Defaults to
-    /// `["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]`.
+    /// `["**/.git/hooks/**", "**/.git/config", "**/.ox/**", "~/.ssh/**"]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_paths: Option<Vec<String>>,
     /// Hard-denied path roots or globs that reject `edit` / `write` (`deny`). Defaults to `[]`.
@@ -360,14 +360,14 @@ fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Opt-in `[auto_classifier]` preset configuration that expands into a curated
+/// `[auto_classifier]` preset configuration that expands into a curated
 /// [`HookEvent::PermissionRequest`] rule for [`SessionMode::Auto`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoClassifierConfig {
     /// Whether the built-in Auto-mode permission classifier preset is enabled.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Optional named model profile resolved from host `[profiles]` (mutually exclusive with
     /// `model`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -410,6 +410,88 @@ pub struct AutoClassifierConfig {
 }
 
 impl AutoClassifierConfig {
+    /// Returns `true` when `[auto_classifier]` is enabled.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    /// Layers a global (Layer 1) override onto this base configuration.
+    ///
+    /// Omitted fields preserve the base value, so partial overrides (such as setting only `model`
+    /// or `allow`) retain Layer 0 `enabled = Some(true)`.
+    pub fn merge_override(&mut self, overlay: Self) {
+        if let Some(enabled) = overlay.enabled {
+            self.enabled = Some(enabled);
+        }
+        match (overlay.profile, overlay.model) {
+            (Some(profile), None) => {
+                self.profile = Some(profile);
+                self.model = None;
+            }
+            (None, Some(model)) => {
+                self.profile = None;
+                self.model = Some(model);
+            }
+            (Some(profile), Some(model)) => {
+                self.profile = Some(profile);
+                self.model = Some(model);
+            }
+            (None, None) => {}
+        }
+        if let Some(effort) = overlay.reasoning_effort {
+            self.reasoning_effort = Some(effort);
+        }
+        if let Some(max_tokens) = overlay.max_tokens {
+            self.max_tokens = Some(max_tokens);
+        }
+        if let Some(timeout_ms) = overlay.timeout_ms {
+            self.timeout_ms = Some(timeout_ms);
+        }
+        if let Some(on_error) = overlay.on_error {
+            self.on_error = Some(on_error);
+        }
+        let has_declarative = !overlay.environment.is_empty()
+            || overlay.allow.is_some()
+            || overlay.soft_deny.is_some();
+        match (overlay.system, has_declarative) {
+            (Some(system), false) => {
+                self.system = Some(system);
+                self.environment.clear();
+                self.allow = None;
+                self.soft_deny = None;
+            }
+            (None, true) => {
+                self.system = None;
+                if !overlay.environment.is_empty() {
+                    self.environment = overlay.environment;
+                }
+                if let Some(allow) = overlay.allow {
+                    self.allow = Some(allow);
+                }
+                if let Some(soft_deny) = overlay.soft_deny {
+                    self.soft_deny = Some(soft_deny);
+                }
+            }
+            (Some(system), true) => {
+                self.system = Some(system);
+                if !overlay.environment.is_empty() {
+                    self.environment = overlay.environment;
+                }
+                if let Some(allow) = overlay.allow {
+                    self.allow = Some(allow);
+                }
+                if let Some(soft_deny) = overlay.soft_deny {
+                    self.soft_deny = Some(soft_deny);
+                }
+            }
+            (None, false) => {}
+        }
+        if let Some(prompt) = overlay.prompt {
+            self.prompt = Some(prompt);
+        }
+    }
+
     /// Validates this preset configuration.
     pub fn validate(&self) -> Result<()> {
         if self.profile.is_some() && self.model.is_some() {
@@ -446,7 +528,7 @@ impl AutoClassifierConfig {
     /// Expands an enabled `[auto_classifier]` preset into a curated [`GuardRule`].
     #[must_use]
     pub fn to_guard_rule(&self) -> Option<GuardRule> {
-        if !self.enabled {
+        if !self.is_enabled() {
             return None;
         }
         let system = self.system.clone().or_else(|| {
@@ -759,8 +841,10 @@ impl GuardConfig {
             (None, Some(over)) => self.file_edits = Some(over),
             _ => {}
         }
-        if let Some(auto_classifier) = overlay.auto_classifier {
-            self.auto_classifier = Some(auto_classifier);
+        match (&mut self.auto_classifier, overlay.auto_classifier) {
+            (Some(base), Some(over)) => base.merge_override(over),
+            (None, Some(over)) => self.auto_classifier = Some(over),
+            _ => {}
         }
     }
 

@@ -50,7 +50,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             deferred: true,
-            read_only: false,
+            read_only: true,
             parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
@@ -76,7 +76,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             deferred: true,
-            read_only: false,
+            read_only: true,
             parallel_safe: false,
             backgroundable: false,
             subagent_only: false,
@@ -238,8 +238,22 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{TOOL_GOAL_REPORT, TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, execute_tool_call};
+    use super::{
+        TOOL_GOAL_REPORT, TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, execute_tool_call, tool_definitions,
+    };
     use crate::state::{GoalLifecycleEffect, GoalStore};
+
+    #[test]
+    fn goal_tools_are_marked_read_only() {
+        let defs = tool_definitions();
+        for name in [TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, TOOL_GOAL_REPORT] {
+            let def = defs
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap_or_else(|| panic!("missing tool definition `{name}`"));
+            assert!(def.read_only, "expected `{name}` to be read_only");
+        }
+    }
 
     fn call(name: &str, arguments: Value, session_id: Option<&str>) -> ToolCallParams {
         ToolCallParams {
