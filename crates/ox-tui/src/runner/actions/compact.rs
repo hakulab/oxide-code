@@ -137,7 +137,7 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
             return;
         }
         let pending_submit = match outcome.result {
-            Ok(CompactPrepared::Daemon { .. }) => {
+            Ok(CompactPrepared::Daemon) => {
                 let pending = app.finish_manual_compaction();
                 sync_after_compaction(app, state, host);
                 pending
@@ -190,7 +190,7 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
         return;
     }
     match outcome.result {
-        Ok(CompactPrepared::Daemon { .. }) => {
+        Ok(CompactPrepared::Daemon) => {
             sync_after_compaction(app, state, host);
         }
         Ok(prepared) => {

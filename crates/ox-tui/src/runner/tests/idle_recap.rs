@@ -58,7 +58,7 @@ async fn idle_auto_compaction_runs_once_per_window_and_respects_keep_recent() {
                 Some(Ok(CompactPrepared::Mock {
                     original_messages: messages,
                     next_messages: kept,
-                    outcome: mock_compaction_outcome(),
+                    outcome: Box::new(mock_compaction_outcome()),
                 }))
             }))
         }),
@@ -222,7 +222,7 @@ async fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
             result: Ok(CompactPrepared::Mock {
                 original_messages: sample_history(),
                 next_messages: vec![Message::user("summary")],
-                outcome: mock_compaction_outcome(),
+                outcome: Box::new(mock_compaction_outcome()),
             }),
         })),
         &mut app,
@@ -265,7 +265,7 @@ async fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
                 next_messages: vec![Message::user(
                     "<compaction-summary>\nstale\n</compaction-summary>",
                 )],
-                outcome: mock_compaction_outcome(),
+                outcome: Box::new(mock_compaction_outcome()),
             }),
         },
         &mut state,

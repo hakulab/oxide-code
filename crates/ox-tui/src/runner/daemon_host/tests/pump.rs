@@ -38,7 +38,7 @@ use super::super::{
 };
 use crate::app::{App, AppAction};
 use crate::runner::events::apply_daemon_host_event;
-use crate::runner::host::{DaemonPluginCommandRequest, RunnerHost};
+use crate::runner::host::{CompactPrepared, DaemonPluginCommandRequest, RunnerHost};
 use crate::runner::state::{BackgroundEvent, LoopState};
 use crate::runner::{LoopContext, handle_app_action};
 
@@ -520,13 +520,7 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
         .expect("compact fut");
         let outcome = fut.await.expect("compact result");
         if expect_ok {
-            let prepared = outcome.expect("compacted");
-            let mut msgs = Vec::new();
-            let committed =
-                RunnerHost::<TestBackend>::commit_compact(&mut res.host, prepared, &mut msgs)
-                    .await
-                    .expect("commit");
-            assert_eq!(committed.before_messages, 10);
+            assert!(matches!(outcome, Ok(CompactPrepared::Daemon)));
         } else {
             assert!(matches!(
                 outcome,
@@ -1949,61 +1943,38 @@ async fn interrupt_turn_cancels_attached_busy_daemon_session_unless_read_only() 
     ] {
         let daemon = MockDaemon::spawn(move |req, w| {
             Box::pin(async move {
-                match req.method.as_str() {
-                    "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
-                    DAEMON_ATTACH_METHOD => {
-                        let mode_str = if mode == DaemonAttachMode::Observer {
-                            "observer"
-                        } else {
-                            "interactive"
-                        };
-                        send_ok(
-                            w,
-                            &req,
-                            json!({
-                                "sessionId": "s-busy",
-                                "mode": mode_str,
-                                "state": "running",
-                                "latestSeq": 1,
-                                "replayedFrom": "snapshot",
-                                "modes": { "currentModeId": "auto" },
-                                "configOptions": []
-                            }),
-                        )
-                        .await;
-                    }
-                    SESSION_CONTEXT_METADATA_METHOD => {
-                        send_ok(
-                            w,
-                            &req,
-                            serde_json::to_value(ox_core::context::AgentContextMetadata::default())
-                                .expect("meta"),
-                        )
-                        .await;
-                    }
-                    "shutdown" => {
-                        send_ok(w, &req, json!({ "ok": true })).await;
-                        return false;
-                    }
-                    _ => send_ok(w, &req, json!({ "ok": true })).await,
+                if req.method == DAEMON_ATTACH_METHOD {
+                    let mode_str = if mode == DaemonAttachMode::Observer {
+                        "observer"
+                    } else {
+                        "interactive"
+                    };
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "sessionId": "s-busy",
+                            "mode": mode_str,
+                            "state": "running",
+                            "latestSeq": 1,
+                            "replayedFrom": "snapshot",
+                            "modes": { "currentModeId": "auto" },
+                            "configOptions": []
+                        }),
+                    )
+                    .await;
+                    return true;
                 }
-                true
+                standard_handler(req, w).await
             })
         });
         let client = daemon.connect().await;
         let mut res = DaemonRunnerHost::connect(
             client,
-            DaemonTuiOptions {
-                cwd: PathBuf::from("/work"),
-                startup: DaemonSessionStartup::Attach {
-                    session_id: "s-busy".to_owned(),
-                    mode,
-                },
-                initial_model: None,
-                initial_effort: None,
-                initial_mode: None,
-                untrusted: false,
-            },
+            default_daemon_opts(DaemonSessionStartup::Attach {
+                session_id: "s-busy".to_owned(),
+                mode,
+            }),
             None,
             false,
         )
@@ -2043,14 +2014,7 @@ async fn clear_action_under_no_session_detaches_daemon_session() {
     let client = daemon.connect().await;
     let mut res = DaemonRunnerHost::connect(
         client,
-        DaemonTuiOptions {
-            cwd: PathBuf::from("/work"),
-            startup: DaemonSessionStartup::New,
-            initial_model: None,
-            initial_effort: None,
-            initial_mode: None,
-            untrusted: false,
-        },
+        default_daemon_opts(DaemonSessionStartup::New),
         None,
         false,
     )
@@ -2076,15 +2040,46 @@ async fn clear_action_under_no_session_detaches_daemon_session() {
     assert!(app.session_id().is_none());
     assert_eq!(app.messages(), []);
 
-    _ = res.host.finish().await;
+    let (_steer_tx, steer_rx) = steering_channel();
+    let mut stream = RunnerHost::<TestBackend>::start_turn(
+        &mut res.host,
+        vec![Message::user("after clear")],
+        steer_rx,
+        CancellationToken::new(),
+        DetachHandle::new(),
+        SteeringOrigin::User,
+    );
+    while let Some(ev) = stream.next().await {
+        if matches!(ev, AgentEvent::Done { .. }) {
+            break;
+        }
+    }
 
-    let detached = daemon
+    let new_session_count = daemon
+        .methods()
+        .iter()
+        .filter(|m| m.as_str() == "session/new")
+        .count();
+    assert_eq!(new_session_count, 2, "methods: {:?}", daemon.methods());
+    let detached_before_finish = daemon
         .recorded
         .lock()
         .expect("lock")
         .iter()
         .any(|(m, p)| m == DAEMON_DETACH_METHOD && p["sessionId"] == "s-new");
-    assert!(detached, "methods: {:?}", daemon.methods());
+    assert!(detached_before_finish, "methods: {:?}", daemon.methods());
+
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    _ = handle_app_action(&mut ctx, AppAction::Clear)
+        .await
+        .expect("second clear");
+    let exit = res.host.finish().await;
+    assert_eq!(exit.detached_session_id, None);
 }
 
 #[tokio::test]
@@ -2093,14 +2088,7 @@ async fn lazy_session_new_emits_config_options_and_queries_context_metadata() {
     let client = daemon.connect().await;
     let mut res = DaemonRunnerHost::connect(
         client,
-        DaemonTuiOptions {
-            cwd: PathBuf::from("/work"),
-            startup: DaemonSessionStartup::Pick,
-            initial_model: None,
-            initial_effort: None,
-            initial_mode: None,
-            untrusted: false,
-        },
+        default_daemon_opts(DaemonSessionStartup::Pick),
         None,
         false,
     )
@@ -2160,14 +2148,7 @@ async fn lazy_side_fork_binds_session_id_so_followup_reuses_fork() {
     let client = daemon.connect().await;
     let mut res = DaemonRunnerHost::connect(
         client,
-        DaemonTuiOptions {
-            cwd: PathBuf::from("/work"),
-            startup: DaemonSessionStartup::New,
-            initial_model: None,
-            initial_effort: None,
-            initial_mode: None,
-            untrusted: false,
-        },
+        default_daemon_opts(DaemonSessionStartup::New),
         None,
         false,
     )

@@ -1824,7 +1824,7 @@ fn compact_main_session_for_test(
     CompactPrepared::Mock {
         original_messages: messages,
         next_messages,
-        outcome,
+        outcome: Box::new(outcome),
     }
 }
 
@@ -2547,7 +2547,7 @@ async fn compaction_after_failed_ensure_session_does_not_advance_turn_persistenc
         let prepared = CompactPrepared::Mock {
             original_messages: initial.clone(),
             next_messages: compacted_msgs.clone(),
-            outcome: outcome_meta.clone(),
+            outcome: Box::new(outcome_meta.clone()),
         };
         super::super::actions::apply_compact_outcome(
             &mut app,

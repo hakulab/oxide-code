@@ -310,7 +310,9 @@ impl App {
     }
 
     pub fn set_side_chat_session_id(&mut self, session_id: impl Into<String>) {
-        if let Some(side) = self.side_chat.as_mut() {
+        if let Some(side) = self.side_chat.as_mut()
+            && side.session_id.is_none()
+        {
             side.session_id = Some(session_id.into());
         }
     }
