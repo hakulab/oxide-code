@@ -11,8 +11,8 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 All numbers on this page were collected with [`scripts/bench-footprint.nu`][bench-footprint] against a release build of `ox` (`lto = "thin"`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
-- **Date**: 2026-12-27
-- **Commit**: `46a5d065`
+- **Date**: 2026-12-29
+- **Commit**: `b57a8c1e`
 - **Hardware**: Apple M1 Pro (8 cores, `arm64`)
 - **OS**: macOS 27.2.1 (`26B131`)
 - **Toolchain**: `rustc 1.100.1 (20ddd0171 2026-11-25)`
@@ -43,19 +43,19 @@ The tables below compare `ox` against other coding agent CLIs installed on the s
 
 | CLI      | Version                 | Runtime / Packaging              | Binary Size |
 | -------- | ----------------------- | -------------------------------- | ----------: |
-| `ox`     | `ox 0.3.0`              | Native Rust (Thin LTO, stripped) |   20.86 MiB |
+| `ox`     | `ox 0.4.0-alpha.2`      | Native Rust (Thin LTO, stripped) |   22.76 MiB |
 | `claude` | `2.1.358 (Claude Code)` | Bundled Bun executable           |  324.00 MiB |
 | `codex`  | `codex-cli 0.180.0`     | Native binary                    |  442.20 MiB |
-| `omp`    | `omp/19.8.14`           | Bundled Bun executable           |  299.66 MiB |
+| `omp`    | `omp/19.8.15`           | Bundled Bun executable           |  301.03 MiB |
 
 ### Startup Latency and Memory
 
 | CLI      | `--version` Median | `--version` p95 | `--version` Peak RSS | Idle PTY RSS |
 | -------- | -----------------: | --------------: | -------------------: | -----------: |
-| `ox`     |            6.75 ms |         7.26 ms |             7.63 MiB |    15.44 MiB |
-| `claude` |           21.62 ms |        28.30 ms |            24.66 MiB |          n/a |
-| `codex`  |           23.39 ms |        29.44 ms |            14.13 MiB |          n/a |
-| `omp`    |           28.14 ms |        32.96 ms |            23.47 MiB |          n/a |
+| `ox`     |            7.34 ms |         7.56 ms |             7.67 MiB |    15.72 MiB |
+| `claude` |           17.09 ms |        23.79 ms |            24.69 MiB |          n/a |
+| `codex`  |           15.57 ms |        30.24 ms |            14.16 MiB |          n/a |
+| `omp`    |           27.04 ms |        64.01 ms |            23.47 MiB |          n/a |
 
 ## Criterion Hot-Path Benchmarks
 
@@ -65,15 +65,15 @@ Benchmarks in [`crates/ox-core/benches/hot_paths.rs`][bench-hot-paths] (under `o
 
 | Group         | Benchmark                       | Workload                                                       |   Median |
 | ------------- | ------------------------------- | -------------------------------------------------------------- | -------: |
-| `compaction`  | `allocate_fair_budgets_64`      | Fair budget allocation across 64 items                         | 223.9 ns |
-| `compaction`  | `render_compaction_summary`     | Render compaction summary XML, file lists, and archive pointer |  1.18 µs |
-| `compaction`  | `truncate_chars_with_marker`    | UTF-8 character-safe truncation with marker                    |  1.53 µs |
-| `frontmatter` | `skill_parse`                   | Parse a `SKILL.md` frontmatter header and body                 |  5.04 µs |
-| `compaction`  | `find_cut_point_48_msgs`        | Locate compaction cut boundary in a 48-message session         |  8.52 µs |
-| `catalog`     | `builtin`                       | Construct the built-in model catalog                           | 20.19 µs |
-| `catalog`     | `from_toml_16_models`           | Parse a 16-model TOML catalog definition                       | 28.30 µs |
-| `sse`         | `openai_responses_64b_chunks`   | Parse an OpenAI Responses SSE stream in 64-byte chunks         | 29.81 µs |
-| `sse`         | `anthropic_messages_64b_chunks` | Parse an Anthropic Messages SSE stream in 64-byte chunks       | 42.27 µs |
+| `compaction`  | `allocate_fair_budgets_64`      | Fair budget allocation across 64 items                         | 200.3 ns |
+| `compaction`  | `render_compaction_summary`     | Render compaction summary XML, file lists, and archive pointer |  1.17 µs |
+| `compaction`  | `truncate_chars_with_marker`    | UTF-8 character-safe truncation with marker                    |  1.44 µs |
+| `frontmatter` | `skill_parse`                   | Parse a `SKILL.md` frontmatter header and body                 |  5.14 µs |
+| `compaction`  | `find_cut_point_48_msgs`        | Locate compaction cut boundary in a 48-message session         |  6.88 µs |
+| `catalog`     | `builtin`                       | Construct the built-in model catalog                           | 19.49 µs |
+| `catalog`     | `from_toml_16_models`           | Parse a 16-model TOML catalog definition                       | 27.65 µs |
+| `sse`         | `openai_responses_64b_chunks`   | Parse an OpenAI Responses SSE stream in 64-byte chunks         | 29.37 µs |
+| `sse`         | `anthropic_messages_64b_chunks` | Parse an Anthropic Messages SSE stream in 64-byte chunks       | 42.84 µs |
 
 ### `ox-tui` Rendering Hot Paths
 
@@ -81,12 +81,12 @@ Benchmarks in [`crates/ox-tui/benches/render.rs`][bench-render] (under `ox_tui/*
 
 | Group      | Benchmark                            | Workload                                                                |    Median |
 | ---------- | ------------------------------------ | ----------------------------------------------------------------------- | --------: |
-| `markdown` | `render_markdown_incremental_warm`   | Warm incremental Markdown cache hit                                     |   3.30 µs |
-| `ui`       | `render_populated_transcript_120x40` | Full Ratatui frame draw on a populated 4-turn transcript (120×40)       | 130.64 µs |
-| `svg`      | `buffer_to_svg_120x40`               | Render a 120×40 Ratatui buffer to SVG                                   | 192.62 µs |
-| `markdown` | `render_markdown_multi_block`        | Cold full Markdown parse with GFM table and `syntect` Rust highlighting | 473.73 µs |
+| `markdown` | `render_markdown_incremental_warm`   | Warm incremental Markdown cache hit                                     |   3.36 µs |
+| `ui`       | `render_populated_transcript_120x40` | Full Ratatui frame draw on a populated 4-turn transcript (120×40)       | 138.20 µs |
+| `svg`      | `buffer_to_svg_120x40`               | Render a 120×40 Ratatui buffer to SVG                                   | 194.70 µs |
+| `markdown` | `render_markdown_multi_block`        | Cold full Markdown parse with GFM table and `syntect` Rust highlighting | 485.42 µs |
 
-At 130.64 µs per full 120×40 frame draw (~0.8% of the 16.67 ms 60 FPS frame budget) and 3.30 µs for warm incremental Markdown updates, frame rendering stays well under a 60 FPS budget.
+At 138.20 µs per full 120×40 frame draw (~0.8% of the 16.67 ms 60 FPS frame budget) and 3.36 µs for warm incremental Markdown updates, frame rendering stays well under a 60 FPS budget.
 
 [Architecture Overview]: ../../architecture/overview.md
 [bench-footprint]: ../../../scripts/bench-footprint.nu
