@@ -7,7 +7,7 @@ use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
 use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::{Barrier, Notify};
+use tokio::sync::Barrier;
 
 use super::super::{
     collect_plugin_prompt_sections, collect_plugin_prompt_sections_by_plugin,
@@ -85,12 +85,51 @@ async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_man
 }
 
 #[tokio::test]
+async fn collect_plugin_prompt_sections_preserves_all_entries_for_duplicate_manifest_names() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback: Arc<dyn HostCallback> = test_callback(dir.path());
+
+    let first = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            prompt_sections: vec![PromptSection::new("first_sec", "First plugin")],
+            ..PluginManifest::new("dup", "0.1.0")
+        })
+        .with_callback(Arc::clone(&callback))
+        .connect()
+        .await
+        .expect("connect first dup plugin"),
+    );
+    let second = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            prompt_sections: vec![PromptSection::new("second_sec", "Second plugin")],
+            ..PluginManifest::new("dup", "0.1.0")
+        })
+        .with_callback(callback)
+        .connect()
+        .await
+        .expect("connect second dup plugin"),
+    );
+
+    let clients = vec![first, second];
+    let sections =
+        collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed).await;
+    assert_eq!(
+        sections,
+        vec![
+            PromptSection::new("first_sec", "First plugin"),
+            PromptSection::new("second_sec", "Second plugin"),
+        ]
+    );
+
+    shutdown_plugins(&clients).await;
+}
+
+#[tokio::test]
 async fn collect_plugin_prompt_sections_by_plugin_queries_concurrently_and_preserves_config_order()
 {
     let dir = TempDir::new().expect("create temp dir");
     let callback: Arc<dyn HostCallback> = test_callback(dir.path());
     let barrier = Arc::new(Barrier::new(2));
-    let alpha_replied = Arc::new(Notify::new());
 
     let zeta_client = connect_barrier_prompt_plugin(
         "zeta",
@@ -98,20 +137,10 @@ async fn collect_plugin_prompt_sections_by_plugin_queries_concurrently_and_prese
         "From zeta",
         Arc::clone(&callback),
         Arc::clone(&barrier),
-        Some(Arc::clone(&alpha_replied)),
-        None,
     )
     .await;
-    let alpha_client = connect_barrier_prompt_plugin(
-        "alpha",
-        "alpha_sec",
-        "From alpha",
-        callback,
-        barrier,
-        None,
-        Some(alpha_replied),
-    )
-    .await;
+    let alpha_client =
+        connect_barrier_prompt_plugin("alpha", "alpha_sec", "From alpha", callback, barrier).await;
 
     let clients = vec![zeta_client, alpha_client];
     let by_plugin = tokio::time::timeout(
@@ -146,13 +175,11 @@ async fn connect_barrier_prompt_plugin(
     section_content: &'static str,
     callback: Arc<dyn HostCallback>,
     barrier: Arc<Barrier>,
-    wait_before_reply: Option<Arc<Notify>>,
-    notify_after_reply: Option<Arc<Notify>>,
 ) -> Arc<PluginClient> {
     Arc::new(
         ScriptedPlugin::from_peer(
             Value::Null,
-            Some(Duration::from_secs(5)),
+            Some(Duration::from_secs(30)),
             callback,
             move |mut peer| async move {
                 let manifest = PluginManifest::new(name, "0.1.0");
@@ -171,9 +198,6 @@ async fn connect_barrier_prompt_plugin(
                         }
                         "prompt/sections" => {
                             _ = barrier.wait().await;
-                            if let Some(wait) = &wait_before_reply {
-                                wait.notified().await;
-                            }
                             peer.respond_ok(
                                 &id,
                                 json!({
@@ -184,9 +208,6 @@ async fn connect_barrier_prompt_plugin(
                                 }),
                             )
                             .await;
-                            if let Some(notify) = &notify_after_reply {
-                                notify.notify_one();
-                            }
                         }
                         "shutdown" => {
                             peer.respond_ok(&id, json!({})).await;

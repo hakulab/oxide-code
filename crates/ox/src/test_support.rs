@@ -2,6 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use indoc::indoc;
 
@@ -47,6 +48,14 @@ pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
     ];
     command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
     command
+}
+
+pub(crate) fn make_fifo(path: &Path) {
+    let status = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("spawn mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", path.display());
 }
 
 const NOOP_EXECUTABLE: &str = "#!/bin/sh\n";

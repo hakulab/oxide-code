@@ -183,125 +183,101 @@ run_barrier_signal_shutdown() {
   done
 }
 
-run_barrier_signal_init() {
-  fifo_path="$1"
-  shutdown_path="$2"
-  plugin_name="${3-barrier-signal-init}"
-
+run_init_steps() {
+  init_id=""
   while IFS= read -r line; do
-    id="$(extract_id "$line")"
     case "$line" in
       *'"method":"initialize"'*)
-        printf 'ready\n' >"$fifo_path"
-        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
-        ;;
-      *'"method":"shutdown"'*)
-        touch "$shutdown_path"
-        reply "$id" '{}'
-        exit 0
+        init_id="$(extract_id "$line")"
+        break
         ;;
     esac
   done
-}
+  [ -n "$init_id" ] || exit 1
 
-run_init_ack_signal() {
-  fifo_path="$1"
-  shutdown_path="$2"
-  pid_file="$3"
-  plugin_name="${4-init-ack-signal}"
-
-  printf '%s\n' "$$" >"$pid_file"
-  while IFS= read -r line; do
-    id="$(extract_id "$line")"
-    case "$line" in
-      *'"method":"initialize"'*)
-        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
+  plugin_name="init-steps"
+  failed=false
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plugin-name)
+        [ "$#" -ge 2 ] || exit 2
+        plugin_name="$2"
+        shift 2
+        ;;
+      --pid)
+        [ "$#" -ge 2 ] || exit 2
+        printf '%s\n' "$$" >"$2"
+        shift 2
+        ;;
+      --wait)
+        [ "$#" -ge 2 ] || exit 2
+        IFS= read -r _ <"$2"
+        shift 2
+        ;;
+      --signal)
+        [ "$#" -ge 2 ] || exit 2
+        printf 'ready\n' >"$2"
+        shift 2
+        ;;
+      --touch)
+        [ "$#" -ge 2 ] || exit 2
+        touch "$2"
+        shift 2
+        ;;
+      --reply)
+        reply "$init_id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"protocol_version\":1}"
+        shift
+        ;;
+      --ack-log)
         printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"host/log","params":{"level":"info","target":"test","message":"init-ack"}}'
         IFS= read -r _
-        printf 'ready\n' >"$fifo_path"
+        shift
         ;;
-      *'"method":"shutdown"'*)
-        touch "$shutdown_path"
-        reply "$id" '{}'
-        exit 0
+      --fail)
+        [ "$#" -ge 2 ] || exit 2
+        reply_error "$init_id" -32000 "$2"
+        failed=true
+        shift 2
         ;;
-    esac
-  done
-}
-
-run_barrier_wait_fail_init() {
-  fifo_path="$1"
-  error_message="${2-init failed}"
-
-  while IFS= read -r line; do
-    id="$(extract_id "$line")"
-    case "$line" in
-      *'"method":"initialize"'*)
-        IFS= read -r _ <"$fifo_path"
-        reply_error "$id" -32000 "$error_message"
-        exit 1
-        ;;
-    esac
-  done
-}
-
-run_barrier_relay_hang_init() {
-  wait_fifo="$1"
-  signal_fifo="$2"
-  pid_file="$3"
-
-  while IFS= read -r line; do
-    case "$line" in
-      *'"method":"initialize"'*)
-        printf '%s\n' "$$" >"$pid_file"
-        IFS= read -r _ <"$wait_fifo"
-        printf 'go\n' >"$signal_fifo"
+      --drain-stdin)
         while IFS= read -r _; do :; done
+        shift
+        ;;
+      --shutdown)
+        [ "$#" -ge 2 ] || exit 2
+        shutdown_path="$2"
+        shift 2
+        while IFS= read -r line; do
+          id="$(extract_id "$line")"
+          case "$line" in
+            *'"method":"shutdown"'*)
+              touch "$shutdown_path"
+              reply "$id" '{}'
+              exit 0
+              ;;
+          esac
+        done
         exit 0
+        ;;
+      *)
+        printf 'unexpected init_steps flag: %s\n' "$1" >&2
+        exit 2
         ;;
     esac
   done
-}
 
-run_fail_init_then_relay_eof() {
-  signal_fifo="$1"
-  wait_fifo="$2"
-  error_message="$3"
-
-  while IFS= read -r line; do
-    id="$(extract_id "$line")"
-    case "$line" in
-      *'"method":"initialize"'*)
-        reply_error "$id" -32000 "$error_message"
-        while IFS= read -r _; do :; done
-        printf 'go\n' >"$signal_fifo"
-        IFS= read -r _ <"$wait_fifo"
-        exit 0
-        ;;
-    esac
-  done
-}
-
-run_wait_then_fail_init_signal_eof() {
-  wait_fifo="$1"
-  signal_fifo="$2"
-  error_message="$3"
-
-  while IFS= read -r line; do
-    id="$(extract_id "$line")"
-    case "$line" in
-      *'"method":"initialize"'*)
-        IFS= read -r _ <"$wait_fifo"
-        reply_error "$id" -32000 "$error_message"
-        while IFS= read -r _; do :; done
-        printf 'done\n' >"$signal_fifo"
-        exit 0
-        ;;
-    esac
-  done
+  if [ "$failed" = true ]; then
+    exit 1
+  fi
 }
 
 mode="${1-}"
+if [ "$mode" = init_steps ]; then
+  shift
+  run_init_steps "$@"
+  exit 0
+fi
+
 case "$mode:$#" in
   echo_shutdown:2) run_echo_shutdown "$2" ;;
   ext_hook_log:3) run_ext_hook_log "$2" "$3" ;;
@@ -322,21 +298,6 @@ case "$mode:$#" in
     [ "$4" = --plugin-name ] || exit 2
     run_barrier_signal_shutdown "$2" "$3" "$5"
     ;;
-  barrier_signal_init:3) run_barrier_signal_init "$2" "$3" ;;
-  barrier_signal_init:5)
-    [ "$4" = --plugin-name ] || exit 2
-    run_barrier_signal_init "$2" "$3" "$5"
-    ;;
-  init_ack_signal:4) run_init_ack_signal "$2" "$3" "$4" ;;
-  init_ack_signal:6)
-    [ "$5" = --plugin-name ] || exit 2
-    run_init_ack_signal "$2" "$3" "$4" "$6"
-    ;;
-  barrier_wait_fail_init:2) run_barrier_wait_fail_init "$2" ;;
-  barrier_wait_fail_init:3) run_barrier_wait_fail_init "$2" "$3" ;;
-  barrier_relay_hang_init:4) run_barrier_relay_hang_init "$2" "$3" "$4" ;;
-  fail_init_then_relay_eof:4) run_fail_init_then_relay_eof "$2" "$3" "$4" ;;
-  wait_then_fail_init_signal_eof:4) run_wait_then_fail_init_signal_eof "$2" "$3" "$4" ;;
   *)
     printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
     exit 2

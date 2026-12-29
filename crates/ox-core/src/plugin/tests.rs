@@ -2429,15 +2429,18 @@ async fn spawn_cancellable_cancels_mid_handshake_and_reaps_child() {
 
     let pre_cancelled = CancellationToken::new();
     pre_cancelled.cancel();
-    let pre_err =
-        PluginClient::spawn_cancellable(&cfg, Arc::new(NoopHostCallback), Some(&pre_cancelled))
-            .await
-            .expect_err("pre-cancelled token should fail without spawning");
+    let empty_cmd_cfg = PluginConfig {
+        command: Vec::new(),
+        ..cfg.clone()
+    };
+    let pre_err = PluginClient::spawn_cancellable(
+        &empty_cmd_cfg,
+        Arc::new(NoopHostCallback),
+        Some(&pre_cancelled),
+    )
+    .await
+    .expect_err("pre-cancelled token should fail before spawning");
     assert!(matches!(pre_err, PluginError::Cancelled), "got {pre_err:?}");
-    assert!(
-        !pid_file.exists(),
-        "pre-cancelled spawn must not launch child process"
-    );
 
     let cancel = CancellationToken::new();
     let spawn_cancel = cancel.clone();

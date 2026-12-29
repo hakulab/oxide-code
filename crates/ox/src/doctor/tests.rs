@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use indoc::{formatdoc, indoc};
 use ox_core::config::{Config, LoadedConfig, SandboxConfig};
@@ -41,7 +40,9 @@ use super::{
     CheckStatus, DiagnosticCheck, DoctorArgs, DoctorEnv, DoctorReport, DoctorSummary,
     collect_report_with_env, run_doctor_with_env, write_report,
 };
-use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_command, mock_plugin_script};
+use crate::test_support::{
+    DISABLE_OFFICIAL_PLUGINS_TOML, make_fifo, mock_plugin_command, mock_plugin_script,
+};
 
 #[tokio::test]
 async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db() {
@@ -2382,14 +2383,6 @@ fn check_config(
     default_config_path: Option<PathBuf>,
 ) -> (DiagnosticCheck, Option<LoadedConfig>) {
     check_config_with_bundled(config_path, default_config_path, &[], |_| None)
-}
-
-fn make_fifo(path: &Path) {
-    let status = Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("spawn mkfifo");
-    assert!(status.success(), "mkfifo failed for {}", path.display());
 }
 
 fn plugin_config(name: &str, command: Vec<String>) -> PluginConfig {

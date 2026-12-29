@@ -283,8 +283,7 @@ impl PluginClient {
         Self::spawn_cancellable(config, callback, None).await
     }
 
-    /// Spawns a plugin subprocess and completes the `initialize` handshake with optional
-    /// cancellation.
+    /// Spawns a plugin subprocess and completes `initialize` with optional cancellation.
     ///
     /// Returns [`PluginError::Cancelled`] without spawning if `cancel` is already triggered. When
     /// `cancel` fires mid-handshake, aborts `initialize`, shuts down and reaps the child process,
