@@ -238,7 +238,7 @@ fn acquire_exclusive_lock(
 ) -> Result<File, TokenStoreError> {
     acquire_private_lock_until(lock_path, timeout, || cancel.is_cancelled()).map_err(|source| {
         match source.kind() {
-            ErrorKind::Interrupted => TokenStoreError::Cancelled,
+            ErrorKind::Interrupted if cancel.is_cancelled() => TokenStoreError::Cancelled,
             ErrorKind::TimedOut => TokenStoreError::LockTimeout {
                 path: lock_path.to_path_buf(),
             },

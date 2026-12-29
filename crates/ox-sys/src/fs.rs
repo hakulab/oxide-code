@@ -192,22 +192,22 @@ pub fn acquire_private_lock(lock_path: &Path, timeout: Duration) -> io::Result<F
 pub fn acquire_private_lock_until(
     lock_path: &Path,
     timeout: Duration,
-    should_cancel: impl Fn() -> bool,
+    mut should_cancel: impl FnMut() -> bool,
 ) -> io::Result<File> {
-    if should_cancel() {
-        return Err(io::Error::new(
+    let cancelled_err = || {
+        io::Error::new(
             ErrorKind::Interrupted,
             format!("cancelled waiting for lock `{}`", lock_path.display()),
-        ));
+        )
+    };
+    if should_cancel() {
+        return Err(cancelled_err());
     }
     let file = open_private_lock_file(lock_path)?;
     let deadline = Instant::now() + timeout;
     loop {
         if should_cancel() {
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                format!("cancelled waiting for lock `{}`", lock_path.display()),
-            ));
+            return Err(cancelled_err());
         }
         match file.try_lock() {
             Ok(()) => return Ok(file),
