@@ -9,7 +9,7 @@ mod sandbox;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
 use crate::hooks::HookConfig;
@@ -196,6 +196,10 @@ pub struct Config {
     /// Optional maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks
     /// allowed in a single agent run.
     pub max_stop_blocks: Option<usize>,
+    /// Optional maximum number of parallel-safe tool calls executed concurrently in a single wave
+    /// (`None` runs the entire parallel wave concurrently).
+    #[serde(default, deserialize_with = "deserialize_max_parallel_tool_calls")]
+    pub max_parallel_tool_calls: Option<usize>,
     /// Default [`SessionMode`] unless overridden by the CLI.
     pub session_mode: Option<SessionMode>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
@@ -318,6 +322,19 @@ pub fn deep_merge_table(base: &mut toml::Table, overlay: toml::Table) {
 
 const fn default_max_attachment_bytes() -> usize {
     DEFAULT_MAX_ATTACHMENT_BYTES
+}
+
+fn deserialize_max_parallel_tool_calls<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<usize>::deserialize(deserializer)?;
+    if value == Some(0) {
+        return Err(de::Error::custom(
+            "max_parallel_tool_calls must be at least 1",
+        ));
+    }
+    Ok(value)
 }
 
 fn format_toml_parse_error(input: Option<&str>, err: &toml::de::Error) -> String {

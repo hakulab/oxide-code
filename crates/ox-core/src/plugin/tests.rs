@@ -1754,6 +1754,8 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
             Duration::from_millis(5),
             Duration::from_millis(10),
             Duration::from_millis(20),
+            Duration::from_millis(40),
+            Duration::from_millis(80),
         ])
         .with_lifecycle_sender(lifecycle_tx);
 
@@ -1788,11 +1790,83 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
 }
 
 #[tokio::test]
+async fn consecutive_restart_counter_escalates_within_window_and_resets_after_healthy_uptime() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let cfg = RestartPluginFixture::new("healthy-reset", &count_file)
+        .with_ping_tool()
+        .build();
+
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        .await
+        .expect("initial spawn")
+        .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS])
+        .with_healthy_reset_duration(Duration::from_millis(50))
+        .with_lifecycle_sender(lifecycle_tx);
+
+    // First restart starts at attempt 1.
+    _ = client
+        .ensure_restarted(0, None)
+        .await
+        .expect("first restart");
+
+    // Immediate second restart within healthy_reset_duration escalates to attempt 2.
+    _ = client
+        .ensure_restarted(1, None)
+        .await
+        .expect("second restart within window");
+
+    // Staying healthy past healthy_reset_duration resets the counter back to attempt 1.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    _ = client
+        .ensure_restarted(2, None)
+        .await
+        .expect("third restart after healthy window");
+
+    let mut events = Vec::new();
+    while let Ok(event) = lifecycle_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events,
+        vec![
+            PluginLifecycleEvent::Restarting {
+                plugin: "healthy-reset".into(),
+                attempt: 1,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::Restarted {
+                plugin: "healthy-reset".into(),
+            },
+            PluginLifecycleEvent::Restarting {
+                plugin: "healthy-reset".into(),
+                attempt: 2,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::Restarted {
+                plugin: "healthy-reset".into(),
+            },
+            PluginLifecycleEvent::Restarting {
+                plugin: "healthy-reset".into(),
+                attempt: 1,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::Restarted {
+                plugin: "healthy-reset".into(),
+            },
+        ]
+    );
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
     let cfg = RestartPluginFixture::new("flaky", &count_file)
-        .fail_spawns(2, 5)
+        .fail_spawns(2, 7)
         .crash_first_tool()
         .content_prefix("reloaded-ok")
         .with_ping_tool()
@@ -1813,7 +1887,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     let err = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
         .await
-        .expect_err("should fail after 3 restart attempts");
+        .expect_err("should fail after 5 restart attempts");
     assert!(
         matches!(
             err,
@@ -1825,13 +1899,18 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
         ),
         "unexpected error: {err:?}"
     );
-    assert!(err.to_string().contains("3 failed restart attempts"));
+    assert!(err.to_string().contains(&format!(
+        "{MAX_PLUGIN_RESTART_ATTEMPTS} failed restart attempts"
+    )));
     assert!(err.to_string().contains("/plugin reload"));
     assert!(client.is_unavailable());
     assert!(client.unavailable_reason().is_some());
     assert_eq!(manager.unavailable_count(), 1);
     assert_eq!(manager.unavailable_plugins(), vec!["flaky".to_owned()]);
-    assert_eq!(read_spawn_count(&count_file), 4);
+    assert_eq!(
+        read_spawn_count(&count_file),
+        MAX_PLUGIN_RESTART_ATTEMPTS + 1
+    );
 
     assert_exhausted_lifecycle_events(&mut lifecycle_rx, "flaky");
 
@@ -1854,7 +1933,10 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert!(client.is_unavailable());
     assert!(client.unavailable_reason().is_some());
     assert_eq!(manager.unavailable_count(), 1);
-    assert_eq!(read_spawn_count(&count_file), 5);
+    assert_eq!(
+        read_spawn_count(&count_file),
+        MAX_PLUGIN_RESTART_ATTEMPTS + 2
+    );
     assert!(matches!(
         lifecycle_rx.try_recv(),
         Ok(PluginLifecycleEvent::Unavailable { ref plugin, .. }) if plugin == "flaky"
@@ -1865,7 +1947,10 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert_eq!(client.unavailable_reason(), None);
     assert_eq!(manager.unavailable_count(), 0);
     assert_eq!(manager.unavailable_plugins(), Vec::<String>::new());
-    assert_eq!(read_spawn_count(&count_file), 6);
+    assert_eq!(
+        read_spawn_count(&count_file),
+        MAX_PLUGIN_RESTART_ATTEMPTS + 3
+    );
     assert_eq!(
         lifecycle_rx.try_recv().ok(),
         Some(PluginLifecycleEvent::Restarted {
@@ -1877,7 +1962,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
         .call_tool("ping", json!({}), ToolCallOptions::default())
         .await
         .expect("call after reload should succeed");
-    assert_eq!(out, ToolOutput::ok("reloaded-ok-6"));
+    assert_eq!(out, ToolOutput::ok("reloaded-ok-8"));
 
     client.shutdown().await.expect("shutdown");
 }
@@ -2204,11 +2289,7 @@ async fn concurrent_callers_share_single_restart_attempt() {
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect("initial spawn")
-            .with_restart_backoffs([
-                Duration::from_millis(20),
-                Duration::from_millis(20),
-                Duration::from_millis(20),
-            ]),
+            .with_restart_backoffs([Duration::from_millis(20); MAX_PLUGIN_RESTART_ATTEMPTS]),
     );
 
     let (first, second) = tokio::join!(
@@ -3017,7 +3098,10 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
         .await
         .expect_err("unavailable plugin should fast-fail");
     assert!(matches!(fast_fail, PluginError::Unavailable { .. }));
-    assert_eq!(read_spawn_count(count_file), 4);
+    assert_eq!(
+        read_spawn_count(count_file),
+        MAX_PLUGIN_RESTART_ATTEMPTS + 1
+    );
 
     let tool = PluginTool::new(Arc::clone(client), client.manifest().tools[0].clone());
     let tool_err = tool
@@ -3035,7 +3119,10 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
         .expect_err("unavailable plugin command should fast-fail");
     assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
     assert!(cmd_err.to_string().contains("/plugin reload"));
-    assert_eq!(read_spawn_count(count_file), 4);
+    assert_eq!(
+        read_spawn_count(count_file),
+        MAX_PLUGIN_RESTART_ATTEMPTS + 1
+    );
 }
 
 #[tokio::test]

@@ -67,7 +67,8 @@ pub use ox_protocol::plugin::{
 pub const AUTH_CHALLENGE_NOTICE_KEY: &str = "auth.challenge";
 
 pub use self::lifecycle::{
-    DEFAULT_RESTART_BACKOFFS, MAX_PLUGIN_RESTART_ATTEMPTS, PluginLifecycleEvent,
+    DEFAULT_RESTART_BACKOFFS, HEALTHY_RESTART_RESET_DURATION, MAX_PLUGIN_RESTART_ATTEMPTS,
+    PluginLifecycleEvent,
 };
 pub use self::manager::{
     PluginManager, PluginTool, is_executable_file, register_plugin_tools, resolve_plugin_binary,
@@ -247,6 +248,8 @@ struct ClientState {
     generation: u64,
     transport: Arc<PluginTransport>,
     health: HealthState,
+    healthy_since: tokio::time::Instant,
+    consecutive_restart_failures: usize,
     manifest: Arc<PluginManifest>,
     negotiated: NegotiatedProtocol,
 }
@@ -258,6 +261,7 @@ pub struct PluginClient {
     next_id: AtomicU64,
     spawn_source: Option<SpawnSource>,
     restart_backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
+    healthy_reset_duration: Duration,
     lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
     restart_lock: TokioMutex<()>,
     shutdown: CancellationToken,
@@ -379,6 +383,13 @@ impl PluginClient {
         backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
     ) -> Self {
         self.restart_backoffs = backoffs;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_healthy_reset_duration(mut self, duration: Duration) -> Self {
+        self.healthy_reset_duration = duration;
         self
     }
 
@@ -766,6 +777,8 @@ impl PluginClient {
                 generation: 0,
                 transport: Arc::new(transport),
                 health: HealthState::Healthy,
+                healthy_since: tokio::time::Instant::now(),
+                consecutive_restart_failures: 0,
                 manifest: Arc::new(manifest),
                 negotiated,
             }),
@@ -773,6 +786,7 @@ impl PluginClient {
             next_id: AtomicU64::new(2),
             spawn_source,
             restart_backoffs: DEFAULT_RESTART_BACKOFFS,
+            healthy_reset_duration: HEALTHY_RESTART_RESET_DURATION,
             lifecycle_tx: None,
             restart_lock: TokioMutex::new(()),
             shutdown: CancellationToken::new(),

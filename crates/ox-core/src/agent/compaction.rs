@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ox_sys::sync::lock_unpoisoned;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -19,7 +20,7 @@ use crate::compaction::{
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
-use crate::retry::exponential_backoff;
+use crate::retry::BackoffPolicy;
 use crate::session::{CompactionInsert, SessionError, SessionStore, with_session_store};
 
 /// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`] or
@@ -38,7 +39,10 @@ impl PreparedCompaction {
     }
 }
 
-const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(4);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+const COMPACTION_BACKOFF: BackoffPolicy =
+    BackoffPolicy::new(Duration::from_secs(1), MAX_RETRY_BACKOFF);
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Session-scoped automatic compaction state persisted across consecutive [`Agent::run`] calls.
 #[derive(Debug, Default)]
@@ -47,26 +51,37 @@ pub(super) struct AutoCompactionState {
     pub(super) guard: AutoCompactionGuard,
 }
 
-/// High-water circuit breaker preventing repeated automatic compaction attempts when usage remains
-/// at or above the threshold after compaction or after exhausted retry attempts.
+/// Circuit breaker preventing repeated automatic compaction attempts when post-compaction usage
+/// remains at or above the threshold, while allowing transient failure lockouts to recover after
+/// [`FAILURE_COOLDOWN`].
 #[derive(Debug, Default)]
 pub(super) struct AutoCompactionGuard {
     awaiting_post_compaction_usage: bool,
     high_water_locked: bool,
+    failure_cooldown_until: Option<Instant>,
 }
 
 impl AutoCompactionGuard {
-    pub(super) const fn can_attempt(&self) -> bool {
-        !self.high_water_locked
+    pub(super) fn can_attempt(&self) -> bool {
+        self.can_attempt_at(Instant::now())
+    }
+
+    pub(super) fn can_attempt_at(&self, now: Instant) -> bool {
+        !self.high_water_locked && self.failure_cooldown_until.is_none_or(|until| now >= until)
     }
 
     pub(super) const fn record_compacted(&mut self) {
         self.awaiting_post_compaction_usage = true;
+        self.failure_cooldown_until = None;
     }
 
-    pub(super) const fn trip_high_water(&mut self) {
+    pub(super) fn trip_failure_cooldown(&mut self) {
+        self.trip_failure_cooldown_at(Instant::now());
+    }
+
+    pub(super) fn trip_failure_cooldown_at(&mut self, now: Instant) {
         self.awaiting_post_compaction_usage = false;
-        self.high_water_locked = true;
+        self.failure_cooldown_until = Some(now + FAILURE_COOLDOWN);
     }
 
     /// Updates breaker state from the latest turn's `context_fill` against `threshold`.
@@ -80,6 +95,7 @@ impl AutoCompactionGuard {
         if context_fill < threshold {
             self.awaiting_post_compaction_usage = false;
             self.high_water_locked = false;
+            self.failure_cooldown_until = None;
             false
         } else if self.awaiting_post_compaction_usage {
             self.awaiting_post_compaction_usage = false;
@@ -331,7 +347,7 @@ impl LoopState {
                 Err(err) => {
                     if attempt < max_attempts {
                         let backoff_index = usize::try_from(attempt - 1).unwrap_or(usize::MAX);
-                        let delay = exponential_backoff(backoff_index).min(MAX_RETRY_BACKOFF);
+                        let delay = COMPACTION_BACKOFF.delay(backoff_index, None);
                         tracing::warn!(
                             attempt,
                             max_attempts,
@@ -345,11 +361,12 @@ impl LoopState {
                     } else {
                         lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                             .guard
-                            .trip_high_water();
+                            .trip_failure_cooldown();
                         tracing::warn!(
                             attempts = max_attempts,
+                            cooldown_secs = FAILURE_COOLDOWN.as_secs(),
                             error = %err,
-                            "auto-compaction failed after exhausting attempts, continuing without compacting"
+                            "auto-compaction failed after exhausting attempts, entering cooldown"
                         );
                         _ = self.ctx.tx.send(AgentEvent::CompactionFailed {
                             error: err.to_string(),
@@ -379,7 +396,7 @@ impl LoopState {
                 Err(err) => {
                     lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                         .guard
-                        .trip_high_water();
+                        .trip_failure_cooldown();
                     tracing::warn!(error = %err, "failed to persist auto-compaction record");
                     _ = self.ctx.tx.send(AgentEvent::CompactionFailed {
                         error: err.to_string(),

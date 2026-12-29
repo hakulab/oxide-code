@@ -40,6 +40,7 @@ pub(crate) struct ModelRuntime {
 pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) max_stop_blocks: Option<usize>,
+    pub(crate) max_parallel_tool_calls: Option<usize>,
     pub(crate) session_mode: Option<SessionMode>,
     pub(crate) configured_plugins: Vec<PluginConfig>,
     pub(crate) referenced_auth_plugins: Vec<String>,
@@ -75,6 +76,7 @@ impl WorkspaceExtensions {
         Ok(Self {
             hooks: std::mem::take(&mut cfg.hooks),
             max_stop_blocks: cfg.max_stop_blocks,
+            max_parallel_tool_calls: cfg.max_parallel_tool_calls,
             session_mode: cfg.session_mode,
             configured_plugins: plugins.clone(),
             referenced_auth_plugins,
@@ -173,6 +175,7 @@ impl ResolvedRuntime {
                 .extensions
                 .max_stop_blocks
                 .unwrap_or(DEFAULT_MAX_STOP_BLOCKS),
+            max_parallel_tool_calls: self.extensions.max_parallel_tool_calls,
             compaction: self.extensions.compaction.clone(),
             session_mode: SessionMode::default(),
         }

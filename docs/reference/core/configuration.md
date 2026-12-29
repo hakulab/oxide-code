@@ -144,13 +144,14 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field             | Type      | Default | Description                                                                                                                         |
-| ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model`   | `string`  | None    | Key in `[models]` used when neither `--model` nor the selected profile specifies a model                                            |
-| `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
-| `session_mode`    | `string`  | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
-| `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
-| `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration (see [Packages])                                |
+| Field                     | Type      | Default | Description                                                                                                                         |
+| ------------------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model`           | `string`  | None    | Key in `[models]` used when neither `--model` nor the selected profile specifies a model                                            |
+| `max_stop_blocks`         | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
+| `max_parallel_tool_calls` | `integer` | None    | Optional cap on concurrent `parallel_safe` tool calls per wave (`≥ 1`, omitted runs the entire wave concurrently)                   |
+| `session_mode`            | `string`  | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
+| `theme`                   | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
+| `package_roots`           | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration (see [Packages])                                |
 
 ## Models and Providers
 
@@ -175,8 +176,8 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 | `wire_hints`          | `table`               | `{}`     | Optional [`ProviderWireHints`][ProviderWireHints] wire-shaping booleans merged with dynamic `auth_plugin` hints                             |
 | `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
 | `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
-| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                                                                                    |
-| `max_retries`         | `integer`             | `4`      | Maximum number of retry attempts for transient HTTP or transport errors                                                                     |
+| `timeout_ms`          | `integer`             | None     | Per-request total HTTP timeout in milliseconds (streaming reads also enforce a 180s per-chunk idle timeout by default)                      |
+| `max_retries`         | `integer`             | `8`      | Maximum number of retry attempts for transient HTTP or transport errors (jittered exponential backoff up to 60s, `Retry-After` up to 120s)  |
 | `retry_base_delay_ms` | `integer`             | `1000`   | Base backoff delay in milliseconds between retry attempts                                                                                   |
 
 #### Credential Resolution Precedence
@@ -289,7 +290,7 @@ Optional conversation compaction settings controlling automatic context window c
 | `threshold_tokens`      | `integer` | `400000` | Maximum absolute token threshold for automatic compaction (`0` disables the ceiling)                                                                                                                           |
 | `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                                                                                                                 |
 | `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                                                                                                               |
-| `max_attempts`          | `integer` | `3`      | Maximum attempts per threshold-triggered automatic compaction, including the first (`≥ 1`)                                                                                                                     |
+| `max_attempts`          | `integer` | `5`      | Maximum attempts per threshold-triggered automatic compaction, including the first (`≥ 1`)                                                                                                                     |
 | `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL)                                                                                       |
 | `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                                                                                                               |
 | `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template (relative paths resolve against `cwd` only in trusted workspaces, while absolute paths always resolve) |

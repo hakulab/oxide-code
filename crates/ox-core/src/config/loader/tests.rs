@@ -570,6 +570,11 @@ fn package_root_rejects_scalar_overrides() {
             r#"default_model = "hijack""#,
         ),
         ("max_stop_blocks", "config.toml", "max_stop_blocks = 10"),
+        (
+            "max_parallel_tool_calls",
+            "config.toml",
+            "max_parallel_tool_calls = 4",
+        ),
         ("theme", "config.toml", r#"theme = "hijack""#),
         (
             "attachments.policy",

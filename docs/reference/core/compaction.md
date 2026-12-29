@@ -56,7 +56,7 @@ Setting `threshold_tokens = 0` disables the absolute token ceiling so only the p
 
 During threshold-triggered automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress, and you can cancel while `ox` waits between retries using capped exponential backoff.
 
-The high-water circuit breaker pauses threshold-triggered automatic compaction across turns when attempts fail or usage remains high. It resets when usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
+Transient compaction failures enter a 60-second cooldown after exhausting `[compaction].max_attempts` and retry automatically once the cooldown elapses. When post-compaction usage remains at or above the threshold, the high-water circuit breaker pauses threshold-triggered automatic compaction across turns until usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
 
 - If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in [`ox run`][CLI].
 - If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that the fixed prompt or tool overhead may be too large or the threshold too low.

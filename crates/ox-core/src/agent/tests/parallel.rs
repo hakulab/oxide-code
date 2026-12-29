@@ -12,7 +12,7 @@ use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::super::{AgentEvent, PermissionHandler, PermissionRequest, RunOptions};
+use super::super::{AgentConfig, AgentEvent, PermissionHandler, PermissionRequest, RunOptions};
 use crate::CANCELLED_BY_USER_MESSAGE;
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use crate::config::AgentProfile;
@@ -36,77 +36,90 @@ use crate::tools::{
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
-const EXPECTED_MAX_PARALLEL: usize = 8;
 
 #[tokio::test]
-async fn parallel_safe_tools_overlap_concurrently_and_respect_concurrency_cap() {
-    let dir = tempdir().expect("create tempdir");
-    let barrier = Arc::new(Barrier::new(2));
-    let active = Arc::new(AtomicUsize::new(0));
-    let max_active = Arc::new(AtomicUsize::new(0));
-    let entered = Arc::new(AtomicUsize::new(0));
-    let (release_tx, _release_rx) = watch::channel(false);
+async fn parallel_safe_tools_default_unbounded_and_respect_explicit_cap() {
+    for (label, max_parallel_tool_calls, expected_max_active) in [
+        ("unbounded default", None, 10usize),
+        ("explicit cap", Some(4), 4usize),
+    ] {
+        let dir = tempdir().expect("create tempdir");
+        let barrier = Arc::new(Barrier::new(2));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(AtomicUsize::new(0));
+        let (release_tx, _release_rx) = watch::channel(false);
 
-    let mut tools = ToolRegistry::new();
-    tools.register(barrier_tool("read_a", Arc::clone(&barrier), true, None));
-    tools.register(barrier_tool("read_b", Arc::clone(&barrier), true, None));
-    tools.register(concurrency_cap_tool(
-        "read_cap",
-        EXPECTED_MAX_PARALLEL,
-        Arc::clone(&active),
-        Arc::clone(&max_active),
-        Arc::clone(&entered),
-        release_tx,
-    ));
+        let mut tools = ToolRegistry::new();
+        tools.register(barrier_tool("read_a", Arc::clone(&barrier), true, None));
+        tools.register(barrier_tool("read_b", Arc::clone(&barrier), true, None));
+        tools.register(concurrency_cap_tool(
+            "read_cap",
+            expected_max_active,
+            Arc::clone(&active),
+            Arc::clone(&max_active),
+            Arc::clone(&entered),
+            release_tx,
+        ));
 
-    let mut cap_events = Vec::new();
-    let mut cap_ids = Vec::new();
-    for idx in 0..10 {
-        let id = format!("cap_{idx}");
-        cap_ids.push(id.clone());
-        cap_events.push(tool_call(&id, "read_cap", json!({ "idx": idx })));
+        let mut cap_events = Vec::new();
+        let mut cap_ids = Vec::new();
+        for idx in 0..10 {
+            let id = format!("cap_{idx}");
+            cap_ids.push(id.clone());
+            cap_events.push(tool_call(&id, "read_cap", json!({ "idx": idx })));
+        }
+        cap_events.push(ResponseEvent::Done(StopReason::ToolUse));
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            events_turn([
+                tool_call("c1", "read_a", json!({})),
+                tool_call("c2", "read_b", json!({})),
+                ResponseEvent::Done(StopReason::ToolUse),
+            ]),
+            events_turn(cap_events),
+            text_turn("done"),
+        ]));
+
+        let mut config = AgentConfig::new(TEST_MODEL);
+        config.max_parallel_tool_calls = max_parallel_tool_calls;
+
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .tools(tools)
+            .config(config)
+            .build();
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("run parallel")], RunOptions::default())
+            .collect()
+            .await;
+
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::Done { .. })),
+            "case `{label}` should finish with Done"
+        );
+        let mut expected_ids = vec!["c1", "c2"];
+        expected_ids.extend(cap_ids.iter().map(String::as_str));
+        assert_all_tool_results_ok(&events, &expected_ids);
+
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            expected_max_active,
+            "case `{label}`: parallel wave must reach concurrency {expected_max_active}"
+        );
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 3, "case `{label}`");
+        let expected_cap_ids: Vec<&str> = cap_ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            committed_tool_result_ids(&requests[2]),
+            expected_cap_ids,
+            "case `{label}`"
+        );
     }
-    cap_events.push(ResponseEvent::Done(StopReason::ToolUse));
-
-    let wire = Arc::new(ScriptedWire::from_turns([
-        events_turn([
-            tool_call("c1", "read_a", json!({})),
-            tool_call("c2", "read_b", json!({})),
-            ResponseEvent::Done(StopReason::ToolUse),
-        ]),
-        events_turn(cap_events),
-        text_turn("done"),
-    ]));
-
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .tools(tools)
-        .build();
-
-    let events: Vec<AgentEvent> = agent
-        .run(vec![Message::user("run parallel")], RunOptions::default())
-        .collect()
-        .await;
-
-    assert!(
-        events
-            .iter()
-            .any(|ev| matches!(ev, AgentEvent::Done { .. }))
-    );
-    let mut expected_ids = vec!["c1", "c2"];
-    expected_ids.extend(cap_ids.iter().map(String::as_str));
-    assert_all_tool_results_ok(&events, &expected_ids);
-
-    assert_eq!(
-        max_active.load(Ordering::SeqCst),
-        EXPECTED_MAX_PARALLEL,
-        "parallel wave must cap concurrency at {EXPECTED_MAX_PARALLEL}"
-    );
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 3);
-    let expected_cap_ids: Vec<&str> = cap_ids.iter().map(String::as_str).collect();
-    assert_eq!(committed_tool_result_ids(&requests[2]), expected_cap_ids);
 }
 
 #[tokio::test]

@@ -15,14 +15,20 @@ use super::{
     PROTOCOL_VERSION, PluginClient, PluginError, PluginInitOptions, PluginManifest,
     SUPPORTED_PROTOCOL_VERSIONS, SpawnSource, negotiate_protocol,
 };
-use crate::retry::{DEFAULT_RETRY_ATTEMPTS, exponential_backoff_schedule};
+use crate::retry::{BackoffPolicy, DEFAULT_RETRY_ATTEMPTS};
 
 /// Maximum consecutive automatic restart attempts after a plugin process crashes.
 pub const MAX_PLUGIN_RESTART_ATTEMPTS: usize = DEFAULT_RETRY_ATTEMPTS;
 
+const PLUGIN_RESTART_BACKOFF: BackoffPolicy =
+    BackoffPolicy::new(Duration::from_secs(1), Duration::from_secs(16));
+
 /// Default exponential backoff delays between consecutive automatic plugin restart attempts.
 pub const DEFAULT_RESTART_BACKOFFS: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS] =
-    exponential_backoff_schedule();
+    PLUGIN_RESTART_BACKOFF.schedule();
+
+/// Duration a plugin must remain healthy before its consecutive restart failure counter resets.
+pub const HEALTHY_RESTART_RESET_DURATION: Duration = Duration::from_secs(60);
 
 /// Lifecycle event emitted when a plugin restarts or transitions to unavailable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +80,14 @@ pub(super) enum HealthState {
     Healthy,
     Unavailable { attempts: usize, last_error: String },
     ShutDown,
+}
+
+enum RestartPrep {
+    AlreadyRestarted(Arc<PluginTransport>),
+    NeedsRestart {
+        old_transport: Arc<PluginTransport>,
+        start_idx: usize,
+    },
 }
 
 struct RestartLifecycleGuard<'a> {
@@ -163,7 +177,7 @@ impl PluginClient {
         match self.spawn_and_init(source, Some(&self.shutdown)).await {
             Ok((new_transport, new_manifest, new_negotiated)) => {
                 let (_, plugin_name) = self
-                    .install_restarted_state(new_transport, new_manifest, new_negotiated)
+                    .install_restarted_state(new_transport, new_manifest, new_negotiated, 0)
                     .await?;
                 self.emit_lifecycle(PluginLifecycleEvent::Restarted {
                     plugin: plugin_name,
@@ -202,27 +216,12 @@ impl PluginClient {
             guard = self.restart_lock.lock() => guard,
         };
 
-        let old_transport = {
-            let state = lock_unpoisoned(&self.state);
-            match &state.health {
-                HealthState::ShutDown => return Err(PluginError::Closed),
-                HealthState::Unavailable {
-                    attempts,
-                    last_error,
-                } => {
-                    return Err(PluginError::Unavailable {
-                        plugin: state.manifest.name.clone(),
-                        attempts: *attempts,
-                        last_error: last_error.clone(),
-                    });
-                }
-                HealthState::Healthy => {
-                    if state.generation != failed_generation && !state.transport.is_closed() {
-                        return Ok(Arc::clone(&state.transport));
-                    }
-                    Arc::clone(&state.transport)
-                }
-            }
+        let (old_transport, start_idx) = match self.prepare_restart(failed_generation)? {
+            RestartPrep::AlreadyRestarted(transport) => return Ok(transport),
+            RestartPrep::NeedsRestart {
+                old_transport,
+                start_idx,
+            } => (old_transport, start_idx),
         };
 
         let Some(source) = &self.spawn_source else {
@@ -235,7 +234,13 @@ impl PluginClient {
         let mut last_error = String::new();
         let max_attempts = self.restart_backoffs.len();
         let mut lifecycle_guard = RestartLifecycleGuard::new(self);
-        for (idx, delay) in self.restart_backoffs.iter().copied().enumerate() {
+        for (idx, delay) in self
+            .restart_backoffs
+            .iter()
+            .copied()
+            .enumerate()
+            .skip(start_idx)
+        {
             if self.shutdown.is_cancelled() {
                 return Err(PluginError::Closed);
             }
@@ -292,6 +297,9 @@ impl PluginClient {
             }
         }
 
+        if last_error.is_empty() {
+            last_error.push_str("plugin crashed repeatedly within healthy cooldown");
+        }
         if self.mark_unavailable(max_attempts, last_error.clone()) {
             lifecycle_guard.disarm();
         }
@@ -301,6 +309,35 @@ impl PluginClient {
             attempts: max_attempts,
             last_error,
         })
+    }
+
+    fn prepare_restart(&self, failed_generation: u64) -> Result<RestartPrep, PluginError> {
+        let mut state = lock_unpoisoned(&self.state);
+        match &state.health {
+            HealthState::ShutDown => Err(PluginError::Closed),
+            HealthState::Unavailable {
+                attempts,
+                last_error,
+            } => Err(PluginError::Unavailable {
+                plugin: state.manifest.name.clone(),
+                attempts: *attempts,
+                last_error: last_error.clone(),
+            }),
+            HealthState::Healthy => {
+                if state.generation != failed_generation && !state.transport.is_closed() {
+                    return Ok(RestartPrep::AlreadyRestarted(Arc::clone(&state.transport)));
+                }
+                let now = tokio::time::Instant::now();
+                if now.saturating_duration_since(state.healthy_since) > self.healthy_reset_duration
+                {
+                    state.consecutive_restart_failures = 0;
+                }
+                Ok(RestartPrep::NeedsRestart {
+                    old_transport: Arc::clone(&state.transport),
+                    start_idx: state.consecutive_restart_failures,
+                })
+            }
+        }
     }
 
     pub(super) fn validate_post_restart(&self, replay: CrashReplay<'_>) -> Result<(), PluginError> {
@@ -399,7 +436,7 @@ impl PluginClient {
         lifecycle_guard: &mut RestartLifecycleGuard<'_>,
     ) -> Result<Arc<PluginTransport>, PluginError> {
         let (installed, updated_name) = self
-            .install_restarted_state(new_transport, new_manifest, new_negotiated)
+            .install_restarted_state(new_transport, new_manifest, new_negotiated, attempt)
             .await?;
         lifecycle_guard.disarm();
         self.emit_lifecycle(PluginLifecycleEvent::Restarted {
@@ -418,6 +455,7 @@ impl PluginClient {
         new_transport: PluginTransport,
         new_manifest: PluginManifest,
         new_negotiated: NegotiatedProtocol,
+        consecutive_restart_failures: usize,
     ) -> Result<(Arc<PluginTransport>, String), PluginError> {
         let new_transport = Arc::new(new_transport);
         let plugin_name = new_manifest.name.clone();
@@ -429,6 +467,8 @@ impl PluginClient {
                 state.generation += 1;
                 state.transport = Arc::clone(&new_transport);
                 state.health = HealthState::Healthy;
+                state.healthy_since = tokio::time::Instant::now();
+                state.consecutive_restart_failures = consecutive_restart_failures;
                 state.manifest = Arc::new(new_manifest);
                 state.negotiated = new_negotiated;
                 false
