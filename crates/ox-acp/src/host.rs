@@ -5002,7 +5002,9 @@ mod tests {
         let blocker = std::thread::spawn(move || {
             let _guard = lock_unpoisoned(&held_store);
             locked_tx.send(()).expect("signal store locked");
-            release_rx.recv().expect("wait for release");
+            release_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("wait for release");
         });
         locked_rx.recv().expect("store mutex locked");
 

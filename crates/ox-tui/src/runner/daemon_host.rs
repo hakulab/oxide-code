@@ -44,8 +44,9 @@ use self::pump::{DaemonPump, DaemonPumpInit, DaemonPumpStartup};
 pub(crate) use self::translate::{DaemonConfigUpdate, EffortUpdate};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
-    CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture, EditorOutcome,
-    ForkSessionFuture, RewindFuture, RunnerHost, SwitchSessionFuture,
+    CommitCompactFuture, CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture,
+    EditorOutcome, ForkSessionFuture, PersistMessagesFuture, RewindFuture, RunnerHost,
+    StartSideTurnFuture, SwitchSessionFuture,
 };
 use super::state::{BackgroundEvent, PluginCommandOutcome};
 use super::terminal::{
@@ -771,60 +772,63 @@ where
         prompt: String,
         session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<SpawnRun, String> {
-        if self.read_only {
-            return Err(READ_ONLY_ERROR.to_owned());
-        }
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        self.cmd_tx
-            .send(DaemonCommand::StartSideTurn {
-                session_id: session_id.clone(),
-                source_session_id: self.current_session_id(),
-                cwd: self.cwd.display().to_string(),
-                prompt,
-                event_tx,
-            })
-            .map_err(|_| "daemon connection closed".to_owned())?;
-
-        let cancel_cmd = self.cmd_tx.clone();
-        let detached_flag = Arc::clone(&self.detached);
-        let cancel_sid = session_id.clone();
-        tokio::spawn(async move {
-            cancel.cancelled().await;
-            if !detached_flag.load(Ordering::Acquire) {
-                _ = cancel_cmd.send(DaemonCommand::CancelSideTurn {
-                    session_id: cancel_sid,
-                });
+    ) -> StartSideTurnFuture<'_> {
+        let result = (|| {
+            if self.read_only {
+                return Err(READ_ONLY_ERROR.to_owned());
             }
-        });
+            let (event_tx, event_rx) = mpsc::unbounded_channel();
+            self.cmd_tx
+                .send(DaemonCommand::StartSideTurn {
+                    session_id: session_id.clone(),
+                    source_session_id: self.current_session_id(),
+                    cwd: self.cwd.display().to_string(),
+                    prompt,
+                    event_tx,
+                })
+                .map_err(|_| "daemon connection closed".to_owned())?;
 
-        Ok(SpawnRun {
-            session_id,
-            stream: Box::pin(unbounded_receiver_stream(event_rx)),
-            model: String::new(),
-            pricing: None,
-            provider: None,
-            resolution: ModelResolution::Inherited,
-        })
+            let cancel_cmd = self.cmd_tx.clone();
+            let detached_flag = Arc::clone(&self.detached);
+            let cancel_sid = session_id.clone();
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                if !detached_flag.load(Ordering::Acquire) {
+                    _ = cancel_cmd.send(DaemonCommand::CancelSideTurn {
+                        session_id: cancel_sid,
+                    });
+                }
+            });
+
+            Ok(SpawnRun {
+                session_id,
+                stream: Box::pin(unbounded_receiver_stream(event_rx)),
+                model: String::new(),
+                pricing: None,
+                provider: None,
+                resolution: ModelResolution::Inherited,
+            })
+        })();
+        Box::pin(std::future::ready(result))
     }
 
-    fn persist_turn_messages(
-        &mut self,
-        _messages: &[Message],
+    fn persist_turn_messages<'a>(
+        &'a mut self,
+        _messages: &'a [Message],
         _persisted_prefix_len: usize,
         _compacted: bool,
-    ) -> std::result::Result<(), String> {
-        Ok(())
+    ) -> PersistMessagesFuture<'a> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
-    fn persist_side_messages(
-        &mut self,
-        _session_id: Option<&str>,
-        _messages: &[Message],
+    fn persist_side_messages<'a>(
+        &'a mut self,
+        _session_id: Option<&'a str>,
+        _messages: &'a [Message],
         _prefix_len: usize,
         _compacted: bool,
-    ) -> std::result::Result<(), String> {
-        Ok(())
+    ) -> PersistMessagesFuture<'a> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> RewindFuture<'_> {
@@ -966,17 +970,18 @@ where
         }))
     }
 
-    fn commit_compact(
-        &mut self,
+    fn commit_compact<'a>(
+        &'a mut self,
         prepared: CompactPrepared,
-        _messages: &mut Vec<Message>,
-    ) -> std::result::Result<CompactionOutcome, CompactionError> {
-        match prepared {
+        _messages: &'a mut Vec<Message>,
+    ) -> CommitCompactFuture<'a> {
+        let result = match prepared {
             CompactPrepared::Daemon { outcome } => Ok(outcome),
             CompactPrepared::Agent(_) => Err(CompactionError::NothingToCompact),
             #[cfg(test)]
             CompactPrepared::Mock { .. } => Err(CompactionError::NothingToCompact),
-        }
+        };
+        Box::pin(std::future::ready(result))
     }
 
     fn set_reasoning_effort(

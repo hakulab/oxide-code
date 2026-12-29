@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use ox_core::message::Message;
-use ox_core::session::with_session_store as with_session_store_async;
+use ox_core::session::with_session_store;
 use ratatui::backend::Backend;
 
 #[cfg(test)]
@@ -38,13 +38,10 @@ use self::plugins::{
     handle_invoke_plugin_action, handle_reload_plugin, handle_reload_plugins,
     handle_restart_plugin_service,
 };
-pub(super) use self::session::{
-    ensure_agent_session, rewind_agent_session_async, switch_agent_session_async,
-};
+pub(super) use self::session::{ensure_agent_session, rewind_agent_session, switch_agent_session};
 #[cfg(test)]
 pub(super) use self::session::{
-    format_file_restore_summary, handle_fork_session, handle_switch_session, rewind_agent_session,
-    switch_agent_session,
+    format_file_restore_summary, handle_fork_session, handle_switch_session,
 };
 use self::session::{
     handle_archive_session_action, handle_clear_action, handle_execute_rewind_action,
@@ -94,7 +91,7 @@ where
             content,
             loaded_skills,
             display_content,
-        } => handle_submit_action(ctx, content, loaded_skills, display_content),
+        } => handle_submit_action(ctx, content, loaded_skills, display_content).await,
         AppAction::Steer { message, mode } => handle_steer_action(ctx, message, mode),
         AppAction::AskSideQuestion(question) => {
             start_btw_question(ctx.app, &question, &mut ctx.state.active_btw, ctx.host);
@@ -111,7 +108,7 @@ where
             conflict_policy,
         } => handle_execute_rewind_action(ctx, turn_index, prefill, mode, conflict_policy).await,
         AppAction::OpenEditor => handle_open_editor(ctx)?,
-        AppAction::Clear => handle_clear_action(ctx),
+        AppAction::Clear => handle_clear_action(ctx).await,
         AppAction::ClearScreen => ctx.terminal.clear()?,
         AppAction::Fork {
             turn_index,
@@ -121,7 +118,7 @@ where
             handle_open_side_chat(ctx, topic.as_deref(), session_id.as_deref()).await;
         }
         AppAction::SubmitSideChat { prompt } => {
-            start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host);
+            start_side_chat_turn(ctx.app, prompt, &mut ctx.state.active_side, ctx.host).await;
         }
         AppAction::CancelSideChat => ctx.state.active_side.cancel_and_clear(),
         AppAction::RefreshDiff {
@@ -135,9 +132,9 @@ where
         AppAction::SendSubagentMessage { to, body } => {
             ctx.host.send_subagent_message(ctx.app, &to, &body);
         }
-        AppAction::ListSideChats => handle_side_list(ctx.app),
+        AppAction::ListSideChats => handle_side_list(ctx.app).await,
         AppAction::ListPeers => handle_list_peers(ctx.app).await,
-        AppAction::ArchiveSession => handle_archive_session_action(ctx),
+        AppAction::ArchiveSession => handle_archive_session_action(ctx).await,
         AppAction::SwitchSession(id) => handle_switch_session_action(ctx, &id).await,
         AppAction::ForkSession {
             session_id,
@@ -175,7 +172,7 @@ where
         AppAction::DetachRunningTask => handle_detach_running_task(ctx),
         AppAction::DetachSession => return Ok(handle_detach_session(ctx)),
         AppAction::FetchDaemonSessions => handle_fetch_daemon_sessions(ctx),
-        AppAction::InterruptTurn => handle_interrupt_turn(ctx),
+        AppAction::InterruptTurn => handle_interrupt_turn(ctx).await,
         AppAction::Suspend => handle_suspend_action(ctx)?,
         AppAction::Quit => return Ok(Box::pin(handle_quit_action(ctx)).await),
     }
@@ -260,14 +257,15 @@ fn handle_fetch_daemon_sessions<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCont
         .fetch_daemon_sessions(cwd, &ctx.state.background_tx);
 }
 
-fn handle_interrupt_turn<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+async fn handle_interrupt_turn<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
     prune_injected_peer_mail(ctx.app, &mut ctx.state.active_turn);
     ctx.state.active_turn.cancel_and_clear();
     ctx.app.set_active_detach(None);
     ctx.state.active_manual_compact.cancel_and_clear();
     ctx.app.clear_restarting_plugins();
-    reconcile_persisted_history_after_incomplete_turn(ctx.app, &mut ctx.state.turn_persistence);
-    _ = flush_pending_injected_shells(ctx.app, ctx.state, ctx.host);
+    reconcile_persisted_history_after_incomplete_turn(ctx.app, &mut ctx.state.turn_persistence)
+        .await;
+    _ = flush_pending_injected_shells(ctx.app, ctx.state, ctx.host).await;
     ctx.host.sync_context_metadata(ctx.app);
 }
 
@@ -352,7 +350,7 @@ async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     {
         let record = format_parent_cancellation_record(&running_summaries);
         let id = session_id.clone();
-        if let Err(err) = with_session_store_async(&store, move |guard| {
+        if let Err(err) = with_session_store(&store, move |guard| {
             guard.append_message(&id, &Message::user(record))
         })
         .await

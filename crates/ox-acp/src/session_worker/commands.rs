@@ -1352,29 +1352,6 @@ async fn finish_command_reply_with_bus(
     }
 }
 
-fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<RestoredFileEntry> {
-    report
-        .entries
-        .iter()
-        .map(|entry| {
-            let (outcome, detail) = match &entry.outcome {
-                FileRestoreOutcome::Restored => ("restored", None),
-                FileRestoreOutcome::Deleted => ("deleted", None),
-                FileRestoreOutcome::SkippedConflict(conflict) => {
-                    ("skipped_conflict", Some(format!("{conflict:?}")))
-                }
-                FileRestoreOutcome::SkippedOversized => ("skipped_oversized", None),
-                FileRestoreOutcome::Failed(err) => ("failed", Some(err.clone())),
-            };
-            RestoredFileEntry {
-                path: entry.path.display().to_string(),
-                outcome: outcome.to_owned(),
-                detail,
-            }
-        })
-        .collect()
-}
-
 async fn execute_rewind_file_restore(
     session_store: Option<&Arc<Mutex<SessionStore>>>,
     session_id: &str,
@@ -1403,6 +1380,29 @@ fn map_rewind_session_error(err: SessionError) -> RpcError {
         | SessionError::InvalidRewindTarget { .. } => RpcError::invalid_params(err.to_string()),
         other => crate::internal_error(format!("failed to rewind session: {other}")),
     }
+}
+
+fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<RestoredFileEntry> {
+    report
+        .entries
+        .iter()
+        .map(|entry| {
+            let (outcome, detail) = match &entry.outcome {
+                FileRestoreOutcome::Restored => ("restored", None),
+                FileRestoreOutcome::Deleted => ("deleted", None),
+                FileRestoreOutcome::SkippedConflict(conflict) => {
+                    ("skipped_conflict", Some(format!("{conflict:?}")))
+                }
+                FileRestoreOutcome::SkippedOversized => ("skipped_oversized", None),
+                FileRestoreOutcome::Failed(err) => ("failed", Some(err.clone())),
+            };
+            RestoredFileEntry {
+                path: entry.path.display().to_string(),
+                outcome: outcome.to_owned(),
+                detail,
+            }
+        })
+        .collect()
 }
 
 async fn drive_btw_stream(

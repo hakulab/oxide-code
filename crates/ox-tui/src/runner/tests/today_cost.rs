@@ -59,7 +59,7 @@ async fn today_cost_skips_when_mode_is_session_and_fetches_when_enabled() {
         .await
         .expect("today cost response before timeout")
         .expect("background event");
-    handle_background_event(event, &mut app, &mut state, &mut host);
+    handle_background_event(event, &mut app, &mut state, &mut host).await;
 
     assert!(!state.today_cost.in_flight);
     assert_eq!(app.today_cost_usd(), Some(3.75));
@@ -101,7 +101,7 @@ async fn today_cost_single_flight_coalesces_refreshes_and_handles_errors() {
         .await
         .expect("first response")
         .expect("background event");
-    handle_background_event(first, &mut app, &mut state, &mut host);
+    handle_background_event(first, &mut app, &mut state, &mut host).await;
     assert_eq!(app.today_cost_usd(), Some(1.5));
     assert!(state.today_cost.in_flight, "follow-up refresh must launch");
     assert!(!state.today_cost.pending_refresh);
@@ -111,7 +111,7 @@ async fn today_cost_single_flight_coalesces_refreshes_and_handles_errors() {
         .await
         .expect("second response")
         .expect("background event");
-    handle_background_event(second, &mut app, &mut state, &mut host);
+    handle_background_event(second, &mut app, &mut state, &mut host).await;
     assert_eq!(app.today_cost_usd(), Some(2.25));
     assert!(!state.today_cost.in_flight);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -126,7 +126,8 @@ async fn today_cost_single_flight_coalesces_refreshes_and_handles_errors() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(app.today_cost_usd(), Some(2.25));
 
     // RPC_METHOD_NOT_FOUND clears cached spend and rollover deadline.
@@ -141,7 +142,8 @@ async fn today_cost_single_flight_coalesces_refreshes_and_handles_errors() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(app.today_cost_usd(), None);
     assert_eq!(state.today_cost.resets_at_ms, None);
 }
@@ -185,7 +187,7 @@ async fn today_cost_discards_stale_generation_after_mid_flight_unavailable() {
         .await
         .expect("stale response")
         .expect("event");
-    handle_background_event(expired_event, &mut app, &mut state, &mut host);
+    handle_background_event(expired_event, &mut app, &mut state, &mut host).await;
     assert!(!state.today_cost.in_flight);
     assert_eq!(app.today_cost_usd(), None);
     assert_eq!(state.today_cost.resets_at_ms, None);
@@ -216,7 +218,7 @@ async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
         .await
         .expect("initial response")
         .expect("event");
-    handle_background_event(initial, &mut app, &mut state, &mut host);
+    handle_background_event(initial, &mut app, &mut state, &mut host).await;
     assert_eq!(app.today_cost_usd(), Some(4.0));
     assert!(today_rollover_deadline(&app, &state.today_cost).is_some());
 
@@ -234,7 +236,7 @@ async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
         .await
         .expect("rollover response")
         .expect("event");
-    handle_background_event(rolled, &mut app, &mut state, &mut host);
+    handle_background_event(rolled, &mut app, &mut state, &mut host).await;
     assert_eq!(app.today_cost_usd(), Some(0.0));
     assert_eq!(state.today_cost.resets_at_ms, Some(90_000_000));
 
@@ -248,7 +250,8 @@ async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
         &mut app,
         &mut state,
         &mut host,
-    );
+    )
+    .await;
     assert_eq!(app.today_cost_usd(), Some(0.5));
     assert_eq!(state.today_cost.resets_at_ms, None);
     assert!(today_rollover_deadline(&app, &state.today_cost).is_none());
@@ -343,7 +346,7 @@ async fn today_cost_side_team_and_restart_triggers() {
         .await
         .expect("startup fetch")
         .expect("event");
-    handle_background_event(init, &mut app, &mut state, &mut host);
+    handle_background_event(init, &mut app, &mut state, &mut host).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
@@ -364,13 +367,14 @@ async fn today_cost_side_team_and_restart_triggers() {
             &mut state,
             &mut host,
             redraw_timer.as_mut(),
-        );
+        )
+        .await;
         assert!(state.today_cost.in_flight);
         let ev = tokio::time::timeout(Duration::from_secs(2), state.background_rx.recv())
             .await
             .expect("side fetch")
             .expect("event");
-        handle_background_event(ev, &mut app, &mut state, &mut host);
+        handle_background_event(ev, &mut app, &mut state, &mut host).await;
     }
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 
@@ -414,7 +418,7 @@ async fn today_cost_side_team_and_restart_triggers() {
             .await
             .expect("team fetch")
             .expect("event");
-        handle_background_event(ev, &mut app, &mut state, &mut host);
+        handle_background_event(ev, &mut app, &mut state, &mut host).await;
     }
     assert_eq!(calls.load(Ordering::SeqCst), 5);
 
@@ -432,7 +436,7 @@ async fn today_cost_side_team_and_restart_triggers() {
         .await
         .expect("restart fetch")
         .expect("event");
-    handle_background_event(ev, &mut app, &mut state, &mut host);
+    handle_background_event(ev, &mut app, &mut state, &mut host).await;
     assert_eq!(calls.load(Ordering::SeqCst), 6);
 }
 

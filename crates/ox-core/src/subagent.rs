@@ -8,7 +8,7 @@ mod tool;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use indoc::{formatdoc, indoc};
@@ -321,7 +321,7 @@ impl AgentSpawner {
     ) -> Result<SpawnResult, SpawnError> {
         let is_new_session = matches!(spec.persistence, SpawnPersistence::PersistNew { .. });
         let prefix_len = spec.context.history_len();
-        let (_, mut run) = self.start_agent_async(&mut spec, options).await?;
+        let (_, mut run) = self.start_agent(&mut spec, options).await?;
         let mut progress = progress.map(SubagentProgressTracker::started);
 
         let step = drive_spawn_stream(
@@ -394,10 +394,66 @@ impl AgentSpawner {
         mut spec: SpawnSpec,
         options: RunOptions,
     ) -> Result<SpawnRun, SpawnError> {
-        self.start_agent(&mut spec, options).map(|(_, run)| run)
+        self.start_agent_sync(&mut spec, options)
+            .map(|(_, run)| run)
     }
 
-    fn start_agent(
+    /// Spawns an [`Agent`] configured by `spec` and `options` without blocking an async worker
+    /// thread, returning its live event stream and resolved persisted session identifier.
+    ///
+    /// Callers driving the returned stream directly are responsible for persisting completed
+    /// messages from [`AgentEvent::Done`] and firing [`HookEvent::SubagentStop`] if desired.
+    ///
+    /// [`HookEvent::SubagentStop`]: crate::hooks::HookEvent::SubagentStop
+    pub async fn spawn_stream_async(
+        &self,
+        mut spec: SpawnSpec,
+        options: RunOptions,
+    ) -> Result<SpawnRun, SpawnError> {
+        self.start_agent(&mut spec, options)
+            .await
+            .map(|(_, run)| run)
+    }
+
+    async fn start_agent(
+        &self,
+        spec: &mut SpawnSpec,
+        options: RunOptions,
+    ) -> Result<(Agent, SpawnRun), SpawnError> {
+        self.start_agent_guarded(spec, options, None).await
+    }
+
+    async fn start_agent_guarded(
+        &self,
+        spec: &mut SpawnSpec,
+        options: RunOptions,
+        session_guard: Option<&SpawnSessionGuard>,
+    ) -> Result<(Agent, SpawnRun), SpawnError> {
+        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
+        let persisted_session_id = self
+            .resolve_session_id_guarded(
+                &spec.persistence,
+                &spec.prompt,
+                &target.model,
+                &spec.cwd,
+                session_guard,
+            )
+            .await?;
+        let mut agent =
+            self.build_spawn_agent(spec, &target, config, persisted_session_id.as_deref());
+        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
+            agent = agent
+                .with_session_async(Arc::clone(store), id.clone())
+                .await
+                .without_steering_persistence();
+        }
+        let messages = std::mem::take(&mut spec.context).into_history();
+        let prompt = std::mem::take(&mut spec.prompt);
+        let run = SpawnRun::start(&agent, target, messages, prompt, options);
+        Ok((agent, run))
+    }
+
+    fn start_agent_sync(
         &self,
         spec: &mut SpawnSpec,
         options: RunOptions,
@@ -414,29 +470,6 @@ impl AgentSpawner {
         if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
             agent = agent
                 .with_session(Arc::clone(store), id.clone())
-                .without_steering_persistence();
-        }
-        let messages = std::mem::take(&mut spec.context).into_history();
-        let prompt = std::mem::take(&mut spec.prompt);
-        let run = SpawnRun::start(&agent, target, messages, prompt, options);
-        Ok((agent, run))
-    }
-
-    pub(super) async fn start_agent_async(
-        &self,
-        spec: &mut SpawnSpec,
-        options: RunOptions,
-    ) -> Result<(Agent, SpawnRun), SpawnError> {
-        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
-        let persisted_session_id = self
-            .resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)
-            .await?;
-        let mut agent =
-            self.build_spawn_agent(spec, &target, config, persisted_session_id.as_deref());
-        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
-            agent = agent
-                .with_session_async(Arc::clone(store), id.clone())
-                .await
                 .without_steering_persistence();
         }
         let messages = std::mem::take(&mut spec.context).into_history();
@@ -548,14 +581,8 @@ impl AgentSpawner {
                 "no session store attached to spawner".to_owned(),
             ));
         };
-        let store = lock_unpoisoned(store);
-        let record = store
-            .fork_session_with_title(source_id, at, title)
-            .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-        let messages = store
-            .load_hydrated_active_messages(&record.id)
-            .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-        Ok(ForkedSession { record, messages })
+        let guard = lock_unpoisoned(store);
+        fork_session_in_store(&guard, source_id, at, title)
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title` without blocking an
@@ -574,13 +601,7 @@ impl AgentSpawner {
         let source_id = source_id.to_owned();
         let title = title.map(str::to_owned);
         with_session_store(store, move |guard| {
-            let record = guard
-                .fork_session_with_title(&source_id, at, title.as_deref())
-                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-            let messages = guard
-                .load_hydrated_active_messages(&record.id)
-                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-            Ok(ForkedSession { record, messages })
+            fork_session_in_store(guard, &source_id, at, title.as_deref())
         })
         .await
     }
@@ -606,7 +627,22 @@ impl AgentSpawner {
             .map_err(|err| SpawnError::SessionError(err.to_string()))
     }
 
-    pub(super) async fn persist_spawn_messages_with_unpersisted_prefix(
+    /// Persists new messages from a completed spawn run into `session_id` without blocking an
+    /// async worker thread.
+    pub async fn persist_spawn_messages_with_compaction_async(
+        &self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+        compacted: bool,
+    ) -> Result<(), SpawnError> {
+        self.persist_spawn_messages_with_unpersisted_prefix(
+            session_id, messages, prefix_len, 0, compacted,
+        )
+        .await
+    }
+
+    async fn persist_spawn_messages_with_unpersisted_prefix(
         &self,
         session_id: Option<&str>,
         messages: &[Message],
@@ -651,7 +687,7 @@ impl AgentSpawner {
         .await
     }
 
-    pub(super) async fn run_subagent_stop_for_spec(
+    async fn run_subagent_stop_for_spec(
         &self,
         spec: &SpawnSpec,
         session_id: Option<&str>,
@@ -694,7 +730,7 @@ impl AgentSpawner {
             .await;
     }
 
-    pub(super) fn format_agent_error(
+    fn format_agent_error(
         &self,
         err: String,
         has_completed_turn: bool,
@@ -710,7 +746,7 @@ impl AgentSpawner {
         }
     }
 
-    pub(super) fn configured_model_keys(&self) -> Vec<(String, String)> {
+    fn configured_model_keys(&self) -> Vec<(String, String)> {
         self.model_resolver
             .as_ref()
             .map(|resolver| resolver.configured_model_keys())
@@ -764,68 +800,58 @@ impl AgentSpawner {
         })
     }
 
-    pub(super) async fn resolve_session_id(
+    async fn resolve_session_id_guarded(
         &self,
         persistence: &SpawnPersistence,
         prompt: &str,
         model: &str,
         cwd: &Path,
+        session_guard: Option<&SpawnSessionGuard>,
     ) -> Result<Option<String>, SpawnError> {
-        match persistence {
-            SpawnPersistence::Ephemeral => Ok(None),
-
-            SpawnPersistence::PersistNew {
-                parent_session_id,
-                title,
-            } => {
-                let Some(store) = &self.session_store else {
-                    return Err(SpawnError::SessionError(
-                        "no session store attached to spawner".to_owned(),
-                    ));
-                };
-                let id = generate_session_id();
-                let id_for_db = id.clone();
-                let title = title.clone().unwrap_or_else(|| derive_spawn_title(prompt));
-                let model = model.to_owned();
-                let working_dir = cwd.to_string_lossy().into_owned();
-                let parent_id = parent_session_id.clone();
-                with_session_store(store, move |guard| match parent_id.as_deref() {
-                    Some(parent_id) => guard.create_child_session(
-                        &id_for_db,
-                        &title,
-                        &model,
-                        &working_dir,
-                        parent_id,
-                    ),
-                    None => guard.create_session(&id_for_db, &title, &model, &working_dir),
-                })
-                .await
-                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-                Ok(Some(id))
-            }
-
-            SpawnPersistence::AttachSession(session_id) => {
-                let Some(store) = &self.session_store else {
-                    return Err(SpawnError::SessionError(
-                        "no session store attached to spawner".to_owned(),
-                    ));
-                };
-                let id = session_id.clone();
-                let exists = with_session_store(store, move |guard| guard.get_session(&id))
-                    .await
-                    .map_err(|err| SpawnError::SessionError(err.to_string()))?
-                    .is_some();
-                if !exists {
-                    return Err(SpawnError::SessionError(
-                        SessionError::NotFound {
-                            id: session_id.clone(),
-                        }
-                        .to_string(),
-                    ));
-                }
-                Ok(Some(session_id.clone()))
-            }
+        if matches!(persistence, SpawnPersistence::Ephemeral) {
+            return Ok(None);
         }
+        let Some(store) = &self.session_store else {
+            return Err(SpawnError::SessionError(
+                "no session store attached to spawner".to_owned(),
+            ));
+        };
+        let persistence = persistence.clone();
+        let prompt = prompt.to_owned();
+        let model = model.to_owned();
+        let cwd = cwd.to_path_buf();
+        let cancelled = session_guard.map(|g| Arc::clone(&g.cancelled));
+        let created_id = session_guard.map(|g| Arc::clone(&g.created_session_id));
+
+        with_session_store(store, move |guard| {
+            if cancelled
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                return Err(SpawnError::AgentError("spawn cancelled".to_owned()));
+            }
+            let resolved =
+                resolve_persisted_session_in_store(guard, &persistence, &prompt, &model, &cwd)?;
+            if matches!(persistence, SpawnPersistence::PersistNew { .. })
+                && let Some(ref id) = resolved
+            {
+                if let Some(ref slot) = created_id {
+                    *lock_unpoisoned(slot) = Some(id.clone());
+                }
+                if cancelled
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                {
+                    _ = guard.delete_session(id);
+                    if let Some(ref slot) = created_id {
+                        *lock_unpoisoned(slot) = None;
+                    }
+                    return Err(SpawnError::AgentError("spawn cancelled".to_owned()));
+                }
+            }
+            Ok(resolved)
+        })
+        .await
     }
 
     fn resolve_session_id_sync(
@@ -835,55 +861,16 @@ impl AgentSpawner {
         model: &str,
         cwd: &Path,
     ) -> Result<Option<String>, SpawnError> {
-        match persistence {
-            SpawnPersistence::Ephemeral => Ok(None),
-
-            SpawnPersistence::PersistNew {
-                parent_session_id,
-                title,
-            } => {
-                let Some(store) = &self.session_store else {
-                    return Err(SpawnError::SessionError(
-                        "no session store attached to spawner".to_owned(),
-                    ));
-                };
-                let id = generate_session_id();
-                let title = title.clone().unwrap_or_else(|| derive_spawn_title(prompt));
-                let working_dir = cwd.to_string_lossy();
-                let store = lock_unpoisoned(store);
-                match parent_session_id.as_deref() {
-                    Some(parent_id) => store
-                        .create_child_session(&id, &title, model, &working_dir, parent_id)
-                        .map_err(|err| SpawnError::SessionError(err.to_string()))?,
-                    None => store
-                        .create_session(&id, &title, model, &working_dir)
-                        .map_err(|err| SpawnError::SessionError(err.to_string()))?,
-                };
-                Ok(Some(id))
-            }
-
-            SpawnPersistence::AttachSession(session_id) => {
-                let Some(store) = &self.session_store else {
-                    return Err(SpawnError::SessionError(
-                        "no session store attached to spawner".to_owned(),
-                    ));
-                };
-                let store = lock_unpoisoned(store);
-                let exists = store
-                    .get_session(session_id)
-                    .map_err(|err| SpawnError::SessionError(err.to_string()))?
-                    .is_some();
-                if !exists {
-                    return Err(SpawnError::SessionError(
-                        SessionError::NotFound {
-                            id: session_id.clone(),
-                        }
-                        .to_string(),
-                    ));
-                }
-                Ok(Some(session_id.clone()))
-            }
+        if matches!(persistence, SpawnPersistence::Ephemeral) {
+            return Ok(None);
         }
+        let Some(store) = &self.session_store else {
+            return Err(SpawnError::SessionError(
+                "no session store attached to spawner".to_owned(),
+            ));
+        };
+        let guard = lock_unpoisoned(store);
+        resolve_persisted_session_in_store(&guard, persistence, prompt, model, cwd)
     }
 
     fn build_agent_config(&self, spec: &SpawnSpec, target: &ResolvedModelTarget) -> AgentConfig {
@@ -1152,6 +1139,119 @@ fn format_fork_tool_restriction_notice(
 
         {lead} Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
     })
+}
+
+fn fork_session_in_store(
+    guard: &SessionStore,
+    source_id: &str,
+    at: ForkPoint,
+    title: Option<&str>,
+) -> Result<ForkedSession, SpawnError> {
+    let record = guard
+        .fork_session_with_title(source_id, at, title)
+        .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+    let messages = guard
+        .load_hydrated_active_messages(&record.id)
+        .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+    Ok(ForkedSession { record, messages })
+}
+
+fn resolve_persisted_session_in_store(
+    guard: &SessionStore,
+    persistence: &SpawnPersistence,
+    prompt: &str,
+    model: &str,
+    cwd: &Path,
+) -> Result<Option<String>, SpawnError> {
+    match persistence {
+        SpawnPersistence::Ephemeral => Ok(None),
+
+        SpawnPersistence::PersistNew {
+            parent_session_id,
+            title,
+        } => {
+            let id = generate_session_id();
+            let title = title.clone().unwrap_or_else(|| derive_spawn_title(prompt));
+            let working_dir = cwd.to_string_lossy();
+            match parent_session_id.as_deref() {
+                Some(parent_id) => guard
+                    .create_child_session(&id, &title, model, &working_dir, parent_id)
+                    .map_err(|err| SpawnError::SessionError(err.to_string()))?,
+                None => guard
+                    .create_session(&id, &title, model, &working_dir)
+                    .map_err(|err| SpawnError::SessionError(err.to_string()))?,
+            };
+            Ok(Some(id))
+        }
+
+        SpawnPersistence::AttachSession(session_id) => {
+            let exists = guard
+                .get_session(session_id)
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?
+                .is_some();
+            if !exists {
+                return Err(SpawnError::SessionError(
+                    SessionError::NotFound {
+                        id: session_id.clone(),
+                    }
+                    .to_string(),
+                ));
+            }
+            Ok(Some(session_id.clone()))
+        }
+    }
+}
+
+/// Cancels an in-flight `PersistNew` session creation and removes an already-inserted session row
+/// on drop unless disarmed after commit.
+struct SpawnSessionGuard {
+    store: Option<Arc<Mutex<SessionStore>>>,
+    cancelled: Arc<AtomicBool>,
+    created_session_id: Arc<Mutex<Option<String>>>,
+    armed: bool,
+}
+
+impl SpawnSessionGuard {
+    fn new(store: Option<Arc<Mutex<SessionStore>>>) -> Self {
+        Self {
+            store,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            created_session_id: Arc::new(Mutex::new(None)),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    async fn cleanup_now(&mut self) {
+        self.armed = false;
+        self.cancelled.store(true, Ordering::Release);
+        let id = lock_unpoisoned(&self.created_session_id).take();
+        if let (Some(store), Some(id)) = (self.store.take(), id) {
+            _ = with_session_store(&store, move |guard| guard.delete_session(&id)).await;
+        }
+    }
+}
+
+impl Drop for SpawnSessionGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.cancelled.store(true, Ordering::Release);
+        let id = lock_unpoisoned(&self.created_session_id).take();
+        if let (Some(store), Some(id)) = (self.store.take(), id) {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    _ = with_session_store(&store, move |guard| guard.delete_session(&id)).await;
+                });
+            } else {
+                _ = lock_unpoisoned(&store).delete_session(&id);
+            }
+        }
+    }
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {

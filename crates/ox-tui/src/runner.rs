@@ -366,7 +366,7 @@ where
             }
 
             maybe_side = next_agent_event(&mut state.active_side.stream), if state.active_side.stream.is_some() => {
-                handle_side_select(maybe_side, app, &mut state, host, redraw_timer.as_mut());
+                handle_side_select(maybe_side, app, &mut state, host, redraw_timer.as_mut()).await;
             }
 
             maybe_daemon = next_from_rx(&mut state.daemon_event_rx), if state.daemon_event_rx.is_some() => {
@@ -386,7 +386,7 @@ where
             }
 
             Some(event) = state.background_rx.recv() => {
-                handle_background_event(event, app, &mut state, host);
+                handle_background_event(event, app, &mut state, host).await;
                 state.redraw.needs_redraw = true;
             }
 
@@ -415,7 +415,7 @@ where
             }
 
             () = wait_for_mailbox_notify(state.mailbox_notify.as_deref()), if state.mailbox_notify.is_some() && state.active_turn.stream.is_none() && !state.active_manual_compact.is_active() && !app.is_loading_plugins() => {
-                handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, host, &mut state.redraw);
+                handle_mailbox_notify(app, &mut state.active_turn, &mut state.active_idle_compact, host, &mut state.redraw).await;
             }
 
             Some(rendered) = state.refresher.result_rx.recv(), if state.refresher.in_flight => {

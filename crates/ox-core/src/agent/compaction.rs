@@ -20,11 +20,10 @@ use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
 use crate::retry::exponential_backoff;
-use crate::session::{
-    CompactionInsert, CompactionRecord, SessionError, SessionStore, with_session_store,
-};
+use crate::session::{CompactionInsert, SessionError, SessionStore, with_session_store};
 
-/// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`].
+/// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`] or
+/// [`Agent::commit_compaction_async`].
 pub struct PreparedCompaction {
     original_messages: Vec<Message>,
     output: CompactOutput,
@@ -133,7 +132,8 @@ impl Agent {
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
-    /// for [`Agent::commit_compaction`] or `None` when `cancel` fires first.
+    /// for [`Agent::commit_compaction`] or [`Agent::commit_compaction_async`], or `None` when
+    /// `cancel` fires first.
     pub fn compact_detached(
         &self,
         messages: Vec<Message>,
@@ -174,7 +174,14 @@ impl Agent {
         self.ensure_compaction_matches_history(&prepared, messages)?;
         let mut output = prepared.output;
         if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction_sync(store, session_id, messages.as_slice(), None, &mut output)?;
+            let guard = lock_unpoisoned(store);
+            persist_compaction_in_store(
+                &guard,
+                session_id,
+                messages.as_slice(),
+                None,
+                &mut output,
+            )?;
         }
         Ok(self.finish_compaction_state(output, messages))
     }
@@ -214,12 +221,14 @@ impl Agent {
 
     async fn apply_and_persist_compaction(
         &mut self,
-        mut output: CompactOutput,
+        output: CompactOutput,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(store, session_id, messages.as_slice(), None, &mut output).await?;
-        }
+        let output = if let Some((store, session_id)) = &self.runtime.session {
+            persist_compaction(store, session_id, messages.as_slice(), None, output).await?
+        } else {
+            output
+        };
 
         Ok(self.finish_compaction_state(output, messages))
     }
@@ -352,18 +361,21 @@ impl LoopState {
         }
     }
 
-    async fn apply_auto_compaction(&mut self, mut output: CompactOutput, attempt: u32) {
-        if let Some((store, session_id)) = &self.ctx.runtime.session {
+    async fn apply_auto_compaction(&mut self, output: CompactOutput, attempt: u32) {
+        let output = if let Some((store, session_id)) = &self.ctx.runtime.session {
             match persist_compaction(
                 store,
                 session_id,
                 &self.messages,
                 Some(self.persisted_prefix_len),
-                &mut output,
+                output,
             )
             .await
             {
-                Ok(()) => self.persisted_prefix_len = output.next_messages.len(),
+                Ok(output) => {
+                    self.persisted_prefix_len = output.next_messages.len();
+                    output
+                }
                 Err(err) => {
                     lock_unpoisoned(&self.ctx.runtime.auto_compaction_state)
                         .guard
@@ -376,7 +388,9 @@ impl LoopState {
                     return;
                 }
             }
-        }
+        } else {
+            output
+        };
         self.messages = output.next_messages;
         lock_unpoisoned(&self.ctx.runtime.active_deferred_tools).prune(
             &self.ctx.runtime.tools,
@@ -510,54 +524,30 @@ async fn persist_compaction(
     session_id: &str,
     pre_compaction_messages: &[Message],
     persisted_prefix_len: Option<usize>,
-    output: &mut CompactOutput,
-) -> Result<(), SessionError> {
+    mut output: CompactOutput,
+) -> Result<CompactOutput, SessionError> {
     let owned_session_id = session_id.to_owned();
     let owned_messages = pre_compaction_messages.to_vec();
-    let compacted_prefix_len = output.outcome.compacted_prefix_len;
-    let summary = output.outcome.metadata.summary.clone();
-    let trigger = output.outcome.trigger.as_str();
-    let active_skills = output.outcome.active_skills.clone();
-    let active_skills_block = output.outcome.metadata.active_skills_block.clone();
-    let subagent_outputs = output.outcome.metadata.subagent_outputs.clone();
-    let modified_files = output.outcome.metadata.modified_files.clone();
-    let read_files = output.outcome.metadata.read_files.clone();
-
-    let Some(record) = with_session_store(store, move |guard| {
-        guard.persist_compaction(
+    with_session_store(store, move |guard| {
+        persist_compaction_in_store(
+            guard,
             &owned_session_id,
             &owned_messages,
             persisted_prefix_len,
-            compacted_prefix_len,
-            &CompactionInsert {
-                summary: &summary,
-                trigger,
-                active_skills: &active_skills,
-                active_skills_block: active_skills_block.as_deref(),
-                archived_seq_range: None,
-                subagent_outputs: &subagent_outputs,
-                modified_files: &modified_files,
-                read_files: &read_files,
-            },
-        )
+            &mut output,
+        )?;
+        Ok(output)
     })
-    .await?
-    else {
-        return Ok(());
-    };
-
-    apply_persisted_compaction_record(session_id, &record, output);
-    Ok(())
+    .await
 }
 
-fn persist_compaction_sync(
-    store: &Arc<Mutex<SessionStore>>,
+fn persist_compaction_in_store(
+    guard: &SessionStore,
     session_id: &str,
     pre_compaction_messages: &[Message],
     persisted_prefix_len: Option<usize>,
     output: &mut CompactOutput,
 ) -> Result<(), SessionError> {
-    let guard = lock_unpoisoned(store);
     let Some(record) = guard.persist_compaction(
         session_id,
         pre_compaction_messages,
@@ -578,15 +568,6 @@ fn persist_compaction_sync(
         return Ok(());
     };
 
-    apply_persisted_compaction_record(session_id, &record, output);
-    Ok(())
-}
-
-fn apply_persisted_compaction_record(
-    session_id: &str,
-    record: &CompactionRecord,
-    output: &mut CompactOutput,
-) {
     output.outcome.metadata.archived_session_id = Some(session_id.to_owned());
     output.outcome.metadata.archived_seq_range =
         record.archived_start_seq.zip(record.archived_end_seq);
@@ -598,4 +579,5 @@ fn apply_persisted_compaction_record(
             .with_loaded_skills(output.outcome.active_skills.clone())
             .with_compaction(output.outcome.metadata.clone());
     }
+    Ok(())
 }

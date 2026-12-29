@@ -174,7 +174,7 @@ pub(in crate::runner) fn parse_plugin_view(
     })
 }
 
-pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     outcome: PluginCommandOutcome,
     active_turn: &mut ActiveTurn,
@@ -259,7 +259,7 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
                     } else {
                         active_idle_compact.cancel_and_clear();
                         let messages = app.submit_user_message(output.content, Vec::new());
-                        start_agent_turn(app, messages, active_turn, host);
+                        start_agent_turn(app, messages, active_turn, host).await;
                     }
                 }
             }
@@ -345,7 +345,7 @@ where
     true
 }
 
-pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
+pub(in crate::runner) async fn apply_plugin_load_outcome<B, H>(
     app: &mut App,
     outcome: PluginLoadOutcome,
     active_turn: &mut ActiveTurn,
@@ -385,7 +385,7 @@ pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
             pending.loaded_skills,
             pending.display_content,
         );
-        start_agent_turn(app, messages, active_turn, host);
+        start_agent_turn(app, messages, active_turn, host).await;
     }
 }
 

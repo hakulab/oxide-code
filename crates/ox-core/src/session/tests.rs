@@ -3924,9 +3924,10 @@ async fn with_session_store_propagates_panics() {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open in-memory store"),
     ));
+    let panic_store = Arc::clone(&store);
 
     let err = tokio::spawn(async move {
-        with_session_store(&store, |_| -> () {
+        with_session_store(&panic_store, |_| -> () {
             panic!("session store closure exploded");
         })
         .await;
@@ -3941,4 +3942,11 @@ async fn with_session_store_propagates_panics() {
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
     assert_eq!(msg, Some("session store closure exploded"));
+
+    let created = with_session_store(&store, |guard| {
+        guard.create_session("after-panic", "Recovered", TEST_MODEL, "/work")
+    })
+    .await
+    .expect("follow-up with_session_store call must recover from poisoned mutex");
+    assert_eq!(created.id, "after-panic");
 }

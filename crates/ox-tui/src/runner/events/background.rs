@@ -26,7 +26,7 @@ pub(in crate::runner) fn format_shell_inject_error(err: &str) -> String {
     format!("Failed to inject shell output into daemon session: {err}")
 }
 
-pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn handle_background_event<B: Backend, H: RunnerHost<B>>(
     event: BackgroundEvent,
     app: &mut App,
     state: &mut LoopState,
@@ -40,7 +40,8 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
                 &mut state.active_turn,
                 &mut state.active_idle_compact,
                 host,
-            );
+            )
+            .await;
             if applied_view && state.plugin_view_resize_deadline.is_none() {
                 flush_plugin_view_resize_debounce(
                     app,
@@ -52,7 +53,7 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         }
         BackgroundEvent::PluginLoad(outcome) => {
             state.active_plugin_load.clear();
-            apply_plugin_load_outcome(app, outcome, &mut state.active_turn, host);
+            apply_plugin_load_outcome(app, outcome, &mut state.active_turn, host).await;
             request_today_cost_refresh(app, state);
         }
         BackgroundEvent::SinglePluginTask(outcome) => {
@@ -71,7 +72,7 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             }
             if outcome.inject {
                 state.pending_injected_shells.push(outcome);
-                _ = flush_pending_injected_shells(app, state, host);
+                _ = flush_pending_injected_shells(app, state, host).await;
             } else {
                 app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, false);
             }
@@ -90,7 +91,7 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             app.apply_doctor_result(outcome.generation, outcome.result);
         }
         BackgroundEvent::Compact(outcome) => {
-            apply_compact_outcome(app, *outcome, state, host);
+            apply_compact_outcome(app, *outcome, state, host).await;
         }
         BackgroundEvent::Recap(outcome) => {
             apply_recap_outcome(app, outcome, &mut state.active_recap);
@@ -104,7 +105,7 @@ pub(in crate::runner) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(in crate::runner) fn flush_pending_injected_shells<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn flush_pending_injected_shells<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     state: &mut LoopState,
     host: &mut H,
@@ -126,13 +127,13 @@ pub(in crate::runner) fn flush_pending_injected_shells<B: Backend, H: RunnerHost
         if !applied {
             state.active_idle_compact.cancel_and_clear();
         }
-        apply_injected_shell_outcome(app, &mut state.turn_persistence, host, outcome);
+        apply_injected_shell_outcome(app, &mut state.turn_persistence, host, outcome).await;
         applied = true;
     }
     applied
 }
 
-fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
+async fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     turn_persistence: &mut TurnPersistence,
     host: &mut H,
@@ -169,7 +170,7 @@ fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
                 Some(body),
             );
             if app.root_session_id().is_some() {
-                persist_completed_turn(app, turn_persistence, host, false);
+                persist_completed_turn(app, turn_persistence, host, false).await;
             } else if app.session_store().is_some() {
                 turn_persistence.mark_unsaved(false);
             }

@@ -4,6 +4,7 @@ use anyhow::Result;
 use futures_util::{FutureExt as _, StreamExt as _};
 use ox_core::agent::{AgentEvent, SteeringOrigin};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
+use ox_core::session::with_session_store;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
@@ -12,7 +13,7 @@ use tokio::time::Instant;
 use super::background::{flush_pending_injected_shells, spawn_diff_refresh_if_open};
 use super::today_cost::request_today_cost_refresh;
 use super::{MAX_DRAIN_AGENT_EVENTS, schedule_agent_redraw};
-use crate::app::{App, AppAction, with_session_store};
+use crate::app::{App, AppAction};
 use crate::runner::actions::{handle_app_action, start_mailbox_turn};
 use crate::runner::{
     ActiveTurn, BackgroundEvent, LoopState, RunnerHost, SyncOutputBackend, TurnPersistence,
@@ -39,11 +40,12 @@ where
         &mut state.active_turn,
         host,
         &state.background_tx,
-    );
+    )
+    .await;
     if refresh_today_cost {
         request_today_cost_refresh(app, state);
     }
-    let flushed_shells = flush_pending_injected_shells(app, state, host);
+    let flushed_shells = flush_pending_injected_shells(app, state, host).await;
     if !app.root_is_busy()
         && state.active_turn.stream.is_none()
         && let Some(pending) = app.take_pending_compact()
@@ -59,7 +61,7 @@ where
 }
 
 /// Returns `(immediate_redraw, refresh_today_cost)`.
-fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
+async fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
     turn_persistence: &mut TurnPersistence,
@@ -79,7 +81,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         diff_mutated |= is_diff_mutating_event(next.as_ref());
         refresh_today_cost |= is_today_cost_agent_trigger(next.as_ref(), active_turn);
         let (event_immediate, event_mail) =
-            handle_agent_event(next, app, turn_persistence, active_turn, host);
+            handle_agent_event(next, app, turn_persistence, active_turn, host).await;
         immediate |= event_immediate;
         if !event_mail.is_empty() {
             pending_mail = event_mail;
@@ -104,7 +106,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         spawn_diff_refresh_if_open(app, false, background_tx);
     }
     if !pending_mail.is_empty() {
-        start_mailbox_turn(app, &pending_mail, active_turn, host);
+        start_mailbox_turn(app, &pending_mail, active_turn, host).await;
         immediate = true;
     }
     (immediate, refresh_today_cost)
@@ -127,7 +129,7 @@ pub(in crate::runner) fn is_today_cost_agent_trigger(
             && active_turn.active_tool_calls.is_empty())
 }
 
-pub(in crate::runner) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
     maybe_agent: Option<AgentEvent>,
     app: &mut App,
     turn_persistence: &mut TurnPersistence,
@@ -137,7 +139,7 @@ pub(in crate::runner) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
     let Some(event) = maybe_agent else {
         finish_turn(app, active_turn);
         host.sync_context_metadata(app);
-        reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
+        reconcile_persisted_history_after_incomplete_turn(app, turn_persistence).await;
         if app.root_is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
@@ -230,10 +232,10 @@ pub(in crate::runner) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
         host.sync_context_metadata(app);
     }
     if reconcile_after_incomplete {
-        reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
+        reconcile_persisted_history_after_incomplete_turn(app, turn_persistence).await;
     }
     if let Some(compacted) = done_compacted {
-        persist_completed_turn(app, turn_persistence, host, compacted);
+        persist_completed_turn(app, turn_persistence, host, compacted).await;
     }
     (immediate, pending_mail)
 }
@@ -260,7 +262,7 @@ pub(in crate::runner) fn prune_injected_peer_mail(app: &App, active_turn: &mut A
     }
 }
 
-pub(in crate::runner) fn reconcile_persisted_history_after_incomplete_turn(
+pub(in crate::runner) async fn reconcile_persisted_history_after_incomplete_turn(
     app: &mut App,
     turn_persistence: &mut TurnPersistence,
 ) {
@@ -270,7 +272,11 @@ pub(in crate::runner) fn reconcile_persisted_history_after_incomplete_turn(
     ) else {
         return;
     };
-    match with_session_store(&store, |s| s.load_hydrated_active_messages(&session_id)) {
+    match with_session_store(&store, move |s| {
+        s.load_hydrated_active_messages(&session_id)
+    })
+    .await
+    {
         Ok(persisted) if persisted.len() > turn_persistence.prefix_len() => {
             turn_persistence.reset(persisted.len());
             app.replace_root_messages(persisted);
@@ -290,7 +296,7 @@ fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> O
         .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
 }
 
-pub(super) fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     turn_persistence: &mut TurnPersistence,
     host: &mut H,
@@ -301,11 +307,14 @@ pub(super) fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
         turn_persistence.mark_unsaved(persist_compacted);
         return;
     }
-    match host.persist_turn_messages(
-        app.root_messages(),
-        turn_persistence.prefix_len(),
-        persist_compacted,
-    ) {
+    match host
+        .persist_turn_messages(
+            app.root_messages(),
+            turn_persistence.prefix_len(),
+            persist_compacted,
+        )
+        .await
+    {
         Ok(()) => turn_persistence.reset(app.root_messages().len()),
         Err(err) => {
             turn_persistence.mark_unsaved(compacted);

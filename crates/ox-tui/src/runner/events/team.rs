@@ -69,7 +69,7 @@ pub(in crate::runner) async fn wait_for_mailbox_notify(notify: Option<&Notify>) 
     }
 }
 
-pub(in crate::runner) fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     active_idle_compact: &mut ActiveBackgroundOp,
@@ -80,7 +80,7 @@ pub(in crate::runner) fn handle_mailbox_notify<B: Backend, H: RunnerHost<B>>(
         let pending = mailbox.drain_inbox(ROOT_PEER_ID);
         if !pending.is_empty() {
             active_idle_compact.cancel_and_clear();
-            start_mailbox_turn(app, &pending, active_turn, host);
+            start_mailbox_turn(app, &pending, active_turn, host).await;
             redraw.needs_redraw = true;
         }
     }

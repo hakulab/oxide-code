@@ -122,7 +122,7 @@ fn spawn_detached_compact<B: Backend, H: RunnerHost<B>>(
     true
 }
 
-pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     outcome: CompactOutcome,
     state: &mut LoopState,
@@ -141,6 +141,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                     let mut messages = app.root_messages().to_vec();
                     let committed = host
                         .commit_compact(prepared, &mut messages)
+                        .await
                         .map(|compaction| (messages, compaction));
                     let compacted = committed.is_ok();
                     apply_compact_result(app, committed, host.compaction_keep_recent_tokens());
@@ -161,7 +162,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 app.finish_manual_compaction()
             }
         };
-        _ = flush_pending_injected_shells(app, state, host);
+        _ = flush_pending_injected_shells(app, state, host).await;
         if let Some(pending) = pending_submit
             && !app.root_is_busy()
         {
@@ -170,7 +171,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 pending.loaded_skills,
                 pending.display_content,
             );
-            start_agent_turn(app, messages, &mut state.active_turn, host);
+            start_agent_turn(app, messages, &mut state.active_turn, host).await;
         }
         return;
     }
@@ -191,7 +192,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 return;
             }
             let mut messages = app.root_messages().to_vec();
-            match host.commit_compact(prepared, &mut messages) {
+            match host.commit_compact(prepared, &mut messages).await {
                 Ok(compaction) => {
                     apply_compact_result(
                         app,

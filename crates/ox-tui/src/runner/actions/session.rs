@@ -8,16 +8,12 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{
     ConflictPolicy, DEFAULT_SESSION_TITLE, FileRestoreOutcome, FileRestorePlan, FileRestoreReport,
     ForkPoint, RewindTarget, SessionError, SessionRecord, SessionStore,
-    derive_session_title_from_message, generate_session_id, is_user_turn,
-    with_session_store as with_session_store_async,
+    derive_session_title_from_message, generate_session_id, is_user_turn, with_session_store,
 };
-use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
 
 use super::compact::{cancel_active_recap, spawn_recap};
-use crate::app::{
-    App, BUSY_COMMAND_NOTICE_KEY, RewindMode, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
-};
+use crate::app::{App, BUSY_COMMAND_NOTICE_KEY, RewindMode, SESSION_ARCHIVE_NOTICE_KEY};
 use crate::notices::NoticeSeverity;
 use crate::runner::events::request_today_cost_refresh;
 use crate::runner::recap::is_session_older_than;
@@ -132,7 +128,7 @@ pub(super) async fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
                 ctx.app.session_id().map(str::to_owned),
             )
         {
-            _ = with_session_store_async(&store, move |s| {
+            _ = with_session_store(&store, move |s| {
                 s.discard_unlinked_file_snapshots(&session_id)
             })
             .await;
@@ -167,7 +163,7 @@ async fn plan_rewind_files<B: Backend, H: RunnerHost<B>>(
         return Ok(FileRestorePlan::default());
     };
     let needs_store_rewind = rewind_needs_store_update(ctx, turn_index).await;
-    with_session_store_async(&store, move |s| {
+    with_session_store(&store, move |s| {
         plan_for_store(s, &session_id, turn_index, needs_store_rewind)
     })
     .await
@@ -189,7 +185,7 @@ async fn execute_rewind_file_restore<B: Backend, H: RunnerHost<B>>(
         return Ok(FileRestoreReport::default());
     };
     let needs_store_rewind = rewind_needs_store_update(ctx, turn_index).await;
-    with_session_store_async(&store, move |s| {
+    with_session_store(&store, move |s| {
         let plan = plan_for_store(s, &session_id, turn_index, needs_store_rewind)?;
         s.execute_file_restore(&plan, conflict_policy)
     })
@@ -306,14 +302,14 @@ fn relative_display(path: &Path, cwd: Option<&Path>) -> String {
     path.display().to_string()
 }
 
-pub(in crate::runner) async fn rewind_agent_session_async(
+pub(in crate::runner) async fn rewind_agent_session(
     agent: &mut Agent,
     turn_index: usize,
 ) -> Result<(), String> {
     if let Some((store, session_id)) = agent.session() {
         let store = Arc::clone(store);
         let session_id = session_id.to_owned();
-        with_session_store_async(&store, move |s| {
+        with_session_store(&store, move |s| {
             s.rewind(&session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
                 .map(|_| ())
         })
@@ -324,26 +320,13 @@ pub(in crate::runner) async fn rewind_agent_session_async(
     Ok(())
 }
 
-#[cfg(test)]
-pub(in crate::runner) fn rewind_agent_session(
-    agent: &mut Agent,
-    turn_index: usize,
-) -> Result<(), String> {
-    if let Some((store, session_id)) = agent.session() {
-        with_session_store(store, |s| {
-            s.rewind(session_id, RewindTarget::BeforeActiveUserTurn(turn_index))
-                .map(|_| ())
-        })?;
-    }
-    agent.reset_context_fill();
-    Ok(())
-}
-
-pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+pub(super) async fn handle_clear_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) {
     if !guard_no_active_turn(ctx, "clear transcript") {
         return;
     }
-    if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing") {
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing").await {
         return;
     }
     ctx.on_session_transition();
@@ -372,7 +355,7 @@ pub(super) async fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     if !guard_no_active_turn(ctx, "fork session") {
         return;
     }
-    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking").await {
         return;
     }
     if let Some(len) = fork_and_switch_session(
@@ -393,13 +376,13 @@ pub(super) async fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
+pub(super) async fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) {
     if !guard_no_active_turn(ctx, "archive session") {
         return;
     }
-    if !retry_unsaved_turn_before_transition(ctx, SESSION_ARCHIVE_NOTICE_KEY, "archiving") {
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_ARCHIVE_NOTICE_KEY, "archiving").await {
         return;
     }
     let (Some(store), Some(session_id)) = (
@@ -414,7 +397,7 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
         return;
     };
 
-    if let Err(err) = with_session_store(&store, |s| s.archive_session(&session_id)) {
+    if let Err(err) = with_session_store(&store, move |s| s.archive_session(&session_id)).await {
         ctx.app.push_notice(
             SESSION_ARCHIVE_NOTICE_KEY,
             NoticeSeverity::Error,
@@ -464,10 +447,10 @@ pub(super) async fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
         );
         return;
     }
-    if !retry_unsaved_turn_before_transition(ctx, SESSION_RESUME_NOTICE_KEY, "resuming") {
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_RESUME_NOTICE_KEY, "resuming").await {
         return;
     }
-    let resumed_record = load_session_record_async(ctx.app, session_id).await;
+    let resumed_record = load_session_record(ctx.app, session_id).await;
     let resumed_updated_at = resumed_record.as_ref().map(|record| record.updated_at);
     let switch_result = ctx.host.switch_session(session_id).await;
     if !apply_switch_session_result_with_record(
@@ -500,27 +483,17 @@ pub(super) async fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-async fn load_session_record_async(app: &App, session_id: &str) -> Option<SessionRecord> {
+async fn load_session_record(app: &App, session_id: &str) -> Option<SessionRecord> {
     let store = app.session_store().cloned()?;
     let id = session_id.to_owned();
-    with_session_store_async(&store, move |guard| guard.get_session(&id))
+    with_session_store(&store, move |guard| guard.get_session(&id))
         .await
         .ok()
         .flatten()
 }
 
 #[cfg(test)]
-fn load_session_record(app: &App, session_id: &str) -> Option<SessionRecord> {
-    let store = app.session_store()?;
-    with_session_store(store, |guard| {
-        guard.get_session(session_id).map_err(|err| err.to_string())
-    })
-    .ok()
-    .flatten()
-}
-
-#[cfg(test)]
-pub(in crate::runner) fn handle_switch_session<W>(
+pub(in crate::runner) async fn handle_switch_session<W>(
     app: &mut App,
     session_id: &str,
     switch_session: &mut W,
@@ -528,7 +501,7 @@ pub(in crate::runner) fn handle_switch_session<W>(
 where
     W: FnMut(&str) -> Result<(Vec<Message>, bool)>,
 {
-    let record = load_session_record(app, session_id);
+    let record = load_session_record(app, session_id).await;
     apply_switch_session_result_with_record(
         app,
         session_id,
@@ -567,7 +540,7 @@ fn apply_switch_session_result_with_record(
     }
 }
 
-pub(in crate::runner) fn ensure_agent_session(
+pub(in crate::runner) async fn ensure_agent_session(
     agent: &mut Agent,
     store: Option<&Arc<Mutex<SessionStore>>>,
     title: &str,
@@ -581,12 +554,20 @@ pub(in crate::runner) fn ensure_agent_session(
         return Ok(None);
     };
     let id = generate_session_id();
-    with_session_store(store, |s| s.create_session(&id, title, model, working_dir))?;
-    agent.set_session(Arc::clone(store), id.clone());
+    let id_for_db = id.clone();
+    let title = title.to_owned();
+    let model = model.to_owned();
+    let working_dir = working_dir.to_owned();
+    with_session_store(store, move |s| {
+        s.create_session(&id_for_db, &title, &model, &working_dir)
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    agent.set_session_async(Arc::clone(store), id.clone()).await;
     Ok(Some(id))
 }
 
-pub(in crate::runner) async fn switch_agent_session_async(
+pub(in crate::runner) async fn switch_agent_session(
     agent: &mut Agent,
     store: Option<&Arc<Mutex<SessionStore>>>,
     session_id: &str,
@@ -598,7 +579,7 @@ pub(in crate::runner) async fn switch_agent_session_async(
         .into());
     };
     let id = session_id.to_owned();
-    let history = with_session_store_async(store, move |guard| -> Result<(Vec<Message>, bool)> {
+    let history = with_session_store(store, move |guard| -> Result<(Vec<Message>, bool)> {
         if guard.get_session(&id)?.is_none() {
             return Err(SessionError::NotFound { id }.into());
         }
@@ -606,32 +587,6 @@ pub(in crate::runner) async fn switch_agent_session_async(
     })
     .await?;
     agent.set_session_async(Arc::clone(store), session_id).await;
-    Ok(history)
-}
-
-#[cfg(test)]
-pub(in crate::runner) fn switch_agent_session(
-    agent: &mut Agent,
-    store: Option<&Arc<Mutex<SessionStore>>>,
-    session_id: &str,
-) -> Result<(Vec<Message>, bool)> {
-    let Some(store) = store else {
-        return Err(SessionError::NotFound {
-            id: session_id.to_owned(),
-        }
-        .into());
-    };
-    let history = {
-        let guard = lock_unpoisoned(store);
-        if guard.get_session(session_id)?.is_none() {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            }
-            .into());
-        }
-        guard.load_hydrated_active_history(session_id)?
-    };
-    agent.set_session(Arc::clone(store), session_id);
     Ok(history)
 }
 
@@ -644,7 +599,7 @@ pub(super) async fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
     if !guard_no_active_turn(ctx, "fork session") {
         return;
     }
-    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
+    if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking").await {
         return;
     }
     if let Some(len) =
@@ -714,7 +669,7 @@ async fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
             } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
                 app.refresh_leading_compaction_summary(parent_id, &new_id);
             }
-            sync_peer_session_metadata(app, &new_id, new_title);
+            update_peer_session_handle(app, &new_id, new_title);
             host.sync_context_metadata(app);
             let notice = match (source_id, title, at) {
                 (Some(_), Some(fork_title), ForkPoint::BeforeCompaction(_)) => {
@@ -758,21 +713,7 @@ fn format_fork_error(source_id: Option<&str>, err: &anyhow::Error) -> String {
     }
 }
 
-pub(super) fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<String>) {
-    let resolved_title = title.or_else(|| {
-        let store = app.session_store()?;
-        let guard = lock_unpoisoned(store);
-        guard
-            .get_session(session_id)
-            .ok()
-            .flatten()
-            .map(|record| record.title)
-            .filter(|title| !title.trim().is_empty())
-    });
-    update_peer_session_handle(app, session_id, resolved_title);
-}
-
-fn update_peer_session_handle(app: &mut App, session_id: &str, title: Option<String>) {
+pub(super) fn update_peer_session_handle(app: &mut App, session_id: &str, title: Option<String>) {
     if let Some(handle) = app.peer_handle_mut()
         && let Err(err) = handle.update_session(session_id, title)
     {
@@ -817,7 +758,7 @@ async fn effective_persisted_prefix_len(
     ) else {
         return Some(base);
     };
-    with_session_store_async(&store, move |s| {
+    with_session_store(&store, move |s| {
         Ok::<_, SessionError>(s.load_active_messages(&session_id)?.len())
     })
     .await
@@ -834,7 +775,7 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
     }
 }
 
-fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
+async fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     notice_key: &'static str,
     action_gerund: &str,
@@ -853,14 +794,18 @@ fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
             .filter(|message| is_user_turn(message))
             .find_map(derive_session_title_from_message)
             .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_owned());
-        match ctx.host.ensure_session(
-            &initial_title,
-            ctx.app.model(),
-            ctx.app.cwd().unwrap_or("."),
-        ) {
+        match ctx
+            .host
+            .ensure_session(
+                &initial_title,
+                ctx.app.model(),
+                ctx.app.cwd().unwrap_or("."),
+            )
+            .await
+        {
             Ok(Some(new_id)) => {
                 ctx.app.set_session_id(new_id.clone());
-                sync_peer_session_metadata(ctx.app, &new_id, Some(initial_title));
+                update_peer_session_handle(ctx.app, &new_id, Some(initial_title));
             }
             Ok(None) => return true,
             Err(err) => {
@@ -873,11 +818,15 @@ fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
             }
         }
     }
-    match ctx.host.persist_turn_messages(
-        ctx.app.messages(),
-        ctx.state.turn_persistence.prefix_len(),
-        compacted,
-    ) {
+    match ctx
+        .host
+        .persist_turn_messages(
+            ctx.app.messages(),
+            ctx.state.turn_persistence.prefix_len(),
+            compacted,
+        )
+        .await
+    {
         Ok(()) => {
             ctx.state.turn_persistence.reset(ctx.app.messages().len());
             true

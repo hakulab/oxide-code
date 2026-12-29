@@ -1806,3 +1806,202 @@ async fn teammate_snapshot_populates_effort_context_window_and_accumulates_usage
     assert_eq!(after_turn_two.context_window, Some(128_000));
     _ = team.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn promote_to_background_rolls_back_orphan_session_when_subagent_finishes_mid_promotion() {
+    let dir = tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let gate = Arc::new(Notify::new());
+    let started = Arc::new(Notify::new());
+    let wire: Arc<dyn Wire> = Arc::new(PromoteGatedWire {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let team = TeamHandle::new(spawner);
+
+    let handle = team
+        .spawn_foreground(
+            TeamSpawnOptions {
+                name: Some("racy-worker".into()),
+                description: Some("Mid-promote finish".into()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("finish mid-promotion", dir.path()),
+            None,
+        )
+        .await
+        .expect("spawn foreground");
+    let bridge = Arc::clone(&handle.bridge);
+    started.notified().await;
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_store = Arc::clone(&store);
+    let blocker = std::thread::spawn(move || {
+        let _guard = lock_unpoisoned(&held_store);
+        locked_tx.send(()).expect("signal store locked");
+        release_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("release store mutex before timeout");
+    });
+    locked_rx.recv().expect("store mutex locked");
+
+    let promote_task = tokio::spawn(async move {
+        let mut handle = handle;
+        let outcome = handle.promote_to_background(None).await;
+        (handle, outcome)
+    });
+
+    // Yield so promote_to_background passes prepare_promotion_session while unfinished and parks
+    // on the held store mutex inside resolve_session_id_guarded.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    gate.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if lock_unpoisoned(&bridge).finished {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("foreground subagent finishes before promotion commits");
+
+    release_tx.send(()).expect("release store mutex");
+    blocker.join().expect("join blocker thread");
+
+    let (mut handle, outcome) = promote_task.await.expect("join promote task");
+    assert_eq!(outcome, PromoteOutcome::AlreadyFinished);
+
+    let result = handle.wait().await.expect("wait for completed result");
+    assert_eq!(result.text, "working... done!");
+    assert_eq!(team.snapshots(), Vec::new());
+    assert!(
+        lock_unpoisoned(&store)
+            .list_sessions(SessionArchiveFilter::All)
+            .expect("list sessions")
+            .is_empty(),
+        "orphan child session must be deleted when foreground subagent finishes mid-promotion"
+    );
+
+    _ = team.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn cancelling_prepare_spawn_rolls_back_slot_mailbox_and_session() {
+    let dir = tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "reused slot ok",
+        4,
+        2,
+    )]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let team = Arc::new(TeamHandle::new(spawner));
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_store = Arc::clone(&store);
+    let blocker = std::thread::spawn(move || {
+        let _guard = lock_unpoisoned(&held_store);
+        locked_tx.send(()).expect("signal store locked");
+        release_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("release store mutex before timeout");
+    });
+    locked_rx.recv().expect("store mutex locked");
+
+    let team_for_spawn = Arc::clone(&team);
+    let mut spec = SpawnSpec::new("cancelled spawn", dir.path());
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: None,
+        title: Some("Cancelled".into()),
+    };
+    let spawn_task = tokio::spawn(async move {
+        team_for_spawn
+            .spawn_agent(
+                TeamSpawnOptions {
+                    name: Some("cancelled-worker".into()),
+                    ..TeamSpawnOptions::default()
+                },
+                spec,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if team
+                .mailbox()
+                .list_peers()
+                .iter()
+                .any(|p| p == "cancelled-worker")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("prepare_spawn should register mailbox and park on store mutex");
+
+    // Uncommitted reservations must stay hidden from all team inspection and control surfaces.
+    assert!(!team.has_active_oneshot());
+    assert_eq!(team.snapshots(), Vec::new());
+    assert!(team.snapshot("cancelled-worker").is_none());
+    assert!(!team.cancel_agent("cancelled-worker"));
+
+    spawn_task.abort();
+    _ = spawn_task.await;
+
+    assert!(
+        !team
+            .mailbox()
+            .list_peers()
+            .iter()
+            .any(|p| p == "cancelled-worker"),
+        "drop guard must unregister mailbox peer on cancellation"
+    );
+    assert!(!team.has_active_oneshot());
+
+    release_tx.send(()).expect("release store mutex");
+    blocker.join().expect("join blocker thread");
+
+    // Flush the blocking pool so the cancelled spawn_blocking closure runs and observes cancellation.
+    let remaining = crate::session::with_session_store(&store, |guard| {
+        guard.list_sessions(SessionArchiveFilter::All)
+    })
+    .await
+    .expect("list sessions");
+    assert!(
+        remaining.is_empty(),
+        "cancelled prepare_spawn must not leave an orphan session row: {remaining:?}"
+    );
+
+    // Slot was cleanly rolled back, so spawning the same name now succeeds.
+    let reused = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("cancelled-worker".into()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("retry same name", dir.path()),
+        )
+        .await
+        .expect("reusing rolled-back agent slot must succeed");
+    assert_eq!(reused, "cancelled-worker");
+    _ = wait_for_snapshot(&team, "cancelled-worker", |s| {
+        s.state == TeammateState::Completed
+    })
+    .await;
+    assert!(!team.has_active_oneshot());
+    _ = team.shutdown_all().await;
+}

@@ -471,11 +471,12 @@ async fn runner_host_commands_compact_rewind_fork_switch_side_btw_and_clear() {
         .await
         .expect("switch offline");
 
-    assert!(RunnerHost::<TestBackend>::persist_turn_messages(&mut res.host, &[], 0, false).is_ok());
-    assert!(
-        RunnerHost::<TestBackend>::persist_side_messages(&mut res.host, None, &[], 0, false)
-            .is_ok()
-    );
+    RunnerHost::<TestBackend>::persist_turn_messages(&mut res.host, &[], 0, false)
+        .await
+        .expect("persist turn");
+    RunnerHost::<TestBackend>::persist_side_messages(&mut res.host, None, &[], 0, false)
+        .await
+        .expect("persist side");
     RunnerHost::<TestBackend>::detach_session(&mut res.host);
 
     let exit = res.host.finish().await;
@@ -518,6 +519,7 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
             let mut msgs = Vec::new();
             let committed =
                 RunnerHost::<TestBackend>::commit_compact(&mut res.host, prepared, &mut msgs)
+                    .await
                     .expect("commit");
             assert_eq!(committed.before_messages, 10);
         } else {
@@ -547,6 +549,7 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
         None,
         CancellationToken::new(),
     )
+    .await
     .expect("side fork");
     assert!(matches!(
         side_run.stream.next().await,
@@ -611,6 +614,7 @@ async fn observer_guards_reject_mutations_and_preserve_observer_on_switch() {
             None,
             CancellationToken::new()
         )
+        .await
         .is_err()
     );
     assert!(
@@ -1253,6 +1257,7 @@ async fn untrusted_option_propagates_to_runtime_fork_side_switch_and_clear_turn(
         None,
         CancellationToken::new(),
     )
+    .await
     .expect("start_side_turn");
     _ = side.stream.next().await;
     _ = RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-live")
