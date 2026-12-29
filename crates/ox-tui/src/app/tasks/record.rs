@@ -8,7 +8,7 @@ use ox_core::message::BackgroundNotification;
 use ox_core::plugin::{TaskFinalState, TaskFinishedParams, TaskStartedParams};
 use ox_core::subagent::{SpawnLifecycle, TeammateSnapshot, TeammateState};
 
-use crate::app::events::cancel_running_tool_calls;
+use crate::app::events::{cancel_running_tool_calls, latest_running_tool_name_excluding};
 use crate::app::{TaskId, TaskState, ToolCallStatus, TrackedEntries, TranscriptEntry};
 use crate::sanitize_single_line_text;
 
@@ -192,17 +192,23 @@ impl BackgroundTaskRecord {
         }
     }
 
-    pub(super) fn apply_subagent_agent_event(&mut self, event: &AgentEvent) {
+    pub(super) fn apply_subagent_agent_event(
+        &mut self,
+        event: &AgentEvent,
+        session_entries: Option<&[TranscriptEntry]>,
+    ) {
         match event {
             AgentEvent::ToolCallStart { name, .. } => {
-                if matches!(self.state, TaskState::Running(_)) {
-                    self.state = TaskState::Running(name.clone());
-                }
+                self.set_running_tool_activity(Some(name));
+            }
+            AgentEvent::ToolResult { call_id, .. } => {
+                let entries = session_entries.unwrap_or(&self.entries);
+                let remaining =
+                    latest_running_tool_name_excluding(entries, Some(call_id)).map(str::to_owned);
+                self.set_running_tool_activity(remaining.as_deref());
             }
             AgentEvent::TextDelta(_) | AgentEvent::ThinkingDelta(_) => {
-                if let TaskState::Running(activity) = &mut self.state {
-                    activity.clear();
-                }
+                self.set_running_tool_activity(None);
             }
             AgentEvent::Done { turns, .. } => {
                 if let TaskKind::Subagent {
@@ -213,6 +219,15 @@ impl BackgroundTaskRecord {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn set_running_tool_activity(&mut self, tool_name: Option<&str>) {
+        if let TaskState::Running(activity) = &mut self.state {
+            match tool_name {
+                Some(name) => name.clone_into(activity),
+                None => activity.clear(),
+            }
         }
     }
 
@@ -534,13 +549,16 @@ fn truncate_head_utf8(s: &mut String, max_bytes: usize) {
 mod tests {
     use std::time::Instant;
 
+    use ox_core::agent::AgentEvent;
+    use ox_core::client::Usage;
     use ox_core::message::{AttachmentSource, ContentBlock};
     use ox_core::plugin::TaskStartedParams;
+    use ox_core::subagent::{SpawnLifecycle, TeammateSnapshot, TeammateState};
 
     use super::{
         BackgroundTaskRecord, transcript_entry_bytes, truncate_entry_to_bytes, truncate_head_utf8,
     };
-    use crate::app::{ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart};
+    use crate::app::{TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart};
 
     #[test]
     fn from_plugin_started_falls_back_from_blank_label_to_kind_then_task_id() {
@@ -701,5 +719,76 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn apply_subagent_agent_event_preserves_remaining_running_tool_in_record_entries() {
+        let now = Instant::now();
+        let mut record = BackgroundTaskRecord::from_snapshot_at(
+            TeammateSnapshot {
+                name: "worker-1".into(),
+                description: "audit".into(),
+                profile: None,
+                model: "test-model".into(),
+                reasoning_effort: None,
+                context_window: None,
+                usage: Usage::default(),
+                lifecycle: SpawnLifecycle::OneShot,
+                state: TeammateState::Running,
+                turns: 0,
+                session_id: None,
+            },
+            now,
+        );
+        record.entries.push(TranscriptEntry::ToolCall {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: String::new(),
+            summary: None,
+            status: ToolCallStatus::Running(None),
+            display: None,
+            started_at: Some(now),
+            duration: None,
+        });
+        record.entries.push(TranscriptEntry::ToolCall {
+            id: "c2".into(),
+            name: "grep".into(),
+            arguments: String::new(),
+            summary: None,
+            status: ToolCallStatus::Running(None),
+            display: None,
+            started_at: Some(now),
+            duration: None,
+        });
+        record.state = TaskState::Running("grep".into());
+
+        record.apply_subagent_agent_event(
+            &AgentEvent::ToolResult {
+                call_id: "c2".into(),
+                name: "grep".into(),
+                content: "ok".into(),
+                is_error: false,
+                display: None,
+            },
+            None,
+        );
+        assert_eq!(record.state, TaskState::Running("read".into()));
+
+        _ = record.entries.mutate_at(1, |entry| {
+            if let TranscriptEntry::ToolCall { status, .. } = entry {
+                *status = ToolCallStatus::Ok("ok".into());
+            }
+        });
+        record.apply_subagent_agent_event(
+            &AgentEvent::ToolResult {
+                call_id: "c1".into(),
+                name: "read".into(),
+                content: "ok".into(),
+                is_error: false,
+                display: None,
+            },
+            None,
+        );
+        assert_eq!(record.state, TaskState::Running(String::new()));
     }
 }

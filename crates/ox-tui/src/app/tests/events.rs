@@ -2106,3 +2106,147 @@ fn plugin_notice_event_updates_clears_and_prunes_on_lifecycle_and_reload() {
     app.replace_plugins(Vec::new());
     assert_eq!(app.notices().get("plugin.notice.schedule.timer"), None);
 }
+
+#[test]
+fn concurrent_tool_results_preserve_running_status_until_last_tool_finishes() {
+    struct Case<'a> {
+        label: &'a str,
+        starts: &'a [(&'a str, &'a str)],
+        results: &'a [(&'a str, &'a str, Option<&'a str>)],
+    }
+
+    let cases = [
+        Case {
+            label: "first finishes before second",
+            starts: &[("c1", "read"), ("c2", "grep")],
+            results: &[("c1", "read", Some("grep")), ("c2", "grep", None)],
+        },
+        Case {
+            label: "second finishes before first",
+            starts: &[("c1", "read"), ("c2", "grep")],
+            results: &[("c2", "grep", Some("read")), ("c1", "read", None)],
+        },
+        Case {
+            label: "three concurrent tools finish middle then last then first",
+            starts: &[("c1", "read"), ("c2", "grep"), ("c3", "bash")],
+            results: &[
+                ("c2", "grep", Some("bash")),
+                ("c3", "bash", Some("read")),
+                ("c1", "read", None),
+            ],
+        },
+    ];
+
+    for case in cases {
+        let mut app = test_app();
+        app.submit_user_message("run tools".into(), Vec::new());
+        for &(id, name) in case.starts {
+            app.apply_agent_event(AgentEvent::ToolCallStart {
+                id: id.into(),
+                name: name.into(),
+                arguments: serde_json::json!({}),
+                summary: None,
+            });
+        }
+
+        for &(id, name, expected_remaining) in case.results {
+            app.apply_agent_event(AgentEvent::ToolResult {
+                call_id: id.into(),
+                name: name.into(),
+                content: "ok".into(),
+                is_error: false,
+                display: None,
+            });
+
+            let expected_status = match expected_remaining {
+                Some(tool) => AppStatus::RunningTool(tool.into()),
+                None => AppStatus::Thinking,
+            };
+            assert_eq!(
+                app.status(),
+                &expected_status,
+                "case `{}` after result `{id}`",
+                case.label
+            );
+        }
+    }
+
+    // A stale running tool from a prior turn must not keep the current turn in RunningTool.
+    let mut app = test_app();
+    app.submit_user_message("turn 1".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "stale_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    app.submit_user_message("turn 2".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "cur_1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "cur_1".into(),
+        name: "read".into(),
+        content: "done".into(),
+        is_error: false,
+        display: None,
+    });
+
+    assert_eq!(app.status(), &AppStatus::Thinking);
+}
+
+#[test]
+fn concurrent_tool_progress_updates_distinct_cards_independently() {
+    let mut app = test_app();
+    app.submit_user_message("inspect workspace".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "a.rs"}),
+        summary: Some("a.rs".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "grep".into(),
+        arguments: serde_json::json!({"pattern": "foo"}),
+        summary: Some("foo".into()),
+    });
+
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "c1".into(),
+        name: "read".into(),
+        detail: "reading a.rs".into(),
+    });
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "c2".into(),
+        name: "grep".into(),
+        detail: "scanning src/".into(),
+    });
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "c1".into(),
+        name: "read".into(),
+        detail: "reading b.rs".into(),
+    });
+
+    assert_eq!(app.status(), &AppStatus::RunningTool("grep".into()));
+    assert!(matches!(
+        &app.entries()[1],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Running(Some(progress)),
+            ..
+        } if id == "c1" && progress == "reading b.rs"
+    ));
+    assert!(matches!(
+        &app.entries()[2],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Running(Some(progress)),
+            ..
+        } if id == "c2" && progress == "scanning src/"
+    ));
+}

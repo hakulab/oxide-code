@@ -10,7 +10,7 @@ use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{TeammateSnapshot, TeammateState};
 
 use super::BackgroundTaskRecord;
-use crate::app::{TaskId, TaskState};
+use crate::app::{TaskId, TaskState, TranscriptEntry};
 use crate::render::markdown::MarkdownCache;
 use crate::render::transcript_cache::TranscriptRenderCache;
 
@@ -281,13 +281,18 @@ impl BackgroundTaskStripState {
         self.sort_records_preserving_selection(prev)
     }
 
-    pub(super) fn apply_subagent_agent_event(&mut self, name: &str, event: &AgentEvent) {
+    pub(super) fn apply_subagent_agent_event(
+        &mut self,
+        name: &str,
+        event: &AgentEvent,
+        session_entries: Option<&[TranscriptEntry]>,
+    ) {
         if let Some(record) = self
             .records
             .iter_mut()
             .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
         {
-            record.apply_subagent_agent_event(event);
+            record.apply_subagent_agent_event(event, session_entries);
         }
     }
 

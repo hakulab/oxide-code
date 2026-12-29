@@ -5,7 +5,7 @@ use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateSta
 use ox_core::test_support::TEST_MODEL;
 
 use super::{App, MAX_FINISHED_TASKS, SessionTarget, TaskId, TaskKind, TranscriptEntry};
-use crate::app::{EntryViewerSource, FullscreenMode};
+use crate::app::{AppStatus, EntryViewerSource, FullscreenMode, TaskState};
 use crate::test_support::plugin_task_started;
 
 #[test]
@@ -172,4 +172,127 @@ fn entry_viewer_switches_return_preview_when_finished_task_is_evicted() {
             .any(|record| record.id == state.task_id),
         "switched return_to preview must point to an existing task record"
     );
+}
+
+#[test]
+fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_finishes() {
+    struct Case<'a> {
+        label: &'a str,
+        first_result: (&'a str, &'a str),
+        expected_remaining: &'a str,
+        second_result: (&'a str, &'a str),
+    }
+
+    let cases = [
+        Case {
+            label: "latest tool finishes first",
+            first_result: ("c2", "grep"),
+            expected_remaining: "read",
+            second_result: ("c1", "read"),
+        },
+        Case {
+            label: "earliest tool finishes first",
+            first_result: ("c1", "read"),
+            expected_remaining: "grep",
+            second_result: ("c2", "grep"),
+        },
+    ];
+
+    for case in cases {
+        let mut app = spawn_running_subagent_with_tools(
+            "worker-1",
+            "audit crate",
+            &[("c1", "read"), ("c2", "grep")],
+        );
+
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-1".into(),
+            event: AgentEvent::ToolResult {
+                call_id: case.first_result.0.into(),
+                name: case.first_result.1.into(),
+                content: "ok".into(),
+                is_error: false,
+                display: None,
+            },
+        });
+
+        let target = SessionTarget::Subagent("worker-1".into());
+        assert_eq!(
+            app.tasks.records()[0].state,
+            TaskState::Running(case.expected_remaining.into()),
+            "case `{}` record state after first ToolResult",
+            case.label
+        );
+        assert_eq!(
+            app.tasks.records()[0].live_summary().as_deref(),
+            Some(case.expected_remaining),
+            "case `{}` live_summary after first ToolResult",
+            case.label
+        );
+        assert_eq!(
+            app.session(&target).expect("worker-1 session").status(),
+            &AppStatus::RunningTool(case.expected_remaining.into()),
+            "case `{}` subagent session status after first ToolResult",
+            case.label
+        );
+
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-1".into(),
+            event: AgentEvent::ToolResult {
+                call_id: case.second_result.0.into(),
+                name: case.second_result.1.into(),
+                content: "ok".into(),
+                is_error: false,
+                display: None,
+            },
+        });
+
+        assert_eq!(
+            app.tasks.records()[0].state,
+            TaskState::Running(String::new()),
+            "case `{}` record state after final ToolResult",
+            case.label
+        );
+        assert_eq!(
+            app.tasks.records()[0].live_summary().as_deref(),
+            Some("audit crate"),
+            "case `{}` live_summary falls back to description after final ToolResult",
+            case.label
+        );
+        assert_eq!(
+            app.session(&target).expect("worker-1 session").status(),
+            &AppStatus::Thinking,
+            "case `{}` subagent session status after final ToolResult",
+            case.label
+        );
+    }
+}
+
+fn spawn_running_subagent_with_tools(name: &str, description: &str, tools: &[(&str, &str)]) -> App {
+    let mut app = App::new(TEST_MODEL);
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: name.into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: ox_core::client::Usage::default(),
+        description: description.into(),
+        lifecycle: SpawnLifecycle::OneShot,
+        state: TeammateState::Running,
+        turns: 0,
+        session_id: None,
+    }));
+    for &(id, tool_name) in tools {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: name.into(),
+            event: AgentEvent::ToolCallStart {
+                id: id.into(),
+                name: tool_name.into(),
+                arguments: serde_json::json!({}),
+                summary: None,
+            },
+        });
+    }
+    app
 }

@@ -521,9 +521,14 @@ pub(super) fn build_activity_parts<'a>(
         AppStatus::Idle => return None,
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
         AppStatus::RunningTool(name) => {
-            tool_secs =
-                running_tool(app.entries(), app.task_clock_now()).and_then(|(_, secs)| secs);
-            running_tool_label(name)
+            if let Some((count, latest_name, max_secs)) =
+                running_tools_summary(app.entries(), app.task_clock_now())
+            {
+                tool_secs = max_secs;
+                running_tools_label(count, latest_name)
+            } else {
+                running_tool_label(name)
+            }
         }
         AppStatus::Compacting {
             attempt,
@@ -563,8 +568,8 @@ pub(super) fn build_side_chat_activity_parts<'a>(
     config: &'a TuiConfig,
 ) -> ActivityParts<'a> {
     let now = app.task_clock_now();
-    let (label, tool_secs) = match running_tool(&side.entries, now) {
-        Some((name, secs)) => (running_tool_label(name), secs),
+    let (label, tool_secs) = match running_tools_summary(&side.entries, now) {
+        Some((count, name, secs)) => (running_tools_label(count, name), secs),
         None => ("Thinking...".to_owned(), None),
     };
     ActivityParts::new(
@@ -576,23 +581,47 @@ pub(super) fn build_side_chat_activity_parts<'a>(
     )
 }
 
-fn running_tool(entries: &[TranscriptEntry], now: Instant) -> Option<(&str, Option<u64>)> {
-    entries
+fn running_tools_summary(
+    entries: &[TranscriptEntry],
+    now: Instant,
+) -> Option<(usize, &str, Option<u64>)> {
+    let mut count = 0usize;
+    let mut latest_name: Option<&str> = None;
+    let mut max_elapsed_secs: Option<u64> = None;
+
+    for entry in entries
         .iter()
         .rev()
         .take_while(|entry| !matches!(entry, TranscriptEntry::User(_)))
-        .find_map(|entry| match entry {
-            TranscriptEntry::ToolCall {
-                name,
-                started_at,
-                status: ToolCallStatus::Running(_),
-                ..
-            } => Some((
-                name.as_str(),
-                started_at.map(|start| now.saturating_duration_since(start).as_secs()),
-            )),
-            _ => None,
-        })
+    {
+        if let TranscriptEntry::ToolCall {
+            name,
+            started_at,
+            status: ToolCallStatus::Running(_),
+            ..
+        } = entry
+        {
+            count += 1;
+            if latest_name.is_none() {
+                latest_name = Some(name.as_str());
+            }
+            if let Some(secs) =
+                started_at.map(|start| now.saturating_duration_since(start).as_secs())
+            {
+                max_elapsed_secs = Some(max_elapsed_secs.map_or(secs, |prev| prev.max(secs)));
+            }
+        }
+    }
+
+    latest_name.map(|name| (count, name, max_elapsed_secs))
+}
+
+fn running_tools_label(count: usize, latest_name: &str) -> String {
+    if count > 1 {
+        format!("Running {count} tools...")
+    } else {
+        running_tool_label(latest_name)
+    }
 }
 
 fn running_tool_label(name: &str) -> String {

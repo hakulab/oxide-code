@@ -818,7 +818,10 @@ pub(super) fn apply_stream_event_to_entries(
                 },
                 now,
             );
-            Ok(StreamEntryUpdate::Thinking)
+            match latest_running_tool_name(entries) {
+                Some(running_name) => Ok(StreamEntryUpdate::RunningTool(running_name.to_owned())),
+                None => Ok(StreamEntryUpdate::Thinking),
+            }
         }
 
         other => Err(other),
@@ -903,6 +906,29 @@ fn apply_tool_result_to_entries(
             duration: None,
         });
     }
+}
+
+pub(super) fn latest_running_tool_name(entries: &[TranscriptEntry]) -> Option<&str> {
+    latest_running_tool_name_excluding(entries, None)
+}
+
+pub(super) fn latest_running_tool_name_excluding<'a>(
+    entries: &'a [TranscriptEntry],
+    exclude_call_id: Option<&str>,
+) -> Option<&'a str> {
+    entries
+        .iter()
+        .rev()
+        .take_while(|entry| !matches!(entry, TranscriptEntry::User(_)))
+        .find_map(|entry| match entry {
+            TranscriptEntry::ToolCall {
+                id,
+                name,
+                status: ToolCallStatus::Running(_),
+                ..
+            } if exclude_call_id != Some(id.as_str()) => Some(name.as_str()),
+            _ => None,
+        })
 }
 
 pub(super) fn finalize_running_tool_calls_on_done(entries: &mut TrackedEntries, now: Instant) {
