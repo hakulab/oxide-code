@@ -1,5 +1,4 @@
-//! `ox daemon`, `ox attach`, `ox run --daemon`, and `ox acp --daemon` CLI handlers and runtime
-//! wiring.
+//! CLI handlers and runtime wiring for `ox daemon`, `ox attach`, `ox run`, and `ox acp`.
 
 mod client_target;
 mod headless;
@@ -21,7 +20,7 @@ use serde_json::json;
 pub(crate) use self::client_target::{
     DaemonClientTargetRequest, DaemonOverrideMode, resolve_daemon_client_target,
 };
-use self::headless::handle_daemon_stream_frame;
+use self::headless::DaemonStreamOutput;
 pub(crate) use self::headless::{run_acp_daemon_bridge, run_headless_via_daemon};
 use self::server::run_daemon_foreground;
 use crate::runtime::{
@@ -376,7 +375,7 @@ fn format_uptime(secs: u64) -> String {
 /// stdout are TTYs (unless `--raw` is passed) or streaming raw updates otherwise.
 pub(crate) async fn run_attach(
     args: AttachArgs,
-    mut stdout: impl Write,
+    stdout: impl Write,
     mut stderr: impl Write,
 ) -> Result<()> {
     let daemon_cfg = load_daemon_config(args.config.as_deref())?;
@@ -444,38 +443,26 @@ pub(crate) async fn run_attach(
 
     let shutdown = wait_for_shutdown_signal();
     tokio::pin!(shutdown);
-    let mut wrote_text = false;
-    let mut ends_with_newline = false;
+    let mut stream = DaemonStreamOutput::new(stdout, stderr);
 
     loop {
         tokio::select! {
             biased;
             () = &mut shutdown => {
-                if wrote_text && !ends_with_newline {
-                    writeln!(stdout)?;
-                }
+                stream.finish_line()?;
                 _ = client.detach(&session_id).await;
                 _ = client.close_connection().await;
-                writeln!(stderr, "[daemon] detached from {session_id}")?;
+                writeln!(stream.stderr_mut(), "[daemon] detached from {session_id}")?;
                 break;
             }
             frame = client.next_frame() => {
                 let Some(frame) = frame? else {
-                    if wrote_text && !ends_with_newline {
-                        writeln!(stdout)?;
-                    }
+                    stream.finish_line()?;
                     break;
                 };
-                handle_daemon_stream_frame(
-                    &mut client,
-                    frame,
-                    &mut stdout,
-                    &mut stderr,
-                    &mut wrote_text,
-                    &mut ends_with_newline,
-                    args.observer,
-                )
-                .await?;
+                stream
+                    .handle_frame(&mut client, frame, args.observer)
+                    .await?;
             }
         }
     }
@@ -515,13 +502,7 @@ async fn resolve_attach_session_id(
 }
 
 fn load_daemon_config(explicit_config: Option<&Path>) -> Result<DaemonConfig> {
-    Ok(load_daemon_and_attachment_config(explicit_config)?.0)
-}
-
-fn load_daemon_and_attachment_config(
-    explicit_config: Option<&Path>,
-) -> Result<(DaemonConfig, usize)> {
-    load_daemon_and_attachment_config_from(explicit_config, resolve_default_config_path())
+    Ok(load_daemon_and_attachment_config_from(explicit_config, resolve_default_config_path())?.0)
 }
 
 fn load_daemon_and_attachment_config_from(

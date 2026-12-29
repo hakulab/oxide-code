@@ -64,53 +64,37 @@ pub(crate) async fn run_headless_via_daemon(
 
     let shutdown = wait_for_shutdown_signal();
     tokio::pin!(shutdown);
-    let mut wrote_text = false;
-    let mut ends_with_newline = false;
+    let mut stream = DaemonStreamOutput::new(stdout, stderr);
 
     loop {
         tokio::select! {
             biased;
             () = &mut shutdown => {
-                if wrote_text && !ends_with_newline {
-                    writeln!(stdout)?;
-                }
+                stream.finish_line()?;
                 _ = client.detach(&session_id).await;
                 _ = client.close_connection().await;
                 bail!("interrupted");
             }
             frame = client.next_frame() => {
                 let Some(frame) = frame? else {
-                    if wrote_text && !ends_with_newline {
-                        writeln!(stdout)?;
-                    }
+                    stream.finish_line()?;
                     bail!("daemon closed connection before prompt completed");
                 };
                 if let DaemonFrame::Response(resp) = &frame
                     && resp.id == prompt_req_id
                 {
-                    if wrote_text && !ends_with_newline {
-                        writeln!(stdout)?;
-                    }
+                    stream.finish_line()?;
                     if let Some(err) = &resp.error {
                         _ = client.detach(&session_id).await;
                         _ = client.close_connection().await;
                         bail!("{}", err.message);
                     }
-                    writeln!(stderr, "[session] {session_id}")?;
+                    writeln!(stream.stderr_mut(), "[session] {session_id}")?;
                     _ = client.detach(&session_id).await;
                     _ = client.close_connection().await;
                     return Ok(());
                 }
-                handle_daemon_stream_frame(
-                    &mut client,
-                    frame,
-                    &mut stdout,
-                    &mut stderr,
-                    &mut wrote_text,
-                    &mut ends_with_newline,
-                    false,
-                )
-                .await?;
+                stream.handle_frame(&mut client, frame, false).await?;
             }
         }
     }
@@ -242,89 +226,114 @@ async fn apply_daemon_run_config_options(
     Ok(())
 }
 
-pub(super) async fn handle_daemon_stream_frame(
-    client: &mut DaemonClient,
-    frame: DaemonFrame,
-    stdout: &mut impl Write,
-    stderr: &mut impl Write,
-    wrote_text: &mut bool,
-    ends_with_newline: &mut bool,
-    observer: bool,
-) -> Result<()> {
-    match frame {
-        DaemonFrame::Notification(notification) if notification.method == "session/update" => {
-            let Some(update) = notification.params.as_ref().and_then(|p| p.get("update")) else {
-                return Ok(());
-            };
-            match update.get("sessionUpdate").and_then(Value::as_str) {
-                Some("agent_message_chunk") => {
-                    if let Some(text) = update
-                        .get("content")
-                        .and_then(|c| c.get("text"))
-                        .and_then(Value::as_str)
-                        && !text.is_empty()
+pub(super) struct DaemonStreamOutput<O, E> {
+    stdout: O,
+    stderr: E,
+    wrote_text: bool,
+    ends_with_newline: bool,
+}
+
+impl<O: Write, E: Write> DaemonStreamOutput<O, E> {
+    pub(super) fn new(stdout: O, stderr: E) -> Self {
+        Self {
+            stdout,
+            stderr,
+            wrote_text: false,
+            ends_with_newline: false,
+        }
+    }
+
+    pub(super) fn stderr_mut(&mut self) -> &mut E {
+        &mut self.stderr
+    }
+
+    pub(super) fn finish_line(&mut self) -> Result<()> {
+        if self.wrote_text && !self.ends_with_newline {
+            writeln!(self.stdout)?;
+            self.ends_with_newline = true;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn handle_frame(
+        &mut self,
+        client: &mut DaemonClient,
+        frame: DaemonFrame,
+        observer: bool,
+    ) -> Result<()> {
+        match frame {
+            DaemonFrame::Notification(notification) if notification.method == "session/update" => {
+                let Some(update) = notification.params.as_ref().and_then(|p| p.get("update"))
+                else {
+                    return Ok(());
+                };
+                match update.get("sessionUpdate").and_then(Value::as_str) {
+                    Some("agent_message_chunk") => {
+                        if let Some(text) = update
+                            .get("content")
+                            .and_then(|c| c.get("text"))
+                            .and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            write!(self.stdout, "{text}")?;
+                            self.stdout.flush()?;
+                            self.wrote_text = true;
+                            self.ends_with_newline = text.ends_with('\n');
+                        }
+                    }
+                    Some("tool_call") => {
+                        self.finish_line()?;
+                        let name = update.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        writeln!(self.stderr, "[tool] {name}")?;
+                    }
+                    Some("tool_call_update")
+                        if update.get("status").and_then(Value::as_str) == Some("failed") =>
                     {
-                        write!(stdout, "{text}")?;
-                        stdout.flush()?;
-                        *wrote_text = true;
-                        *ends_with_newline = text.ends_with('\n');
+                        let title = update
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let raw = update
+                            .get("rawOutput")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        writeln!(self.stderr, "[tool:error] {title}: {raw}")?;
                     }
+                    _ => {}
                 }
-                Some("tool_call") => {
-                    if *wrote_text && !*ends_with_newline {
-                        writeln!(stdout)?;
-                        *ends_with_newline = true;
-                    }
-                    let name = update.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    writeln!(stderr, "[tool] {name}")?;
-                }
-                Some("tool_call_update")
-                    if update.get("status").and_then(Value::as_str) == Some("failed") =>
-                {
-                    let title = update
-                        .get("title")
+            }
+
+            DaemonFrame::Request(req) if req.method == "session/request_permission" => {
+                if !observer && let Some(id) = req.id {
+                    let title = req
+                        .params
+                        .as_ref()
+                        .and_then(|p| p.get("toolCall"))
+                        .and_then(|tc| tc.get("title"))
                         .and_then(Value::as_str)
                         .unwrap_or("tool");
-                    let raw = update
-                        .get("rawOutput")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    writeln!(stderr, "[tool:error] {title}: {raw}")?;
+                    writeln!(
+                        self.stderr,
+                        "[permission] auto-denying non-interactive prompt: {title}"
+                    )?;
+                    client
+                        .send_response(
+                            id,
+                            json!({
+                                "outcome": {
+                                    "outcome": "selected",
+                                    "optionId": "reject_once",
+                                }
+                            }),
+                        )
+                        .await?;
                 }
-                _ => {}
             }
-        }
 
-        DaemonFrame::Request(req) if req.method == "session/request_permission" => {
-            if !observer && let Some(id) = req.id {
-                let title = req
-                    .params
-                    .as_ref()
-                    .and_then(|p| p.get("toolCall"))
-                    .and_then(|tc| tc.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool");
-                writeln!(
-                    stderr,
-                    "[permission] auto-denying non-interactive prompt: {title}"
-                )?;
-                client
-                    .send_response(
-                        id,
-                        json!({
-                            "outcome": {
-                                "outcome": "selected",
-                                "optionId": "reject_once",
-                            }
-                        }),
-                    )
-                    .await?;
-            }
+            DaemonFrame::Request(_) | DaemonFrame::Notification(_) | DaemonFrame::Response(_) => {}
         }
-
-        DaemonFrame::Request(_) | DaemonFrame::Notification(_) | DaemonFrame::Response(_) => {}
+        Ok(())
     }
-    Ok(())
 }
 
 /// Runs `ox acp --daemon`: a thin stdio to Unix-socket NDJSON-RPC 2.0 bridge.

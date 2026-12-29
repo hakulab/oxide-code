@@ -164,8 +164,9 @@ async fn resolve_daemon_config_mismatch(
         .map_or_else(|| "no config file".to_owned(), |p| p.display().to_string());
     if strict {
         bail!(
-            "running ox daemon uses {daemon_desc}, which differs from OX_CONFIG ({requested_display}) \
-             (restart with `ox daemon restart --config {requested_display}` or pass --no-daemon to run standalone)"
+            "running ox daemon uses {daemon_desc}, which differs from OX_CONFIG \
+             ({requested_display}) (restart with `ox daemon restart --config \
+             {requested_display}` or pass --no-daemon to run standalone)"
         );
     }
 
@@ -201,15 +202,15 @@ pub(super) fn validate_daemon_client_overrides(
 
     match conflict {
         DaemonOverrideConflict::Trust => bail!(
-            "--trust cannot be passed {context} because it would widen trust across the shared daemon \
-             (add the directory to $XDG_STATE_HOME/ox/trusted.toml, start the daemon explicitly with \
-             `ox daemon start --trust`, or pass --no-daemon to run standalone)"
+            "--trust cannot be passed {context} because it would widen trust across the shared \
+             daemon (add the directory to $XDG_STATE_HOME/ox/trusted.toml, start the daemon \
+             explicitly with `ox daemon start --trust`, or pass --no-daemon to run standalone)"
         ),
         DaemonOverrideConflict::StartupOnly(flags) => {
             let flags = flags.join(", ");
             bail!(
-                "{flags} cannot be overridden {context} \
-                 (configure them on `ox daemon start` / `ox daemon restart`, or pass --no-daemon to run standalone)"
+                "{flags} cannot be overridden {context} (configure them on `ox daemon start` / \
+                 `ox daemon restart`, or pass --no-daemon to run standalone)"
             );
         }
         DaemonOverrideConflict::Unsupported(flags) => {
