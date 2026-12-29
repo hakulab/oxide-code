@@ -736,7 +736,11 @@ async fn daemon_stream_output_formats_frames_newlines_and_permission_policy() {
     let err_out = String::from_utf8(stderr).expect("utf8");
     assert_eq!(
         err_out,
-        "[tool] bash\n[tool:error] bash: exit 1\n[permission] auto-denying non-interactive prompt: write file\n"
+        indoc! {"
+            [tool] bash
+            [tool:error] bash: exit 1
+            [permission] auto-denying non-interactive prompt: write file
+        "}
     );
 
     let line = server_reader
