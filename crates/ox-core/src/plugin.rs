@@ -280,6 +280,23 @@ impl PluginClient {
         config: &PluginConfig,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
+        Self::spawn_cancellable(config, callback, None).await
+    }
+
+    /// Spawns a plugin subprocess and completes the `initialize` handshake with optional
+    /// cancellation.
+    ///
+    /// Returns [`PluginError::Cancelled`] without spawning if `cancel` is already triggered. When
+    /// `cancel` fires mid-handshake, aborts `initialize`, shuts down and reaps the child process,
+    /// and returns [`PluginError::Cancelled`].
+    pub async fn spawn_cancellable(
+        config: &PluginConfig,
+        callback: Arc<dyn HostCallback>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Self, PluginError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(PluginError::Cancelled);
+        }
         let transport = PluginTransport::spawn(config, Arc::clone(&callback))?;
         Self::from_transport(
             transport,
@@ -292,6 +309,7 @@ impl PluginClient {
                 timeout: config.timeout(),
                 startup_timeout: config.startup_timeout(),
             },
+            cancel,
         )
         .await
     }
@@ -318,6 +336,7 @@ impl PluginClient {
                 timeout,
                 startup_timeout: Some(lifecycle_timeout(timeout)),
             },
+            None,
         )
         .await
     }
@@ -735,8 +754,9 @@ impl PluginClient {
         transport: PluginTransport,
         spawn_source: Option<SpawnSource>,
         options: PluginInitOptions,
+        cancel: Option<&CancellationToken>,
     ) -> Result<Self, PluginError> {
-        let (manifest, negotiated) = initialize_transport(&transport, &options, None).await?;
+        let (manifest, negotiated) = initialize_transport(&transport, &options, cancel).await?;
 
         Ok(Self {
             state: StdMutex::new(ClientState {

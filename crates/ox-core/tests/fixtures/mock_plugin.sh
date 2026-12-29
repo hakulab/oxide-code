@@ -74,6 +74,13 @@ run_grandchild() {
   wait
 }
 
+run_hang_init_pid() {
+  pid_file="$1"
+  IFS= read -r _
+  printf '%s\n' "$$" >"$pid_file"
+  while IFS= read -r _; do :; done
+}
+
 mode="${1-}"
 case "$mode:$#" in
   echo:1) run_echo ;;
@@ -81,6 +88,7 @@ case "$mode:$#" in
   hang:1) run_hang ;;
   cancel:2) run_cancel "$2" ;;
   grandchild:2) run_grandchild "$2" ;;
+  hang_init_pid:2) run_hang_init_pid "$2" ;;
   *)
     printf 'invalid mock_plugin arguments for mode: %s\n' "$mode" >&2
     exit 2

@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use futures_util::future::join_all;
+use futures_util::{StreamExt as _, stream};
+use ox_core::agent::CancellationToken;
 use ox_core::client::Wire;
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::plugin::{
@@ -15,6 +17,8 @@ use ox_core::subagent::ModelResolver;
 use tokio::sync::mpsc;
 
 use crate::workspace::callback::{ScopedHostCallback, WorkspaceHostCallback};
+
+pub(super) const MAX_CONCURRENT_PLUGIN_SPAWNS: usize = 8;
 
 pub(crate) struct PluginSpawnInputs<'a> {
     pub(crate) workdir: &'a Path,
@@ -61,24 +65,74 @@ pub(super) async fn spawn_plugins(
     callback: Arc<WorkspaceHostCallback>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
 ) -> Result<Vec<Arc<PluginClient>>> {
-    let mut clients = Vec::with_capacity(plugins.len());
+    let cancel = CancellationToken::new();
+    let spawn_futures: Vec<_> = plugins
+        .iter()
+        .filter(|plugin_cfg| plugin_cfg.is_enabled())
+        .enumerate()
+        .map(|(index, plugin_cfg)| {
+            spawn_indexed_plugin(
+                index,
+                plugin_cfg,
+                Arc::clone(&callback),
+                lifecycle_tx,
+                cancel.clone(),
+            )
+        })
+        .collect();
+    if spawn_futures.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    for plugin_cfg in plugins {
-        if !plugin_cfg.is_enabled() {
-            continue;
-        }
-        match spawn_single_plugin(plugin_cfg, &callback, lifecycle_tx).await {
+    let enabled_count = spawn_futures.len();
+    let mut outcomes: Vec<_> = stream::iter(spawn_futures)
+        .buffer_unordered(MAX_CONCURRENT_PLUGIN_SPAWNS)
+        .collect()
+        .await;
+    outcomes.sort_by_key(|(index, _, _)| *index);
+
+    let mut clients = Vec::with_capacity(enabled_count);
+    let mut first_error: Option<(&str, PluginError)> = None;
+    let mut first_cancelled: Option<(&str, PluginError)> = None;
+    for (_, name, outcome) in outcomes {
+        match outcome {
             Ok(client) => clients.push(client),
 
+            Err(err @ PluginError::Cancelled) => {
+                if first_cancelled.is_none() {
+                    first_cancelled = Some((name, err));
+                }
+            }
+
             Err(err) => {
-                shutdown_plugins(&clients).await;
-                return Err(err)
-                    .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name));
+                if first_error.is_none() {
+                    first_error = Some((name, err));
+                }
             }
         }
     }
 
+    if let Some((name, err)) = first_error.or(first_cancelled) {
+        shutdown_plugins(&clients).await;
+        return Err(err).with_context(|| format!("failed to start plugin `{name}`"));
+    }
+
     Ok(clients)
+}
+
+async fn spawn_indexed_plugin<'a>(
+    index: usize,
+    plugin_cfg: &'a PluginConfig,
+    callback: Arc<WorkspaceHostCallback>,
+    lifecycle_tx: Option<&'a mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    cancel: CancellationToken,
+) -> (usize, &'a str, Result<Arc<PluginClient>, PluginError>) {
+    let outcome =
+        spawn_single_plugin_cancellable(plugin_cfg, &callback, lifecycle_tx, Some(&cancel)).await;
+    if outcome.is_err() {
+        cancel.cancel();
+    }
+    (index, plugin_cfg.name.as_str(), outcome)
 }
 
 pub(in crate::workspace) async fn spawn_plugins_best_effort(
@@ -124,12 +178,24 @@ pub(crate) async fn spawn_single_plugin(
     callback: &Arc<WorkspaceHostCallback>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
 ) -> Result<Arc<PluginClient>, PluginError> {
+    spawn_single_plugin_cancellable(plugin_cfg, callback, lifecycle_tx, None).await
+}
+
+async fn spawn_single_plugin_cancellable(
+    plugin_cfg: &PluginConfig,
+    callback: &Arc<WorkspaceHostCallback>,
+    lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    cancel: Option<&CancellationToken>,
+) -> Result<Arc<PluginClient>, PluginError> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(PluginError::Cancelled);
+    }
     let scoped = Arc::new(ScopedHostCallback::new(
         plugin_cfg.name.clone(),
         Arc::clone(callback),
     ));
     let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
-    let mut client = PluginClient::spawn(plugin_cfg, host_callback).await?;
+    let mut client = PluginClient::spawn_cancellable(plugin_cfg, host_callback, cancel).await?;
     if let Some(tx) = lifecycle_tx {
         client = client.with_lifecycle_sender(tx.clone());
     }

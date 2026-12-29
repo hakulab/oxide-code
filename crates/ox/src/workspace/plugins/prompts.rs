@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::future::join_all;
 use ox_core::plugin::{PluginClient, PromptSectionsParams};
 use ox_core::prompt::PromptSection;
 use ox_core::trust::TrustDecision;
@@ -26,24 +27,28 @@ pub(crate) async fn collect_plugin_prompt_sections_by_plugin(
         cwd: Some(workdir.to_path_buf()),
         trusted: Some(trust == TrustDecision::Allowed),
     };
-    let mut by_plugin = BTreeMap::new();
-    for client in plugins {
-        let name = client.manifest().name.clone();
-        let plugin_sections = match client.prompt_sections(&params).await {
-            Ok(sections) => sections,
+    let entries = join_all(plugins.iter().map(|client| {
+        let params = &params;
+        async move {
+            let name = client.manifest().name.clone();
+            let plugin_sections = match client.prompt_sections(params).await {
+                Ok(sections) => sections,
 
-            Err(err) => {
-                tracing::warn!(
-                    plugin = %name,
-                    error = %err,
-                    "failed to query plugin prompt sections, falling back to manifest"
-                );
-                client.manifest().prompt_sections.clone()
-            }
-        };
-        by_plugin.insert(name, plugin_sections);
-    }
-    by_plugin
+                Err(err) => {
+                    tracing::warn!(
+                        plugin = %name,
+                        error = %err,
+                        "failed to query plugin prompt sections, falling back to manifest"
+                    );
+                    client.manifest().prompt_sections.clone()
+                }
+            };
+            (name, plugin_sections)
+        }
+    }))
+    .await;
+
+    entries.into_iter().collect()
 }
 
 pub(crate) fn update_plugin_prompt_section_cache(
