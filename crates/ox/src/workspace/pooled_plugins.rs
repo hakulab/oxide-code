@@ -499,6 +499,7 @@ mod tests {
 
     use indoc::formatdoc;
     use ox_core::plugin::PluginConfig;
+    use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
     use ox_core::trust::TrustDecision;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -815,13 +816,13 @@ mod tests {
                 formatdoc! {r#"
                     default_model = "fast"
 
-                    [providers.openai]
+                    [providers.{TEST_PROVIDER}]
                     wire = "openai"
                     api_key_file = "{key_path}"
 
                     [models.fast]
-                    provider = "openai"
-                    model = "gpt-5.4-mini"
+                    provider = "{TEST_PROVIDER}"
+                    model = "{TEST_MODEL}"
 
                     {DISABLE_OFFICIAL_PLUGINS_TOML}
                 "#},
