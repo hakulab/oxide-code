@@ -14,6 +14,7 @@ on:
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
       - 'flake.lock'
+      - 'nix/check-bundled-resources.sh'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
       - 'packages/**'
@@ -157,6 +158,15 @@ jobs:
           locked: true
           dry-run: true
           dry-run-intended: true
+
+      - name: Smoke test extracted archive
+        env:
+          ARCHIVE: ${{ steps.binary.outputs.tar }}
+        run: |
+          extract_dir=$(mktemp -d)
+          trap 'rm -rf "$extract_dir"' EXIT
+          tar -xzf "$ARCHIVE" -C "$extract_dir"
+          OX_BIN="$extract_dir/ox" bash nix/check-bundled-resources.sh
 
       - name: Upload archive
         uses: actions/upload-artifact@v7

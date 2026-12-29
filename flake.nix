@@ -152,6 +152,17 @@
         # ------------------------------------------------------------------------------------------
         checks = {
           package = self.packages.${system}.default;
+          bundled-resources =
+            pkgs.runCommand "ox-bundled-resources-check"
+              {
+                OX_BIN = "${self.packages.${system}.default}/bin/ox";
+                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+                nativeBuildInputs = [ pkgs.jq ];
+              }
+              ''
+                bash ${./nix/check-bundled-resources.sh}
+                touch "$out"
+              '';
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           linux-bwrap-wrapper = pkgs.runCommand "ox-linux-bwrap-wrapper-check" {

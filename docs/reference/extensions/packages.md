@@ -25,6 +25,8 @@ Bundled packages load even without a user `config.toml`, and `ox doctor` reports
 | `default`    | [`packages/default/`][default-package]    | `ox`-specific resources shipped from this repository, including `/feedback` and the model-only `goal` skill for [`ox-plugin-goal`][ox-plugin-goal]          |
 | `essentials` | [`hakulab/plugins`][hakulab-plugins-root] | Unopinionated workflow skills covering debugging, planning, design interrogation, session handoff, project onboarding, learning, and local session insights |
 
+Release archives, Homebrew, the wrapped Nix package, and Home Manager include these bundled packages automatically, and `nix develop` exposes them via `XDG_DATA_DIRS`. Bare source builds (`cargo build` or `cargo run`) compile only workspace binaries without staging bundled packages under `<exe-dir>/packages/`. For bare source builds, work inside `nix develop`, add package directories to `package_roots`, or link them under `$XDG_DATA_HOME/ox/packages/`, and check active packages with `ox doctor`.
+
 ## Package Roots
 
 `package_roots` in `config.toml` lists directories loaded in list order before user configuration.
