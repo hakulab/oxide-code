@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures_util::StreamExt as _;
 use indoc::indoc;
 use ox_core::agent::{
@@ -40,7 +41,7 @@ use crate::app::{App, AppAction};
 use crate::runner::events::apply_daemon_host_event;
 use crate::runner::host::{CompactPrepared, DaemonPluginCommandRequest, RunnerHost};
 use crate::runner::state::{BackgroundEvent, LoopState};
-use crate::runner::{LoopContext, handle_app_action};
+use crate::runner::{LoopContext, apply_daemon_handshake, handle_app_action};
 
 struct MockDaemon {
     _dir: TempDir,
@@ -2415,4 +2416,303 @@ async fn connect_with_forked_side_chat(
     }
 
     (daemon, res.host, app)
+}
+
+#[tokio::test]
+async fn daemon_session_with_auto_mode_allows_command_and_shift_tab_roundtrip() {
+    let (daemon, mut host, mut app) = connect_session_with_modes("s-auto", "auto", true).await;
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+    assert!(app.has_permission_classifier());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &host);
+
+    let to_manual = submit_slash_command(&mut app, "/mode manual").expect("/mode manual action");
+    assert_eq!(to_manual, AppAction::SetSessionMode(SessionMode::Manual));
+    dispatch_action(&mut terminal, &mut app, &mut state, &mut host, to_manual).await;
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+
+    let back_to_auto = submit_slash_command(&mut app, "/mode auto").expect("/mode auto action");
+    assert_eq!(back_to_auto, AppAction::SetSessionMode(SessionMode::Auto));
+    dispatch_action(&mut terminal, &mut app, &mut state, &mut host, back_to_auto).await;
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+
+    for expected in [
+        SessionMode::Plan,
+        SessionMode::Manual,
+        SessionMode::Yolo,
+        SessionMode::Auto,
+    ] {
+        let action = app
+            .handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+            .expect("shift-tab action");
+        assert_eq!(action, AppAction::SetSessionMode(expected));
+        dispatch_action(&mut terminal, &mut app, &mut state, &mut host, action).await;
+        assert_eq!(app.session_mode(), expected);
+    }
+
+    _ = host.finish().await;
+
+    assert_eq!(
+        recorded_set_modes(&daemon),
+        vec!["manual", "auto", "plan", "manual", "yolo", "auto"]
+    );
+}
+
+#[tokio::test]
+async fn daemon_session_without_auto_mode_rejects_auto_and_skips_on_shift_tab() {
+    let (daemon, mut host, mut app) =
+        connect_session_with_modes("s-no-auto", "manual", false).await;
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert!(!app.has_permission_classifier());
+
+    assert_eq!(submit_slash_command(&mut app, "/mode auto"), None);
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert!(
+        app.notices()
+            .iter()
+            .any(|notice| notice.message.contains("permission classifier")),
+        "expected classifier unavailable notice, got: {:?}",
+        app.notices()
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("term");
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &host);
+    for expected in [SessionMode::Plan, SessionMode::Yolo, SessionMode::Manual] {
+        let action = app
+            .handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+            .expect("shift-tab action");
+        assert_eq!(action, AppAction::SetSessionMode(expected));
+        dispatch_action(&mut terminal, &mut app, &mut state, &mut host, action).await;
+    }
+
+    _ = host.finish().await;
+
+    assert_eq!(recorded_set_modes(&daemon), vec!["plan", "yolo", "manual"]);
+}
+
+#[tokio::test]
+async fn daemon_attach_session_switch_and_config_update_sync_permission_classifier() {
+    let daemon = spawn_classifier_switch_daemon();
+    let client = daemon.connect().await;
+    let handshake = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::Attach {
+            session_id: "s-with-guard".to_owned(),
+            mode: DaemonAttachMode::Interactive,
+        }),
+        None,
+        false,
+    )
+    .await
+    .expect("attach");
+
+    let mut app = App::new(TEST_MODEL);
+    let mut host = apply_daemon_handshake(handshake, &mut app, false);
+    let mut daemon_rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut host).unwrap();
+
+    assert!(app.has_permission_classifier());
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+
+    drain_daemon_events_until(&mut daemon_rx, &mut app, |ev| {
+        matches!(ev, DaemonHostEvent::ReplayComplete { .. })
+    })
+    .await;
+
+    _ = RunnerHost::<TestBackend>::switch_session(&mut host, "s-no-guard")
+        .await
+        .expect("switch to s-no-guard");
+    drain_daemon_events_until(&mut daemon_rx, &mut app, |ev| {
+        matches!(ev, DaemonHostEvent::ReplayComplete { .. })
+    })
+    .await;
+
+    assert!(!app.has_permission_classifier());
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(submit_slash_command(&mut app, "/mode auto"), None);
+
+    RunnerHost::<TestBackend>::set_session_mode(&mut host, SessionMode::Plan);
+    drain_daemon_events_until(&mut daemon_rx, &mut app, |ev| {
+        matches!(ev, DaemonHostEvent::ConfigOptionsUpdated(_))
+    })
+    .await;
+
+    assert!(app.has_permission_classifier());
+    assert_eq!(
+        submit_slash_command(&mut app, "/mode auto"),
+        Some(AppAction::SetSessionMode(SessionMode::Auto))
+    );
+
+    _ = host.finish().await;
+}
+
+async fn connect_session_with_modes(
+    session_id: &'static str,
+    current_mode: &'static str,
+    include_auto: bool,
+) -> (MockDaemon, DaemonRunnerHost, App) {
+    let daemon = MockDaemon::spawn(move |req, w| {
+        Box::pin(async move {
+            if req.method == "session/new" {
+                send_ok(
+                    w,
+                    &req,
+                    json!({
+                        "sessionId": session_id,
+                        "modes": modes_payload(current_mode, include_auto),
+                        "configOptions": [{ "id": "model", "currentValue": "mock-model" }]
+                    }),
+                )
+                .await;
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    });
+    let client = daemon.connect().await;
+    let handshake = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let mut app = App::new(TEST_MODEL);
+    let host = apply_daemon_handshake(handshake, &mut app, false);
+    (daemon, host, app)
+}
+
+async fn dispatch_action(
+    terminal: &mut Terminal<TestBackend>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut DaemonRunnerHost,
+    action: AppAction,
+) {
+    let mut ctx = LoopContext {
+        terminal,
+        app,
+        state,
+        host,
+    };
+    _ = handle_app_action(&mut ctx, action)
+        .await
+        .expect("handle_app_action");
+}
+
+fn recorded_set_modes(daemon: &MockDaemon) -> Vec<String> {
+    daemon
+        .recorded
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|(m, _)| m == "session/set_mode")
+        .filter_map(|(_, p)| p.get("modeId").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+fn submit_slash_command(app: &mut App, command: &str) -> Option<AppAction> {
+    for ch in command.chars() {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+}
+
+fn modes_payload(current_mode: &str, include_auto: bool) -> Value {
+    let mut available = vec![
+        json!({ "id": "manual", "name": "Manual", "description": "Manual approval" }),
+        json!({ "id": "plan", "name": "Plan", "description": "Read-only planning" }),
+        json!({ "id": "yolo", "name": "Yolo", "description": "Allow all tools" }),
+    ];
+    if include_auto {
+        available.insert(
+            1,
+            json!({ "id": "auto", "name": "Auto", "description": "Classifier-gated auto" }),
+        );
+    }
+    json!({
+        "currentModeId": current_mode,
+        "availableModes": available,
+    })
+}
+
+async fn drain_daemon_events_until(
+    daemon_rx: &mut mpsc::UnboundedReceiver<DaemonHostEvent>,
+    app: &mut App,
+    mut predicate: impl FnMut(&DaemonHostEvent) -> bool,
+) {
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+            .await
+            .expect("daemon event timeout")
+            .expect("daemon channel open");
+        let done = predicate(&ev);
+        _ = apply_daemon_host_event(ev, app);
+        if done {
+            break;
+        }
+    }
+}
+
+fn spawn_classifier_switch_daemon() -> MockDaemon {
+    MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            if req.method == DAEMON_ATTACH_METHOD {
+                let sid = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p["sessionId"].as_str())
+                    .unwrap_or("");
+                let has_auto = sid == "s-with-guard";
+                let current_mode = if has_auto { "auto" } else { "manual" };
+                send_ok(
+                    w,
+                    &req,
+                    json!({
+                        "sessionId": sid,
+                        "mode": "interactive",
+                        "state": "idle",
+                        "latestSeq": 1,
+                        "replayedFrom": "snapshot",
+                        "modes": modes_payload(current_mode, has_auto),
+                        "configOptions": [{ "id": "model", "currentValue": "mock-model" }]
+                    }),
+                )
+                .await;
+                return true;
+            }
+            if req.method == "session/set_mode" {
+                let sid = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p["sessionId"].as_str())
+                    .unwrap_or("s-no-guard");
+                send_ok(w, &req, json!({})).await;
+                if sid == "s-no-guard" {
+                    send_update(
+                        w,
+                        sid,
+                        json!({
+                            "sessionUpdate": "config_option_update",
+                            "configOptions": [{
+                                "id": "mode",
+                                "currentValue": "plan",
+                                "options": [
+                                    { "value": "manual", "name": "Manual" },
+                                    { "value": "auto", "name": "Auto" },
+                                    { "value": "plan", "name": "Plan" },
+                                    { "value": "yolo", "name": "Yolo" }
+                                ]
+                            }]
+                        }),
+                    )
+                    .await;
+                }
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    })
 }

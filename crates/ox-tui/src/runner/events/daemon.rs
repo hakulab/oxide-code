@@ -179,6 +179,9 @@ pub(in crate::runner) fn apply_daemon_config_update(app: &mut App, update: Daemo
         EffortUpdate::Clear => app.set_reasoning_effort(None),
         EffortUpdate::Set(effort) => app.set_reasoning_effort(Some(effort)),
     }
+    if let Some(has_classifier) = update.has_permission_classifier {
+        app.set_permission_classifier(has_classifier);
+    }
     if let Some(mode) = update.mode {
         app.set_session_mode_silent(mode);
     }

@@ -26,13 +26,14 @@ pub(crate) enum EffortUpdate {
     Set(ReasoningEffort),
 }
 
-/// Decoded session configuration update from ACP `configOptions`.
+/// Decoded session configuration update from ACP `modes` and `configOptions`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DaemonConfigUpdate {
     pub(crate) model: Option<String>,
     pub(crate) model_options: Vec<DaemonModelOption>,
     pub(crate) effort: EffortUpdate,
     pub(crate) mode: Option<SessionMode>,
+    pub(crate) has_permission_classifier: Option<bool>,
 }
 
 impl DaemonConfigUpdate {
@@ -48,6 +49,9 @@ impl DaemonConfigUpdate {
         }
         if other.mode.is_some() {
             self.mode = other.mode;
+        }
+        if other.has_permission_classifier.is_some() {
+            self.has_permission_classifier = other.has_permission_classifier;
         }
     }
 }
@@ -293,6 +297,12 @@ pub(super) fn parse_config_options(options: &[Value]) -> DaemonConfigUpdate {
             "mode" => {
                 if let Some(val) = current {
                     parsed.mode = val.parse::<SessionMode>().ok();
+                }
+                if let Some(entries) = opt.get("options").and_then(Value::as_array) {
+                    parsed.has_permission_classifier = Some(entries.iter().any(|item| {
+                        item.get("value").and_then(Value::as_str)
+                            == Some(SessionMode::Auto.as_str())
+                    }));
                 }
             }
             _ => {}
