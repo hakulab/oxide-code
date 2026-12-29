@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use indoc::indoc;
@@ -702,7 +703,7 @@ async fn auto_compact_retries_transient_failure_and_succeeds() {
             _ => None,
         })
         .collect();
-    assert_eq!(compacting, vec![(1, 3), (2, 3)]);
+    assert_eq!(compacting, vec![(1, 5), (2, 5)]);
     let compacted_messages = events.iter().find_map(|ev| match ev {
         AgentEvent::Compacted {
             trigger: CompactionTrigger::Auto,
@@ -794,6 +795,103 @@ async fn auto_compact_exhausted_retries_emits_failure_trips_breaker_and_resets_b
 }
 
 #[tokio::test(start_paused = true)]
+async fn auto_compact_transient_failure_recovers_after_cooldown_and_succeeds() {
+    let dir = tempdir().expect("create tempdir");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_ref = Arc::clone(&attempts);
+    let flaky_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("cooldown-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            let n = attempts_ref.fetch_add(1, Ordering::SeqCst);
+            if n < 2 {
+                ScriptedReply::Error(RpcError::internal_error("transient 503"))
+            } else {
+                ScriptedReply::Result(json!({ "summary": "## Goal\nRecovered after cooldown" }))
+            }
+        })
+        .connect()
+        .await
+        .expect("connect cooldown compactor"),
+    );
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("f1.txt"),
+        high_usage_write_turn("f2.txt"),
+        text_turn("Paused."),
+        high_usage_write_turn("f3.txt"),
+        text_turn("Recovered."),
+    ]));
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.compaction.max_attempts = 2;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![flaky_plugin])));
+
+    let initial_history = vec![
+        Message::user("earlier"),
+        Message::assistant("reply"),
+        Message::user("run turns"),
+    ];
+    let first_events: Vec<AgentEvent> = agent
+        .run(initial_history, RunOptions::default())
+        .collect()
+        .await;
+
+    // 2 failed attempts after f1.txt enter cooldown, so f2.txt skips compaction while above
+    // threshold.
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        first_events
+            .iter()
+            .filter(|ev| matches!(ev, AgentEvent::CompactionFailed { attempts: 2, .. }))
+            .count(),
+        1
+    );
+    assert!(
+        !first_events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
+    );
+
+    let mut next_history = first_events
+        .into_iter()
+        .find_map(|ev| match ev {
+            AgentEvent::Done { messages, .. } => Some(messages),
+            _ => None,
+        })
+        .expect("first run should finish with Done");
+    next_history.push(Message::user("continue after cooldown"));
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+
+    let second_events: Vec<AgentEvent> = agent
+        .run(next_history, RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert!(second_events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+    assert!(
+        !second_events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::CompactionFailed { .. }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn auto_compact_cancel_during_retry_backoff_aborts_immediately() {
     let dir = tempdir().expect("create tempdir");
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -853,7 +951,7 @@ async fn auto_compact_cancel_during_retry_backoff_aborts_immediately() {
     assert_eq!(wire.recorded_requests().len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compaction() {
     let dir = tempdir().expect("create tempdir");
     let low_usage_write_turn = events_turn([
@@ -874,6 +972,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
         high_usage_write_turn("f1.txt"),
         high_usage_write_turn("f2.txt"),
         high_usage_write_turn("f3.txt"),
+        text_turn("Paused."),
         high_usage_write_turn("f4.txt"),
         high_usage_write_turn("f5.txt"),
         low_usage_write_turn,
@@ -888,7 +987,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
         .build()
         .with_plugins(compactor_plugin("## Goal\nCompacted once").await);
 
-    let events: Vec<AgentEvent> = agent
+    let first_events: Vec<AgentEvent> = agent
         .run(
             vec![
                 Message::user("earlier"),
@@ -899,6 +998,25 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
         )
         .collect()
         .await;
+
+    let mut next_history = first_events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::Done { messages, .. } => Some(messages.clone()),
+            _ => None,
+        })
+        .expect("first run should finish with Done");
+    next_history.push(Message::user("continue after cooldown window"));
+
+    // Advancing past the transient-failure cooldown must NOT clear a post-compaction high-water
+    // lockout; only a below-threshold turn resets it.
+    tokio::time::advance(Duration::from_secs(61)).await;
+
+    let second_events: Vec<AgentEvent> = agent
+        .run(next_history, RunOptions::default())
+        .collect()
+        .await;
+    let events: Vec<AgentEvent> = first_events.into_iter().chain(second_events).collect();
 
     let compact_count = events
         .iter()
@@ -914,7 +1032,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
         .count();
     assert_eq!(
         compact_count, 2,
-        "high-water breaker should suppress repeated compaction until a below-threshold turn resets it"
+        "high-water breaker should stay latched across cooldown until a below-threshold turn resets it"
     );
     let warnings: Vec<&str> = events
         .iter()
@@ -926,7 +1044,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("remains at or above the threshold"));
     assert!(warnings[0].contains("/compact"));
-    assert_eq!(wire.recorded_requests().len(), 8);
+    assert_eq!(wire.recorded_requests().len(), 9);
 }
 
 #[tokio::test]

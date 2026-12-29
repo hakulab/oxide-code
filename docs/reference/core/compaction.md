@@ -23,13 +23,13 @@ flowchart TD
   Plugin -->|Success| Wrap["6. Wrap, persist & refresh prompt"]
   Plugin -->|"Transient error (auto)"| Retry("Retries left?")
   Retry -->|"Yes (backoff)"| Plugin
-  Retry -->|No| Breaker["Trip high-water breaker (pause auto)"]
+  Retry -->|No| Cooldown["Enter 60s failure cooldown"]
   Wrap --> NextTurn("Next turn at threshold?")
   NextTurn -->|No| Ready(["Resume turns"])
-  NextTurn -->|"Yes (auto)"| Breaker
+  NextTurn -->|"Yes (auto)"| Breaker["Trip high-water breaker (pause auto)"]
 ```
 
-1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and neither the high-water breaker nor the transient failure cooldown is active), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.
@@ -56,7 +56,7 @@ Setting `threshold_tokens = 0` disables the absolute token ceiling so only the p
 
 During threshold-triggered automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress, and you can cancel while `ox` waits between retries using capped exponential backoff.
 
-The high-water circuit breaker pauses threshold-triggered automatic compaction across turns when attempts fail or usage remains high. It resets when usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
+Transient compaction failures enter a 60-second cooldown after exhausting `[compaction].max_attempts` and retry automatically once the cooldown elapses. When post-compaction usage remains at or above the threshold, the high-water circuit breaker pauses threshold-triggered automatic compaction across turns until usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
 
 - If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in [`ox run`][CLI].
 - If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that the fixed prompt or tool overhead may be too large or the threshold too low.

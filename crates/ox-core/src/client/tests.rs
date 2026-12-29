@@ -19,11 +19,11 @@ use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTe
 
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
-    AuthPluginRegistry, ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_DELAY, MAX_SSE_EVENT_BYTES,
-    MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser, StopReason, Usage, build_http_client,
-    build_wire, build_wire_with_auth, collect_sse_chunks, format_http_error, map_sse_error,
-    normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
-    sse_event_stream_from_bytes,
+    AuthPluginRegistry, ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_DELAY, MAX_RETRY_DELAY,
+    MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser, StopReason, Usage,
+    build_http_client, build_wire, build_wire_with_auth, collect_sse_chunks, format_http_error,
+    map_sse_error, normalize_media_type, parse_retry_after, retry_backoff_policy, retry_delay,
+    send_with_retry, sse_event_stream_from_bytes,
 };
 use crate::catalog::ModelCatalog;
 use crate::config::{ModelConfig, ProviderConfig, ProviderWire, ProviderWireHints};
@@ -467,16 +467,16 @@ fn parse_retry_after_and_retry_delay_compute_backoff() {
     headers.insert(RETRY_AFTER, HeaderValue::from_static("not-a-number"));
     assert_eq!(parse_retry_after(&headers), None);
 
-    assert_eq!(retry_delay(100, 0, None), Duration::from_millis(100));
-    assert_eq!(retry_delay(100, 1, None), Duration::from_millis(200));
-    assert_eq!(retry_delay(100, 2, None), Duration::from_millis(400));
-    assert_eq!(
-        retry_delay(100, 0, Some(Duration::from_secs(2))),
-        Duration::from_secs(2)
-    );
-    assert_eq!(
-        retry_delay(100, 0, Some(Duration::from_secs(120))),
-        MAX_RETRY_DELAY
+    let policy = retry_backoff_policy(1_000);
+    assert_eq!(policy.base, Duration::from_secs(1));
+    assert_eq!(policy.max, MAX_RETRY_DELAY);
+    assert_eq!(policy.max_retry_after, Some(MAX_RETRY_AFTER_DELAY));
+    assert!(policy.jitter);
+
+    let jittered = retry_delay(1_000, 1, None);
+    assert!(
+        (Duration::from_millis(1_500)..=Duration::from_millis(2_500)).contains(&jittered),
+        "jittered delay {jittered:?} out of expected ±25% range"
     );
 }
 

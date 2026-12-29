@@ -18,7 +18,7 @@ pub const DEFAULT_RESERVE_TOKENS: u64 = 16_384;
 pub const DEFAULT_KEEP_RECENT_TOKENS: u64 = 20_000;
 
 /// Default maximum number of automatic compaction attempts before giving up.
-pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
+pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
 
 /// Conversation compaction settings (`[compaction]` in `config.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn effective_threshold_and_max_attempts() {
         let cfg = CompactionConfig::default();
-        assert_eq!(cfg.effective_max_attempts(), 3);
+        assert_eq!(cfg.effective_max_attempts(), 5);
 
         assert_eq!(cfg.effective_threshold(1_000_000), 400_000);
         assert_eq!(cfg.effective_threshold(200_000), 160_000);

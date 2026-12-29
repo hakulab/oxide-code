@@ -115,6 +115,9 @@ pub struct AgentConfig {
     /// Maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks allowed
     /// before the agent stops anyway. Set to `0` to disable blocking `Stop` hooks.
     pub max_stop_blocks: usize,
+    /// Optional maximum number of parallel-safe tool calls executed concurrently in a single wave
+    /// (`None` runs the entire parallel wave concurrently).
+    pub max_parallel_tool_calls: Option<usize>,
     /// Conversation compaction settings.
     pub compaction: CompactionConfig,
     /// Initial execution and approval posture for the session.
@@ -138,6 +141,7 @@ impl AgentConfig {
             pinned_skills: Vec::new(),
             max_turns: None,
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+            max_parallel_tool_calls: None,
             compaction: CompactionConfig::default(),
             session_mode: SessionMode::default(),
         }
@@ -1454,6 +1458,7 @@ impl LoopState {
                 user_prompt: self.latest_user_prompt.as_deref(),
                 model: Some(self.config.model.as_str()),
                 provider: self.config.provider.as_deref(),
+                max_parallel_tool_calls: self.config.max_parallel_tool_calls,
                 cancel,
                 detach: self.detach.as_ref(),
             },

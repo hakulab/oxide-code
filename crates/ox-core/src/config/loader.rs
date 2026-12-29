@@ -737,9 +737,13 @@ fn reject_package_scalars(
     table: &toml::Table,
 ) -> Result<(), ConfigError> {
     let attachments = table.get("attachments").and_then(toml::Value::as_table);
-    let disallowed: [(&'static str, bool); 10] = [
+    let disallowed: &[(&'static str, bool)] = &[
         ("default_model", table.contains_key("default_model")),
         ("max_stop_blocks", table.contains_key("max_stop_blocks")),
+        (
+            "max_parallel_tool_calls",
+            table.contains_key("max_parallel_tool_calls"),
+        ),
         ("session_mode", table.contains_key("session_mode")),
         ("theme", table.contains_key("theme")),
         (
@@ -761,7 +765,7 @@ fn reject_package_scalars(
         ("daemon", table.contains_key("daemon")),
     ];
 
-    if let Some((field, _)) = disallowed.into_iter().find(|&(_, present)| present) {
+    if let Some(&(field, _)) = disallowed.iter().find(|&&(_, present)| present) {
         return Err(ConfigError::PackageScalarOverride {
             package: package.to_owned(),
             field,

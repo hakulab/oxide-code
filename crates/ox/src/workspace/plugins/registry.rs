@@ -25,6 +25,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) wire_model: &'a str,
     pub(crate) max_turns: Option<usize>,
     pub(crate) max_stop_blocks: usize,
+    pub(crate) max_parallel_tool_calls: Option<usize>,
     pub(crate) trusted: Option<bool>,
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
@@ -70,35 +71,7 @@ pub(crate) fn build_tool_registry_with_overlay(
     }
 
     if let Some(overlay) = overlay {
-        for server_name in &overlay.overridden_mcp_servers {
-            let prefix = format!("{server_name}__");
-            let colliding: Vec<String> = raw_registry
-                .specs()
-                .into_iter()
-                .map(|spec| spec.name)
-                .filter(|name| name.starts_with(&prefix))
-                .collect();
-            for name in colliding {
-                _ = raw_registry.remove(&name);
-            }
-        }
-        if let Some(mcp_client) = &overlay.session_mcp_client {
-            register_plugin_tools(&mut raw_registry, mcp_client);
-        }
-        for tool in &overlay.tool_overrides {
-            if let Some(router) = &overlay.capability_router {
-                let name = tool.spec().name;
-                if let Some(existing) = raw_registry.get(&name) {
-                    router.set_fallback_tool(name, existing);
-                }
-            }
-            raw_registry.register(Arc::clone(tool));
-        }
-        if let Some(handler) = &overlay.elicitation_handler
-            && handler.supports_form()
-        {
-            raw_registry.register(Arc::new(AskUserTool::new(Arc::clone(handler))));
-        }
+        apply_session_tool_overlay(&mut raw_registry, overlay);
     }
 
     if !skills.is_empty() {
@@ -122,6 +95,7 @@ pub(crate) fn build_tool_registry_with_overlay(
     )
     .with_max_turns(subagent.max_turns)
     .with_max_stop_blocks(subagent.max_stop_blocks)
+    .with_max_parallel_tool_calls(subagent.max_parallel_tool_calls)
     .with_hooks(subagent.hooks.clone())
     .with_skills(Arc::clone(skills))
     .with_model_resolver(subagent.model_resolver)
@@ -170,6 +144,38 @@ pub(crate) fn build_tool_registry_with_overlay(
     }
 
     (Arc::new(root_registry), spawner)
+}
+
+fn apply_session_tool_overlay(raw_registry: &mut ToolRegistry, overlay: &SessionToolOverlay) {
+    for server_name in &overlay.overridden_mcp_servers {
+        let prefix = format!("{server_name}__");
+        let colliding: Vec<String> = raw_registry
+            .specs()
+            .into_iter()
+            .map(|spec| spec.name)
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        for name in colliding {
+            _ = raw_registry.remove(&name);
+        }
+    }
+    if let Some(mcp_client) = &overlay.session_mcp_client {
+        register_plugin_tools(raw_registry, mcp_client);
+    }
+    for tool in &overlay.tool_overrides {
+        if let Some(router) = &overlay.capability_router {
+            let name = tool.spec().name;
+            if let Some(existing) = raw_registry.get(&name) {
+                router.set_fallback_tool(name, existing);
+            }
+        }
+        raw_registry.register(Arc::clone(tool));
+    }
+    if let Some(handler) = &overlay.elicitation_handler
+        && handler.supports_form()
+    {
+        raw_registry.register(Arc::new(AskUserTool::new(Arc::clone(handler))));
+    }
 }
 
 pub(crate) fn build_attachment_resolver(

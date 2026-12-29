@@ -26,6 +26,7 @@ use thiserror::Error;
 use self::auth::{CredentialCache, ResolvedRequestAuth};
 use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
+use crate::retry::BackoffPolicy;
 
 pub use ox_protocol::plugin::ReasoningEffort;
 
@@ -291,7 +292,7 @@ pub trait Wire: Send + Sync {
 }
 
 /// Default maximum number of retry attempts for transient failures.
-pub const DEFAULT_MAX_RETRIES: u32 = 4;
+pub const DEFAULT_MAX_RETRIES: u32 = 8;
 
 /// Default base backoff delay in milliseconds between retry attempts.
 pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 1_000;
@@ -309,8 +310,14 @@ const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 /// Default TCP / TLS connection timeout applied by [`build_http_client`].
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Maximum backoff delay capped to avoid excessively long sleeps.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// Default per-chunk stream idle read timeout applied by [`build_http_client`].
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Maximum backoff delay for computed exponential retries.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
+
+/// Maximum delay honored from a server `Retry-After` header.
+const MAX_RETRY_AFTER_DELAY: Duration = Duration::from_secs(120);
 
 /// Builds a streaming [`Wire`] client for `config` according to its [`ProviderWire`] protocol.
 pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> {
@@ -379,13 +386,15 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
 pub(crate) fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        .read_timeout(DEFAULT_READ_TIMEOUT)
         .redirect(same_origin_redirect_policy());
 
     if let Some(timeout_ms) = config.timeout_ms {
         let timeout = Duration::from_millis(timeout_ms);
         builder = builder
             .timeout(timeout)
-            .connect_timeout(timeout.min(DEFAULT_CONNECT_TIMEOUT));
+            .connect_timeout(timeout.min(DEFAULT_CONNECT_TIMEOUT))
+            .read_timeout(timeout.min(DEFAULT_READ_TIMEOUT));
     }
 
     if config.no_proxy {
@@ -856,14 +865,15 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Computes the delay before retry `attempt` (0-indexed) using exponential backoff, preferring
-/// `retry_after` when provided and capping at [`MAX_RETRY_DELAY`].
+/// Computes the jittered delay before retry `attempt` (0-indexed).
 fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
-    let delay = retry_after.unwrap_or_else(|| {
-        let factor = 1u64.checked_shl(attempt).unwrap_or(u64::MAX);
-        Duration::from_millis(base_delay_ms.saturating_mul(factor))
-    });
-    delay.min(MAX_RETRY_DELAY)
+    retry_backoff_policy(base_delay_ms).delay(attempt as usize, retry_after)
+}
+
+const fn retry_backoff_policy(base_delay_ms: u64) -> BackoffPolicy {
+    BackoffPolicy::new(Duration::from_millis(base_delay_ms), MAX_RETRY_DELAY)
+        .with_max_retry_after(MAX_RETRY_AFTER_DELAY)
+        .with_jitter()
 }
 
 #[cfg(test)]

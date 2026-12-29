@@ -67,7 +67,8 @@ pub use ox_protocol::plugin::{
 pub const AUTH_CHALLENGE_NOTICE_KEY: &str = "auth.challenge";
 
 pub use self::lifecycle::{
-    DEFAULT_RESTART_BACKOFFS, MAX_PLUGIN_RESTART_ATTEMPTS, PluginLifecycleEvent,
+    DEFAULT_RESTART_BACKOFFS, HEALTHY_RESTART_RESET_DURATION, MAX_PLUGIN_RESTART_ATTEMPTS,
+    PluginLifecycleEvent,
 };
 pub use self::manager::{
     PluginManager, PluginTool, is_executable_file, register_plugin_tools, resolve_plugin_binary,
@@ -247,6 +248,8 @@ struct ClientState {
     generation: u64,
     transport: Arc<PluginTransport>,
     health: HealthState,
+    healthy_since: tokio::time::Instant,
+    consecutive_restart_failures: usize,
     manifest: Arc<PluginManifest>,
     negotiated: NegotiatedProtocol,
 }
@@ -766,6 +769,8 @@ impl PluginClient {
                 generation: 0,
                 transport: Arc::new(transport),
                 health: HealthState::Healthy,
+                healthy_since: tokio::time::Instant::now(),
+                consecutive_restart_failures: 0,
                 manifest: Arc::new(manifest),
                 negotiated,
             }),
