@@ -547,7 +547,7 @@ fn format_numbered_lines(content: &str, start_line: usize, max_lines: usize) -> 
             truncated = true;
             break;
         }
-        let line_no = start_line + idx;
+        let line_no = start_line.saturating_add(idx);
         let formatted = format!("{line_no:>6}\t{line}\n");
         if out.len() + formatted.len() > MAX_OUTPUT_BYTES {
             truncated = true;

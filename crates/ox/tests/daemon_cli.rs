@@ -305,11 +305,26 @@ async fn ox_run_daemon_transparently_autostarts_daemon() {
     let status = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(status["running"], json!(true));
     assert_eq!(status["status"]["autoStarted"], json!(true));
-    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonical workdir");
     assert_eq!(
-        status["sessions"][0]["cwd"],
-        json!(canonical_workdir.display().to_string()),
-        "relative `-C .` must resolve to the caller's absolute workdir: {status}"
+        status["sessions"],
+        json!([]),
+        "non-detached `ox run --daemon` must close its live session on exit: {status}"
+    );
+    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonical workdir");
+    let store = ox_core::session::SessionStore::open(dir.path().join("xdg_data/ox/sessions.db"))
+        .expect("open persisted session db");
+    let persisted = store
+        .list_sessions(ox_core::session::SessionArchiveFilter::All)
+        .expect("list persisted sessions");
+    assert_eq!(
+        persisted.len(),
+        1,
+        "expected one persisted session: {persisted:?}"
+    );
+    assert_eq!(
+        persisted[0].working_dir,
+        canonical_workdir.display().to_string(),
+        "relative `-C .` must resolve to the caller's absolute workdir"
     );
 }
 

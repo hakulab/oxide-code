@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 use ox_acp::{CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, encode_user_attachment_content};
 use ox_core::attachments::load_attachment_from_path;
-use ox_daemon::{DaemonClient, DaemonFrame};
+use ox_daemon::{DaemonClient, DaemonFrame, SessionForkParams};
 use ox_jsonrpc::LineReader;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
@@ -35,9 +35,7 @@ pub(crate) async fn run_headless_via_daemon(
             .await?;
     if let Err(err) = apply_daemon_run_config_options(&mut client, &session_id, &args).await {
         if created_new {
-            _ = client
-                .call("session/close", json!({ "sessionId": session_id }))
-                .await;
+            _ = client.session_close(&session_id, false).await;
         }
         _ = client.close_connection().await;
         return Err(err);
@@ -66,38 +64,39 @@ pub(crate) async fn run_headless_via_daemon(
     tokio::pin!(shutdown);
     let mut stream = DaemonStreamOutput::new(stdout, stderr);
 
-    loop {
-        tokio::select! {
-            biased;
-            () = &mut shutdown => {
-                stream.finish_line()?;
-                _ = client.detach(&session_id).await;
-                _ = client.close_connection().await;
-                bail!("interrupted");
-            }
-            frame = client.next_frame() => {
-                let Some(frame) = frame? else {
+    let outcome: Result<()> = async {
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut shutdown => {
                     stream.finish_line()?;
-                    bail!("daemon closed connection before prompt completed");
-                };
-                if let DaemonFrame::Response(resp) = &frame
-                    && resp.id == prompt_req_id
-                {
-                    stream.finish_line()?;
-                    if let Some(err) = &resp.error {
-                        _ = client.detach(&session_id).await;
-                        _ = client.close_connection().await;
-                        bail!("{}", err.message);
-                    }
-                    writeln!(stream.stderr_mut(), "[session] {session_id}")?;
-                    _ = client.detach(&session_id).await;
-                    _ = client.close_connection().await;
-                    return Ok(());
+                    bail!("interrupted");
                 }
-                stream.handle_frame(&mut client, frame, false).await?;
+                frame = client.next_frame() => {
+                    let Some(frame) = frame? else {
+                        stream.finish_line()?;
+                        bail!("daemon closed connection before prompt completed");
+                    };
+                    if let DaemonFrame::Response(resp) = &frame
+                        && resp.id == prompt_req_id
+                    {
+                        stream.finish_line()?;
+                        if let Some(err) = &resp.error {
+                            bail!("{}", err.message);
+                        }
+                        writeln!(stream.stderr_mut(), "[session] {session_id}")?;
+                        return Ok(());
+                    }
+                    stream.handle_frame(&mut client, frame, false).await?;
+                }
             }
         }
     }
+    .await;
+
+    _ = client.session_close(&session_id, true).await;
+    _ = client.close_connection().await;
+    outcome
 }
 
 fn build_daemon_prompt_blocks(
@@ -152,12 +151,12 @@ async fn open_or_create_daemon_session(
         }
         Some(SessionMode::Fork(id)) => {
             let res = client
-                .call("session/fork", json!({ "sessionId": id, "cwd": cwd }))
+                .session_fork(SessionForkParams {
+                    cwd: Some(workdir.to_path_buf()),
+                    ..SessionForkParams::new(id)
+                })
                 .await?;
-            let new_id = res["sessionId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
-                .to_owned();
+            let new_id = res.session_id;
             writeln!(stderr, "[session] forked {new_id}")?;
             Ok((new_id, true))
         }

@@ -226,7 +226,7 @@ impl ForegroundSubagentHandle {
             None => None,
         };
 
-        let replay = match self.commit_bridge_promotion(session_id.as_deref(), notify_peer) {
+        match self.commit_bridge_promotion(session_id.as_deref(), notify_peer) {
             PromoteStep::AlreadyFinished => {
                 session_guard.cleanup_now().await;
                 return PromoteOutcome::AlreadyFinished;
@@ -238,20 +238,9 @@ impl ForegroundSubagentHandle {
                     session_id: existing,
                 };
             }
-            PromoteStep::Promoted(replay) => {
+            PromoteStep::Promoted => {
                 session_guard.disarm();
-                replay
             }
-        };
-
-        for event in replay {
-            emit_event(
-                self.event_tx.as_ref(),
-                TeamEvent::AgentEvent {
-                    name: self.name.clone(),
-                    event,
-                },
-            );
         }
 
         self.promoted = true;
@@ -334,14 +323,23 @@ impl ForegroundSubagentHandle {
                 );
             }
         });
-        PromoteStep::Promoted(replay)
+        for event in replay {
+            emit_event(
+                self.event_tx.as_ref(),
+                TeamEvent::AgentEvent {
+                    name: self.name.clone(),
+                    event,
+                },
+            );
+        }
+        PromoteStep::Promoted
     }
 }
 
 enum PromoteStep {
     AlreadyFinished,
     AlreadyPromoted(Option<String>),
-    Promoted(VecDeque<AgentEvent>),
+    Promoted,
 }
 
 impl Drop for ForegroundSubagentHandle {

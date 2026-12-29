@@ -255,6 +255,7 @@ pub(crate) struct CredentialCache {
 struct CacheState {
     entry: Option<ResolvedCredential>,
     generation: u64,
+    last_forced_refresh_generation: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -383,7 +384,8 @@ impl CredentialCache {
             });
         }
 
-        let force_refresh = failed_generation.is_some();
+        let force_refresh = failed_generation
+            .is_some_and(|failed_gen| guard.last_forced_refresh_generation <= failed_gen);
         if force_refresh {
             guard.entry = None;
         }
@@ -410,6 +412,9 @@ impl CredentialCache {
             let wire_hints = merge_wire_hints(config.wire_hints, credential.wire_hints);
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
+            if force_refresh {
+                guard.last_forced_refresh_generation = generation;
+            }
             guard.entry = (source == CredentialSource::AuthCommand).then_some(credential);
             Ok(ResolvedRequestAuth {
                 headers,
@@ -1247,6 +1252,64 @@ mod tests {
         assert_eq!(
             *observed_force_refresh.lock().expect("lock observed"),
             vec![false, false, true]
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_plugin_deduplicates_concurrent_401_force_refreshes() {
+        let observed_force_refresh = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed_for_plugin = Arc::clone(&observed_force_refresh);
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counter_for_plugin = Arc::clone(&counter);
+        let registry = connect_scripted_auth_plugin("dedup-auth", move |params| {
+            observed_for_plugin
+                .lock()
+                .expect("lock observed")
+                .push(params.force_refresh);
+            let n = if params.force_refresh {
+                counter_for_plugin.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                counter_for_plugin.load(Ordering::SeqCst)
+            };
+            ScriptedReply::Result(
+                serde_json::to_value(AuthResolveResult {
+                    token: Some(format!("tok-{n}")),
+                    ..AuthResolveResult::default()
+                })
+                .expect("serialize AuthResolveResult"),
+            )
+        })
+        .await;
+
+        let cfg = ProviderConfig {
+            auth_plugin: Some("dedup-auth".into()),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let cache = CredentialCache::with_auth(Some("p".into()), Some(registry));
+
+        let initial = cache.resolve(&cfg).await.expect("initial resolve");
+        let (first_retry, second_retry) = tokio::join!(
+            cache.refresh_after_unauthorized(&cfg, initial.generation),
+            cache.refresh_after_unauthorized(&cfg, initial.generation),
+        );
+        let first_retry = first_retry.expect("first 401 refresh");
+        let second_retry = second_retry.expect("second 401 refresh");
+
+        assert_eq!(
+            header_map(&first_retry.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-1")
+        );
+        assert_eq!(
+            header_map(&second_retry.headers)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-1")
+        );
+        assert_eq!(
+            *observed_force_refresh.lock().expect("lock observed"),
+            vec![false, true, false]
         );
     }
 

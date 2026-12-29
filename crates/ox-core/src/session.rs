@@ -799,9 +799,9 @@ impl SessionStore {
 
     /// Deletes a session and its cascaded messages, returning `true` if a session was removed.
     pub fn delete_session(&self, id: &str) -> Result<bool, SessionError> {
-        let affected = self
-            .conn
-            .execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let affected = delete_session_tx(&tx, id, &self.schema)?;
+        tx.commit()?;
         Ok(affected > 0)
     }
 
@@ -1343,6 +1343,52 @@ fn touch_and_unarchive_if_eligible(
         });
     }
     Ok(())
+}
+
+fn delete_session_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+    schema: &SchemaCaps,
+) -> Result<usize, SessionError> {
+    if schema.has_archived_at()
+        && let Some(archived_at) = effective_archived_at_conn(tx, id)?
+    {
+        tx.execute(
+            indoc! {"
+                UPDATE sessions
+                SET archived_at = COALESCE(archived_at, ?1)
+                WHERE parent_session_id = ?2
+            "},
+            params![archived_at, id],
+        )?;
+    }
+    Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?)
+}
+
+fn effective_archived_at_conn(conn: &Connection, id: &str) -> Result<Option<i64>, SessionError> {
+    conn.query_row(
+        indoc! {"
+            WITH RECURSIVE lineage(id, parent_session_id, archived_at, depth) AS (
+                SELECT id, parent_session_id, archived_at, 0
+                FROM sessions
+                WHERE id = ?1
+                UNION ALL
+                SELECT s.id, s.parent_session_id, s.archived_at, l.depth + 1
+                FROM sessions s
+                JOIN lineage l ON s.id = l.parent_session_id
+                WHERE l.archived_at IS NULL AND l.depth < 64
+            )
+            SELECT archived_at
+            FROM lineage
+            WHERE archived_at IS NOT NULL
+            ORDER BY depth ASC
+            LIMIT 1
+        "},
+        params![id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SessionError::from)
 }
 
 fn archived_ancestor_id_conn(conn: &Connection, id: &str) -> Result<Option<String>, SessionError> {

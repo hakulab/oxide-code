@@ -549,96 +549,99 @@ async fn run_headless_via_daemon_applies_options_streams_output_and_supports_ses
     let note_path = dir.path().join("note.txt");
     std::fs::write(&note_path, "attached context").expect("write attachment");
 
-    let (seen_methods_tx, mut seen_methods_rx) = tokio::sync::mpsc::unbounded_channel();
-    let server = spawn_mock_headless_daemon(&sock_path, seen_methods_tx);
-
-    let run = |args| {
-        let sock_path = sock_path.clone();
-        async move {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            run_headless_via_daemon(args, &sock_path, 4096, &mut stdout, &mut stderr)
-                .await
-                .expect("headless daemon run succeeds");
-            (
-                String::from_utf8(stdout).expect("utf8 stdout"),
-                String::from_utf8(stderr).expect("utf8 stderr"),
-            )
-        }
-    };
+    let (seen_requests_tx, mut seen_requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = spawn_mock_headless_daemon(&sock_path, seen_requests_tx);
 
     // 1. New session with model / effort / mode overrides and an attachment streams text.
-    let (out, err) = run(RunArgs {
-        prompt: "summarize".to_owned(),
-        workspace: WorkspaceArgs {
-            provider: ProviderArgs {
-                model: Some(TEST_MODEL.to_owned()),
-                reasoning_effort: Some(ReasoningEffort::High),
-                ..ProviderArgs::default()
+    let (out, err, run1_requests) = run_headless_test_case(
+        &sock_path,
+        &mut seen_requests_rx,
+        RunArgs {
+            prompt: "summarize".to_owned(),
+            workspace: WorkspaceArgs {
+                provider: ProviderArgs {
+                    model: Some(TEST_MODEL.to_owned()),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    ..ProviderArgs::default()
+                },
+                cwd: Some(dir.path().to_path_buf()),
+                max_turns: None,
+                trust: false,
+                mode: Some(PermissionMode::Plan),
             },
-            cwd: Some(dir.path().to_path_buf()),
-            max_turns: None,
-            trust: false,
-            mode: Some(PermissionMode::Plan),
+            attach: vec![note_path],
+            session: RunSessionArgs::default(),
+            daemon: DaemonFlags::default(),
+            detach: false,
         },
-        attach: vec![note_path],
-        session: RunSessionArgs::default(),
-        daemon: DaemonFlags::default(),
-        detach: false,
-    })
+    )
     .await;
     assert_eq!(out, "hello world\n");
     assert!(err.contains("[session] session-new"));
+    assert_headless_teardown(&run1_requests, false);
 
     // 2. `--continue --fork --detach` looks up latest session, forks it, and detaches immediately.
-    let (out, err) = run(RunArgs {
-        prompt: "follow up".to_owned(),
-        workspace: WorkspaceArgs {
-            cwd: Some(dir.path().to_path_buf()),
-            ..WorkspaceArgs::default()
+    let (out, err, run2_requests) = run_headless_test_case(
+        &sock_path,
+        &mut seen_requests_rx,
+        RunArgs {
+            prompt: "follow up".to_owned(),
+            workspace: WorkspaceArgs {
+                cwd: Some(dir.path().to_path_buf()),
+                ..WorkspaceArgs::default()
+            },
+            attach: Vec::new(),
+            session: RunSessionArgs {
+                continue_session: true,
+                fork: true,
+                ..RunSessionArgs::default()
+            },
+            daemon: DaemonFlags::default(),
+            detach: true,
         },
-        attach: Vec::new(),
-        session: RunSessionArgs {
-            continue_session: true,
-            fork: true,
-            ..RunSessionArgs::default()
-        },
-        daemon: DaemonFlags::default(),
-        detach: true,
-    })
+    )
     .await;
     assert_eq!(out, "session-forked\n");
     assert!(err.contains("[session] session-forked (detached)"));
+    assert_headless_teardown(&run2_requests, true);
 
     // 3. `--continue` resumes the latest session without creating a new one.
-    let (_, err) = run(RunArgs {
-        prompt: "continue".to_owned(),
-        workspace: WorkspaceArgs {
-            cwd: Some(dir.path().to_path_buf()),
-            ..WorkspaceArgs::default()
+    let (_, err, run3_requests) = run_headless_test_case(
+        &sock_path,
+        &mut seen_requests_rx,
+        RunArgs {
+            prompt: "continue".to_owned(),
+            workspace: WorkspaceArgs {
+                cwd: Some(dir.path().to_path_buf()),
+                ..WorkspaceArgs::default()
+            },
+            attach: Vec::new(),
+            session: RunSessionArgs {
+                continue_session: true,
+                ..RunSessionArgs::default()
+            },
+            daemon: DaemonFlags::default(),
+            detach: false,
         },
-        attach: Vec::new(),
-        session: RunSessionArgs {
-            continue_session: true,
-            ..RunSessionArgs::default()
-        },
-        daemon: DaemonFlags::default(),
-        detach: false,
-    })
+    )
     .await;
     assert!(err.contains("[session] resumed session-latest"));
+    assert_headless_teardown(&run3_requests, false);
 
     server.abort();
-    let mut methods = Vec::new();
-    while let Ok(method) = seen_methods_rx.try_recv() {
-        methods.push(method);
-    }
+    let methods: Vec<String> = run1_requests
+        .into_iter()
+        .chain(run2_requests)
+        .chain(run3_requests)
+        .map(|(m, _)| m)
+        .collect();
     for expected in [
         "initialize",
         "session/new",
         "session/set_config_option",
         "session/set_mode",
         "session/prompt",
+        "session/close",
         "daemon/detach",
         "session/list",
         "session/fork",
@@ -890,15 +893,66 @@ fn resolve_target(
     )
 }
 
+async fn run_headless_test_case(
+    sock_path: &Path,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Option<Value>)>,
+    args: RunArgs,
+) -> (String, String, Vec<(String, Option<Value>)>) {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run_headless_via_daemon(args, sock_path, 4096, &mut stdout, &mut stderr)
+        .await
+        .expect("headless daemon run succeeds");
+    let mut requests = Vec::new();
+    while let Ok(req) = rx.try_recv() {
+        requests.push(req);
+    }
+    (
+        String::from_utf8(stdout).expect("utf8 stdout"),
+        String::from_utf8(stderr).expect("utf8 stderr"),
+        requests,
+    )
+}
+
+fn assert_headless_teardown(requests: &[(String, Option<Value>)], expect_detach: bool) {
+    let has_detach = requests.iter().any(|(m, _)| m == "daemon/detach");
+    let has_close_if_last = requests.iter().any(|(m, p)| {
+        m == "session/close"
+            && p.as_ref()
+                .and_then(|v| v.get("ifLastClient"))
+                .and_then(Value::as_bool)
+                == Some(true)
+    });
+    if expect_detach {
+        assert!(
+            has_detach,
+            "--detach run must call daemon/detach: {requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|(m, _)| m == "session/close"),
+            "--detach run must not close the session: {requests:?}"
+        );
+    } else {
+        assert!(
+            has_close_if_last,
+            "non-detached run must close session with ifLastClient=true: {requests:?}"
+        );
+        assert!(
+            !has_detach,
+            "non-detached run must not detach: {requests:?}"
+        );
+    }
+}
+
 fn spawn_mock_headless_daemon(
     sock_path: &Path,
-    seen_methods: tokio::sync::mpsc::UnboundedSender<String>,
+    seen_requests: tokio::sync::mpsc::UnboundedSender<(String, Option<Value>)>,
 ) -> tokio::task::JoinHandle<()> {
     let (listener, guard) = bind_private_unix_listener(sock_path).expect("bind mock daemon");
     tokio::spawn(async move {
         let _socket_guard = guard;
         while let Ok((stream, _)) = listener.accept().await {
-            let tx = seen_methods.clone();
+            let tx = seen_requests.clone();
             tokio::spawn(async move {
                 let (read_half, mut write_half) = stream.into_split();
                 let mut reader = LineReader::new(read_half);
@@ -906,7 +960,7 @@ fn spawn_mock_headless_daemon(
                     let Ok(req) = ox_jsonrpc::parse_request(&line) else {
                         continue;
                     };
-                    _ = tx.send(req.method.clone());
+                    _ = tx.send((req.method.clone(), req.params.clone()));
                     let Some(id) = req.id else {
                         continue;
                     };
@@ -927,7 +981,12 @@ fn spawn_mock_headless_daemon(
                         "session/list" => {
                             json!({ "sessions": [{ "sessionId": "session-latest" }] })
                         }
-                        "session/fork" => json!({ "sessionId": "session-forked" }),
+                        "session/fork" => json!({
+                            "sessionId": "session-forked",
+                            "modes": {},
+                            "configOptions": [],
+                        }),
+                        "session/close" => json!({ "closed": true }),
                         _ => json!({}),
                     };
                     _ = write_message(&mut write_half, &Response::ok(id, result)).await;
