@@ -101,7 +101,7 @@ pub enum GoalLifecycleEffect {
 pub struct GoalState {
     /// Natural-language objective for the goal loop.
     pub objective: String,
-    /// Optional workspace path that owns this goal session, used to scope startup recovery.
+    /// Optional workspace path that owns this goal session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// Current lifecycle status.
@@ -295,15 +295,6 @@ impl GoalStore {
     /// Scans the store root for regular `*.json` files whose persisted goal is
     /// [`GoalStatus::Active`].
     pub fn list_active_sessions(&self) -> Result<Vec<String>> {
-        self.list_active_sessions_for_workspace(None)
-    }
-
-    /// Scans the store root for regular `*.json` files whose persisted goal is
-    /// [`GoalStatus::Active`] and belongs to `workspace` (or has no recorded workspace).
-    pub fn list_active_sessions_for_workspace(
-        &self,
-        workspace: Option<&str>,
-    ) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -330,20 +321,12 @@ impl GoalStore {
             }
             if let Ok(Some(state)) = self.load(stem)
                 && state.status.is_active()
-                && matches_workspace(state.workspace.as_deref(), workspace)
             {
                 active.push(stem.to_owned());
             }
         }
         active.sort();
         Ok(active)
-    }
-}
-
-fn matches_workspace(state_workspace: Option<&str>, current_workspace: Option<&str>) -> bool {
-    match (state_workspace, current_workspace) {
-        (Some(recorded), Some(current)) => recorded == current,
-        (None, _) | (_, None) => true,
     }
 }
 

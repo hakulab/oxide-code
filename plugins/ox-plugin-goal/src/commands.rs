@@ -152,14 +152,16 @@ pub fn execute_goal_command(
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
     let session_id = trim_non_empty(params.context.session_id.as_deref())
         .ok_or_else(|| anyhow!("cannot manage a goal without an active session_id"))?;
-    let effective_workspace = workspace.map(str::to_owned).or_else(|| {
-        params
-            .context
-            .cwd
-            .as_ref()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.to_string_lossy().into_owned())
-    });
+    let effective_workspace = params
+        .context
+        .cwd
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| {
+            let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            resolved.to_string_lossy().into_owned()
+        })
+        .or_else(|| workspace.map(str::to_owned));
 
     match parse_goal_command(&params.args)? {
         GoalCommand::Status => cmd_status(session_id, store),
@@ -656,5 +658,47 @@ mod tests {
         let resumed = store.load("session-paused").expect("load").expect("state");
         assert_eq!(resumed.status, GoalStatus::Active);
         assert_eq!(resumed.consecutive_errors, 0);
+    }
+
+    #[test]
+    fn start_prefers_canonicalized_context_cwd_over_workspace_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        let real_workspace = dir.path().join("real-workspace");
+        std::fs::create_dir_all(&real_workspace).expect("create workspace");
+        let symlink_workspace = dir.path().join("workspace-link");
+        std::os::unix::fs::symlink(&real_workspace, &symlink_workspace).expect("symlink workspace");
+
+        let store = GoalStore::new(dir.path().join("goals"));
+        let config = GoalConfig::default();
+
+        let mut with_cwd = invoke("Use cwd workspace", Some("session-cwd"));
+        with_cwd.context.cwd = Some(symlink_workspace);
+        _ = execute_goal_command(&with_cwd, &config, &store, Some("/fallback/workspace"))
+            .expect("start with cwd");
+
+        let expected_canonical = std::fs::canonicalize(&real_workspace)
+            .expect("canonicalize")
+            .to_string_lossy()
+            .into_owned();
+        let saved_with_cwd = store
+            .load("session-cwd")
+            .expect("load")
+            .expect("saved state");
+        assert_eq!(
+            saved_with_cwd.workspace.as_deref(),
+            Some(expected_canonical.as_str())
+        );
+
+        let without_cwd = invoke("Use fallback workspace", Some("session-fallback"));
+        _ = execute_goal_command(&without_cwd, &config, &store, Some("/fallback/workspace"))
+            .expect("start without cwd");
+        let saved_fallback = store
+            .load("session-fallback")
+            .expect("load")
+            .expect("saved fallback state");
+        assert_eq!(
+            saved_fallback.workspace.as_deref(),
+            Some("/fallback/workspace")
+        );
     }
 }

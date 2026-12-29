@@ -16,11 +16,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{BufReader, DuplexStream, duplex};
 
-use super::{
-    MAX_CONSECUTIVE_VERIFIER_ERRORS, serve, serve_with_overlays, serve_with_overlays_and_workspace,
-};
+use super::{MAX_CONSECUTIVE_VERIFIER_ERRORS, serve, serve_with_overlays};
 use crate::config::{CompletenessGateConfig, GoalConfig};
-use crate::state::{GoalBudgetOverrides, GoalState, GoalStatus, GoalStore};
+use crate::state::{GoalBudgetOverrides, GoalState, GoalStatus, GoalStore, now_epoch_ms};
 
 struct TestHarness {
     writer: DuplexStream,
@@ -44,24 +42,6 @@ impl TestHarness {
             tokio::spawn(
                 async move { serve_with_overlays(server_rx, server_tx, base, overlays).await },
             );
-        Self {
-            writer: client_tx,
-            reader: BufReader::new(client_rx),
-            server,
-            next_id: 1,
-            notices: Vec::new(),
-            standing_states: Vec::new(),
-            logs: Vec::new(),
-        }
-    }
-
-    fn spawn_with_workspace(base: GoalConfig, workspace: Option<String>) -> Self {
-        let (client_tx, server_rx) = duplex(64 * 1024);
-        let (server_tx, client_rx) = duplex(64 * 1024);
-        let server = tokio::spawn(async move {
-            serve_with_overlays_and_workspace(server_rx, server_tx, base, Vec::new(), workspace)
-                .await
-        });
         Self {
             writer: client_tx,
             reader: BufReader::new(client_rx),
@@ -245,7 +225,10 @@ async fn initialize_advertises_standing_hooks_deferred_tools_and_goal_command() 
     assert_eq!(manifest.tools.len(), 3);
     assert!(manifest.tools.iter().all(|tool| tool.deferred));
     let events: Vec<HookEvent> = manifest.hooks.iter().map(|h| h.event).collect();
-    assert_eq!(events, vec![HookEvent::TurnEnd, HookEvent::Stop]);
+    assert_eq!(
+        events,
+        vec![HookEvent::TurnEnd, HookEvent::Stop, HookEvent::SessionEnd]
+    );
 
     let listed: CommandListResult = harness.call("command/list", json!({})).await;
     assert_eq!(listed.commands.len(), 1);
@@ -255,7 +238,7 @@ async fn initialize_advertises_standing_hooks_deferred_tools_and_goal_command() 
 }
 
 #[tokio::test]
-async fn initialize_recovers_active_sessions_and_enforces_overlay_and_validation() {
+async fn initialize_does_not_emit_disk_standing_state_and_enforces_overlay_and_validation() {
     let trusted_dir = TempDir::new().expect("trusted dir");
     let untrusted_dir = TempDir::new().expect("untrusted dir");
     let store = GoalStore::new(trusted_dir.path().to_path_buf());
@@ -266,7 +249,7 @@ async fn initialize_recovers_active_sessions_and_enforces_overlay_and_validation
         1_700_000_000_000,
     );
     store
-        .save("session-recovered", &preexisting)
+        .save("session-persisted", &preexisting)
         .expect("save preexisting");
 
     let base = GoalConfig {
@@ -288,8 +271,17 @@ async fn initialize_recovers_active_sessions_and_enforces_overlay_and_validation
     let mut harness = TestHarness::spawn_with_overlays(base, vec![overlay]);
     let _: PluginManifest = harness.call("initialize", json!({})).await;
     assert_eq!(
-        harness.standing_states.last().map(|s| s.active_count),
-        Some(1)
+        harness.standing_states,
+        Vec::<HostStandingStateParams>::new(),
+        "initialize must not emit standing_state > 0 from persisted disk files"
+    );
+    assert_eq!(
+        store
+            .load("session-persisted")
+            .expect("load persisted")
+            .expect("persisted goal")
+            .status,
+        GoalStatus::Active
     );
 
     let invalid_id = harness
@@ -316,6 +308,17 @@ async fn initialize_recovers_active_sessions_and_enforces_overlay_and_validation
         .expect("state saved in trusted dir, not overlay state_dir");
     assert_eq!(saved.max_rounds, 15);
     assert_eq!(saved.max_cost_usd, Some(2.0));
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
+    );
+
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0),
+        "re-initialize must clear previously active standing_state to 0"
+    );
 
     harness.shutdown().await;
 }
@@ -965,74 +968,117 @@ async fn verifier_errors_reset_on_recovery_and_block_at_cap() {
 }
 
 #[tokio::test]
-async fn initialize_recovers_only_current_workspace_and_legacy_active_sessions() {
+async fn session_end_pauses_active_goal_clears_notice_and_drops_standing_state() {
     let dir = TempDir::new().expect("tempdir");
     let store = GoalStore::new(dir.path().to_path_buf());
-    let config = GoalConfig {
-        state_dir: Some(dir.path().to_path_buf()),
-        ..GoalConfig::default()
-    };
+    let mut harness = TestHarness::spawn(config_with_temp_store(&dir));
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
 
-    let mut ws1_goal = GoalState::new(
-        "Workspace 1 objective".to_owned(),
-        &config,
-        GoalBudgetOverrides::default(),
-        1_000,
+    _ = harness.invoke_goal("session-end-a", "Finish task A").await;
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(1)
     );
-    ws1_goal.workspace = Some("/workspaces/one".to_owned());
-    store.save("session-ws1", &ws1_goal).expect("save ws1");
 
-    let mut ws2_goal = GoalState::new(
-        "Workspace 2 objective".to_owned(),
-        &config,
-        GoalBudgetOverrides::default(),
-        2_000,
+    let res: PluginHookResult = harness
+        .call(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::session_end("/tmp").with_session_id(Some("session-end-a".to_owned())),
+            )
+            .expect("serialize session_end"),
+        )
+        .await;
+    assert!(!res.block);
+    assert_eq!(
+        store
+            .load("session-end-a")
+            .expect("load")
+            .expect("state")
+            .status,
+        GoalStatus::Paused
     );
-    ws2_goal.workspace = Some("/workspaces/two".to_owned());
-    store.save("session-ws2", &ws2_goal).expect("save ws2");
+    let last_notice = harness.notices.last().expect("cleared notice");
+    assert_eq!(last_notice.key, "goal:session-end-a");
+    assert_eq!(last_notice.message, None);
+    assert_eq!(last_notice.session_id.as_deref(), Some("session-end-a"));
+    assert_eq!(
+        harness.standing_states.last().map(|s| s.active_count),
+        Some(0)
+    );
 
-    let legacy_goal = GoalState::new(
-        "Legacy unscoped objective".to_owned(),
+    let notice_count_before = harness.notices.len();
+    let standing_count_before = harness.standing_states.len();
+    let _: PluginHookResult = harness
+        .call(
+            "hook/invoke",
+            serde_json::to_value(
+                HookInput::session_end("/tmp").with_session_id(Some("session-end-a".to_owned())),
+            )
+            .expect("serialize repeat session_end"),
+        )
+        .await;
+    assert_eq!(harness.notices.len(), notice_count_before);
+    assert_eq!(harness.standing_states.len(), standing_count_before);
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn crash_restart_stop_hook_resumes_active_goal_and_restores_standing_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = GoalStore::new(dir.path().to_path_buf());
+    let config = config_with_temp_store(&dir);
+
+    let persisted = GoalState::new(
+        "Continue after plugin crash".to_owned(),
         &config,
-        GoalBudgetOverrides::default(),
-        3_000,
+        GoalBudgetOverrides {
+            max_rounds: Some(5),
+            ..GoalBudgetOverrides::default()
+        },
+        now_epoch_ms(),
     );
     store
-        .save("session-legacy", &legacy_goal)
-        .expect("save legacy");
+        .save("session-live", &persisted)
+        .expect("save active goal");
 
-    let mut harness_ws2 =
-        TestHarness::spawn_with_workspace(config.clone(), Some("/workspaces/two".to_owned()));
-    let _manifest: PluginManifest = harness_ws2
-        .call("initialize", json!({ "protocol_version": 1 }))
-        .await;
+    let mut harness = TestHarness::spawn(config);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
     assert_eq!(
-        harness_ws2.standing_states,
-        vec![HostStandingStateParams { active_count: 2 }]
+        harness.standing_states,
+        Vec::<HostStandingStateParams>::new()
     );
+    assert_eq!(harness.notices, Vec::<HostNoticeParams>::new());
 
-    _ = harness_ws2
-        .invoke_goal("session-ws2-new", "Ship feature")
+    let mut on_continue = |_params: HostCompleteParams| {
+        Ok(HostCompleteResult {
+            content: r#"{"verdict": "continue", "reason": "Still running tests.", "next_step": "Run remaining tests."}"#.to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+        })
+    };
+    let hook_res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp")
+                .with_session_id(Some("session-live".to_owned()))
+                .with_last_assistant_message(Some("Partial progress.".to_owned())),
+            Some(&mut on_continue),
+        )
         .await;
-    let last_notice = harness_ws2.notices.last().expect("emitted notice");
-    assert_eq!(last_notice.session_id.as_deref(), Some("session-ws2-new"));
-
-    let saved = store
-        .load("session-ws2-new")
-        .expect("load new")
-        .expect("new state");
-    assert_eq!(saved.workspace.as_deref(), Some("/workspaces/two"));
-
-    harness_ws2.shutdown().await;
-
-    let mut harness_ws3 =
-        TestHarness::spawn_with_workspace(config, Some("/workspaces/three".to_owned()));
-    let _manifest: PluginManifest = harness_ws3
-        .call("initialize", json!({ "protocol_version": 1 }))
-        .await;
+    assert!(hook_res.block);
+    assert_eq!(hook_res.reason.as_deref(), Some("Run remaining tests."));
     assert_eq!(
-        harness_ws3.standing_states,
+        harness.standing_states,
         vec![HostStandingStateParams { active_count: 1 }]
     );
-    harness_ws3.shutdown().await;
+    let notice = harness.notices.last().expect("re-emitted notice");
+    assert_eq!(notice.key, "goal:session-live");
+    assert_eq!(notice.message.as_deref(), Some("Goal active (1/5)"));
+    assert_eq!(notice.session_id.as_deref(), Some("session-live"));
+
+    let updated = store.load("session-live").expect("load").expect("state");
+    assert_eq!(updated.status, GoalStatus::Active);
+    assert_eq!(updated.rounds_started, 1);
+
+    harness.shutdown().await;
 }

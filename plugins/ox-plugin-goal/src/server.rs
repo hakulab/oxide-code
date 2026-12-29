@@ -105,20 +105,6 @@ where
     let workspace = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
-    serve_with_overlays_and_workspace(reader, writer, base_config, overlay_configs, workspace).await
-}
-
-pub(crate) async fn serve_with_overlays_and_workspace<R, W>(
-    reader: R,
-    writer: W,
-    base_config: GoalConfig,
-    overlay_configs: Vec<GoalConfig>,
-    workspace: Option<String>,
-) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
     let initial = compose_effective(&base_config, &overlay_configs)?;
     let store = GoalStore::resolve(initial.state_dir.as_deref())?;
     let runtime = Arc::new(Mutex::new(RuntimeState {
@@ -222,18 +208,15 @@ fn handle_initialize(
         .map_err(|err| RpcError::internal_error(err.to_string()))?;
 
     let mut state = lock_unpoisoned(runtime);
-    let recovered = store
-        .list_active_sessions_for_workspace(state.workspace.as_deref())
-        .unwrap_or_default();
+    let had_active = !state.active_sessions.is_empty();
     state.config = effective;
     state.store = store;
-    state.active_sessions = recovered.into_iter().collect();
-    let active_count = state.active_sessions.len();
+    state.active_sessions.clear();
 
-    if active_count > 0 {
+    if had_active {
         _ = peer.send_notification_serialize(
             HOST_METHOD_STANDING_STATE,
-            &HostStandingStateParams { active_count },
+            &HostStandingStateParams { active_count: 0 },
         );
     }
 
@@ -258,6 +241,12 @@ fn plugin_manifest() -> PluginManifest {
             },
             PluginHookSubscription {
                 event: HookEvent::Stop,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            },
+            PluginHookSubscription {
+                event: HookEvent::SessionEnd,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
                 stage: None,
@@ -319,6 +308,7 @@ async fn handle_hook_invoke(
     match input.event {
         HookEvent::TurnEnd => Ok(handle_turn_end(&input, runtime, peer)),
         HookEvent::Stop => handle_stop(&input, runtime, peer, cancel).await,
+        HookEvent::SessionEnd => Ok(handle_session_end(&input, runtime, peer)),
         _ => Ok(PluginHookResult::default()),
     }
 }
@@ -757,6 +747,51 @@ fn check_budget_caps(state: &GoalState, elapsed_secs: u64) -> Option<String> {
         ));
     }
     None
+}
+
+fn handle_session_end(
+    input: &HookInput,
+    runtime: &Mutex<RuntimeState>,
+    peer: &PeerHandle,
+) -> PluginHookResult {
+    let Some(session_id) = trim_non_empty(input.session_id.as_deref()) else {
+        return PluginHookResult::default();
+    };
+
+    let mut guard = lock_unpoisoned(runtime);
+    let was_tracked = guard.active_sessions.contains(session_id);
+    let mut was_active = false;
+
+    match guard.store.load(session_id) {
+        Ok(Some(mut state)) if state.status.is_active() => {
+            was_active = true;
+            state.status = GoalStatus::Paused;
+            if let Err(err) = guard.store.save(session_id, &state) {
+                emit_log(
+                    peer,
+                    HostLogLevel::Warn,
+                    format!("failed to pause goal state on SessionEnd for `{session_id}`: {err:#}"),
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(err) => {
+            emit_log(
+                peer,
+                HostLogLevel::Warn,
+                format!("failed to load goal state on SessionEnd for `{session_id}`: {err:#}"),
+            );
+        }
+    }
+
+    if was_active || was_tracked {
+        let effect = GoalLifecycleEffect::Deactivated {
+            session_id: session_id.to_owned(),
+        };
+        apply_lifecycle_effect(&mut guard, peer, &effect);
+    }
+
+    PluginHookResult::default()
 }
 
 fn apply_lifecycle_effect(
