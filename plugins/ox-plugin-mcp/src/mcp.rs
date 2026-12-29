@@ -271,20 +271,23 @@ impl McpClient {
 
         Ok(tools
             .into_iter()
-            .map(|tool| ToolDefinition {
-                name: qualify_tool_name(&self.server_name, &tool.name),
-                description: tool.description.map(Cow::into_owned).unwrap_or_default(),
-                input_schema: Value::Object((*tool.input_schema).clone()),
-                deferred,
-                read_only: tool
+            .map(|tool| {
+                let read_only = tool
                     .annotations
                     .as_ref()
                     .and_then(|annotations| annotations.read_only_hint)
-                    .unwrap_or(false),
-                parallel_safe: false,
-                backgroundable: false,
-                subagent_only,
-                display_arg: None,
+                    .unwrap_or(false);
+                ToolDefinition {
+                    name: qualify_tool_name(&self.server_name, &tool.name),
+                    description: tool.description.map(Cow::into_owned).unwrap_or_default(),
+                    input_schema: Value::Object((*tool.input_schema).clone()),
+                    deferred,
+                    read_only,
+                    parallel_safe: read_only,
+                    backgroundable: false,
+                    subagent_only,
+                    display_arg: None,
+                }
             })
             .collect())
     }
@@ -294,16 +297,23 @@ impl McpClient {
         &self,
         name: &str,
         arguments: Value,
+        cancel: &CancellationToken,
     ) -> Result<ToolCallResult, McpError> {
+        if cancel.is_cancelled() {
+            return Err(McpError::Cancelled);
+        }
         let args = match arguments {
             Value::Null => Map::new(),
             Value::Object(map) => map,
             _ => return Err(McpError::InvalidToolArguments),
         };
         let params = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
-        let result = with_timeout(self.timeout, "tools/call", self.service.call_tool(params))
-            .await?
-            .map_err(|err| self.service_error(err))?;
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+            res = with_timeout(self.timeout, "tools/call", self.service.call_tool(params)) => res,
+        }?
+        .map_err(|err| self.service_error(err))?;
         Ok(convert_call_tool_result(result))
     }
 
@@ -374,6 +384,14 @@ impl McpClient {
         match Arc::try_unwrap(self) {
             Ok(client) => client.shutdown().await,
             Err(shared) => shared.service.cancellation_token().cancel(),
+        }
+    }
+
+    /// Shuts down a shared [`Arc<McpClient>`] only when no other clones remain, letting healthy
+    /// in-flight sibling calls finish before the underlying service drops.
+    pub(crate) async fn shutdown_if_unique(self: Arc<Self>) {
+        if let Ok(client) = Arc::try_unwrap(self) {
+            client.shutdown().await;
         }
     }
 

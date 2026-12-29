@@ -1,21 +1,25 @@
-//! NDJSON stdio and Unix domain socket transport loops for [`McpBridge`].
+//! Concurrent NDJSON stdio and Unix domain socket transport loops for [`McpBridge`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use ox_jsonrpc::unix::{
     SocketGuard, bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket,
 };
-use ox_jsonrpc::{DispatchAction, RpcError, serve_ndjson, write_message};
+use ox_jsonrpc::{ConcurrentAction, serve_ndjson_concurrent};
+use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::McpBridge;
 use crate::config::McpConfig;
-use crate::protocol::{HOST_METHOD_LOG, HostLogParams, RpcNotification, RpcResponse};
+use crate::protocol::{HOST_METHOD_LOG, RpcError, RpcResponse};
 
-/// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio and an optional Unix domain socket.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Runs the concurrent NDJSON JSON-RPC 2.0 plugin loop on stdio and an optional Unix domain socket.
 ///
 /// The socket file permissions are restricted to `0o600` after binding. Callers should place
 /// `listen_path` inside a private directory with `0o700` permissions so other local users cannot
@@ -28,7 +32,7 @@ pub async fn serve<R, W>(
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     serve_inner(reader, writer, config, listen_path, None).await
 }
@@ -43,7 +47,7 @@ pub(super) async fn serve_with_ready<R, W>(
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     serve_inner(reader, writer, config, listen_path, ready).await
 }
@@ -57,20 +61,28 @@ async fn serve_inner<R, W>(
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     config
         .validate()
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
-    let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
+    let bridge = McpBridge::new(config);
+    let shutdown_token = bridge.shutdown_token();
+    let bridge = Arc::new(Mutex::new(bridge));
     let socket_server = match listen_path {
         Some(path) => Some(UnixSocketServer::start(&path, Arc::clone(&bridge), ready)?),
         None => None,
     };
 
-    let stdio_result = serve_connection(reader, writer, Arc::clone(&bridge), true).await;
+    let stdio_result = serve_connection(
+        reader,
+        writer,
+        Arc::clone(&bridge),
+        Some(shutdown_token.clone()),
+    )
+    .await;
 
-    McpBridge::begin_shutdown(&bridge).await;
+    shutdown_token.cancel();
     if let Some(server) = socket_server {
         server.shutdown().await;
     }
@@ -83,48 +95,51 @@ async fn serve_connection<R, W>(
     reader: R,
     writer: W,
     bridge: Arc<Mutex<McpBridge>>,
-    allow_shutdown: bool,
+    shutdown_token: Option<CancellationToken>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_ndjson(reader, writer, async move |writer, req| {
-        if !allow_shutdown && req.method == "shutdown" {
-            let id = req.id.expect("serve_ndjson filters notifications");
-            return DispatchAction::Reply(reject_socket_shutdown(id));
-        }
-        if !allow_shutdown && req.method == "initialize" {
-            let id = req.id.expect("serve_ndjson filters notifications");
-            return DispatchAction::Reply(RpcResponse::err(
-                id,
+    let allow_host_logs = shutdown_token.is_some();
+    serve_ndjson_concurrent(
+        reader,
+        writer,
+        SHUTDOWN_DRAIN_TIMEOUT,
+        move |req, cancel, notifications| match (shutdown_token.as_ref(), req.method.as_str()) {
+            (None, "shutdown") => ConcurrentAction::Reply(reject_socket_shutdown(
+                req.id
+                    .expect("serve_ndjson_concurrent filters notifications"),
+            )),
+            (None, "initialize") => ConcurrentAction::Reply(RpcResponse::err(
+                req.id
+                    .expect("serve_ndjson_concurrent filters notifications"),
                 RpcError::invalid_request("initialize is not permitted on socket connections"),
-            ));
-        }
-
-        let outcome = McpBridge::dispatch_request(&bridge, req).await;
-        if allow_shutdown {
-            for log in &outcome.logs {
-                emit_host_log(writer, log).await;
+            )),
+            (Some(token), "shutdown") => {
+                token.cancel();
+                ConcurrentAction::Shutdown(RpcResponse::ok(
+                    req.id
+                        .expect("serve_ndjson_concurrent filters notifications"),
+                    json!({}),
+                ))
             }
-        }
-        match (outcome.response, outcome.shutdown) {
-            (Some(resp), true) if allow_shutdown => DispatchAction::Shutdown(resp),
-            (Some(resp), _) => DispatchAction::Reply(resp),
-            (None, _) => DispatchAction::Ignore,
-        }
-    })
+            _ => {
+                let req_bridge = Arc::clone(&bridge);
+                let notifications = notifications.clone();
+                ConcurrentAction::Spawn(Box::pin(async move {
+                    let outcome = McpBridge::dispatch_request(&req_bridge, req, cancel).await;
+                    if allow_host_logs {
+                        for log in &outcome.logs {
+                            _ = notifications.send_serialize(HOST_METHOD_LOG, log);
+                        }
+                    }
+                    outcome.response
+                }))
+            }
+        },
+    )
     .await
-}
-
-async fn emit_host_log<W>(writer: &mut W, params: &HostLogParams)
-where
-    W: AsyncWrite + Unpin,
-{
-    if let Ok(params_val) = serde_json::to_value(params) {
-        let notification = RpcNotification::new(HOST_METHOD_LOG, params_val);
-        _ = write_message(writer, &notification).await;
-    }
 }
 
 struct UnixSocketServer {
@@ -151,7 +166,7 @@ impl UnixSocketServer {
                 let conn_bridge = Arc::clone(&bridge);
                 async move {
                     let (read_half, write_half) = stream.into_split();
-                    _ = serve_connection(read_half, write_half, conn_bridge, false).await;
+                    _ = serve_connection(read_half, write_half, conn_bridge, None).await;
                 }
             })
             .await;

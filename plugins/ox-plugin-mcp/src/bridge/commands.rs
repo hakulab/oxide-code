@@ -10,6 +10,7 @@ use futures_util::future::join_all;
 use ox_jsonrpc::parse_params;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use super::auth::{resolve_oauth_http_server, run_oauth_for_http_server};
 use super::{McpBridge, warn_host_log};
@@ -27,8 +28,11 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         id: Value,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> RpcResponse {
-        Self::ensure_initialized(bridge, logs).await;
+        if let Err(err) = Self::ensure_initialized(bridge, logs, Some(cancel)).await {
+            return RpcResponse::err(id, err);
+        }
         let snapshot: Vec<(String, Arc<McpClient>)> = {
             let guard = bridge.lock().await;
             guard
@@ -92,7 +96,7 @@ impl McpBridge {
                 "attempting mid-session HTTP reconnect after transient prompts/list failure"
             );
             if let Err(reconnect_err) =
-                Self::reconnect_server(bridge, &name, Some(&client), logs).await
+                Self::reconnect_server(bridge, &name, Some(&client), logs, None).await
             {
                 logs.push(warn_host_log(format!(
                     "failed to reconnect MCP server `{name}` during command/list: {}",
@@ -116,13 +120,14 @@ impl McpBridge {
         id: Value,
         raw_params: Value,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> RpcResponse {
         let params: CommandInvokeParams = match parse_params("command/invoke", raw_params) {
             Ok(parsed) => parsed,
             Err(err) => return RpcResponse::err(id, err),
         };
 
-        match Self::invoke_command(bridge, params, logs).await {
+        match Self::invoke_command(bridge, params, logs, cancel).await {
             Ok(result) => RpcResponse::ok_serialize(id, &result),
             Err(err) => RpcResponse::err(id, err),
         }
@@ -132,6 +137,7 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         params: CommandInvokeParams,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> Result<PluginCommandOutput, RpcError> {
         if params.name == MCP_COMMAND_NAME {
             return Self::handle_mcp_command(bridge, &params.args, logs).await;
@@ -144,7 +150,7 @@ impl McpBridge {
             )));
         };
 
-        Self::ensure_initialized(bridge, logs).await;
+        Self::ensure_initialized(bridge, logs, Some(cancel)).await?;
         let (mut client, declared_command) = {
             let guard = bridge.lock().await;
             let client = guard.resolve_client(server_name)?;
@@ -180,7 +186,7 @@ impl McpBridge {
         }
 
         if client.is_http() && client.is_closed() {
-            _ = Self::reconnect_server(bridge, server_name, Some(&client), logs).await?;
+            _ = Self::reconnect_server(bridge, server_name, Some(&client), logs, None).await?;
             let guard = bridge.lock().await;
             client = guard.resolve_client(server_name)?;
         }
@@ -193,7 +199,7 @@ impl McpBridge {
                 logs.push(warn_host_log(format!(
                     "MCP HTTP server `{server_name}` failed transiently during command/invoke, reconnecting and retrying once: {err}"
                 )));
-                match Self::reconnect_server(bridge, server_name, Some(&client), logs).await {
+                match Self::reconnect_server(bridge, server_name, Some(&client), logs, None).await {
                     Ok((status, _)) if status.state == PluginServiceState::Ready => {
                         let fresh_client = {
                             let guard = bridge.lock().await;
@@ -234,7 +240,7 @@ impl McpBridge {
                 let _lifecycle_guard = lifecycle.lock().await;
                 {
                     let guard = bridge.lock().await;
-                    if guard.shutting_down {
+                    if guard.is_shutting_down() {
                         return Err(RpcError::invalid_request("bridge is shutting down"));
                     }
                     if guard.config.servers.is_empty() {
@@ -248,7 +254,8 @@ impl McpBridge {
                     }
                 }
 
-                let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs)).await;
+                let manifest =
+                    Box::pin(Self::initialize_locked_lifecycle(bridge, logs, None)).await;
                 let mut content = String::from("Reconnected MCP servers:\n");
                 for status in &manifest.services {
                     _ = writeln!(content, "- {}", format_service_status_bullet(status));
@@ -273,7 +280,8 @@ impl McpBridge {
                     return Err(RpcError::invalid_params(message));
                 }
 
-                let (status, manifest) = Self::reconnect_server(bridge, server, None, logs).await?;
+                let (status, manifest) =
+                    Self::reconnect_server(bridge, server, None, logs, None).await?;
                 let content = format_single_reconnect_summary(&status);
                 Ok(PluginCommandOutput {
                     content,
@@ -299,7 +307,7 @@ impl McpBridge {
     ) -> Result<PluginCommandOutput, RpcError> {
         let (http_config, token_store, oauth_url_hook, shutdown_token) = {
             let guard = bridge.lock().await;
-            if guard.shutting_down {
+            if guard.is_shutting_down() {
                 return Err(RpcError::invalid_request("bridge is shutting down"));
             }
             let http = resolve_oauth_http_server(&guard.config, server)
@@ -316,7 +324,7 @@ impl McpBridge {
             .await
             .map_err(RpcError::internal_error)?;
 
-        let (status, manifest) = Self::reconnect_server(bridge, server, None, logs).await?;
+        let (status, manifest) = Self::reconnect_server(bridge, server, None, logs, None).await?;
         let content = match status.state {
             PluginServiceState::Ready => match status.summary.as_deref() {
                 Some(summary) => {

@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 
-use indoc::indoc;
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
-use super::super::{parse_command_args, serve};
-use super::{TestBridge, http_server_config, mock_mcp_command};
+use super::super::parse_command_args;
+use super::{TestBridge, TestStdioClient, http_server_config, mock_mcp_command};
 use crate::config::{CommandSpec, McpConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{PluginCommandArg, PluginManifest, RpcRequest};
 
@@ -32,24 +31,46 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
         ..McpConfig::default()
     };
 
-    let input = indoc! {r#"
-        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
-        {"jsonrpc":"2.0","id":2,"method":"command/list","params":{}}
-        {"jsonrpc":"2.0","id":3,"method":"command/invoke","params":{"name":"gh:review","args":""}}
-        {"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"gh:review","args":"pr=42"}}
-        {"jsonrpc":"2.0","id":5,"method":"command/invoke","params":{"name":"bad_name","args":""}}
-        {"jsonrpc":"2.0","id":6,"method":"shutdown","params":{}}
-    "#};
-    let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, config, None)
-        .await
-        .expect("serve succeeds");
+    let mut client = TestStdioClient::spawn(config);
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocol_version": 1 },
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "command/list",
+            "params": {},
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "command/invoke",
+            "params": { "name": "gh:review", "args": "" },
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "command/invoke",
+            "params": { "name": "gh:review", "args": "pr=42" },
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "command/invoke",
+            "params": { "name": "bad_name", "args": "" },
+        }),
+    ];
+    let mut lines = Vec::with_capacity(requests.len() + 1);
+    for request in &requests {
+        client.send_json(request).await;
+        lines.push(client.read_json().await);
+    }
+    lines.push(client.shutdown_and_join(6).await);
 
-    let lines: Vec<Value> = String::from_utf8(output)
-        .expect("utf8")
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("json line"))
-        .collect();
     assert_eq!(lines.len(), 6);
     assert_eq!(lines[0]["result"]["commands"][0]["name"], json!("mcp"));
     assert_eq!(
@@ -199,21 +220,20 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
         ..McpConfig::default()
     });
 
-    let (init_resp, _) = bridge
+    let init_resp = bridge
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
         .await;
     let init_manifest: PluginManifest =
-        serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
-            .expect("manifest");
+        serde_json::from_value(init_resp.result.expect("manifest")).expect("manifest");
     assert_eq!(init_manifest.commands.len(), 2);
     assert_eq!(init_manifest.commands[0].name, "mcp");
     assert_eq!(init_manifest.commands[1].name, "gh:review");
 
     server.reset().await;
-    let (list_resp, _) = bridge
+    let list_resp = bridge
         .handle_request(RpcRequest::new(2, "command/list", json!({})))
         .await;
-    let commands = list_resp.expect("list").result.expect("result")["commands"]
+    let commands = list_resp.result.expect("result")["commands"]
         .as_array()
         .expect("commands array")
         .clone();

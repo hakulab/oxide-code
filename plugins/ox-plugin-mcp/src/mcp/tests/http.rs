@@ -70,7 +70,7 @@ async fn http_client_completes_handshake_list_and_call() {
     assert!(!eager_tools[0].deferred);
 
     let result = client
-        .call_tool("ping", json!({}))
+        .call_tool("ping", json!({}), &CancellationToken::new())
         .await
         .expect("call tool");
     assert_eq!(result.content, "pong");
@@ -102,19 +102,19 @@ async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
         .await
         .expect("list tools");
 
-    let by_name: BTreeMap<&str, bool> = tools
+    let by_name: BTreeMap<&str, (bool, bool)> = tools
         .iter()
-        .map(|tool| (tool.name.as_str(), tool.read_only))
+        .map(|tool| (tool.name.as_str(), (tool.read_only, tool.parallel_safe)))
         .collect();
+    assert_eq!(tools.len(), 3);
     assert_eq!(
         by_name,
         BTreeMap::from([
-            ("svc__mutate", false),
-            ("svc__query", true),
-            ("svc__unannotated", false),
+            ("svc__mutate", (false, false)),
+            ("svc__query", (true, true)),
+            ("svc__unannotated", (false, false)),
         ])
     );
-    assert!(tools.iter().all(|tool| !tool.parallel_safe));
     client.shutdown().await;
 }
 
@@ -146,7 +146,7 @@ async fn http_client_sends_resolved_bearer_and_header_files_with_no_proxy() {
         .await
         .expect("connect http");
     let result = client
-        .call_tool("ping", json!({}))
+        .call_tool("ping", json!({}), &CancellationToken::new())
         .await
         .expect("call tool");
     assert_eq!(result.content, "pong");
@@ -194,7 +194,7 @@ async fn http_client_follows_same_origin_307_and_308_and_stops_on_302_and_cross_
             .await
             .unwrap_or_else(|err| panic!("same-origin {status} should succeed: {err:?}"));
         let reply = client
-            .call_tool("ping", json!({}))
+            .call_tool("ping", json!({}), &CancellationToken::new())
             .await
             .unwrap_or_else(|err| panic!("call tool after {status} redirect: {err:?}"));
         assert_eq!(reply.content, "pong");
@@ -553,7 +553,7 @@ async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
 
     // tools/call always returns 401: refreshes once to tok-3 and stops without looping.
     let err = client
-        .call_tool("ping", json!({}))
+        .call_tool("ping", json!({}), &CancellationToken::new())
         .await
         .expect_err("persistent 401 must fail after single retry");
     assert!(
