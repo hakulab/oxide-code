@@ -97,7 +97,8 @@ impl DaemonServer {
     }
 
     /// Binds the private Unix domain socket, serves connections until shutdown, then drops the
-    /// listener and runs `on_shutdown` before unlinking the socket path.
+    /// listener and unlinks the socket path before running `on_shutdown` while keeping the
+    /// companion `.lock` file reserved until `on_shutdown` completes.
     ///
     /// Also awaits `on_shutdown` if binding the Unix socket fails so caller-owned resources shut
     /// down cleanly.
@@ -106,19 +107,19 @@ impl DaemonServer {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let (listener, _socket_guard) = match bind_private_unix_listener(&self.config.socket_path)
-            .with_context(|| {
+        let (listener, mut socket_guard) =
+            match bind_private_unix_listener(&self.config.socket_path).with_context(|| {
                 format!(
                     "failed to bind daemon Unix socket at {}",
                     self.config.socket_path.display()
                 )
             }) {
-            Ok(bound) => bound,
-            Err(err) => {
-                on_shutdown().await;
-                return Err(err);
-            }
-        };
+                Ok(bound) => bound,
+                Err(err) => {
+                    on_shutdown().await;
+                    return Err(err);
+                }
+            };
 
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let shutdown_force = Arc::new(AtomicBool::new(false));
@@ -194,7 +195,9 @@ impl DaemonServer {
         self.host.shutdown_all_with_force(force).await;
         client_tasks.shutdown().await;
         drop(listener);
+        socket_guard.unlink_socket();
         on_shutdown().await;
+        drop(socket_guard);
         accept_err.map_or(Ok(()), Err)
     }
 

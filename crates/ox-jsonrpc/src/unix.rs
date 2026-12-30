@@ -42,6 +42,7 @@ impl Drop for LockGuard {
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
+    unlinked: bool,
     // Held until `Drop` so the companion `.lock` file stays exclusively locked for the socket's
     // lifetime.
     #[cfg_attr(
@@ -59,11 +60,24 @@ impl SocketGuard {
     pub fn path(&self) -> &Path {
         &self.socket_path
     }
+
+    /// Unlinks the socket file while retaining the exclusive companion `.lock` file.
+    ///
+    /// Calling this before shutdown cleanup ensures new `connect(2)` calls fail at the VFS layer
+    /// (`io::ErrorKind::NotFound`) even if a concurrent `posix_spawn` briefly holds a reference to
+    /// the listener's open file description, while preventing another listener from binding the
+    /// same path until the guard is dropped.
+    pub fn unlink_socket(&mut self) {
+        if !self.unlinked {
+            _ = std::fs::remove_file(&self.socket_path);
+            self.unlinked = true;
+        }
+    }
 }
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        _ = std::fs::remove_file(&self.socket_path);
+        self.unlink_socket();
     }
 }
 
@@ -155,6 +169,7 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let listener = UnixListener::bind(path)?;
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
+        unlinked: false,
         lock_file,
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
@@ -491,6 +506,36 @@ mod tests {
         drop(rebound_listener);
         drop(rebound_guard);
         drop(cloned_lock_fd);
+    }
+
+    #[tokio::test]
+    async fn socket_guard_unlink_socket_rejects_connects_and_holds_lock_with_duped_listener_fd() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("duped-listener.sock");
+
+        let (listener, mut guard) =
+            bind_private_unix_listener(&sock_path).expect("bind initial listener");
+        let duped_listener_fd = rustix::io::dup(&listener).expect("dup listener fd");
+
+        drop(listener);
+        guard.unlink_socket();
+
+        let connect_err = connect_verified(&sock_path)
+            .await
+            .expect_err("connect should fail with NotFound after unlink_socket");
+        assert_eq!(connect_err.kind(), ErrorKind::NotFound);
+
+        let rebind_err = bind_private_unix_listener(&sock_path)
+            .expect_err("rebind should fail while SocketGuard holds the companion lock");
+        assert_eq!(rebind_err.kind(), ErrorKind::AddrInUse);
+
+        drop(guard);
+
+        let (rebound_listener, rebound_guard) = bind_private_unix_listener(&sock_path)
+            .expect("rebind should succeed after SocketGuard drops");
+        drop(rebound_listener);
+        drop(rebound_guard);
+        drop(duped_listener_fd);
     }
 
     #[tokio::test]
