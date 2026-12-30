@@ -561,43 +561,53 @@ pub(super) fn build_activity_parts<'a>(
     app: &App,
     config: &'a TuiConfig,
 ) -> Option<ActivityParts<'a>> {
+    if matches!(app.status(), AppStatus::Idle) {
+        return None;
+    }
+    let waiting_for_approval = app.active_permission_prompt().is_some();
     let mut tool_secs = None;
-    let label = match app.status() {
-        AppStatus::Idle => return None,
-        AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
-        AppStatus::RunningTool(name) => {
-            if let Some((summary_label, max_secs)) =
-                running_tools_summary(app.entries(), app.task_clock_now())
-            {
-                tool_secs = max_secs;
-                summary_label
-            } else {
-                running_tool_label(name)
+    let label = if waiting_for_approval {
+        "Waiting for approval...".to_owned()
+    } else {
+        match app.status() {
+            AppStatus::Idle => return None,
+            AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
+            AppStatus::RunningTool(name) => {
+                if let Some((summary_label, max_secs)) =
+                    running_tools_summary(app.entries(), app.task_clock_now())
+                {
+                    tool_secs = max_secs;
+                    summary_label
+                } else {
+                    running_tool_label(name)
+                }
             }
-        }
-        AppStatus::Compacting {
-            attempt,
-            max_attempts,
-            ..
-        } => {
-            if *attempt <= 1 {
-                "Compacting context...".to_owned()
-            } else {
-                format!("Compacting context (attempt {attempt}/{max_attempts})...")
+            AppStatus::Compacting {
+                attempt,
+                max_attempts,
+                ..
+            } => {
+                if *attempt <= 1 {
+                    "Compacting context...".to_owned()
+                } else {
+                    format!("Compacting context (attempt {attempt}/{max_attempts})...")
+                }
             }
         }
     };
     let spinner = config.glyphs.spinner_frame(app.spinner_tick());
     let sep = &config.glyphs.status_separator;
-    let detach_hint = (app.can_detach_running_task() && !app.is_detach_confirm_pending())
-        .then(|| {
-            app.keymap()
-                .sequences_for(CommandId::DetachTask)
-                .into_iter()
-                .next()
-                .map(|seq| format!("{sep}{seq} background"))
-        })
-        .flatten();
+    let detach_hint = (!waiting_for_approval
+        && app.can_detach_running_task()
+        && !app.is_detach_confirm_pending())
+    .then(|| {
+        app.keymap()
+            .sequences_for(CommandId::DetachTask)
+            .into_iter()
+            .next()
+            .map(|seq| format!("{sep}{seq} background"))
+    })
+    .flatten();
     Some(ActivityParts::new(
         spinner,
         label,

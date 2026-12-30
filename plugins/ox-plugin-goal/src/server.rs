@@ -497,13 +497,17 @@ fn enforce_budget_caps(ctx: &GoalStopContext<'_>, identity: &GoalIdentity) -> Ac
     if !identity.matches_active(&state) {
         return ActiveGoalCheck::Stopped(PluginHookResult::default());
     }
-    let elapsed_secs = state.elapsed_secs(now_epoch_ms());
+    let now_ms = now_epoch_ms();
+    let elapsed_secs = state.elapsed_secs(now_ms);
     let Some(cap_reason) = check_budget_caps(&state, elapsed_secs) else {
         return ActiveGoalCheck::Proceed(state);
     };
-    state.status = GoalStatus::Blocked;
-    state.last_verdict_reason = Some(cap_reason.clone());
-    state.push_note(format!("[budget] {cap_reason}"));
+    state.mark_terminal(
+        GoalStatus::Blocked,
+        cap_reason.clone(),
+        format!("[budget] {cap_reason}"),
+        now_ms,
+    );
     if let Err(err) = guard.store.save(ctx.session_id, &state) {
         emit_log(
             ctx.peer,
@@ -529,36 +533,12 @@ async fn commit_goal_verdict(
     verdict: &GoalVerdict,
 ) -> std::result::Result<PluginHookResult, RpcError> {
     if let Some(terminal_status) = verdict.verdict.into_terminal_status() {
-        let mut guard = lock_unpoisoned(ctx.runtime);
-        let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
-            return Ok(PluginHookResult::default());
-        };
-        if !identity.matches_active(&state) {
-            return Ok(PluginHookResult::default());
-        }
-
-        state.consecutive_errors = 0;
-        let reason = verdict.effective_reason();
-        state.last_verdict_reason = Some(reason.clone());
-        state.status = terminal_status;
-        state.push_note(format!("[{terminal_status}] {reason}"));
-        if let Err(err) = guard.store.save(ctx.session_id, &state) {
-            emit_log(
-                ctx.peer,
-                HostLogLevel::Warn,
-                format!("failed to persist terminal goal state: {err:#}"),
-            );
-        }
-        let effect = GoalLifecycleEffect::Deactivated {
-            session_id: ctx.session_id.to_owned(),
-        };
-        apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
-        return Ok(PluginHookResult {
-            block: false,
-            reason: None,
-            system_message: Some(format!("Goal {terminal_status}: {reason}")),
-            hook_specific_output: None,
-        });
+        return Ok(commit_terminal_verdict(
+            ctx,
+            identity,
+            terminal_status,
+            verdict,
+        ));
     }
 
     let still_active = {
@@ -638,6 +618,47 @@ async fn commit_goal_verdict(
     Ok(PluginHookResult::default())
 }
 
+fn commit_terminal_verdict(
+    ctx: &GoalStopContext<'_>,
+    identity: &GoalIdentity,
+    terminal_status: GoalStatus,
+    verdict: &GoalVerdict,
+) -> PluginHookResult {
+    let mut guard = lock_unpoisoned(ctx.runtime);
+    let Ok(Some(mut state)) = guard.store.load(ctx.session_id) else {
+        return PluginHookResult::default();
+    };
+    if !identity.matches_active(&state) {
+        return PluginHookResult::default();
+    }
+
+    state.consecutive_errors = 0;
+    let reason = verdict.effective_reason();
+    state.mark_terminal(
+        terminal_status,
+        reason.clone(),
+        format!("[{terminal_status}] {reason}"),
+        now_epoch_ms(),
+    );
+    if let Err(err) = guard.store.save(ctx.session_id, &state) {
+        emit_log(
+            ctx.peer,
+            HostLogLevel::Warn,
+            format!("failed to persist terminal goal state: {err:#}"),
+        );
+    }
+    let effect = GoalLifecycleEffect::Deactivated {
+        session_id: ctx.session_id.to_owned(),
+    };
+    apply_lifecycle_effect(&mut guard, ctx.peer, &effect);
+    PluginHookResult {
+        block: false,
+        reason: None,
+        system_message: Some(format!("Goal {terminal_status}: {reason}")),
+        hook_specific_output: None,
+    }
+}
+
 fn deactivate_on_enqueue_failure(
     ctx: &GoalStopContext<'_>,
     identity: &GoalIdentity,
@@ -653,9 +674,12 @@ fn deactivate_on_enqueue_failure(
     let (matched_active, other_active) = match guard.store.load(session_id) {
         Ok(Some(mut state)) if identity.matches_active(&state) => {
             state.consecutive_errors = 0;
-            state.status = GoalStatus::Blocked;
-            state.last_verdict_reason = Some(detail.to_owned());
-            state.push_note(format!("[blocked] {detail}"));
+            state.mark_terminal(
+                GoalStatus::Blocked,
+                detail.to_owned(),
+                format!("[blocked] {detail}"),
+                now_epoch_ms(),
+            );
             if let Err(err) = guard.store.save(session_id, &state) {
                 emit_log(
                     ctx.peer,
@@ -712,9 +736,12 @@ fn record_verifier_failure(
     let hit_cap = errors >= MAX_CONSECUTIVE_VERIFIER_ERRORS;
     if hit_cap {
         let reason = format!("verifier failed {errors} consecutive times (last: {detail})");
-        state.status = GoalStatus::Blocked;
-        state.last_verdict_reason = Some(reason.clone());
-        state.push_note(format!("[blocked] {reason}"));
+        state.mark_terminal(
+            GoalStatus::Blocked,
+            reason.clone(),
+            format!("[blocked] {reason}"),
+            now_epoch_ms(),
+        );
     }
 
     if let Err(err) = guard.store.save(session_id, &state) {

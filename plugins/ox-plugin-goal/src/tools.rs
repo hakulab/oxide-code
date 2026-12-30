@@ -197,9 +197,12 @@ fn tool_report(
     };
     let was_active = state.status.is_active();
     let new_status = args.status.into_goal_status();
-    state.status = new_status;
-    state.last_verdict_reason = Some(summary.to_owned());
-    state.push_note(format!("[{new_status}] {summary}"));
+    state.mark_terminal(
+        new_status,
+        summary.to_owned(),
+        format!("[{new_status}] {summary}"),
+        now_epoch_ms(),
+    );
     store.save(session_id, &state)?;
     let effect = if was_active {
         GoalLifecycleEffect::Deactivated {
@@ -302,5 +305,51 @@ mod tests {
         .expect("report without goal");
         assert!(absent_report.is_error);
         assert_eq!(effect, GoalLifecycleEffect::None);
+    }
+
+    #[test]
+    fn goal_report_freezes_elapsed_time_and_goal_status_keeps_heading() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = GoalStore::new(dir.path().to_path_buf());
+        let state = crate::state::GoalState::new(
+            "Ship tools".to_owned(),
+            &crate::config::GoalConfig::default(),
+            crate::state::GoalBudgetOverrides::default(),
+            1_000,
+        );
+        store.save("s1", &state).expect("save active");
+
+        let (status_res, _) =
+            execute_tool_call(&call(TOOL_GOAL_STATUS, json!({}), Some("s1")), &store)
+                .expect("tool status");
+        assert!(!status_res.is_error);
+        assert!(status_res.content.starts_with("## Goal Status\n\n"));
+
+        let (report_res, effect) = execute_tool_call(
+            &call(
+                TOOL_GOAL_REPORT,
+                json!({ "status": "completed", "summary": "Done" }),
+                Some("s1"),
+            ),
+            &store,
+        )
+        .expect("tool report");
+        assert!(!report_res.is_error);
+        assert_eq!(
+            effect,
+            GoalLifecycleEffect::Deactivated {
+                session_id: "s1".to_owned()
+            }
+        );
+
+        let persisted = store.load("s1").expect("load").expect("state");
+        assert_eq!(persisted.status, crate::state::GoalStatus::Completed);
+        let ended_at_ms = persisted
+            .ended_at_ms
+            .expect("tool_report must stamp ended_at_ms");
+        assert_eq!(
+            persisted.elapsed_secs(ended_at_ms + 3_600_000),
+            persisted.elapsed_secs(ended_at_ms)
+        );
     }
 }

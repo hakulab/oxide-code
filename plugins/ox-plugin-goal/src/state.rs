@@ -105,6 +105,9 @@ pub struct GoalState {
     pub status: GoalStatus,
     /// Unix epoch millisecond timestamp when the goal started.
     pub started_at_ms: i64,
+    /// Unix epoch millisecond timestamp when the goal reached a terminal state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
     /// Number of continuation rounds started so far.
     #[serde(default)]
     pub rounds_started: u32,
@@ -144,6 +147,7 @@ impl GoalState {
             objective,
             status: GoalStatus::Active,
             started_at_ms,
+            ended_at_ms: None,
             rounds_started: 0,
             max_rounds: overrides.max_rounds.or(config.max_rounds),
             max_duration_secs: overrides.max_duration_secs.or(config.max_duration_secs),
@@ -155,9 +159,19 @@ impl GoalState {
         }
     }
 
-    /// Returns elapsed whole seconds since [`Self::started_at_ms`] at `now_ms`.
+    /// Transitions the goal to a terminal `status`, freezing elapsed time at `now_ms`.
+    pub fn mark_terminal(&mut self, status: GoalStatus, reason: String, note: String, now_ms: i64) {
+        self.status = status;
+        self.ended_at_ms = Some(now_ms);
+        self.last_verdict_reason = Some(reason);
+        self.push_note(note);
+    }
+
+    /// Returns elapsed whole seconds since [`Self::started_at_ms`], frozen at
+    /// [`Self::ended_at_ms`] once the goal terminates.
     pub fn elapsed_secs(&self, now_ms: i64) -> u64 {
-        let delta_ms = now_ms.saturating_sub(self.started_at_ms).max(0);
+        let end_ms = self.ended_at_ms.unwrap_or(now_ms);
+        let delta_ms = end_ms.saturating_sub(self.started_at_ms).max(0);
         u64::try_from(delta_ms / 1_000).unwrap_or(0)
     }
 
@@ -423,5 +437,45 @@ mod tests {
             state.progress_notes.last().map(String::as_str),
             Some("note-60")
         );
+    }
+
+    #[test]
+    fn mark_terminal_freezes_elapsed_secs_and_serde_defaults_missing_ended_at_ms() {
+        let mut state = GoalState::new(
+            "Finish release".to_owned(),
+            &GoalConfig::default(),
+            GoalBudgetOverrides::default(),
+            10_000,
+        );
+        assert_eq!(state.ended_at_ms, None);
+        assert_eq!(state.elapsed_secs(25_500), 15);
+
+        state.mark_terminal(
+            GoalStatus::Completed,
+            "All checks pass".to_owned(),
+            "[completed] All checks pass".to_owned(),
+            40_000,
+        );
+        assert_eq!(state.status, GoalStatus::Completed);
+        assert_eq!(state.ended_at_ms, Some(40_000));
+        assert_eq!(
+            state.last_verdict_reason.as_deref(),
+            Some("All checks pass")
+        );
+        assert_eq!(
+            state.progress_notes.last().map(String::as_str),
+            Some("[completed] All checks pass")
+        );
+        assert_eq!(state.elapsed_secs(40_000), 30);
+        assert_eq!(state.elapsed_secs(999_000), 30);
+
+        let serialized = serde_json::to_string(&state).expect("serialize");
+        let roundtripped: GoalState = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(roundtripped.ended_at_ms, Some(40_000));
+
+        let legacy_json = r#"{"objective":"Legacy","status":"completed","started_at_ms":10000}"#;
+        let legacy: GoalState = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(legacy.ended_at_ms, None);
+        assert_eq!(legacy.elapsed_secs(50_000), 40);
     }
 }

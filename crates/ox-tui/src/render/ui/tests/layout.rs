@@ -856,6 +856,70 @@ fn render_activity_indicator_detach_hint_respects_glyphs_and_keybindings() {
 }
 
 #[test]
+fn render_activity_indicator_shows_waiting_for_approval_while_busy_with_permission_prompt() {
+    let base = Instant::now();
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+
+    let mut idle_app = test_app();
+    let (idle_tx, _idle_rx) = tokio::sync::oneshot::channel();
+    idle_app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "ls" }),
+        None,
+        idle_tx,
+    ));
+    let idle_screen = render_to_string(&idle_app, 90, 20);
+    assert!(
+        !idle_screen.contains("Waiting for approval..."),
+        "idle status must not render an activity spinner:\n{idle_screen}"
+    );
+
+    let mut app = test_app();
+    app.set_task_clock_override(Some(base));
+    app.set_active_detach(Some(detach));
+    app.submit_user_message("run checks".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
+    });
+    app.set_task_clock_override(Some(base + Duration::from_secs(3)));
+    app.set_elapsed_turn_secs_override(Some(10));
+
+    let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "cargo test" }),
+        None,
+        reply_tx,
+    ));
+
+    let waiting_screen = render_to_string(&app, 90, 20);
+    assert!(
+        waiting_screen.contains("Waiting for approval... (10s)"),
+        "busy permission prompt should show Waiting for approval... with plain elapsed:\n{waiting_screen}"
+    );
+    assert!(
+        !waiting_screen.contains("(turn 10s)"),
+        "Waiting for approval... must not use `(turn ...)` elapsed prefix:\n{waiting_screen}"
+    );
+    assert!(
+        !waiting_screen.contains("background"),
+        "Waiting for approval... must suppress detach hint:\n{waiting_screen}"
+    );
+
+    _ = app.handle_key(key('y'));
+    let resumed_screen = render_to_string(&app, 90, 20);
+    assert!(
+        resumed_screen.contains("Running bash... (turn 10s)")
+            && resumed_screen.contains("background"),
+        "resolving permission prompt should restore tool status and detach hint:\n{resumed_screen}"
+    );
+}
+
+#[test]
 fn render_activity_indicator_uses_preset_and_custom_spinner_frames() {
     assert_spinner_frames(
         preset_config("ascii"),

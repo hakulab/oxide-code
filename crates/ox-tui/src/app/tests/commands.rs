@@ -957,9 +957,8 @@ fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
             assert_eq!(title, "Switch model");
             assert_eq!(list.items.len(), 2);
             assert_eq!(list.selected, 0);
-            assert!(list.items[0].contains("fast"));
-            assert!(list.items[0].contains("(active)"));
-            assert!(list.items[1].contains("plain"));
+            assert_eq!(list.items[0], "fast - Test Model (openai) (active)");
+            assert_eq!(list.items[1], "plain - Test Model Alt (anthropic)");
         }
         other => panic!("expected Overlay::Select for model picker, got {other:?}"),
     }
@@ -2212,6 +2211,142 @@ fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
         warn.message.contains("No models advertised by daemon"),
         "unexpected warning message: {}",
         warn.message
+    );
+}
+
+#[test]
+fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider() {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
+        [[models]]
+        id = "test-model"
+        name = "Test Model"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 16384
+        supports_reasoning = false
+
+        [[models]]
+        id = "test-model-alt"
+        name = "Test Model Alt"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 32768
+        supports_reasoning = false
+    "#})
+    .expect("parse catalog");
+
+    let model = |provider: &str, wire_model: &str| ModelConfig {
+        provider: provider.to_owned(),
+        model: wire_model.to_owned(),
+        extends: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        pricing: None,
+    };
+    let models = BTreeMap::from([
+        ("Test Model".to_owned(), model("openai", TEST_MODEL)),
+        ("alias".to_owned(), model("openai", TEST_MODEL)),
+        ("openai".to_owned(), model("openai", "openai")),
+        ("openai/fast".to_owned(), model("openai", TEST_MODEL)),
+        ("openai:alt".to_owned(), model("openai", TEST_MODEL_ALT)),
+        (
+            "openai/raw-wire".to_owned(),
+            model("openai", "openai/raw-wire"),
+        ),
+        ("openai-extra/fast".to_owned(), model("openai", TEST_MODEL)),
+    ]);
+
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: Some("Test Model".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        parent_wire,
+        Some("openai".to_owned()),
+        default_target,
+        BTreeMap::new(),
+        models,
+        BTreeMap::new(),
+        catalog,
+    ));
+
+    let mut app = test_app()
+        .with_model_resolver(resolver)
+        .with_active_model_key("openai/fast");
+    app.set_input("/model".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    let Some(Overlay::Select { list, .. }) = app.overlay() else {
+        panic!("expected local model picker overlay");
+    };
+    assert_eq!(
+        list.items,
+        vec![
+            "Test Model (openai)",
+            "alias - Test Model (openai)",
+            "openai",
+            "openai-extra/fast - Test Model (openai)",
+            "openai/fast - Test Model (active)",
+            "openai/raw-wire",
+            "openai:alt - Test Model Alt",
+        ]
+    );
+}
+
+#[test]
+fn daemon_model_picker_falls_back_to_display_name_and_deduplicates_name() {
+    let mut app = test_app().with_daemon_mode(true);
+    app.set_daemon_model("exact".to_owned(), None);
+    app.set_daemon_model_options(vec![
+        DaemonModelOption {
+            value: "trimmed".to_owned(),
+            name: "trimmed".to_owned(),
+            description: Some("  Primary (openai)  ".to_owned()),
+            display_name: Some("Ignored Fallback".to_owned()),
+        },
+        DaemonModelOption {
+            value: "fallback".to_owned(),
+            name: "provider/slug".to_owned(),
+            description: Some("   ".to_owned()),
+            display_name: Some("  Friendly Name  ".to_owned()),
+        },
+        DaemonModelOption {
+            value: "same-desc".to_owned(),
+            name: "same-desc".to_owned(),
+            description: Some("same-desc".to_owned()),
+            display_name: Some("Display Fallback".to_owned()),
+        },
+        DaemonModelOption {
+            value: "exact".to_owned(),
+            name: "exact".to_owned(),
+            description: None,
+            display_name: Some("exact".to_owned()),
+        },
+    ]);
+
+    type_text(&mut app, "/model");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(Overlay::Select { list, .. }) = app.overlay() else {
+        panic!("expected daemon model picker overlay");
+    };
+    assert_eq!(
+        list.items,
+        vec![
+            "trimmed - Primary (openai)",
+            "provider/slug - Friendly Name",
+            "same-desc - Display Fallback",
+            "exact (active)",
+        ]
     );
 }
 

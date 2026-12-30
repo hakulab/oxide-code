@@ -1672,10 +1672,13 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
     };
 
     // Viewport height scaling: tall (40) caps at 18, medium (28) scales to 60% of float height,
-    // tiny (13) preserves the MIN_CONFIRM_BODY_LINES floor (6 fixed + 4 body = 10).
-    for (label, term_h, expected_h) in
-        [("tall", 40u16, 18u16), ("medium", 28, 15), ("tiny", 13, 10)]
-    {
+    // tiny (13) preserves the MIN_CONFIRM_BODY_LINES floor (6 fixed + 4 body = 10) and falls back
+    // to unpinned scrolling because pinned header (2) + MIN_SCROLLABLE_ARG_ROWS (3) > 4.
+    for (label, term_h, expected_h, expected_footer) in [
+        ("tall", 40u16, 18u16, "↓ 1-10/45"),
+        ("medium", 28, 15, "↓ 1-7/45"),
+        ("tiny", 13, 10, "↓ 1-4/47"),
+    ] {
         let mut app = app_with_filled_transcript();
         app.open_overlay(make_overlay());
         let buf = render_buffer(&app, 90, term_h);
@@ -1685,9 +1688,15 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
             expected_h,
             "{label}: unexpected permission modal height on term_h={term_h}"
         );
+        let footer = row_text(&buf, bottom_y);
+        assert!(
+            footer.contains(expected_footer),
+            "{label}: expected {expected_footer:?} in {footer:?}"
+        );
     }
 
-    // Scrolling via j/k, PageDown/PageUp, and mouse wheel updates thumb position and focused footer.
+    // Scrolling via j/k, PageDown/PageUp, and mouse wheel keeps the context header pinned at the
+    // top while updating the argument viewport scrollbar thumb and focused footer.
     let mut app = app_with_filled_transcript();
     app.open_overlay(make_overlay());
     let focused_fg = app.theme().chrome.border_focused.fg;
@@ -1701,15 +1710,23 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
             .collect()
     };
     let top_thumb = thumb_positions(&buf_top);
-    assert_eq!(top_thumb.first().copied(), Some(top_y + 1));
+    assert_eq!(
+        top_thumb.first().copied(),
+        Some(top_y + 3),
+        "scrollbar thumb must start below the 2 pinned header rows"
+    );
     assert_eq!(
         buf_top[(right_col, top_thumb[0])].fg,
         focused_fg.unwrap_or_default()
     );
+    assert!(
+        row_text(&buf_top, top_y + 1).contains("Allow bash to run?"),
+        "context header must sit on first inner row"
+    );
 
     let footer_top = row_text(&buf_top, bottom_y);
-    assert!(footer_top.contains("↓ 1-12/47"), "{footer_top:?}");
-    let indicator_byte = footer_top.find("↓ 1-12/47").expect("indicator present");
+    assert!(footer_top.contains("↓ 1-10/45"), "{footer_top:?}");
+    let indicator_byte = footer_top.find("↓ 1-10/45").expect("indicator present");
     let indicator_cell_col = u16::try_from(footer_top[..indicator_byte].chars().count())
         .expect("indicator column fits in u16");
     assert_eq!(
@@ -1721,10 +1738,11 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
     // j scrolls down by 1; k scrolls back up by 1.
     app.handle_key(key('j'));
     let buf_after_j = render_buffer(&app, 90, 40);
-    assert!(row_text(&buf_after_j, bottom_y).contains("↑↓ 2-13/47"));
+    assert!(row_text(&buf_after_j, bottom_y).contains("↑↓ 2-11/45"));
+    assert!(row_text(&buf_after_j, top_y + 1).contains("Allow bash to run?"));
     app.handle_key(key('k'));
     let buf_after_k = render_buffer(&app, 90, 40);
-    assert!(row_text(&buf_after_k, bottom_y).contains("↓ 1-12/47"));
+    assert!(row_text(&buf_after_k, bottom_y).contains("↓ 1-10/45"));
 
     // Mouse wheel scrolls down.
     app.handle_mouse(MouseEvent {
@@ -1734,27 +1752,44 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
         modifiers: KeyModifiers::NONE,
     });
     let buf_after_wheel = render_buffer(&app, 90, 40);
-    assert!(row_text(&buf_after_wheel, bottom_y).contains("↑↓ 4-15/47"));
+    assert!(row_text(&buf_after_wheel, bottom_y).contains("↑↓ 4-13/45"));
 
-    // Repeated PageDown reaches bottom and moves thumb to bottom of track.
+    // Repeated PageDown reaches bottom, moves thumb to bottom of argument track, and keeps header
+    // pinned on the first inner row.
     for _ in 0..6 {
         app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
     }
     let buf_bottom = render_buffer(&app, 90, 40);
     let bottom_thumb = thumb_positions(&buf_bottom);
     assert!(bottom_thumb.last().copied() > top_thumb.last().copied());
-    assert!(row_text(&buf_bottom, bottom_y).contains("↑ 36-47/47"));
     assert!(
-        ((top_y + 1)..bottom_y).any(|row| row_text(&buf_bottom, row).contains("arg_45: value_45")),
+        row_text(&buf_bottom, top_y + 1).contains("Allow bash to run?"),
+        "context header must stay pinned when scrolled to the bottom"
+    );
+    assert!(row_text(&buf_bottom, bottom_y).contains("↑ 36-45/45"));
+    assert!(
+        ((top_y + 3)..bottom_y).any(|row| row_text(&buf_bottom, row).contains("arg_45: value_45")),
         "permission arguments must not be truncated when scrolled to bottom"
     );
+}
 
-    // ASCII mode paints `#` thumb and `v` indicator.
+#[test]
+fn permission_overlay_ascii_mode_paints_hash_thumb_below_pinned_header() {
+    let long_args = (1..=45)
+        .map(|n| format!("arg_{n:02}: value_{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
     let ascii_cfg =
         resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new()).expect("ascii config");
     let mut ascii_app = app_with_filled_transcript().with_tui_config(ascii_cfg);
-    ascii_app.open_overlay(make_overlay());
+    ascii_app.open_overlay(Overlay::permission_with_arguments(
+        "Permission Required",
+        "Allow `bash` to run?",
+        Some(long_args),
+        true,
+        Some("bash: cargo test".into()),
+    ));
     let ascii_buf = render_buffer(&ascii_app, 90, 40);
     let ascii_top_y = (0..ascii_buf.area.height)
         .find(|&row| row_text(&ascii_buf, row).starts_with('+'))
@@ -1763,13 +1798,13 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
         .find(|&row| row_text(&ascii_buf, row).starts_with('+'))
         .expect("ascii border bottom");
     let ascii_right_col = ascii_buf.area.width - 1;
-    assert!(
-        ((ascii_top_y + 1)..ascii_bottom_y)
-            .any(|row| ascii_buf[(ascii_right_col, row)].symbol() == "#"),
-        "ASCII permission overlay should paint `#` scrollbar thumb"
+    assert_eq!(
+        ascii_buf[(ascii_right_col, ascii_top_y + 3)].symbol(),
+        "#",
+        "ASCII permission overlay should paint `#` scrollbar thumb below pinned header"
     );
     assert!(
-        row_text(&ascii_buf, ascii_bottom_y).contains("v 1-12/47"),
+        row_text(&ascii_buf, ascii_bottom_y).contains("v 1-10/45"),
         "ASCII permission overlay should render `v` indicator"
     );
 }

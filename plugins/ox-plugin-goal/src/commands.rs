@@ -169,7 +169,7 @@ fn cmd_status(
     store: &GoalStore,
 ) -> Result<(PluginCommandOutput, GoalLifecycleEffect)> {
     let content = match store.load(session_id)? {
-        Some(ref goal) => format_goal_status(goal, now_epoch_ms()),
+        Some(ref goal) => format_goal_status_sections(goal, now_epoch_ms(), false),
         None => {
             "No goal is configured for this session. Start one with `/goal <objective>`.".to_owned()
         }
@@ -177,7 +177,7 @@ fn cmd_status(
     Ok((
         PluginCommandOutput {
             content,
-            description: Some("Session goal status".to_owned()),
+            description: Some("Goal Status".to_owned()),
             mode: PluginCommandOutputMode::Markdown,
             view: None,
             manifest: None,
@@ -337,6 +337,10 @@ fn cmd_start(
 
 /// Formats a human-readable Markdown status report for `state`.
 pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
+    format_goal_status_sections(state, now_ms, true)
+}
+
+fn format_goal_status_sections(state: &GoalState, now_ms: i64, include_heading: bool) -> String {
     let elapsed_str = format_duration(state.elapsed_secs(now_ms));
     let elapsed = match state.max_duration_secs {
         Some(cap) => {
@@ -358,8 +362,10 @@ pub fn format_goal_status(state: &GoalState, now_ms: i64) -> String {
     };
 
     let mut out = String::new();
-    _ = writeln!(out, "## Goal Status");
-    _ = writeln!(out);
+    if include_heading {
+        _ = writeln!(out, "## Goal Status");
+        _ = writeln!(out);
+    }
     _ = writeln!(out, "- **Status**: `{status}`");
     _ = writeln!(out, "- **Objective**: {objective}");
     _ = writeln!(out, "- **Rounds**: {rounds}");
@@ -458,7 +464,10 @@ mod tests {
     use ox_protocol::plugin::{CommandInvokeParams, PluginCommandContext, PluginCommandOutputMode};
     use tempfile::TempDir;
 
-    use super::{GOAL_COMMAND_NAME, GoalCommand, execute_goal_command, parse_goal_command};
+    use super::{
+        GOAL_COMMAND_NAME, GoalCommand, execute_goal_command, format_goal_status,
+        parse_goal_command,
+    };
     use crate::config::GoalConfig;
     use crate::state::{
         GoalBudgetOverrides, GoalLifecycleEffect, GoalState, GoalStatus, GoalStore,
@@ -549,8 +558,9 @@ mod tests {
             execute_goal_command(&invoke("status", Some("session-1")), &config, &store)
                 .expect("status");
         assert_eq!(status_out.mode, PluginCommandOutputMode::Markdown);
+        assert_eq!(status_out.description.as_deref(), Some("Goal Status"));
+        assert!(status_out.content.starts_with("- **Status**: `active`"));
         assert!(status_out.content.contains("Ship feature X"));
-        assert!(status_out.content.contains("`active`"));
 
         let (pause_out, pause_effect) =
             execute_goal_command(&invoke("pause", Some("session-1")), &config, &store)
@@ -688,5 +698,37 @@ mod tests {
         let resumed = store.load("session-paused").expect("load").expect("state");
         assert_eq!(resumed.status, GoalStatus::Active);
         assert_eq!(resumed.consecutive_errors, 0);
+    }
+
+    #[test]
+    fn status_command_uses_clean_title_omits_duplicate_heading_and_freezes_terminal_elapsed() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = GoalStore::new(dir.path().to_path_buf());
+        let config = GoalConfig::default();
+
+        let mut state = GoalState::new(
+            "Ship polish".to_owned(),
+            &config,
+            GoalBudgetOverrides::default(),
+            1_000,
+        );
+        state.mark_terminal(
+            GoalStatus::Completed,
+            "Verified".to_owned(),
+            "[completed] Verified".to_owned(),
+            126_000,
+        );
+        store.save("session-frozen", &state).expect("save terminal");
+
+        let (status_out, _) =
+            execute_goal_command(&invoke("status", Some("session-frozen")), &config, &store)
+                .expect("status");
+        assert_eq!(status_out.description.as_deref(), Some("Goal Status"));
+        assert!(status_out.content.starts_with("- **Status**: `completed`"));
+        assert!(status_out.content.contains("- **Elapsed**: 2m 5s"));
+
+        let tool_markdown = format_goal_status(&state, 999_999_000);
+        assert!(tool_markdown.starts_with("## Goal Status\n\n- **Status**: `completed`"));
+        assert!(tool_markdown.contains("- **Elapsed**: 2m 5s"));
     }
 }

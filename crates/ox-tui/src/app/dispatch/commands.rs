@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ox_core::catalog::CatalogModel;
 use ox_core::client::{ReasoningEffort, format_reasoning_effort_unsupported};
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::context::format_context_breakdown_markdown;
@@ -523,11 +524,21 @@ impl App {
             }
             let suffix = if is_active { " (active)" } else { "" };
             let name = &option.name;
-            let label = match option.description.as_deref() {
-                Some(desc) if !desc.is_empty() && desc != name => {
-                    format!("{name} - {desc}{suffix}")
-                }
-                _ => format!("{name}{suffix}"),
+            let detail = option
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|desc| !desc.is_empty() && *desc != name)
+                .or_else(|| {
+                    option
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|display| !display.is_empty() && *display != name)
+                });
+            let label = match detail {
+                Some(detail) => format!("{name} - {detail}{suffix}"),
+                None => format!("{name}{suffix}"),
             };
             items.push(label);
             model_keys.push(option.value.clone());
@@ -557,6 +568,7 @@ impl App {
         let mut model_keys = Vec::with_capacity(models.len());
         let mut selected = 0;
 
+        let catalog = resolver.catalog();
         for (idx, (key, cfg)) in models.iter().enumerate() {
             let is_active = match active_key {
                 Some(active) => active == key,
@@ -566,12 +578,16 @@ impl App {
                 selected = idx;
             }
             let suffix = if is_active { " (active)" } else { "" };
+            let model_label = catalog
+                .resolve_for_config(cfg)
+                .map_or(cfg.model.as_str(), CatalogModel::display_name);
+            let redundant_provider = key_implies_provider(key, &cfg.provider);
             let provider = &cfg.provider;
-            let model = &cfg.model;
-            let label = if key == model {
-                format!("{key} ({provider}){suffix}")
-            } else {
-                format!("{key} - {model} ({provider}){suffix}")
+            let label = match (key == model_label, redundant_provider) {
+                (true, true) => format!("{key}{suffix}"),
+                (true, false) => format!("{key} ({provider}){suffix}"),
+                (false, true) => format!("{key} - {model_label}{suffix}"),
+                (false, false) => format!("{key} - {model_label} ({provider}){suffix}"),
             };
             items.push(label);
             model_keys.push(key.clone());
@@ -749,4 +765,11 @@ fn format_code_block_picker_item(
 fn truncate_preview(text: &str, max_width: usize, ascii: bool) -> String {
     let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate_to_width(&collapsed, max_width, ascii)
+}
+
+fn key_implies_provider(key: &str, provider: &str) -> bool {
+    key == provider
+        || key
+            .strip_prefix(provider)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with(':'))
 }
