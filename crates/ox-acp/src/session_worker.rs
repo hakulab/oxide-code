@@ -535,6 +535,21 @@ impl SessionWorker {
         }
     }
 
+    /// Drains immediately ready commands before starting the next queued prompt.
+    async fn drain_ready_commands(&mut self) -> bool {
+        loop {
+            match self.cmd_rx.try_recv() {
+                Ok(cmd) => {
+                    if self.handle_idle_command(cmd).await {
+                        return true;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return false,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return true,
+            }
+        }
+    }
+
     fn enqueue_pending_mailbox_turn(&mut self) -> bool {
         if self.mailbox_notify.is_none() || self.session_cancel.is_cancelled() {
             return false;
@@ -551,21 +566,6 @@ impl SessionWorker {
                 &incoming,
             )));
         true
-    }
-
-    /// Drains immediately ready commands before starting the next queued prompt.
-    async fn drain_ready_commands(&mut self) -> bool {
-        loop {
-            match self.cmd_rx.try_recv() {
-                Ok(cmd) => {
-                    if self.handle_idle_command(cmd).await {
-                        return true;
-                    }
-                }
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return false,
-                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return true,
-            }
-        }
     }
 
     /// Processes a command while no prompt stream is active, returning `true` when the worker

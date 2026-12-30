@@ -116,6 +116,12 @@ pub(super) struct SessionRegistration {
     pub(super) auto_close_when_idle_detached: bool,
 }
 
+pub(super) struct SessionUiSnapshot {
+    pub(super) modes_json: Value,
+    pub(super) config_options_json: Value,
+    pub(super) available_commands_update: Value,
+}
+
 enum HydrationLookup {
     Ready(Box<SessionRecord>, Vec<Message>),
     NotFound,
@@ -615,12 +621,6 @@ pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value,
     let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
     let config_options_json = serde_json::to_value(build_config_options(session))?;
     Ok((modes_json, config_options_json))
-}
-
-pub(super) struct SessionUiSnapshot {
-    pub(super) modes_json: Value,
-    pub(super) config_options_json: Value,
-    pub(super) available_commands_update: Value,
 }
 
 struct RuntimeMetaInit {

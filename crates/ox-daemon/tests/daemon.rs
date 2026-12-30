@@ -1543,7 +1543,6 @@ async fn daemon_status_attached_clients_excludes_unattached_status_probes() {
     assert_eq!(status_one.live_sessions, 1);
     assert_eq!(status_one.attached_clients, 1);
 
-    // One client attached to two live sessions still counts as a single attached client.
     let created_2 = c1
         .call("session/new", json!({ "cwd": cwd }))
         .await
@@ -1556,14 +1555,12 @@ async fn daemon_status_attached_clients_excludes_unattached_status_probes() {
     assert_eq!(status_two.live_sessions, 2);
     assert_eq!(status_two.attached_clients, 1);
 
-    // Detaching from both sessions while keeping the socket connected drops `attached_clients` to 0.
     c1.detach(&sid_1).await.expect("detach sid_1");
     c1.detach(&sid_2).await.expect("detach sid_2");
     let status_detached = probe.status().await.expect("status after c1 detaches both");
     assert_eq!(status_detached.live_sessions, 2);
     assert_eq!(status_detached.attached_clients, 0);
 
-    // Re-attaching then disconnecting while sessions remain live also drops `attached_clients` to 0.
     _ = c1
         .attach(&sid_1, DaemonAttachMode::Interactive, None)
         .await

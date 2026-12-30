@@ -3299,7 +3299,6 @@ async fn live_session_resume_and_post_refresh_snapshot_attach_emit_latest_comman
 
     let (w1, mut r1, t1, session_id) = open_initialized_daemon_session(&host, dir.path()).await;
 
-    // Live `session/resume` emits `available_commands_update` directly to the resuming client.
     let (mut w2, mut r2, t2) = spawn_test_connection(&host, None);
     _ = send_test_rpc(
         &mut w2,
@@ -3325,8 +3324,6 @@ async fn live_session_resume_and_post_refresh_snapshot_attach_emit_latest_comman
         "expected demo:ping on live session/resume: {resume_cmds:?}"
     );
 
-    // Refresh commands on the live worker, then verify a snapshot attach (`session/load`) sees
-    // the updated command catalog.
     refreshed.store(true, Ordering::Release);
     host.refresh_all_commands();
     let refreshed_cmds = read_available_commands_update(&mut r1).await;
@@ -3370,60 +3367,6 @@ async fn live_session_resume_and_post_refresh_snapshot_attach_emit_latest_comman
     _ = plugin.shutdown().await;
 }
 
-fn blocking_user_prompt_submit_hooks() -> HookRunner {
-    HookRunner::new(vec![ox_core::hooks::HookConfig {
-        event: ox_core::hooks::HookEvent::UserPromptSubmit,
-        matchers: Vec::new(),
-        command: vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            "printf '%s' '{\"decision\":\"block\",\"reason\":\"user prompts blocked\"}'".to_owned(),
-        ],
-        timeout_ms: Some(5_000),
-        on_error: ox_core::hooks::HookErrorPolicy::default(),
-    }])
-}
-
-async fn dynamic_command_plugin_factory(
-    workdir: PathBuf,
-    refreshed: Arc<AtomicBool>,
-) -> (Arc<PluginClient>, Arc<dyn SessionFactory>) {
-    let manifest: PluginManifest = serde_json::from_value(json!({
-        "name": "demo",
-        "version": "0.1.0",
-        "protocol_version": 1,
-        "commands": [{ "name": "ping", "description": "initial command" }],
-    }))
-    .expect("manifest");
-    let plugin = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("command/list", move |_| {
-                let name = if refreshed.load(Ordering::Acquire) {
-                    "pong"
-                } else {
-                    "ping"
-                };
-                ox_core::test_support::ScriptedReply::Result(json!({
-                    "commands": [{ "name": name, "description": "dynamic command" }]
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect plugin"),
-    );
-    let plugins = Arc::new(PluginManager::from_clients(vec![Arc::clone(&plugin)]));
-    let factory: Arc<dyn SessionFactory> =
-        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
-            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
-            let agent = AgentTestBuilder::new(cwd)
-                .build()
-                .with_plugins(Arc::clone(&plugins))
-                .with_permission_handler(req.permission_handler);
-            Ok(AcpSession::new(agent))
-        }));
-    (plugin, factory)
-}
-
 fn mailbox_team_factory(
     workdir: PathBuf,
     wire: Arc<dyn Wire>,
@@ -3447,6 +3390,20 @@ fn mailbox_team_factory(
         );
         Ok(AcpSession::new(agent).with_team(team, team_rx))
     }))
+}
+
+fn blocking_user_prompt_submit_hooks() -> HookRunner {
+    HookRunner::new(vec![ox_core::hooks::HookConfig {
+        event: ox_core::hooks::HookEvent::UserPromptSubmit,
+        matchers: Vec::new(),
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            r#"printf '%s' '{"decision":"block","reason":"user prompts blocked"}'"#.to_owned(),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: ox_core::hooks::HookErrorPolicy::default(),
+    }])
 }
 
 async fn open_initialized_daemon_session(
@@ -3518,6 +3475,46 @@ async fn read_updates_through_turn_complete(
     .await
     .expect("session should emit updates through turn_complete");
     updates
+}
+
+async fn dynamic_command_plugin_factory(
+    workdir: PathBuf,
+    refreshed: Arc<AtomicBool>,
+) -> (Arc<PluginClient>, Arc<dyn SessionFactory>) {
+    let manifest: PluginManifest = serde_json::from_value(json!({
+        "name": "demo",
+        "version": "0.1.0",
+        "protocol_version": 1,
+        "commands": [{ "name": "ping", "description": "initial command" }],
+    }))
+    .expect("manifest");
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("command/list", move |_| {
+                let name = if refreshed.load(Ordering::Acquire) {
+                    "pong"
+                } else {
+                    "ping"
+                };
+                ox_core::test_support::ScriptedReply::Result(json!({
+                    "commands": [{ "name": name, "description": "dynamic command" }]
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![Arc::clone(&plugin)]));
+    let factory: Arc<dyn SessionFactory> =
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+            let agent = AgentTestBuilder::new(cwd)
+                .build()
+                .with_plugins(Arc::clone(&plugins))
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }));
+    (plugin, factory)
 }
 
 async fn read_available_commands_update(

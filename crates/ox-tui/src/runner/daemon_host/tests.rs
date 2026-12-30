@@ -1905,7 +1905,6 @@ async fn handle_daemon_select_ignores_turn_complete_during_active_turn_or_manual
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
     let mut host: TestHost<'_, TestBackend> = TestHost::default();
 
-    // Active manual compaction preserves busy status when `TurnComplete` arrives.
     let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
     app.apply_agent_event(AgentEvent::Compacting {
         attempt: 1,
@@ -1933,7 +1932,6 @@ async fn handle_daemon_select_ignores_turn_complete_during_active_turn_or_manual
         "TurnComplete must not clear busy status during active manual compaction"
     );
 
-    // Active foreground turn stream also ignores `TurnComplete`.
     let mut app2 = App::new(TEST_MODEL).with_daemon_mode(true);
     app2.apply_agent_event(AgentEvent::TextDelta("streaming".to_owned()));
     assert!(app2.is_busy());

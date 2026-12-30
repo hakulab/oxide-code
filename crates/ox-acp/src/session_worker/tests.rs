@@ -3337,12 +3337,12 @@ fn assert_warning_notice_then_turn_complete(frames: &[Value], expected_fragment:
         json!("notice")
     );
     assert_eq!(frames[0]["params"]["update"]["level"], json!("warning"));
+    let notice = &frames[0];
     assert!(
-        frames[0]["params"]["update"]["message"]
+        notice["params"]["update"]["message"]
             .as_str()
             .is_some_and(|msg| msg.contains(expected_fragment)),
-        "expected `{expected_fragment}` in notice frame: {}",
-        frames[0]
+        "expected `{expected_fragment}` in notice frame: {notice}"
     );
     assert_eq!(
         frames[1]["params"]["update"]["sessionUpdate"],
@@ -3401,4 +3401,94 @@ async fn maybe_auto_close_idle_detached_defers_and_enqueues_unread_mailbox_mail(
         mailbox.drain_inbox(ox_core::mailbox::ROOT_PEER_ID),
         Vec::new()
     );
+}
+
+#[tokio::test]
+async fn daemon_turn_complete_precedes_rpc_reply_and_is_suppressed_on_close() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
+        make_worker(dir.path(), "s-order", Vec::new(), None, false);
+    worker.daemon_mode = true;
+    let make_ctx = |id: u64, prompt: &str| FinishPromptTurn {
+        id: Some(json!(id)),
+        reply_to: Some(&writer),
+        pre_turn_len: 0,
+        session_close_count_before: 0,
+        user_message: Message::user(prompt),
+        origin: SteeringOrigin::User,
+    };
+
+    let exit = worker
+        .finish_prompt_turn(
+            make_ctx(1, "hello"),
+            CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!exit);
+    let ok_frames = drain_outbound(&mut out_rx);
+    assert_eq!(ok_frames.len(), 2);
+    assert_eq!(
+        ok_frames[0]["params"]["update"]["sessionUpdate"],
+        json!("turn_complete")
+    );
+    assert_eq!(ok_frames[1]["id"], json!(1));
+    assert_eq!(ok_frames[1]["result"]["stopReason"], json!("end_turn"));
+
+    let err_exit = worker
+        .handle_prompt_outcome(
+            PromptOutcome::Error {
+                message: "provider error".to_owned(),
+                compacted: false,
+                saw_steering_injected: false,
+                saw_assistant_output: false,
+                peer_mail_injected: 0,
+            },
+            make_ctx(2, "fail"),
+        )
+        .await;
+    assert!(!err_exit);
+    let err_frames = drain_outbound(&mut out_rx);
+    assert_eq!(err_frames.len(), 2);
+    assert_eq!(
+        err_frames[0]["params"]["update"]["sessionUpdate"],
+        json!("turn_complete")
+    );
+    assert_eq!(err_frames[1]["id"], json!(2));
+    assert_eq!(err_frames[1]["error"]["message"], json!("provider error"));
+
+    let close_exit = worker
+        .finish_prompt_turn(
+            make_ctx(3, "closing"),
+            CompletedPromptTurn {
+                stop_reason: "cancelled",
+                final_messages: None,
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Close(Some(json!(4)), writer.clone()),
+            },
+        )
+        .await;
+    assert!(close_exit);
+    let close_frames = drain_outbound(&mut out_rx);
+    assert!(
+        !close_frames
+            .iter()
+            .any(|f| f["params"]["update"]["sessionUpdate"] == json!("turn_complete")),
+        "terminating close must not emit turn_complete: {close_frames:?}"
+    );
+    assert_eq!(close_frames[0]["id"], json!(3));
+    assert_eq!(close_frames[1]["id"], json!(4));
+    assert_eq!(close_frames[1]["result"]["closed"], json!(true));
 }
