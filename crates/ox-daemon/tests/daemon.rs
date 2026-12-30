@@ -13,8 +13,9 @@ use ox_acp::{
     AcpSession, AcpSessionRequest, DetachedPermissionPolicy, SessionFactory, SessionHost,
     SessionHostConfig,
 };
-use ox_core::agent::AgentConfig;
+use ox_core::agent::{AgentConfig, SessionMode};
 use ox_core::config::CompactionConfig;
+use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::plugin::{
     PluginCommand, PluginCommandOutputMode, PluginLifecycleEvent, PluginManager, PluginManifest,
 };
@@ -328,6 +329,80 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
         .expect("exit")
         .expect("join")
         .expect("ok");
+}
+
+#[tokio::test]
+async fn readonly_tools_pass_through_without_permission_prompts_in_auto_and_manual_modes() {
+    for mode in [SessionMode::Auto, SessionMode::Manual] {
+        let read_tool = Arc::new(StubTool::new("read").read_only().with_output("file-body"));
+        let wire = Arc::new(ScriptedWire::from_turns([
+            tool_call_turn("call_read", "read", json!({ "path": "note.txt" })),
+            text_turn("all-done"),
+        ]));
+
+        let prompted = run_daemon_readonly_case(
+            mode,
+            vec![Arc::clone(&read_tool)],
+            wire,
+            Vec::new(),
+            "reject_once",
+        )
+        .await;
+
+        assert!(
+            prompted.is_empty(),
+            "unspecified read-only tools must not prompt in daemon mode {mode:?}, got {prompted:?}"
+        );
+        assert_eq!(
+            read_tool.call_count(),
+            1,
+            "read tool must execute in mode {mode:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_permission_hook_on_readonly_tool_still_prompts_and_denies() {
+    let read_tool = Arc::new(StubTool::new("read").read_only().with_output("secret"));
+    let load_skill_tool = Arc::new(
+        StubTool::new("load_skill")
+            .read_only()
+            .with_output("blocked"),
+    );
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_read", "read", json!({ "path": ".env" })),
+        tool_call_turn("call_skill", "load_skill", json!({ "name": "blocked" })),
+        text_turn("checked"),
+    ]));
+    let hooks = vec![
+        permission_decision_hook("read", "ask", "confirm sensitive read"),
+        permission_decision_hook("load_skill", "deny", "skill blocked by policy"),
+    ];
+
+    let prompted = run_daemon_readonly_case(
+        SessionMode::Auto,
+        vec![Arc::clone(&read_tool), Arc::clone(&load_skill_tool)],
+        wire,
+        hooks,
+        "allow_once",
+    )
+    .await;
+
+    assert_eq!(
+        prompted,
+        vec!["call_read"],
+        "explicit ask hook on read-only tool must prompt while deny hook must block without prompting"
+    );
+    assert_eq!(
+        read_tool.call_count(),
+        1,
+        "approved read tool must execute once"
+    );
+    assert_eq!(
+        load_skill_tool.call_count(),
+        0,
+        "denied load_skill tool must not execute"
+    );
 }
 
 #[tokio::test]
@@ -1194,6 +1269,137 @@ async fn wait_for_permission_request(client: &mut DaemonClient) -> Value {
             && req.method == "session/request_permission"
         {
             return req.id.expect("request id");
+        }
+    }
+}
+
+async fn run_daemon_readonly_case(
+    mode: SessionMode,
+    tools: Vec<Arc<StubTool>>,
+    wire: Arc<ScriptedWire>,
+    hooks: Vec<HookConfig>,
+    option_id: &str,
+) -> Vec<String> {
+    let dir = TempDir::new().expect("tempdir");
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            let mut registry = ToolRegistry::new();
+            for tool in &tools {
+                registry.register(Arc::clone(tool) as Arc<dyn Tool>);
+            }
+            let mut agent = AgentTestBuilder::new(&workdir)
+                .wire(Arc::clone(&wire) as Arc<dyn ox_core::client::Wire>)
+                .tools(registry)
+                .session_mode(mode)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            if !hooks.is_empty() {
+                agent = agent.with_hooks(HookRunner::new(hooks.clone()));
+            }
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut client = connect_ready(&socket_path).await;
+    _ = client.initialize(None).await.expect("init");
+    let created = client
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let prompted =
+        run_prompt_collecting_permissions(&mut client, &session_id, "run tools", option_id).await;
+
+    client.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("exit")
+        .expect("join")
+        .expect("ok");
+
+    prompted
+}
+
+fn permission_decision_hook(tool_matcher: &str, decision: &str, reason: &str) -> HookConfig {
+    let payload = json!({
+        "hookSpecificOutput": {
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    });
+    HookConfig {
+        event: HookEvent::PermissionRequest,
+        matchers: vec![tool_matcher.to_owned()],
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("printf '%s' '{payload}'"),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: HookErrorPolicy::default(),
+    }
+}
+
+async fn run_prompt_collecting_permissions(
+    client: &mut DaemonClient,
+    session_id: &str,
+    text: &str,
+    option_id: &str,
+) -> Vec<String> {
+    let prompt_id = client
+        .send_request(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": text }]
+            }),
+        )
+        .await
+        .expect("send prompt");
+
+    let mut prompted_tools = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), client.next_frame())
+            .await
+            .expect("frame timeout")
+            .expect("frame ok")
+            .expect("some frame");
+        match frame {
+            DaemonFrame::Request(req) if req.method == "session/request_permission" => {
+                let tool_call_id = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p["toolCall"]["toolCallId"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                prompted_tools.push(tool_call_id);
+                client
+                    .send_response(
+                        req.id.expect("request id"),
+                        json!({
+                            "outcome": { "outcome": "selected", "optionId": option_id }
+                        }),
+                    )
+                    .await
+                    .expect("send permission response");
+            }
+            DaemonFrame::Response(resp) if resp.id == prompt_id => {
+                assert_eq!(
+                    resp.result.expect("prompt result")["stopReason"],
+                    "end_turn"
+                );
+                return prompted_tools;
+            }
+            _ => {}
         }
     }
 }
