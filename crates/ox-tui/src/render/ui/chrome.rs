@@ -33,6 +33,7 @@ use crate::style::theme::RenderCtx;
 const MAX_HINT_ROWS: usize = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
+const JUMP_PILL_GAP: usize = 2;
 const MIN_NOTICE_MESSAGE_COLS: usize = 12;
 const MIN_NARROW_NOTICE_MESSAGE_COLS: usize = 4;
 
@@ -510,6 +511,26 @@ impl<'a> ActivityParts<'a> {
             + self.elapsed.as_deref().map_or(0, str::width)
             + self.detach_hint.as_deref().map_or(0, str::width)
     }
+
+    fn rendered_width(&self, max_width: usize) -> usize {
+        let prefix_w = self.spinner_prefix.width();
+        if prefix_w >= max_width {
+            return max_width;
+        }
+        let remaining = max_width - prefix_w;
+        let label_w = self.label.width();
+        let elapsed_w = self.elapsed.as_deref().map_or(0, str::width);
+        let detach_w = self.detach_hint.as_deref().map_or(0, str::width);
+        if self.detach_hint.is_some() && label_w + elapsed_w + detach_w <= remaining {
+            self.natural_width()
+        } else if self.elapsed.is_some() && label_w + elapsed_w <= remaining {
+            prefix_w + label_w + elapsed_w
+        } else if self.elapsed.is_some() && elapsed_w + 4 <= remaining {
+            max_width
+        } else {
+            (prefix_w + label_w).min(max_width)
+        }
+    }
 }
 
 pub(super) fn build_activity_parts<'a>(
@@ -632,6 +653,63 @@ pub(super) fn resolve_activity_notice_layout<'a>(
             }
         }
     }
+}
+
+pub(super) fn place_system_status_jump_pill(
+    layout: ActivityNoticeLayout<'_>,
+    area: Rect,
+    pill_width: usize,
+) -> Option<Rect> {
+    let area_w = usize::from(area.width);
+    if area_w == 0 || area.height == 0 || pill_width == 0 {
+        return None;
+    }
+
+    let rail_area = inset_left(area, CHROME_LEFT_RAIL);
+    let left_inset = usize::from(rail_area.x.saturating_sub(area.x));
+    let rail_w = usize::from(rail_area.width);
+    let right_bound = area_w.saturating_sub(usize::from(area_w > 1));
+
+    let (row_y, min_x, max_end) = match layout {
+        ActivityNoticeLayout::None => (area.y, left_inset, right_bound),
+        ActivityNoticeLayout::ActivityOnly(activity) => (
+            area.y,
+            left_inset + activity.rendered_width(rail_w) + JUMP_PILL_GAP,
+            right_bound,
+        ),
+        ActivityNoticeLayout::NoticeOnly(notice) => (
+            area.y,
+            left_inset,
+            area_w.saturating_sub(notice.natural_width().min(rail_w) + JUMP_PILL_GAP),
+        ),
+        ActivityNoticeLayout::CoLocated { activity, notice } => (
+            area.y,
+            left_inset + activity.rendered_width(rail_w) + JUMP_PILL_GAP,
+            area_w.saturating_sub(notice.natural_width().min(rail_w) + JUMP_PILL_GAP),
+        ),
+        ActivityNoticeLayout::Stacked { activity, .. } => {
+            let y = if area.height >= 2 {
+                area.y.saturating_add(1)
+            } else {
+                area.y
+            };
+            (
+                y,
+                left_inset + activity.rendered_width(rail_w) + JUMP_PILL_GAP,
+                right_bound,
+            )
+        }
+    };
+
+    if min_x.saturating_add(pill_width) > max_end {
+        return None;
+    }
+
+    let centered_x = area_w.saturating_sub(pill_width) / 2;
+    let pill_x = centered_x.clamp(min_x, max_end - pill_width);
+    let x = area.x.saturating_add(u16::try_from(pill_x).ok()?);
+    let w = u16::try_from(pill_width).ok()?;
+    Some(Rect::new(x, row_y, w, 1))
 }
 
 pub(super) fn render_system_status_row(

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ox_protocol::tui::TranscriptViewMode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
@@ -191,14 +191,14 @@ pub(super) fn render_transcript(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-) {
+) -> bool {
     if *app.focused_target() == SessionTarget::Root
         && app.entries().is_empty()
         && app.hidden_turns() == 0
         && config.show_welcome
     {
         render_welcome(app, ctx, config, frame, area, hits);
-        return;
+        return false;
     }
     let slice_start = app
         .entries()
@@ -206,7 +206,7 @@ pub(super) fn render_transcript(
         .saturating_sub(app.visible_entries().len());
     let show_jump_pill =
         !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
-    render_entries(
+    let scrolled_up = render_entries(
         EntriesView {
             tracked: app.tracked_entries(),
             slice_start,
@@ -221,7 +221,7 @@ pub(super) fn render_transcript(
             surface: CodeBlockSurface::Transcript,
             copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::TranscriptPane),
-            jump_pill_target: show_jump_pill.then_some(HitTarget::JumpToBottom),
+            jump_pill_target: None,
             pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),
         },
@@ -231,6 +231,7 @@ pub(super) fn render_transcript(
         area,
         hits,
     );
+    show_jump_pill && scrolled_up
 }
 
 pub(super) fn render_entries(
@@ -240,7 +241,7 @@ pub(super) fn render_entries(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-) {
+) -> bool {
     if let Some(target) = view.pane_target {
         hits.push(area, target);
     }
@@ -283,28 +284,25 @@ pub(super) fn render_entries(
     let visible = render_cache.collect_viewport(start, inner_height, area, hits);
     frame.render_widget(Paragraph::new(visible), area);
 
+    let scrolled_up = clamped_scroll > 0;
     if let Some(pill_target) = view.jump_pill_target
-        && clamped_scroll > 0
-        && area.height >= 2
-        && area.width >= 8
+        && scrolled_up
     {
-        render_jump_to_bottom_pill(view.scroll, pill_target, ctx, config, frame, area, hits);
+        let ascii = config.glyphs.is_ascii();
+        let (label, style) = build_jump_to_bottom_pill(view.scroll, ctx, ascii);
+        render_jump_to_bottom_pill_overlay(&label, style, pill_target, ascii, frame, area, hits);
     }
+    scrolled_up
 }
 
-fn render_jump_to_bottom_pill(
+pub(super) fn build_jump_to_bottom_pill(
     scroll: &ScrollState,
-    target: HitTarget,
     ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let ascii = config.glyphs.is_ascii();
+    ascii: bool,
+) -> (String, Style) {
     let arrow = if ascii { 'v' } else { '↓' };
     let unread_entries = scroll.unread_entries();
-    let (label, style) = if unread_entries > 0 {
+    if unread_entries > 0 {
         let noun = crate::pluralize(unread_entries, "message", "messages");
         (
             format!(" {arrow} {unread_entries} new {noun} "),
@@ -326,10 +324,23 @@ fn render_jump_to_bottom_pill(
             format!(" {arrow} Back to bottom "),
             ctx.theme.chrome.muted.add_modifier(Modifier::REVERSED),
         )
-    };
+    }
+}
 
+pub(super) fn render_jump_to_bottom_pill_overlay(
+    label: &str,
+    style: Style,
+    target: HitTarget,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    if area.height < 2 || area.width < 8 {
+        return;
+    }
     let max_pill_w = usize::from(area.width.saturating_sub(1)).max(1);
-    let fitted = truncate_to_width(&label, max_pill_w, ascii);
+    let fitted = truncate_to_width(label, max_pill_w, ascii);
     let pill_w = u16::try_from(fitted.width())
         .unwrap_or(area.width)
         .min(area.width);

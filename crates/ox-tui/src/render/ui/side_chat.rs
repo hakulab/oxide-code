@@ -226,7 +226,7 @@ fn render_side_transcript(
 ) {
     let show_jump_pill =
         !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
-    render_entries(
+    _ = render_entries(
         EntriesView {
             tracked: &side.entries,
             slice_start: 0,

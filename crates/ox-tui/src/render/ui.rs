@@ -21,13 +21,15 @@ mod welcome;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::widgets::Clear;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph};
+use unicode_width::UnicodeWidthStr as _;
 
 use self::chrome::{
     ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
-    pending_steering_height, prepare_contextual_hint, prepared_hint_height, render_header,
-    render_hints, render_pending_steering, render_session_breadcrumb, render_system_status_row,
-    resolve_activity_notice_layout,
+    pending_steering_height, place_system_status_jump_pill, prepare_contextual_hint,
+    prepared_hint_height, render_header, render_hints, render_pending_steering,
+    render_session_breadcrumb, render_system_status_row, resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
@@ -323,23 +325,24 @@ fn render_main_layout(
     );
     let areas = Layout::vertical(constraints).split(root_area);
 
-    let mut header_area = None;
-    let mut input_area = None;
+    let mut slots_out = MainSlotAreas::default();
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
         match slot {
             ResolvedSlot::Configured(LayoutSlot::Header) => {
-                header_area = Some(area);
+                slots_out.header = Some(area);
                 render_header(app, ctx, config, show_side_badge, frame, area, hits);
             }
             ResolvedSlot::SessionBreadcrumb => {
                 render_session_breadcrumb(app, ctx, config, frame, area, hits);
             }
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
-                transcript::render_transcript(app, ctx, config, frame, area, hits);
+                slots_out.transcript = Some(area);
+                slots_out.show_jump_pill =
+                    transcript::render_transcript(app, ctx, config, frame, area, hits);
             }
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input_area = Some(area);
+                slots_out.input = Some(area);
                 input::render_input(app, ctx, config, frame, area, hits);
             }
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
@@ -349,15 +352,11 @@ fn render_main_layout(
                 render_hints(hint.as_deref(), hint_padding, frame, area);
             }
             ResolvedSlot::SystemStatusRow => {
+                slots_out.system_status = Some(area);
                 render_system_status_row(activity_notice, ctx, ascii, frame, area, hits);
             }
             ResolvedSlot::PendingSteering => {
-                let steer_hint = app
-                    .keymap()
-                    .sequences_for(CommandId::SteerInterrupt)
-                    .into_iter()
-                    .next()
-                    .map(|seq| format!("{seq} send now"));
+                let steer_hint = steer_interrupt_hint(app);
                 render_pending_steering(
                     &pending_steering,
                     steer_hint.as_deref(),
@@ -376,18 +375,71 @@ fn render_main_layout(
         }
     }
 
+    if slots_out.show_jump_pill {
+        render_main_jump_pill(app, activity_notice, slots_out, ctx, ascii, frame, hits);
+    }
+
     render_floating_pass(
         FloatingPassCtx {
             app,
             ctx,
             config,
             root_area,
-            header_area,
-            input_area,
+            header_area: slots_out.header,
+            input_area: slots_out.input,
         },
         frame,
         hits,
     );
+}
+
+#[derive(Clone, Copy, Default)]
+struct MainSlotAreas {
+    header: Option<Rect>,
+    transcript: Option<Rect>,
+    system_status: Option<Rect>,
+    input: Option<Rect>,
+    show_jump_pill: bool,
+}
+
+fn steer_interrupt_hint(app: &App) -> Option<String> {
+    app.keymap()
+        .sequences_for(CommandId::SteerInterrupt)
+        .into_iter()
+        .next()
+        .map(|seq| format!("{seq} send now"))
+}
+
+fn render_main_jump_pill(
+    app: &App,
+    activity_notice: ActivityNoticeLayout<'_>,
+    slots: MainSlotAreas,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    hits: &mut HitMap,
+) {
+    let (label, style) = transcript::build_jump_to_bottom_pill(app.scroll_state(), ctx, ascii);
+    if let Some(status_area) = slots.system_status
+        && let Some(pill_rect) =
+            place_system_status_jump_pill(activity_notice, status_area, label.width())
+    {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(label, style))),
+            pill_rect,
+        );
+        hits.push(pill_rect, HitTarget::JumpToBottom);
+    } else if let Some(transcript_area) = slots.transcript {
+        transcript::render_jump_to_bottom_pill_overlay(
+            &label,
+            style,
+            HitTarget::JumpToBottom,
+            ascii,
+            frame,
+            transcript_area,
+            hits,
+        );
+    }
 }
 
 fn plan_main_layout(
