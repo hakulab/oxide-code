@@ -18,21 +18,21 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 
 === expanded ===
 ▾ ✓ query query="tool display" limit=5 tags=[2]  2 lines
-  │ args  json
-  │ {
-  │   "limit": 5,
-  │   "query": "tool display",
-  │   "tags": [
-  │     "tui",
-  │     "core"
-  │   ]
-  │ }
+  │ query: tool display
+  │ limit: 5
+  │ tags : ["tui","core"]
   │
   │ row 1
   │ row 2
 
 ▾ ✗ exec ["cargo","check"]
   │ exit status 101
+
+
+
+
+
+
 
 
 

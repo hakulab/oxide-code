@@ -106,7 +106,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         run_out
             .iter()
             .map(line_text)
-            .any(|line| line.contains(r#""url": "https://example.com/api/v1/items""#))
+            .any(|line| line.contains("url    : https://example.com/api/v1/items"))
     );
 }
 
@@ -1350,27 +1350,15 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
     assert!(expanded_res.toggleable);
     let expanded_lines: Vec<String> = expanded.iter().map(line_text).collect();
     assert!(expanded_lines[0].starts_with("▾ * invoke_subagent"));
-    assert_eq!(expanded_lines[1], "  │ args  json");
-    assert!(
-        expanded_lines
-            .iter()
-            .any(|l| l.contains(r#""profile": "explorer""#)),
-        "expected structured JSON args in expanded running call: {expanded_lines:?}"
-    );
-    assert!(
-        expanded_lines
-            .iter()
-            .any(|l| l.contains(r#""prompt": "audit git status""#)),
-        "expected prompt field in expanded running call: {expanded_lines:?}"
-    );
+    assert_eq!(expanded_lines[1], "  │ profile: explorer");
+    assert_eq!(expanded_lines[2], "  │ prompt : audit git status");
 
     let mut viewer = Vec::new();
     render_tool_call_full(&mut viewer, subagent_call, &theme, 80, false, 100);
-    let viewer_text = viewer.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(viewer_text.contains("args  json"), "{viewer_text}");
-    assert!(
-        viewer_text.contains(r#""prompt": "audit git status""#),
-        "{viewer_text}"
+    let viewer_lines: Vec<String> = viewer.iter().map(line_text).collect();
+    assert_eq!(
+        viewer_lines,
+        vec!["profile: explorer", "prompt : audit git status"]
     );
 
     let bash_args = r#"{"command":"cargo test --workspace"}"#;
@@ -1381,13 +1369,12 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
     assert!(bash_res.toggleable);
     let bash_lines: Vec<String> = bash_expanded.iter().map(line_text).collect();
     assert!(bash_lines[0].starts_with("▾ * bash cargo test --workspace"));
-    assert_eq!(bash_lines[1], "  │ command");
-    assert_eq!(bash_lines[2], "  │ cargo test --workspace");
+    assert_eq!(bash_lines[1], "  │ command: cargo test --workspace");
 
     let mut bash_viewer = Vec::new();
     render_tool_call_full(&mut bash_viewer, bash_call, &theme, 80, false, 100);
     let bash_viewer_lines: Vec<String> = bash_viewer.iter().map(line_text).collect();
-    assert_eq!(bash_viewer_lines, vec!["command", "cargo test --workspace"]);
+    assert_eq!(bash_viewer_lines, vec!["command: cargo test --workspace"]);
 
     let raw_call = default_call("custom", "--raw-flag=1", &running);
     let mut raw_expanded = Vec::new();
@@ -1395,13 +1382,12 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
     assert!(raw_res.toggleable);
     let raw_lines: Vec<String> = raw_expanded.iter().map(line_text).collect();
     assert!(raw_lines[0].starts_with("▾ * custom --raw-flag=1"));
-    assert_eq!(raw_lines[1], "  │ args");
-    assert_eq!(raw_lines[2], "  │ --raw-flag=1");
+    assert_eq!(raw_lines[1], "  │ --raw-flag=1");
 
     let mut raw_viewer = Vec::new();
     render_tool_call_full(&mut raw_viewer, raw_call, &theme, 80, false, 100);
     let raw_viewer_lines: Vec<String> = raw_viewer.iter().map(line_text).collect();
-    assert_eq!(raw_viewer_lines, vec!["args", "--raw-flag=1"]);
+    assert_eq!(raw_viewer_lines, vec!["--raw-flag=1"]);
 
     for empty_args in ["", "  \n\t ", "{}", "{   }"] {
         let call = default_call("noop", empty_args, &running);

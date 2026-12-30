@@ -38,10 +38,7 @@ expression: render_snapshot_matrix(sections)
 
 === expanded ===
 ▾ ⣾ scan k=1
-  │ args  json
-  │ {
-  │   "k": 1
-  │ }
+  │ k: 1
 
 ▾ ✓ read a  2 lines
   │ out1
@@ -50,6 +47,9 @@ expression: render_snapshot_matrix(sections)
 ▾ ✗ bash ls
   │ err1
   │ err2
+
+
+
 
 
 

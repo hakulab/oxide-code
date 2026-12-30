@@ -12,8 +12,8 @@ use super::super::disclosure::{
     INLINE_HEAD_LINES, INLINE_MAX_BODY_LINES, INLINE_TAIL_LINES, slice_inline_head_tail,
 };
 use super::{
-    DiffStats, GutterCtx, digit_width, push_gutter_line, push_gutter_markdown_line,
-    push_truncated_notice,
+    ArgField, ArgFieldValue, ArgsBlock, DiffStats, GutterCtx, digit_width, push_gutter_line,
+    push_gutter_markdown_line, push_truncated_notice,
 };
 use crate::render::highlight::HighlightState;
 use crate::render::markdown::{MarkdownOptions, render_markdown};
@@ -22,6 +22,14 @@ use crate::style::theme::Theme;
 use crate::{has_visible_text, sanitize_body_line, sanitize_single_line_text};
 
 const MAX_FIELD_KEY_COLS: usize = 24;
+
+#[derive(Clone, Copy)]
+struct MultilineArgField<'a> {
+    key: &'a str,
+    content: &'a str,
+    truncated: bool,
+    omitted_lines: Option<usize>,
+}
 
 #[derive(Clone, Copy)]
 struct CodeBlock<'a> {
@@ -78,6 +86,36 @@ struct DiffLine<'a> {
 
 struct DiffHunk<'a> {
     lines: Vec<DiffLine<'a>>,
+}
+
+pub(super) fn render_args_block(
+    out: &mut Vec<Line<'static>>,
+    block: &ArgsBlock,
+    tool_target: Option<&str>,
+    gutter_ctx: &GutterCtx<'_>,
+    inline_bounded: bool,
+    max_lines: Option<usize>,
+) -> usize {
+    match block {
+        ArgsBlock::Object(fields) => {
+            render_object_args_block(out, fields, gutter_ctx, inline_bounded, max_lines)
+        }
+        ArgsBlock::Display(display_block) => render_display_blocks(
+            out,
+            &[Cow::Borrowed(display_block)],
+            tool_target,
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        ),
+    }
+}
+
+pub(super) fn estimate_display_blocks_lines(blocks: &[Cow<'_, DisplayBlock>]) -> usize {
+    blocks
+        .iter()
+        .map(|block| estimate_block_lines(block.as_ref()))
+        .sum()
 }
 
 pub(super) fn render_display_blocks(
@@ -795,6 +833,140 @@ fn render_markdown_block(
     } else {
         if truncated {
             push_truncated_notice(out, omitted_lines, gutter_ctx);
+        }
+        0
+    }
+}
+
+fn render_object_args_block(
+    out: &mut Vec<Line<'static>>,
+    fields: &[ArgField],
+    gutter_ctx: &GutterCtx<'_>,
+    inline_bounded: bool,
+    max_lines: Option<usize>,
+) -> usize {
+    if fields.is_empty() {
+        return 0;
+    }
+
+    let max_key_w = fields
+        .iter()
+        .filter(|field| matches!(field.value, ArgFieldValue::SingleLine(_)))
+        .map(|field| field.key.width())
+        .max()
+        .unwrap_or(0);
+    let key_col_w = max_key_w
+        .min(MAX_FIELD_KEY_COLS)
+        .min(gutter_ctx.body_width.saturating_sub(4).max(1));
+
+    let mut pre_omitted = 0usize;
+    for (idx, field) in fields.iter().enumerate() {
+        if let Some(limit) = max_lines
+            && out.len() >= limit
+        {
+            pre_omitted = pre_omitted.saturating_add(estimate_arg_fields_lines(&fields[idx..]));
+            break;
+        }
+        match &field.value {
+            ArgFieldValue::SingleLine(value) => {
+                push_field_row(out, &field.key, value, key_col_w, gutter_ctx);
+            }
+            ArgFieldValue::Multiline {
+                content,
+                truncated,
+                omitted_lines,
+            } => {
+                let omitted = render_multiline_arg_field(
+                    out,
+                    MultilineArgField {
+                        key: &field.key,
+                        content,
+                        truncated: *truncated,
+                        omitted_lines: *omitted_lines,
+                    },
+                    gutter_ctx,
+                    inline_bounded,
+                    max_lines,
+                );
+                pre_omitted = pre_omitted.saturating_add(omitted);
+            }
+        }
+    }
+    pre_omitted
+}
+
+fn estimate_arg_fields_lines(fields: &[ArgField]) -> usize {
+    fields
+        .iter()
+        .map(|field| match &field.value {
+            ArgFieldValue::SingleLine(_) => 1,
+            ArgFieldValue::Multiline {
+                content,
+                omitted_lines,
+                ..
+            } => 1usize
+                .saturating_add(content.lines().count().max(1))
+                .saturating_add(omitted_lines.unwrap_or(0)),
+        })
+        .sum()
+}
+
+fn render_multiline_arg_field(
+    out: &mut Vec<Line<'static>>,
+    field: MultilineArgField<'_>,
+    gutter_ctx: &GutterCtx<'_>,
+    inline_bounded: bool,
+    max_lines: Option<usize>,
+) -> usize {
+    push_gutter_line(
+        out,
+        Line::from(Span::styled(
+            format!("{}:", field.key),
+            gutter_ctx.theme.chrome.muted,
+        )),
+        gutter_ctx,
+    );
+
+    let (selected, mut skipped) = slice_inline_head_tail(field.content.lines(), inline_bounded);
+    let total_selected = selected.len();
+    let use_indent = gutter_ctx.body_width > 2;
+    for (pos, (_, raw_line)) in selected.into_iter().enumerate() {
+        if let Some(limit) = max_lines
+            && out.len() >= limit
+        {
+            skipped = skipped.saturating_add(total_selected - pos);
+            break;
+        }
+        let clean = sanitize_body_line(raw_line);
+        if clean.is_empty() {
+            if gutter_ctx.gutter.content.is_empty() {
+                out.push(Line::default());
+            } else {
+                out.push(Line::from(gutter_ctx.gutter.clone()));
+            }
+        } else if use_indent {
+            let indent = gutter_indent(gutter_ctx, Span::raw("  "));
+            let options = WrapOptions::new(gutter_ctx.width)
+                .initial_indent(indent.clone())
+                .subsequent_indent(indent);
+            out.extend(wrap_owned_line(
+                Line::from(Span::styled(clean.into_owned(), gutter_ctx.theme.tool.body)),
+                &options,
+            ));
+        } else {
+            push_gutter_line(
+                out,
+                Line::from(Span::styled(clean.into_owned(), gutter_ctx.theme.tool.body)),
+                gutter_ctx,
+            );
+        }
+    }
+
+    if skipped > 0 {
+        skipped.saturating_add(field.omitted_lines.unwrap_or(0))
+    } else {
+        if field.truncated {
+            push_truncated_notice(out, field.omitted_lines, gutter_ctx);
         }
         0
     }

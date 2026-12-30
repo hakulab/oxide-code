@@ -13,7 +13,9 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
-use self::blocks::{is_block_empty, render_display_blocks};
+use self::blocks::{
+    estimate_display_blocks_lines, is_block_empty, render_args_block, render_display_blocks,
+};
 use super::disclosure::{
     BoundedBodySpec, INLINE_MAX_BODY_LINES, bound_inline_body_lines, finalize_viewer_cap,
     push_capped_lines, slice_inline_head_tail,
@@ -31,6 +33,7 @@ use crate::{
 };
 
 const MIN_TARGET_COLS: usize = 4;
+const COMPACT_CONTAINER_MAX_COLS: usize = 80;
 
 #[derive(Clone, Copy)]
 pub(super) struct ToolCallView<'a> {
@@ -129,6 +132,28 @@ pub(super) struct RenderedToolCall {
     pub(super) action: Option<CachedActionHit>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ArgsBlock {
+    Object(Vec<ArgField>),
+    Display(DisplayBlock),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ArgField {
+    pub(super) key: String,
+    pub(super) value: ArgFieldValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ArgFieldValue {
+    SingleLine(String),
+    Multiline {
+        content: String,
+        truncated: bool,
+        omitted_lines: Option<usize>,
+    },
+}
+
 #[derive(Clone, Copy)]
 enum ArgsBlockMode {
     None,
@@ -137,7 +162,7 @@ enum ArgsBlockMode {
 }
 
 impl ArgsBlockMode {
-    fn build(self, trimmed: &str, parsed: Option<&Value>) -> Option<DisplayBlock> {
+    fn build(self, trimmed: &str, parsed: Option<&Value>) -> Option<ArgsBlock> {
         match self {
             Self::None => None,
             Self::Clamped => Some(build_args_block(trimmed, parsed, true)),
@@ -149,7 +174,7 @@ impl ArgsBlockMode {
 struct ResolvedArgs {
     target: Option<String>,
     has_args_block: bool,
-    args_block: Option<DisplayBlock>,
+    args_block: Option<ArgsBlock>,
 }
 
 pub(super) struct GutterCtx<'a> {
@@ -327,7 +352,7 @@ pub(super) fn render_tool_call_with_action(
 fn render_expanded_tool_body(
     call: ToolCallView<'_>,
     target: Option<&str>,
-    args_overflow: Option<DisplayBlock>,
+    args_overflow: Option<ArgsBlock>,
     gutter_ctx: &GutterCtx<'_>,
 ) -> (Vec<Line<'static>>, usize) {
     let theme = gutter_ctx.theme;
@@ -335,18 +360,12 @@ fn render_expanded_tool_body(
     let mut body_lines = Vec::new();
     let mut pre_omitted = 0usize;
 
-    if explicit_blocks.is_empty() {
-        if let Some(overflow) = args_overflow {
-            pre_omitted += render_display_blocks(
-                &mut body_lines,
-                &[Cow::Owned(overflow)],
-                target,
-                gutter_ctx,
-                true,
-                None,
-            );
-        }
+    if let Some(overflow) = args_overflow {
+        pre_omitted +=
+            render_args_block(&mut body_lines, &overflow, target, gutter_ctx, true, None);
+    }
 
+    if explicit_blocks.is_empty() {
         let raw_output = match call.status {
             ToolCallStatus::Ok(output) if !output.is_empty() => Some((output.as_str(), false)),
             ToolCallStatus::Error(err) if !err.is_empty() => Some((err.as_str(), true)),
@@ -409,14 +428,17 @@ fn render_expanded_tool_body(
             }
         }
     } else {
-        let mut blocks =
-            Vec::with_capacity(usize::from(args_overflow.is_some()) + explicit_blocks.len());
-        if let Some(overflow) = args_overflow {
-            blocks.push(Cow::Owned(overflow));
+        if !body_lines.is_empty() {
+            body_lines.push(Line::from(gutter_ctx.gutter.clone()));
         }
-        blocks.extend(explicit_blocks);
-        pre_omitted +=
-            render_display_blocks(&mut body_lines, &blocks, target, gutter_ctx, true, None);
+        pre_omitted += render_display_blocks(
+            &mut body_lines,
+            &explicit_blocks,
+            target,
+            gutter_ctx,
+            true,
+            None,
+        );
     }
 
     (body_lines, pre_omitted)
@@ -436,35 +458,36 @@ pub(super) fn render_tool_call_full(
     let args_overflow = resolved.args_block;
     let explicit_blocks = viewer_blocks(call, target.as_deref());
 
-    if !explicit_blocks.is_empty() {
-        let mut blocks =
-            Vec::with_capacity(usize::from(args_overflow.is_some()) + explicit_blocks.len());
-        if let Some(overflow) = args_overflow {
-            blocks.push(Cow::Owned(overflow));
-        }
-        blocks.extend(explicit_blocks);
-        let omitted = render_display_blocks(
-            out,
-            &blocks,
-            target.as_deref(),
-            &gutter_ctx,
-            false,
-            Some(max_lines),
-        );
-        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
-        return;
-    }
-
     let mut omitted = 0usize;
     if let Some(overflow) = args_overflow {
-        omitted += render_display_blocks(
+        omitted += render_args_block(
             out,
-            &[Cow::Owned(overflow)],
+            &overflow,
             target.as_deref(),
             &gutter_ctx,
             false,
             Some(max_lines),
         );
+    }
+
+    if !explicit_blocks.is_empty() {
+        if out.len() >= max_lines {
+            omitted = omitted.saturating_add(estimate_display_blocks_lines(&explicit_blocks));
+        } else {
+            if !out.is_empty() {
+                out.push(Line::default());
+            }
+            omitted += render_display_blocks(
+                out,
+                &explicit_blocks,
+                target.as_deref(),
+                &gutter_ctx,
+                false,
+                Some(max_lines),
+            );
+        }
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
+        return;
     }
 
     let raw_output = match call.status {
@@ -620,20 +643,135 @@ fn has_explicit_blocks(display: Option<&ToolDisplay>, target: Option<&str>) -> b
     })
 }
 
-fn build_args_block(trimmed: &str, parsed: Option<&Value>, clamp: bool) -> DisplayBlock {
+fn build_args_block(trimmed: &str, parsed: Option<&Value>, clamp: bool) -> ArgsBlock {
     let Some(value) = parsed else {
-        return build_text_block(Some("args".to_owned()), trimmed, false, clamp);
+        return ArgsBlock::Display(build_text_block(None, trimmed, false, clamp));
     };
-    if let Value::Object(map) = value
-        && map.len() == 1
-    {
-        let (k, v) = map.iter().next().expect("single-key map has one entry");
-        if let Value::String(s) = v {
-            let title = sanitize_single_line_text(k).unwrap_or_else(|| "args".to_owned());
-            return build_text_block(Some(title), s, false, clamp);
+    if let Value::Object(map) = value {
+        return ArgsBlock::Object(build_object_arg_fields(map, clamp));
+    }
+    ArgsBlock::Display(build_json_code_block(None, value, clamp))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ArgTier {
+    Identifier(usize),
+    SingleLine,
+    Multiline,
+}
+
+fn build_object_arg_fields(map: &serde_json::Map<String, Value>, clamp: bool) -> Vec<ArgField> {
+    let mut entries: Vec<((ArgTier, &str), ArgFieldValue)> = map
+        .iter()
+        .map(|(k, v)| {
+            let (tier, value) = classify_arg_entry(k, v, clamp);
+            ((tier, k.as_str()), value)
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    entries
+        .into_iter()
+        .map(|((_, key), value)| ArgField {
+            key: sanitize_single_line_text(key).unwrap_or_default(),
+            value,
+        })
+        .collect()
+}
+
+fn classify_arg_entry(key: &str, value: &Value, clamp: bool) -> (ArgTier, ArgFieldValue) {
+    match value {
+        Value::String(s) if s.contains('\n') || s.contains('\r') => {
+            let normalized: Cow<'_, str> = if s.contains('\r') {
+                Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+            } else {
+                Cow::Borrowed(s)
+            };
+            let (content, truncated, omitted_lines) = if clamp {
+                truncate_display_text(&normalized, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
+            } else {
+                (normalized.into_owned(), false, None)
+            };
+            (
+                ArgTier::Multiline,
+                ArgFieldValue::Multiline {
+                    content,
+                    truncated,
+                    omitted_lines,
+                },
+            )
+        }
+        Value::String(s) => {
+            let tier = if has_visible_text(s) {
+                identifier_key_rank(key).map_or(ArgTier::SingleLine, ArgTier::Identifier)
+            } else {
+                ArgTier::SingleLine
+            };
+            let clamped: Cow<'_, str> = if clamp && s.len() > MAX_DISPLAY_BYTES {
+                Cow::Owned(truncate_display_text(s, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES).0)
+            } else {
+                Cow::Borrowed(s)
+            };
+            (
+                tier,
+                ArgFieldValue::SingleLine(sanitize_body_line(&clamped).into_owned()),
+            )
+        }
+        Value::Number(n) => {
+            let tier = identifier_key_rank(key).map_or(ArgTier::SingleLine, ArgTier::Identifier);
+            (tier, ArgFieldValue::SingleLine(n.to_string()))
+        }
+        Value::Bool(b) => (
+            ArgTier::SingleLine,
+            ArgFieldValue::SingleLine(b.to_string()),
+        ),
+        Value::Null => (
+            ArgTier::SingleLine,
+            ArgFieldValue::SingleLine("null".to_owned()),
+        ),
+        Value::Array(_) | Value::Object(_) => {
+            if let Some(compact) = compact_single_line_container(value) {
+                (
+                    ArgTier::SingleLine,
+                    ArgFieldValue::SingleLine(sanitize_body_line(&compact).into_owned()),
+                )
+            } else {
+                let pretty =
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+                let (content, truncated, omitted_lines) = if clamp {
+                    truncate_display_text(&pretty, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
+                } else {
+                    (pretty, false, None)
+                };
+                (
+                    ArgTier::Multiline,
+                    ArgFieldValue::Multiline {
+                        content,
+                        truncated,
+                        omitted_lines,
+                    },
+                )
+            }
         }
     }
-    build_json_code_block(Some("args".to_owned()), value, clamp)
+}
+
+fn compact_single_line_container(value: &Value) -> Option<String> {
+    let is_flat_scalar = |v: &Value| match v {
+        Value::String(s) => !s.contains('\n') && !s.contains('\r'),
+        Value::Number(_) | Value::Bool(_) | Value::Null => true,
+        Value::Array(_) | Value::Object(_) => false,
+    };
+    let flat = match value {
+        Value::Array(items) => items.iter().all(is_flat_scalar),
+        Value::Object(map) => map.values().all(is_flat_scalar),
+        _ => false,
+    };
+    if !flat {
+        return None;
+    }
+    let compact = serde_json::to_string(value).ok()?;
+    (compact.width() <= COMPACT_CONTAINER_MAX_COLS).then_some(compact)
 }
 
 fn parse_expandable_arguments(arguments: &str) -> Option<(&str, Option<Value>)> {
@@ -842,7 +980,7 @@ fn summarize_args(
     arguments: &str,
     max_width: usize,
     ascii: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
+) -> (Option<String>, Option<ArgsBlock>) {
     let resolved =
         summarize_args_with_options(arguments, max_width, ascii, ArgsBlockMode::Clamped, false);
     (resolved.target, resolved.args_block)
