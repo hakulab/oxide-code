@@ -5,16 +5,6 @@
 
 set -euo pipefail
 
-usage() {
-  cat <<'EOF'
-Usage: OX_BIN=<path-or-name> nix/check-bundled-resources.sh
-
-Runs offline smoke checks verifying that an installed or packaged ox binary
-discovers the bundled default and essentials resource packages consistently in
-ox doctor, standalone ox acp, daemon ox acp, and local skill shadowing.
-EOF
-}
-
 fail() {
   printf 'check-bundled-resources: %s\n' "$*" >&2
   exit 1
@@ -29,20 +19,6 @@ cleanup() {
       || true
   fi
   rm -rf "$tmp_dir"
-}
-
-resolve_bin() {
-  local bin="$1"
-  local dir base
-
-  if [[ "$bin" == */* ]]; then
-    dir="$(cd "$(dirname "$bin")" && pwd)"
-    base="$(basename "$bin")"
-    printf '%s/%s\n' "$dir" "$base"
-    return 0
-  fi
-
-  command -v "$bin" || fail "cannot locate binary in PATH: $bin"
 }
 
 run_acp_commands() {
@@ -120,22 +96,7 @@ assert_command_description() {
   fi
 }
 
-while [[ "$#" -gt 0 ]]; do
-  case "$1" in
-    -h | --help)
-      usage
-      exit 0
-      ;;
-    *)
-      printf 'check-bundled-resources: unexpected argument: %s\n' "$1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
-
 : "${OX_BIN:?OX_BIN must be set to the ox binary path}"
-OX_BIN="$(resolve_bin "$OX_BIN")"
 
 tmp_dir="$(mktemp -d /tmp/ox-bundled.XXXXXX 2>/dev/null || mktemp -d)"
 workdir="$tmp_dir/work"
