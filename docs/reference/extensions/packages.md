@@ -44,7 +44,7 @@ Package roots follow these rules:
 
 ```toml title="package.toml"
 name = "default"
-version = "0.4.0-rc.1"
+version = "0.4.0-rc.2"
 description = "Official bundled resources for oxide-code"
 license = "MIT"
 authors = ["hakulab"]

@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0-rc.2] - 2026-12-30
+
+### Highlights
+
+- Daemon session attachment and synchronization tighten across `ox-acp`, `ox-daemon`, and `ox-tui`, replaying cached slash commands, context usage, and cumulative cost directly to attaching clients, syncing daemon pending steering queues for `Up` recall and `Ctrl+Enter` promotion, waking idle daemon sessions on peer mail, finalizing out-of-band turns cleanly, and reporting session-attached clients accurately in `ox daemon status`.
+- Interactive TUI navigation and overlays polish mouse wheel scrolling over main chrome, center the jump-to-bottom pill on the stationary system status row, format expanded JSON tool-call arguments as readable key-value fields, and make overflowing permission modals scrollable with pinned headers, right-border scrollbars, and `Waiting for approval...` status indicators.
+- Display metadata and plugin views align across standalone and daemon modes, propagating model display names and context windows over ACP, deduplicating provider suffixes in `/model`, showing clean titles and frozen terminal elapsed times in `/goal status`, and aligning `/stats` 24-week heatmaps flush-left on Monday.
+
+### Changed
+
+- _(tui)_ Route mouse wheel scrolling over non-scrollable main-screen chrome to the active transcript and format expanded JSON tool-call arguments as structured key-value fields with indented multiline strings ([#2139](https://github.com/hakulab/oxide-code/pull/2139))
+- _(tui)_ Make overflowing permission modals scrollable with a capped height, pinned context header, proportional right-border scrollbar, `j` / `k` navigation, and a `Waiting for approval...` activity indicator ([#2139](https://github.com/hakulab/oxide-code/pull/2139), [#2141](https://github.com/hakulab/oxide-code/pull/2141))
+- _(tui)_ Center the main transcript jump-to-bottom and unread-messages pill on the stationary system status row across idle and busy states, clamping around activity indicators and notices before falling back to a transcript overlay on narrow terminals ([#2137](https://github.com/hakulab/oxide-code/pull/2137))
+
+### Fixed
+
+- _(acp,daemon,tui)_ Replay cached `available_commands_update` during snapshot attach and live `session/resume` and current `usage_update` carrying context tokens and cumulative cost during snapshot attach directly to attaching clients without duplicate broadcasts, wake idle daemon sessions on incoming peer mail without triggering `UserPromptSubmit` hooks or user-intent attribution, emit daemon `turn_complete` updates so attached TUI clients finalize running root tool calls and clear busy status on out-of-band turns, and report only session-attached clients in `ox daemon status` ([#2142](https://github.com/hakulab/oxide-code/pull/2142))
+- _(acp,tui)_ Sync daemon pending steering queues across clients via `steering_queue_update` and `_session/steering` `enqueue`, `pop_last`, and `promote` actions so `Up` recall and `Ctrl+Enter` promotion work in daemon TUI sessions, preserve rich content blocks and background notification display metadata across steering injection and history replay, coalesce multi-block replayed user messages in order, and prevent read-only observers from restoring steering into their composer ([#2140](https://github.com/hakulab/oxide-code/pull/2140))
+- _(acp,tui)_ Propagate active and per-option model display names and `contextWindow` over ACP `configOptions` `_meta`, backfill inherited subagent display names from the model catalog, clear stale display names when switching to uncataloged models, and deduplicate provider suffixes in `/model` picker and ACP model descriptions ([#2138](https://github.com/hakulab/oxide-code/pull/2138), [#2141](https://github.com/hakulab/oxide-code/pull/2141))
+- _(statusline)_ Render an empty circle (`○`) at `0k` and a half-full circle (`◑`) when token usage is non-zero in `ox-plugin-statusline` when the context window is unknown ([#2138](https://github.com/hakulab/oxide-code/pull/2138))
+- _(goal,tui)_ Forward plugin command descriptions as Markdown overlay titles across daemon `_session/invoke_plugin_command` responses, remove the duplicate `Goal Status` heading in `/goal status`, and freeze elapsed time on terminal `/goal` states ([#2141](https://github.com/hakulab/oxide-code/pull/2141))
+- _(stats)_ Cap `/stats` 24-week heatmaps at 24 columns so weekday rows align flush-left starting on Monday ([#2141](https://github.com/hakulab/oxide-code/pull/2141))
+
+[0.4.0-rc.2]: https://github.com/hakulab/oxide-code/compare/v0.4.0-rc.1...v0.4.0-rc.2
+
 ## [0.4.0-rc.1] - 2026-12-30
 
 ### Highlights
