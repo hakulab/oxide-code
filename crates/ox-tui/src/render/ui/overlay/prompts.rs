@@ -217,7 +217,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
 
-    if scrollable && visible_body_rows >= 2 && area.width >= 2 {
+    if scrollable {
         paint_border_scrollbar(
             frame,
             area,
@@ -240,7 +240,7 @@ fn paint_border_scrollbar(
     ascii: bool,
 ) {
     let max_scroll = total_rows.saturating_sub(visible_rows);
-    if visible_rows < 2 || max_scroll == 0 {
+    if area.width < 2 || visible_rows < 2 || max_scroll == 0 {
         return;
     }
     let thumb_len = (visible_rows * visible_rows / total_rows).clamp(1, visible_rows - 1);
@@ -251,7 +251,10 @@ fn paint_border_scrollbar(
     let x = area.right() - 1;
     let buf = frame.buffer_mut();
     for offset in thumb_offset..(thumb_offset + thumb_len) {
-        let y = area.y + 1 + u16::try_from(offset).unwrap_or(u16::MAX);
+        let y = area
+            .y
+            .saturating_add(1)
+            .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         if y < area.bottom().saturating_sub(1)
             && let Some(cell) = buf.cell_mut((x, y))
         {

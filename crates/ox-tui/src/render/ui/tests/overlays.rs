@@ -1744,6 +1744,10 @@ fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel
     let bottom_thumb = thumb_positions(&buf_bottom);
     assert!(bottom_thumb.last().copied() > top_thumb.last().copied());
     assert!(row_text(&buf_bottom, bottom_y).contains("↑ 36-47/47"));
+    assert!(
+        ((top_y + 1)..bottom_y).any(|row| row_text(&buf_bottom, row).contains("arg_45: value_45")),
+        "permission arguments must not be truncated when scrolled to bottom"
+    );
 
     // ASCII mode paints `#` thumb and `v` indicator.
     let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");

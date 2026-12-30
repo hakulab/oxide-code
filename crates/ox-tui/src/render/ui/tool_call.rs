@@ -687,19 +687,7 @@ fn classify_arg_entry(key: &str, value: &Value, clamp: bool) -> (ArgTier, ArgFie
             } else {
                 Cow::Borrowed(s)
             };
-            let (content, truncated, omitted_lines) = if clamp {
-                truncate_display_text(&normalized, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
-            } else {
-                (normalized.into_owned(), false, None)
-            };
-            (
-                ArgTier::Multiline,
-                ArgFieldValue::Multiline {
-                    content,
-                    truncated,
-                    omitted_lines,
-                },
-            )
+            multiline_arg_entry(normalized, clamp)
         }
         Value::String(s) => {
             let tier = if has_visible_text(s) {
@@ -707,14 +695,9 @@ fn classify_arg_entry(key: &str, value: &Value, clamp: bool) -> (ArgTier, ArgFie
             } else {
                 ArgTier::SingleLine
             };
-            let clamped: Cow<'_, str> = if clamp && s.len() > MAX_DISPLAY_BYTES {
-                Cow::Owned(truncate_display_text(s, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES).0)
-            } else {
-                Cow::Borrowed(s)
-            };
             (
                 tier,
-                ArgFieldValue::SingleLine(sanitize_body_line(&clamped).into_owned()),
+                ArgFieldValue::SingleLine(sanitize_body_line(s).into_owned()),
             )
         }
         Value::Number(n) => {
@@ -738,22 +721,26 @@ fn classify_arg_entry(key: &str, value: &Value, clamp: bool) -> (ArgTier, ArgFie
             } else {
                 let pretty =
                     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-                let (content, truncated, omitted_lines) = if clamp {
-                    truncate_display_text(&pretty, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
-                } else {
-                    (pretty, false, None)
-                };
-                (
-                    ArgTier::Multiline,
-                    ArgFieldValue::Multiline {
-                        content,
-                        truncated,
-                        omitted_lines,
-                    },
-                )
+                multiline_arg_entry(Cow::Owned(pretty), clamp)
             }
         }
     }
+}
+
+fn multiline_arg_entry(raw: Cow<'_, str>, clamp: bool) -> (ArgTier, ArgFieldValue) {
+    let (content, truncated, omitted_lines) = if clamp {
+        truncate_display_text(&raw, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
+    } else {
+        (raw.into_owned(), false, None)
+    };
+    (
+        ArgTier::Multiline,
+        ArgFieldValue::Multiline {
+            content,
+            truncated,
+            omitted_lines,
+        },
+    )
 }
 
 fn compact_single_line_container(value: &Value) -> Option<String> {
