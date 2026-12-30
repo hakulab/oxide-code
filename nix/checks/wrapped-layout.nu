@@ -34,7 +34,7 @@ def check-plugin-tools [checks: table]: nothing -> nothing {
 # Entry point
 # --------------------------------------------------------------------------------------------------
 
-# Verify wrapped ox bin isolation, extraWrapperArgs execution, plugin resolution, and custom packages.
+# Verify wrapped ox bin isolation, extraWrapperArgs, plugin resolution, and custom packages.
 def main []: nothing -> nothing {
   check-bin-only-ox $env.OX_DEFAULT
   check-bin-only-ox $env.OX_CUSTOM

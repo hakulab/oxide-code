@@ -52,7 +52,9 @@ let
     } == selfPkgs.ox;
 
   hmDefaultOk =
-    hmDefault.config.home.packages == [ hmDefault.config.programs.oxide-code.finalPackage ];
+    hmDefault.config.home.packages == [ hmDefault.config.programs.oxide-code.finalPackage ]
+    &&
+      hmDefault.config.programs.oxide-code.finalPackage != hmDefault.config.programs.oxide-code.package;
   hmBareOk =
     hmBare.config.programs.oxide-code.finalPackage == hmBare.config.programs.oxide-code.package;
 

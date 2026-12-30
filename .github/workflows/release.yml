@@ -159,7 +159,7 @@ jobs:
           dry-run: true
           dry-run-intended: true
 
-      - name: Setup Nushell
+      - name: Set up Nushell
         uses: hustcer/setup-nu@v3
 
       - name: Smoke test extracted archive
