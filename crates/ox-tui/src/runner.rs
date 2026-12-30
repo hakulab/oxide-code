@@ -370,7 +370,7 @@ where
             }
 
             maybe_daemon = next_from_rx(&mut state.daemon_event_rx), if state.daemon_event_rx.is_some() => {
-                if matches!(handle_daemon_select(maybe_daemon, app, &mut state), LoopControl::Break) {
+                if matches!(handle_daemon_select(maybe_daemon, terminal, app, &mut state, host, redraw_timer.as_mut()).await?, LoopControl::Break) {
                     break;
                 }
             }

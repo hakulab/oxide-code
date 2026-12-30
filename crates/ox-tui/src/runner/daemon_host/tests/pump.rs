@@ -2874,9 +2874,8 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
     let count_before = seen.lock().expect("lock").len();
     <DaemonRunnerHost as RunnerHost<TestBackend>>::recall_daemon_steering(&mut obs_res.host);
     <DaemonRunnerHost as RunnerHost<TestBackend>>::promote_daemon_steering(&mut obs_res.host);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    _ = obs_res.host.finish().await;
     assert_eq!(seen.lock().expect("lock").len(), count_before);
 
     _ = res.host.finish().await;
-    _ = obs_res.host.finish().await;
 }

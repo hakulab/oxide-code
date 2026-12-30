@@ -3073,10 +3073,9 @@ async fn steering_actions_enqueue_promote_and_pop_last_publish_queue_updates() {
 }
 
 #[tokio::test]
-async fn run_prompt_clears_unconsumed_steering_after_prompt_response_and_syncs_stream_events() {
+async fn run_prompt_clears_unconsumed_steering_after_prompt_response() {
     struct GatedWire {
         started: Arc<Notify>,
-        release: Arc<Notify>,
     }
 
     #[async_trait::async_trait]
@@ -3086,11 +3085,7 @@ async fn run_prompt_clears_unconsumed_steering_after_prompt_response_and_syncs_s
             _req: ox_core::client::Request,
         ) -> Result<ox_core::client::EventStream, ox_core::client::ClientError> {
             self.started.notify_one();
-            self.release.notified().await;
-            Ok(Box::pin(stream::iter(vec![
-                Ok(ox_core::client::ResponseEvent::TextDelta("done".to_owned())),
-                Ok(ox_core::client::ResponseEvent::Done(StopReason::EndTurn)),
-            ])))
+            std::future::pending().await
         }
     }
 
@@ -3098,10 +3093,8 @@ async fn run_prompt_clears_unconsumed_steering_after_prompt_response_and_syncs_s
     let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-steer-run", Vec::new(), None, false);
     let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
     let wire = Arc::new(GatedWire {
         started: Arc::clone(&started),
-        release: Arc::clone(&release),
     });
     worker.session = AcpSession::new(AgentTestBuilder::new(dir.path()).wire(wire).build());
 

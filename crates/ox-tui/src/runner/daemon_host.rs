@@ -183,6 +183,16 @@ pub(super) enum DaemonHostEvent {
     Disconnected(String),
 }
 
+/// Steering sub-action dispatched through [`DaemonCommand::Steer`].
+pub(super) enum DaemonSteeringAction {
+    Send {
+        message: SteeringMessage,
+        mode: SteeringMode,
+    },
+    Recall,
+    Promote,
+}
+
 /// Commands sent from [`DaemonRunnerHost`] to the dedicated socket-pump task.
 pub(super) enum DaemonCommand {
     StartPrompt {
@@ -191,16 +201,9 @@ pub(super) enum DaemonCommand {
         prompt: Vec<Value>,
         event_tx: mpsc::UnboundedSender<AgentEvent>,
     },
-    SendSteering {
+    Steer {
         session_id: String,
-        message: SteeringMessage,
-        mode: SteeringMode,
-    },
-    RecallSteering {
-        session_id: String,
-    },
-    PromoteSteering {
-        session_id: String,
+        action: DaemonSteeringAction,
     },
     CancelTurn {
         session_id: Option<String>,
@@ -564,10 +567,9 @@ where
             return true;
         }
         if let Some(session_id) = self.current_session_id() {
-            _ = self.cmd_tx.send(DaemonCommand::SendSteering {
+            _ = self.cmd_tx.send(DaemonCommand::Steer {
                 session_id,
-                message,
-                mode,
+                action: DaemonSteeringAction::Send { message, mode },
             });
         }
         true
@@ -578,9 +580,10 @@ where
             return;
         }
         if let Some(session_id) = self.current_session_id() {
-            _ = self
-                .cmd_tx
-                .send(DaemonCommand::RecallSteering { session_id });
+            _ = self.cmd_tx.send(DaemonCommand::Steer {
+                session_id,
+                action: DaemonSteeringAction::Recall,
+            });
         }
     }
 
@@ -589,9 +592,10 @@ where
             return;
         }
         if let Some(session_id) = self.current_session_id() {
-            _ = self
-                .cmd_tx
-                .send(DaemonCommand::PromoteSteering { session_id });
+            _ = self.cmd_tx.send(DaemonCommand::Steer {
+                session_id,
+                action: DaemonSteeringAction::Promote,
+            });
         }
     }
 

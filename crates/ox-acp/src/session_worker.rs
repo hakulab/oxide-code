@@ -1205,49 +1205,50 @@ impl SessionWorker {
                 .await;
         };
 
-        if tx.is_closed() {
+        let result = if tx.is_closed() {
+            None
+        } else {
+            match action {
+                SteeringAction::Enqueue { message, mode } => {
+                    if tx.send(message, mode).is_err() {
+                        None
+                    } else {
+                        if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
+                            return WriteStatus::Closed;
+                        }
+                        Some(json!({}))
+                    }
+                }
+
+                SteeringAction::PopLast => {
+                    if let Some((msg, _mode)) = tx.pop_last_user() {
+                        if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
+                            return WriteStatus::Closed;
+                        }
+                        let content = encode_user_content_blocks(msg.display_content());
+                        Some(json!({ "message": { "content": content } }))
+                    } else {
+                        Some(json!({ "message": Value::Null }))
+                    }
+                }
+
+                SteeringAction::Promote => {
+                    let promoted = tx.promote_user_interrupt();
+                    if promoted && self.sync_steering_queue_update(tx).await == WriteStatus::Closed
+                    {
+                        return WriteStatus::Closed;
+                    }
+                    Some(json!({ "promoted": promoted }))
+                }
+            }
+        };
+
+        let Some(result) = result else {
             let session_id = &self.session_id;
             let msg = format!("session `{session_id}` prompt is no longer accepting steering");
             return self
                 .send_error_to(reply_to, id, RpcError::invalid_request(msg))
                 .await;
-        }
-
-        let result = match action {
-            SteeringAction::Enqueue { message, mode } => {
-                if tx.send(message, mode).is_err() {
-                    let session_id = &self.session_id;
-                    let msg =
-                        format!("session `{session_id}` prompt is no longer accepting steering");
-                    return self
-                        .send_error_to(reply_to, id, RpcError::invalid_request(msg))
-                        .await;
-                }
-                if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
-                    return WriteStatus::Closed;
-                }
-                json!({})
-            }
-
-            SteeringAction::PopLast => {
-                if let Some((msg, _mode)) = tx.pop_last_user() {
-                    if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
-                        return WriteStatus::Closed;
-                    }
-                    let content = encode_user_content_blocks(msg.display_content());
-                    json!({ "message": { "content": content } })
-                } else {
-                    json!({ "message": Value::Null })
-                }
-            }
-
-            SteeringAction::Promote => {
-                let promoted = tx.promote_user_interrupt();
-                if promoted && self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
-                    return WriteStatus::Closed;
-                }
-                json!({ "promoted": promoted })
-            }
         };
 
         match id {
