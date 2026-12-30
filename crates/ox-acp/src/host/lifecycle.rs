@@ -20,7 +20,9 @@ use super::{DEFAULT_ACP_SESSION_TITLE, HostedSession, SessionHost};
 use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
 use crate::client_router::{AttachMode, AttachedClientRouter, SessionElicitationHandler};
 use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
-use crate::commands::build_session_commands;
+use crate::commands::{
+    available_commands_from_catalog, build_available_commands_update, build_session_commands,
+};
 use crate::config::{build_config_options, build_mode_state};
 use crate::event_bus::{ClientId, SessionEventBus};
 use crate::permissions::{PendingAcpPermission, permission_channel_with_router};
@@ -402,19 +404,17 @@ impl SessionHost {
             event_bus.subscribe_live(client.client_id, client.writer.clone(), drop_on_full);
         }
 
-        let now_ms = Timestamp::now().as_millisecond();
-        let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
-            workdir: session.agent().workdir().to_path_buf(),
-            tools: Arc::clone(session.agent().tools()),
-            title,
-            model: session.agent().config().model.clone(),
-            mode: session.agent().session_mode(),
-            is_running: false,
-            created_at_ms,
-            updated_at_ms: now_ms,
-            modes_json,
-            config_options_json,
-        }));
+        let runtime_meta = build_runtime_meta(
+            &session,
+            &command_catalog,
+            RuntimeMetaInit {
+                title,
+                initial_cost_micros,
+                created_at_ms,
+                modes_json,
+                config_options_json,
+            },
+        );
 
         let (team, team_event_rx) = session.take_team();
         let output_closed = self
@@ -454,6 +454,7 @@ impl SessionHost {
             session_lease,
             initial_cost_micros,
             client_session_caps,
+            daemon_mode: !self.config.single_connection_mode,
             try_claim_auto_close,
             on_exit: Some(on_exit),
         });
@@ -624,6 +625,40 @@ pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value,
     let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
     let config_options_json = serde_json::to_value(build_config_options(session))?;
     Ok((modes_json, config_options_json))
+}
+
+struct RuntimeMetaInit {
+    title: Option<String>,
+    initial_cost_micros: Option<i64>,
+    created_at_ms: i64,
+    modes_json: Value,
+    config_options_json: Value,
+}
+
+fn build_runtime_meta(
+    session: &AcpSession,
+    command_catalog: &HeadlessCommandCatalog,
+    init: RuntimeMetaInit,
+) -> Arc<Mutex<SessionRuntimeMeta>> {
+    let agent = session.agent();
+    let available_commands_update =
+        build_available_commands_update(&available_commands_from_catalog(command_catalog));
+    Arc::new(Mutex::new(SessionRuntimeMeta {
+        workdir: agent.workdir().to_path_buf(),
+        tools: Arc::clone(agent.tools()),
+        title: init.title,
+        model: agent.config().model.clone(),
+        mode: agent.session_mode(),
+        is_running: false,
+        created_at_ms: init.created_at_ms,
+        updated_at_ms: Timestamp::now().as_millisecond(),
+        latest_context_tokens: 0,
+        context_window: agent.config().context_window,
+        cumulative_cost_micros: init.initial_cost_micros,
+        modes_json: init.modes_json,
+        config_options_json: init.config_options_json,
+        available_commands_update,
+    }))
 }
 
 fn make_auto_close_claim_hook(

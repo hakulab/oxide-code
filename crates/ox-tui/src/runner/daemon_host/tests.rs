@@ -1856,3 +1856,25 @@ fn daemon_pending_steering_observer_and_reset_paths() {
         assert_eq!(app.pending_steering(), Vec::new());
     }
 }
+
+#[test]
+fn turn_complete_clears_busy_status_after_out_of_band_turn() {
+    assert_eq!(
+        translate_update(&json!({ "sessionUpdate": "turn_complete" })),
+        TranslatedSessionUpdate::TurnComplete {
+            session_id: "s1".to_owned(),
+        }
+    );
+
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::OutOfBandAgentEvent {
+            event: AgentEvent::TextDelta("background continuation".to_owned()),
+        },
+        &mut app,
+    );
+    assert!(app.is_busy());
+
+    _ = apply_daemon_host_event(DaemonHostEvent::TurnComplete, &mut app);
+    assert!(!app.is_busy());
+}

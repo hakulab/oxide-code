@@ -40,9 +40,9 @@ use super::{
     SessionWorker, WorkerControl, map_stop_reason, recv_team_event,
 };
 use crate::commands::{
-    build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
-    format_model_status, leading_prompt_text, replace_leading_text,
-    resolve_session_model_display_name, resolve_session_provider,
+    build_available_commands_update, build_plugin_command_context, build_session_commands,
+    format_effort_status, format_mode_status, format_model_status, leading_prompt_text,
+    replace_leading_text, resolve_session_model_display_name, resolve_session_provider,
 };
 use crate::config::{
     CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT, apply_config_option,
@@ -712,6 +712,7 @@ impl SessionWorker {
             Ok(outcome) => {
                 self.event_bus.set_committed_messages(self.messages.clone());
                 self.latest_context_tokens = 0;
+                self.sync_runtime_usage();
                 self.session.agent_mut().refresh_system_prompt();
                 let summary_chars = outcome.summary.chars().count();
                 let before = outcome.before_messages;
@@ -853,6 +854,7 @@ impl SessionWorker {
             }
             self.session.agent_mut().reset_context_fill();
             self.latest_context_tokens = 0;
+            self.sync_runtime_usage();
             self.event_bus.set_committed_messages(self.messages.clone());
             self.sync_runtime_meta();
         }
@@ -1187,11 +1189,9 @@ impl SessionWorker {
     pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
         let (catalog, available_commands) = build_session_commands(&self.session).await;
         self.command_catalog = catalog;
-        self.send_session_update(json!({
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": available_commands,
-        }))
-        .await
+        let update = build_available_commands_update(&available_commands);
+        lock_unpoisoned(&self.runtime_meta).available_commands_update = update.clone();
+        self.send_session_update(update).await
     }
 
     fn session_context_snapshot(&self) -> SessionContextSnapshot {

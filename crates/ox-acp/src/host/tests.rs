@@ -8,11 +8,15 @@ use anyhow::Result;
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use indoc::indoc;
-use ox_core::agent::AgentConfig;
+use ox_core::agent::{AgentConfig, steering_channel};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
 use ox_core::hooks::HookRunner;
-use ox_core::mailbox::AgentMailbox;
+use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+use ox_core::message::{
+    BackgroundNotification, ContentBlock, Message, MessageDisplay, SubagentNotification,
+    SubagentNotificationStatus,
+};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginCommand, PluginConfig,
@@ -3076,6 +3080,261 @@ async fn session_steering_validates_actions_and_rejects_idle_session() {
     )
     .await;
     assert_eq!(idle_promote["error"]["code"], json!(INVALID_REQUEST));
+
+    drop(writer);
+    drop(reader);
+    host_task.await.expect("join host task").expect("host ok");
+}
+
+fn mailbox_team_factory(
+    workdir: PathBuf,
+    wire: Arc<dyn Wire>,
+    mailbox: Arc<AgentMailbox>,
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+        let agent = AgentTestBuilder::new(cwd)
+            .wire(Arc::clone(&wire))
+            .build()
+            .with_permission_handler(req.permission_handler);
+        let (team_tx, team_rx) = mpsc::unbounded_channel();
+        let spawner =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(
+            TeamHandle::with_mailbox(spawner, Arc::clone(&mailbox)).with_event_sender(team_tx),
+        );
+        Ok(AcpSession::new(agent).with_team(team, team_rx))
+    }))
+}
+
+async fn open_initialized_daemon_session(
+    host: &Arc<SessionHost>,
+    cwd: &Path,
+) -> (
+    tokio::io::DuplexStream,
+    BufReader<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<Result<()>>,
+    String,
+) {
+    let (mut writer, mut reader, host_task) = spawn_test_connection(host, None);
+    let _init = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": { "session": { "notices": true, "team": true } }
+            }
+        }),
+    )
+    .await;
+    let created = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": cwd.display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    let initial_update = tokio::time::timeout(Duration::from_secs(2), read_test_frame(&mut reader))
+        .await
+        .expect("initial available_commands_update");
+    assert_eq!(
+        initial_update["params"]["update"]["sessionUpdate"],
+        json!("available_commands_update")
+    );
+    (writer, reader, host_task, session_id)
+}
+
+#[tokio::test]
+async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_turn() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (initial_tx, _initial_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, initial_tx);
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn(
+        "handled background result",
+    )]));
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        mailbox_team_factory(dir.path().to_path_buf(), wire, Arc::clone(&mailbox)),
+    );
+    let (writer, mut reader, host_task, session_id) =
+        open_initialized_daemon_session(&host, dir.path()).await;
+
+    let notification = BackgroundNotification::Subagent(SubagentNotification {
+        agent_name: "worker-1".to_owned(),
+        description: "scan".to_owned(),
+        status: SubagentNotificationStatus::Completed,
+        summary: "worker finished".to_owned(),
+        detail: "full details".to_owned(),
+    });
+    _ = mailbox
+        .send_background_notification("worker-1", ROOT_PEER_ID, "worker finished", notification)
+        .expect("send background notification");
+
+    let mut updates = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = read_test_frame(&mut reader).await;
+            if frame["method"] == "session/update" {
+                let update = frame["params"]["update"].clone();
+                let is_done = update["sessionUpdate"] == "turn_complete";
+                updates.push(update);
+                if is_done {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("idle root session should wake on mailbox notification and finish turn");
+
+    let user_chunk = updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "user_message_chunk")
+        .expect("user_message_chunk broadcast for mailbox turn");
+    assert_eq!(
+        user_chunk["display"]["kind"],
+        json!("background_notifications")
+    );
+    assert!(
+        user_chunk["content"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("worker finished")),
+        "unexpected mailbox user_message_chunk: {user_chunk}"
+    );
+    assert!(updates.iter().any(|u| {
+        u["sessionUpdate"] == "agent_message_chunk"
+            && u["content"]["text"] == json!("handled background result")
+    }));
+    assert_eq!(
+        updates.last().map(|u| &u["sessionUpdate"]),
+        Some(&json!("turn_complete"))
+    );
+    assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), Vec::new());
+
+    let persisted = lock_unpoisoned(&store)
+        .load_hydrated_active_messages(&session_id)
+        .expect("load persisted messages");
+    assert_eq!(persisted.len(), 2);
+    assert!(matches!(
+        persisted[0].content.first(),
+        Some(ContentBlock::Text { text }) if text.contains("worker finished")
+    ));
+    assert!(matches!(
+        persisted[0].display_metadata(),
+        Some(MessageDisplay::BackgroundNotifications { .. })
+    ));
+    assert_eq!(
+        persisted[1],
+        Message::assistant("handled background result")
+    );
+
+    drop(writer);
+    drop(reader);
+    host_task.await.expect("join host task").expect("host ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn daemon_mailbox_notification_during_close_exits_without_spurious_turn() {
+    struct GatedWire {
+        calls: Arc<AtomicUsize>,
+        started: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Wire for GatedWire {
+        async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            Ok(Box::pin(futures_util::stream::pending()))
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let wire_calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Notify::new());
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (initial_tx, _initial_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, initial_tx);
+
+    let wire: Arc<dyn Wire> = Arc::new(GatedWire {
+        calls: Arc::clone(&wire_calls),
+        started: Arc::clone(&started),
+    });
+    let host = SessionHost::new(
+        SessionHostConfig::daemon(1024 * 1024),
+        mailbox_team_factory(dir.path().to_path_buf(), wire, Arc::clone(&mailbox)),
+    );
+    let (mut writer, mut reader, host_task, session_id) =
+        open_initialized_daemon_session(&host, dir.path()).await;
+
+    write_test_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": "hold open" }]
+            }
+        }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("first turn should start");
+
+    _ = mailbox
+        .send("worker-1", ROOT_PEER_ID, "concurrent mail during close")
+        .expect("deliver concurrent mail");
+    write_test_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": SESSION_CLOSE_METHOD,
+            "params": { "sessionId": session_id }
+        }),
+    )
+    .await;
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = read_test_frame(&mut reader).await;
+            if frame.get("id") == Some(&json!(4)) {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("session/close response");
+    assert_eq!(closed["result"]["closed"], json!(true));
+    assert!(
+        mailbox
+            .send("worker-1", ROOT_PEER_ID, "late mail after close")
+            .is_err()
+    );
+    assert_eq!(wire_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.live_session_count(), 0);
 
     drop(writer);
     drop(reader);

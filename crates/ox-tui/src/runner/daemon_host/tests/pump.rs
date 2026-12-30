@@ -2879,3 +2879,78 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
 
     _ = res.host.finish().await;
 }
+
+#[tokio::test]
+async fn pump_emits_turn_complete_for_out_of_band_primary_turn_and_clears_busy() {
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            match req.method.as_str() {
+                "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+                "session/new" => send_ok(w, &req, default_session_payload("s-primary")).await,
+                SESSION_CONTEXT_METADATA_METHOD => {
+                    send_ok(w, &req, json!({})).await;
+                    send_update(w, "s-other", json!({ "sessionUpdate": "turn_complete" })).await;
+                    send_update(
+                        w,
+                        "s-primary",
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "daemon turn reply" }
+                        }),
+                    )
+                    .await;
+                    send_update(w, "s-primary", json!({ "sessionUpdate": "turn_complete" })).await;
+                }
+                "shutdown" => {
+                    send_ok(w, &req, json!({ "ok": true })).await;
+                    return false;
+                }
+                _ => send_ok(w, &req, json!({ "ok": true })).await,
+            }
+            true
+        })
+    });
+
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
+    let mut app = App::new("mock-model").with_daemon_mode(true);
+
+    let mut saw_text = false;
+    let mut saw_turn_complete = false;
+    while !saw_turn_complete {
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("daemon event timeout")
+            .expect("daemon event");
+        match &ev {
+            DaemonHostEvent::OutOfBandAgentEvent {
+                event: AgentEvent::TextDelta(text),
+            } if text == "daemon turn reply" => {
+                saw_text = true;
+            }
+            DaemonHostEvent::TurnComplete => {
+                assert!(
+                    saw_text,
+                    "TurnComplete from non-primary session must be filtered before primary text"
+                );
+                saw_turn_complete = true;
+            }
+            _ => {}
+        }
+        _ = apply_daemon_host_event(ev, &mut app);
+    }
+
+    assert!(
+        !app.is_busy(),
+        "TurnComplete must clear busy status to Idle"
+    );
+    _ = res.host.finish().await;
+}

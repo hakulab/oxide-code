@@ -97,6 +97,10 @@ pub(in crate::runner) fn apply_daemon_host_event(
             }
         }
 
+        DaemonHostEvent::TurnComplete => {
+            app.clear_busy_status();
+        }
+
         DaemonHostEvent::UsageUpdate {
             used_tokens,
             context_window,

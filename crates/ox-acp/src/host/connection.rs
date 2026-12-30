@@ -41,7 +41,7 @@ use crate::client_router::{
     AttachMode, AttachedClientRouter, ELICITATION_RPC_ID_PREFIX, PERMISSION_RPC_ID_PREFIX,
 };
 use crate::client_rpc::{CLIENT_RPC_ID_PREFIX, PendingClientRpcRegistry};
-use crate::commands::{AvailableCommand, build_session_commands};
+use crate::commands::{AvailableCommand, build_available_commands_update, build_session_commands};
 use crate::event_bus::{ClientId, ReplayMode, SessionEventBus};
 use crate::server::protocol::{
     AcpClientCapabilities, InitializeParams, SessionCancelParams, SessionInfo, SessionListParams,
@@ -1345,10 +1345,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         _ = event_bus
             .publish_update(
                 session_id,
-                json!({
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": available_commands,
-                }),
+                build_available_commands_update(available_commands),
             )
             .await;
     }
@@ -1561,6 +1558,11 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                             }),
                         )
                         .await?;
+                }
+                if !replay_history
+                    && let Some(update) = self.host.available_commands_update(session_id)
+                {
+                    _ = self.writer.send_session_update(session_id, update).await?;
                 }
             }
             Err(err) => {

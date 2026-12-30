@@ -4,14 +4,13 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
-use ox_core::message::{ContentBlock, Message, MessageDisplay, Role};
+use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::tools::ToolRegistry;
-use serde_json::json;
 
 use crate::permissions::format_tool_title;
 use crate::session_worker::{
-    InFlightToolCall, ToolCallStartInput, UpdateSink, encode_user_content_block,
-    publish_text_chunk, publish_tool_call_result, record_and_publish_tool_call_start,
+    InFlightToolCall, ToolCallStartInput, UpdateSink, publish_text_chunk, publish_tool_call_result,
+    publish_user_content_chunk, publish_user_message_chunks, record_and_publish_tool_call_start,
 };
 use crate::updates::build_tool_result_updates;
 use crate::writer::{OutboundWriter, WriteStatus};
@@ -43,18 +42,26 @@ async fn replay_message(
     message: &Message,
 ) -> Result<WriteStatus> {
     let sink = UpdateSink::Writer(writer);
+    if message.role == Role::User
+        && !message
+            .display_content()
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+    {
+        return Ok(publish_user_message_chunks(sink, session_id, message).await);
+    }
     let mut user_chunk_idx = 0usize;
     for block in message.display_content() {
         let status = match (message.role, block) {
             (Role::User, ContentBlock::Text { .. } | ContentBlock::Attachment { .. }) => {
-                replay_user_block(
-                    writer,
+                publish_user_content_chunk(
+                    sink,
                     session_id,
                     block,
                     message.display_metadata(),
                     &mut user_chunk_idx,
                 )
-                .await?
+                .await
             }
 
             (
@@ -123,31 +130,6 @@ async fn replay_message(
         }
     }
     Ok(WriteStatus::Written)
-}
-
-async fn replay_user_block(
-    writer: &OutboundWriter,
-    session_id: &str,
-    block: &ContentBlock,
-    display: Option<&MessageDisplay>,
-    chunk_idx: &mut usize,
-) -> Result<WriteStatus> {
-    let Some(content) = encode_user_content_block(block) else {
-        return Ok(WriteStatus::Written);
-    };
-    let mut update = json!({
-        "sessionUpdate": "user_message_chunk",
-        "content": content,
-    });
-    if *chunk_idx > 0 {
-        update["append"] = json!(true);
-    } else if let Some(display @ MessageDisplay::BackgroundNotifications { .. }) = display
-        && let Ok(display_value) = serde_json::to_value(display)
-    {
-        update["display"] = display_value;
-    }
-    *chunk_idx += 1;
-    writer.send_session_update(session_id, update).await
 }
 
 #[cfg(test)]

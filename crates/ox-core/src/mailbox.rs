@@ -229,6 +229,15 @@ impl AgentMailbox {
         }
     }
 
+    /// Returns the [`Notify`] handle woken on new mail for `peer_id`, if registered.
+    #[must_use]
+    pub fn peer_notify(&self, peer_id: &str) -> Option<Arc<Notify>> {
+        lock_unpoisoned(&self.inner)
+            .peers
+            .get(peer_id)
+            .map(|slot| Arc::clone(&slot.notify))
+    }
+
     /// Atomically replaces `peer_id`'s [`SteeringSender`] and replays any unread inbox messages
     /// onto it with [`SteeringMode::Queue`] while keeping them in the inbox until confirmed
     /// injected.

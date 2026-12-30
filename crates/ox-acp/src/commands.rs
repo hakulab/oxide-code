@@ -10,7 +10,7 @@ use ox_core::message::{ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginCommandContext;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::AcpSession;
 use crate::config::build_thought_level_config_option;
@@ -63,6 +63,15 @@ pub(crate) fn available_commands_from_catalog(
             }),
         })
         .collect()
+}
+
+/// Builds an ACP `available_commands_update` notification payload.
+#[must_use]
+pub(crate) fn build_available_commands_update(available_commands: &[AvailableCommand]) -> Value {
+    json!({
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": available_commands,
+    })
 }
 
 /// Builds the live [`HeadlessCommandCatalog`] and ACP `availableCommands` list for `session`

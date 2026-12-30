@@ -15,6 +15,8 @@ use ox_acp::{
     SessionHostConfig,
 };
 use ox_core::agent::{AgentConfig, SessionMode};
+use ox_core::catalog::ModelPricing;
+use ox_core::client::{ResponseEvent, StopReason, Usage};
 use ox_core::config::CompactionConfig;
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::plugin::{
@@ -22,8 +24,8 @@ use ox_core::plugin::{
 };
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool, TEST_MODEL, text_turn,
-    tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool, TEST_MODEL,
+    events_turn, text_turn, tool_call_turn,
 };
 use ox_core::tools::{Tool, ToolOutput, ToolRegistry};
 use ox_daemon::{
@@ -1432,4 +1434,315 @@ async fn wait_for_available_commands_update(client: &mut DaemonClient, session_i
             return;
         }
     }
+}
+
+async fn collect_snapshot_updates(client: &mut DaemonClient, session_id: &str) -> Vec<Value> {
+    let mut updates = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("snapshot replay frame timeout")
+            .expect("frame ok")
+            .expect("some frame");
+        if let DaemonFrame::Notification(n) = frame
+            && n.method == "session/update"
+            && let Some(params) = n.params
+            && params["sessionId"] == session_id
+        {
+            let update = params["update"].clone();
+            let done = update["sessionUpdate"] == "available_commands_update";
+            updates.push(update);
+            if done {
+                return updates;
+            }
+        }
+    }
+}
+
+async fn assert_no_pending_updates(client: &mut DaemonClient) {
+    // Round-trip a status RPC so any frames queued ahead of it on this client's writer are read
+    // and buffered before we assert the stream is quiet.
+    _ = client.status().await.expect("status fence");
+    let unexpected = tokio::time::timeout(Duration::from_millis(50), client.next_frame()).await;
+    assert!(
+        unexpected.is_err(),
+        "concurrently attached client must not receive duplicate attach updates: {unexpected:?}"
+    );
+}
+
+async fn attach_snapshot_updates(
+    socket_path: &std::path::Path,
+    session_id: &str,
+) -> (DaemonClient, Vec<Value>) {
+    let mut client = connect_ready(socket_path).await;
+    _ = client.initialize(None).await.expect("init observer");
+    let snap = client
+        .attach(session_id, DaemonAttachMode::Observer, None)
+        .await
+        .expect("snapshot attach");
+    assert_eq!(snap.replayed_from, "snapshot");
+    let updates = collect_snapshot_updates(&mut client, session_id).await;
+    (client, updates)
+}
+
+async fn run_prompt_through_turn_complete(
+    client: &mut DaemonClient,
+    session_id: &str,
+    prompt_text: &str,
+) {
+    let prompt_resp = client
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": prompt_text }]
+            }),
+        )
+        .await
+        .expect("session/prompt");
+    assert_eq!(prompt_resp["stopReason"], "end_turn");
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("turn_complete timeout")
+            .expect("frame ok")
+            .expect("some frame");
+        if let DaemonFrame::Notification(n) = frame
+            && n.method == "session/update"
+            && n.params
+                .as_ref()
+                .is_some_and(|p| p["update"]["sessionUpdate"] == "turn_complete")
+        {
+            return;
+        }
+    }
+}
+
+fn assert_snapshot_usage(updates: &[Value], expected_used: u64, expected_cost_usd: f64) {
+    let usage = updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "usage_update")
+        .expect("usage_update on snapshot attach");
+    assert_eq!(usage["used"], json!(expected_used));
+    assert_eq!(usage["size"], json!(128_000));
+    assert_eq!(usage["cost"]["currency"], json!("USD"));
+    assert!(
+        (usage["cost"]["amount"].as_f64().expect("cost amount") - expected_cost_usd).abs() < 1e-9,
+        "unexpected cost payload: {usage}"
+    );
+}
+
+async fn spawn_priced_compacting_daemon(
+    dir: &TempDir,
+) -> (
+    PathBuf,
+    Arc<ox_core::plugin::PluginClient>,
+    tokio::task::JoinHandle<Result<()>>,
+) {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let manifest: PluginManifest = serde_json::from_value(json!({
+        "name": "compactor",
+        "version": "0.1.0",
+        "protocol_version": 1,
+        "compaction": true,
+    }))
+    .expect("compactor manifest");
+    let compactor = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("compaction/compact", |_| {
+                ScriptedReply::Result(json!({ "summary": "compacted summary" }))
+            })
+            .connect()
+            .await
+            .expect("connect compactor plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![Arc::clone(&compactor)]));
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        dir,
+        Some(store),
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([
+                events_turn([
+                    ResponseEvent::Usage(Usage {
+                        input_tokens: 500,
+                        output_tokens: 250,
+                        reasoning_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                    }),
+                    ResponseEvent::TextDelta("first reply".to_owned()),
+                    ResponseEvent::Done(StopReason::EndTurn),
+                ]),
+                events_turn([
+                    ResponseEvent::Usage(Usage {
+                        input_tokens: 1_000,
+                        output_tokens: 500,
+                        reasoning_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                    }),
+                    ResponseEvent::TextDelta("second reply".to_owned()),
+                    ResponseEvent::Done(StopReason::EndTurn),
+                ]),
+            ]));
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            cfg.context_window = Some(128_000);
+            cfg.pricing = Some(ModelPricing {
+                input: 10.0,
+                output: 20.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            });
+            cfg.compaction = CompactionConfig {
+                enabled: true,
+                keep_recent_tokens: 0,
+                ..CompactionConfig::default()
+            };
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .config(cfg)
+                .build()
+                .with_plugins(Arc::clone(&plugins))
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        },
+    );
+    (socket_path, compactor, server_task)
+}
+
+#[tokio::test]
+async fn snapshot_attach_replays_usage_and_commands_without_broadcasting_duplicates() {
+    let dir = TempDir::new().expect("tempdir");
+    let (socket_path, compactor, server_task) = spawn_priced_compacting_daemon(&dir).await;
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+    wait_for_available_commands_update(&mut c1, &session_id).await;
+
+    let (mut c_empty, empty_updates) = attach_snapshot_updates(&socket_path, &session_id).await;
+    assert!(
+        !empty_updates
+            .iter()
+            .any(|u| u["sessionUpdate"] == "usage_update"),
+        "empty session attach must not emit usage_update: {empty_updates:?}"
+    );
+    let empty_cmds = empty_updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "available_commands_update")
+        .expect("available_commands_update on empty attach");
+    assert!(
+        empty_cmds["availableCommands"]
+            .as_array()
+            .is_some_and(|cmds| cmds.iter().any(|cmd| cmd["name"] == "compact"))
+    );
+    assert_no_pending_updates(&mut c1).await;
+    c_empty.close_connection().await.expect("close c_empty");
+
+    run_prompt_through_turn_complete(&mut c1, &session_id, "hello").await;
+    run_prompt_through_turn_complete(&mut c1, &session_id, "follow-up").await;
+
+    let (mut c_priced, priced_updates) = attach_snapshot_updates(&socket_path, &session_id).await;
+    assert_snapshot_usage(&priced_updates, 1_500, 0.03);
+    assert!(
+        priced_updates
+            .iter()
+            .any(|u| u["sessionUpdate"] == "available_commands_update")
+    );
+    assert_no_pending_updates(&mut c1).await;
+    c_priced.close_connection().await.expect("close c_priced");
+
+    let compacted = c1
+        .session_compact(&session_id, None)
+        .await
+        .expect("session/compact");
+    assert!(compacted.compacted, "expected compaction to succeed");
+
+    let (mut c_compacted, compacted_updates) =
+        attach_snapshot_updates(&socket_path, &session_id).await;
+    assert_snapshot_usage(&compacted_updates, 0, 0.03);
+    assert!(
+        compacted_updates
+            .iter()
+            .any(|u| u["sessionUpdate"] == "available_commands_update")
+    );
+
+    c_compacted.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("server exits")
+        .expect("join")
+        .expect("server ok");
+    _ = compactor.shutdown().await;
+}
+
+#[tokio::test]
+async fn daemon_status_attached_clients_excludes_unattached_status_probes() {
+    let dir = TempDir::new().expect("tempdir");
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            let agent = AgentTestBuilder::new(&workdir)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    assert!(created["sessionId"].is_string());
+
+    let mut probe = connect_ready(&socket_path).await;
+    let status_attached = probe.status().await.expect("status while c1 attached");
+    assert_eq!(status_attached.live_sessions, 1);
+    assert_eq!(status_attached.attached_clients, 1);
+
+    c1.close_connection().await.expect("close c1");
+    drop(c1);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let status_after = probe.status().await.expect("status after c1 disconnect");
+        assert_eq!(status_after.live_sessions, 1);
+        if status_after.attached_clients == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected attached_clients to drop to 0 after c1 disconnected, got {}",
+            status_after.attached_clients
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    probe.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("server exits")
+        .expect("join")
+        .expect("server ok");
 }

@@ -6,7 +6,8 @@ use futures_util::stream;
 use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, DetachHandle,
-    PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
+    PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, SteeringOrigin,
+    steering_channel,
 };
 use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
@@ -31,8 +32,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::{
     ActiveTurnState, ClientSessionCapabilities, CompactReplyMode, CompletedPromptTurn,
-    InFlightCommandRegistry, PromptOutcome, QueuedPrompt, QueuedWork, SessionCommand,
-    SessionRuntimeMeta, SessionWorker, SteeringAction, WorkerControl,
+    FinishPromptTurn, InFlightCommandRegistry, PromptOutcome, QueuedPrompt, QueuedWork,
+    SessionCommand, SessionRuntimeMeta, SessionWorker, SteeringAction, WorkerControl,
     encode_user_attachment_content,
 };
 use crate::AcpSession;
@@ -101,10 +102,14 @@ fn make_worker(
         is_running: false,
         created_at_ms: 0,
         updated_at_ms: 0,
+        latest_context_tokens: 0,
+        context_window: session.agent().config().context_window,
+        cumulative_cost_micros: None,
         modes_json: serde_json::to_value(crate::config::build_mode_state(session.agent()))
             .expect("modes json"),
         config_options_json: serde_json::to_value(crate::config::build_config_options(&session))
             .expect("config options json"),
+        available_commands_update: crate::commands::build_available_commands_update(&[]),
     }));
     let worker = SessionWorker {
         session_id: session_id.to_owned(),
@@ -113,6 +118,8 @@ fn make_worker(
         permission_rx,
         team: None,
         team_event_rx: None,
+        mailbox_notify: None,
+        daemon_mode: false,
         cumulative_usage: Usage::default(),
         cumulative_cost_micros: None,
         latest_context_tokens: 0,
@@ -167,11 +174,14 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
 
     let exit = worker
         .finish_prompt_turn(
-            Some(json!(1)),
-            &writer,
-            0,
-            0,
-            Message::user("hello"),
+            FinishPromptTurn {
+                id: Some(json!(1)),
+                reply_to: Some(&writer),
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("hello"),
+                origin: SteeringOrigin::User,
+            },
             CompletedPromptTurn {
                 stop_reason: "end_turn",
                 final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
@@ -199,11 +209,14 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
 
     let exit = worker
         .finish_prompt_turn(
-            Some(json!(2)),
-            &writer,
-            0,
-            0,
-            Message::user("cancelled prompt"),
+            FinishPromptTurn {
+                id: Some(json!(2)),
+                reply_to: Some(&writer),
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("cancelled prompt"),
+                origin: SteeringOrigin::User,
+            },
             CompletedPromptTurn {
                 stop_reason: "cancelled",
                 final_messages: Some(vec![Message::user("cancelled prompt")]),
@@ -222,7 +235,7 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
     assert_eq!(lines[0]["result"]["stopReason"], json!("cancelled"));
 
     worker
-        .persist_submitted_user_message(Message::user("fallback user"))
+        .persist_submitted_user_message(Message::user("fallback user"), SteeringOrigin::User)
         .await;
     assert_eq!(
         worker.messages.last(),
@@ -483,7 +496,7 @@ async fn reload_session_messages_replaces_cached_messages_from_store() {
     );
 
     worker
-        .reload_session_messages(Message::user("fallback"))
+        .reload_session_messages(Message::user("fallback"), SteeringOrigin::User)
         .await;
 
     assert_eq!(
@@ -507,7 +520,10 @@ async fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_
         false,
     );
     ephemeral
-        .reload_session_messages(Message::user("prompt after compaction"))
+        .reload_session_messages(
+            Message::user("prompt after compaction"),
+            SteeringOrigin::User,
+        )
         .await;
     assert_eq!(
         ephemeral.messages,
@@ -544,7 +560,7 @@ async fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_
     let (mut backed, _cmd_tx2, _, _, _) =
         make_worker(dir.path(), "s-corrupt", Vec::new(), Some(store), false);
     backed
-        .reload_session_messages(Message::user("preserved on error"))
+        .reload_session_messages(Message::user("preserved on error"), SteeringOrigin::User)
         .await;
     assert_eq!(backed.messages, vec![Message::user("preserved on error")]);
 }
@@ -2394,11 +2410,14 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
     assert!(
         !worker
             .finish_prompt_turn(
-                Some(json!(2)),
-                &writer,
-                0,
-                0,
-                Message::user("blocked prompt"),
+                FinishPromptTurn {
+                    id: Some(json!(2)),
+                    reply_to: Some(&writer),
+                    pre_turn_len: 0,
+                    session_close_count_before: 0,
+                    user_message: Message::user("blocked prompt"),
+                    origin: SteeringOrigin::User,
+                },
                 done,
             )
             .await

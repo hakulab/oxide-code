@@ -35,6 +35,7 @@ use crate::event_bus::{ClientId, ReplayMode, ReplayStrategy, SessionEventBus};
 use crate::server::protocol::AcpClientCapabilities;
 use crate::server::replay::replay_session_history;
 use crate::session_worker::{QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta};
+use crate::updates::build_usage_update;
 use crate::writer::{OutboundWriter, WriteStatus, run_writer_loop_until};
 
 const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
@@ -344,6 +345,30 @@ impl SessionHost {
     /// Returns the number of currently connected clients.
     pub fn connected_client_count(&self) -> usize {
         lock_unpoisoned(&self.state).client_attachments.len()
+    }
+
+    /// Returns the number of connected clients currently attached to at least one live session.
+    #[must_use]
+    pub fn attached_client_count(&self) -> usize {
+        lock_unpoisoned(&self.state)
+            .client_attachments
+            .values()
+            .filter(|sessions| !sessions.is_empty())
+            .count()
+    }
+
+    pub(super) fn available_commands_update(&self, session_id: &str) -> Option<Value> {
+        let runtime_meta = {
+            let guard = lock_unpoisoned(&self.state);
+            guard
+                .sessions
+                .get(session_id)
+                .map(|hosted| Arc::clone(&hosted.runtime_meta))
+        }?;
+        let update = lock_unpoisoned(&runtime_meta)
+            .available_commands_update
+            .clone();
+        Some(update)
     }
 
     /// Lists summaries of all live sessions, optionally filtered by working directory.
@@ -706,6 +731,37 @@ impl SessionHost {
                         ));
                     }
                 }
+                let (
+                    latest_context_tokens,
+                    context_window,
+                    cumulative_cost_micros,
+                    available_commands_update,
+                ) = {
+                    let meta = lock_unpoisoned(runtime_meta);
+                    (
+                        meta.latest_context_tokens,
+                        meta.context_window,
+                        meta.cumulative_cost_micros,
+                        meta.available_commands_update.clone(),
+                    )
+                };
+                if latest_context_tokens > 0 || cumulative_cost_micros.is_some() {
+                    let usage_update = build_usage_update(
+                        latest_context_tokens,
+                        context_window,
+                        cumulative_cost_micros,
+                    );
+                    send_snapshot_update(writer, event_bus, client_id, session_id, usage_update)
+                        .await?;
+                }
+                send_snapshot_update(
+                    writer,
+                    event_bus,
+                    client_id,
+                    session_id,
+                    available_commands_update,
+                )
+                .await?;
                 Ok("snapshot")
             }
         }
@@ -821,6 +877,30 @@ impl SessionHost {
 
     fn retire_task(&self, session_id: String, join: JoinHandle<()>) {
         lock_unpoisoned(&self.state).retire_task(session_id, join);
+    }
+}
+
+async fn send_snapshot_update(
+    writer: &OutboundWriter,
+    event_bus: &SessionEventBus,
+    client_id: ClientId,
+    session_id: &str,
+    update: Value,
+) -> std::result::Result<(), RpcError> {
+    match writer.send_session_update(session_id, update).await {
+        Ok(WriteStatus::Written) => Ok(()),
+        Ok(WriteStatus::Closed) => {
+            event_bus.unsubscribe(client_id);
+            Err(RpcError::internal_error(
+                "client stream closed during snapshot replay",
+            ))
+        }
+        Err(err) => {
+            event_bus.unsubscribe(client_id);
+            Err(RpcError::internal_error(format!(
+                "failed to replay session snapshot: {err}"
+            )))
+        }
     }
 }
 

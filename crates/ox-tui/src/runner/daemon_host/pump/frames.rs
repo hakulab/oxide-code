@@ -178,6 +178,12 @@ impl DaemonPump {
                 commands,
             } => self.send_primary(&session_id, DaemonHostEvent::AvailableCommands(commands)),
 
+            TranslatedSessionUpdate::TurnComplete { session_id } => {
+                if !self.active_turn_streams.contains_key(&session_id) {
+                    self.send_primary(&session_id, DaemonHostEvent::TurnComplete);
+                }
+            }
+
             TranslatedSessionUpdate::Ignored => {}
         }
     }
