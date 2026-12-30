@@ -44,13 +44,13 @@ Package roots follow these rules:
 
 ```toml title="package.toml"
 name = "default"
-version = "0.4.0-rc.2"
+version = "0.4.0"
 description = "Official bundled resources for oxide-code"
 license = "MIT"
 authors = ["hakulab"]
 homepage = "https://ox.hakula.xyz"
 repository = "https://github.com/hakulab/oxide-code"
-min_ox_version = "0.4.0-rc.1"
+min_ox_version = "0.4.0"
 ```
 
 All fields are optional, and unknown keys are ignored for forward compatibility:
