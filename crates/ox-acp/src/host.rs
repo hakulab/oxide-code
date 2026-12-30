@@ -699,7 +699,7 @@ impl SessionHost {
                         let meta = lock_unpoisoned(runtime_meta);
                         (Arc::clone(&meta.tools), meta.workdir.clone())
                     };
-                    match replay_session_history(
+                    if replay_session_history(
                         writer,
                         session_id,
                         &tools,
@@ -707,20 +707,12 @@ impl SessionHost {
                         &committed_messages,
                     )
                     .await
+                        == WriteStatus::Closed
                     {
-                        Ok(WriteStatus::Written) => {}
-                        Ok(WriteStatus::Closed) => {
-                            event_bus.unsubscribe(client_id);
-                            return Err(RpcError::internal_error(
-                                "client stream closed during snapshot replay",
-                            ));
-                        }
-                        Err(err) => {
-                            event_bus.unsubscribe(client_id);
-                            return Err(RpcError::internal_error(format!(
-                                "failed to replay session snapshot: {err}"
-                            )));
-                        }
+                        event_bus.unsubscribe(client_id);
+                        return Err(RpcError::internal_error(
+                            "client stream closed during snapshot replay",
+                        ));
                     }
                 }
                 for (_, frame) in in_flight_frames {
@@ -880,30 +872,6 @@ impl SessionHost {
     }
 }
 
-async fn send_snapshot_update(
-    writer: &OutboundWriter,
-    event_bus: &SessionEventBus,
-    client_id: ClientId,
-    session_id: &str,
-    update: Value,
-) -> std::result::Result<(), RpcError> {
-    match writer.send_session_update(session_id, update).await {
-        Ok(WriteStatus::Written) => Ok(()),
-        Ok(WriteStatus::Closed) => {
-            event_bus.unsubscribe(client_id);
-            Err(RpcError::internal_error(
-                "client stream closed during snapshot replay",
-            ))
-        }
-        Err(err) => {
-            event_bus.unsubscribe(client_id);
-            Err(RpcError::internal_error(format!(
-                "failed to replay session snapshot: {err}"
-            )))
-        }
-    }
-}
-
 fn canonical_workdir(path: &Path) -> String {
     SessionStore::normalize_working_dir(&path.display().to_string())
 }
@@ -932,6 +900,30 @@ async fn send_enqueue_prompt(
         })
         .ok()?;
     delivery_rx.await.ok()
+}
+
+async fn send_snapshot_update(
+    writer: &OutboundWriter,
+    event_bus: &SessionEventBus,
+    client_id: ClientId,
+    session_id: &str,
+    update: Value,
+) -> std::result::Result<(), RpcError> {
+    match writer.send_session_update(session_id, update).await {
+        Ok(WriteStatus::Written) => Ok(()),
+        Ok(WriteStatus::Closed) => {
+            event_bus.unsubscribe(client_id);
+            Err(RpcError::internal_error(
+                "client stream closed during snapshot replay",
+            ))
+        }
+        Err(err) => {
+            event_bus.unsubscribe(client_id);
+            Err(RpcError::internal_error(format!(
+                "failed to replay session snapshot: {err}"
+            )))
+        }
+    }
 }
 
 #[cfg(test)]

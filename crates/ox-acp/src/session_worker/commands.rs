@@ -40,9 +40,9 @@ use super::{
     SessionWorker, WorkerControl, map_stop_reason, recv_team_event,
 };
 use crate::commands::{
-    build_available_commands_update, build_plugin_command_context, build_session_commands,
-    format_effort_status, format_mode_status, format_model_status, leading_prompt_text,
-    replace_leading_text, resolve_session_model_display_name, resolve_session_provider,
+    build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
+    format_model_status, leading_prompt_text, replace_leading_text,
+    resolve_session_model_display_name, resolve_session_provider,
 };
 use crate::config::{
     CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT, apply_config_option,
@@ -1187,9 +1187,8 @@ impl SessionWorker {
     }
 
     pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
-        let (catalog, available_commands) = build_session_commands(&self.session).await;
+        let (catalog, update) = build_session_commands(&self.session).await;
         self.command_catalog = catalog;
-        let update = build_available_commands_update(&available_commands);
         lock_unpoisoned(&self.runtime_meta).available_commands_update = update.clone();
         self.send_session_update(update).await
     }

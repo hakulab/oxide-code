@@ -35,6 +35,11 @@ where
         state.daemon_event_rx = None;
         return Ok(LoopControl::Continue);
     };
+    if matches!(event, DaemonHostEvent::TurnComplete)
+        && (state.active_turn.stream.is_some() || state.active_manual_compact.is_active())
+    {
+        return Ok(LoopControl::Continue);
+    }
     if matches!(event, DaemonHostEvent::SteeringQueueUpdated { .. }) {
         while let Some(maybe_agent) = state
             .active_turn
@@ -98,7 +103,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
         }
 
         DaemonHostEvent::TurnComplete => {
-            app.clear_busy_status();
+            app.finish_out_of_band_daemon_turn();
         }
 
         DaemonHostEvent::UsageUpdate {

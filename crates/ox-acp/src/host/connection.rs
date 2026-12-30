@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 
 use super::lifecycle::{
     BuiltSessionRequest, InitialClientAttach, SessionActivationGuard, SessionRegistration,
-    attach_terminal_shutdown, serialize_session_ui_state,
+    SessionUiSnapshot, attach_terminal_shutdown, serialize_session_ui_state,
 };
 use super::{
     AttachClientArgs, ConnectionContext, DEFAULT_ACP_SESSION_TITLE, ExtraMethodHandler,
@@ -41,8 +41,8 @@ use crate::client_router::{
     AttachMode, AttachedClientRouter, ELICITATION_RPC_ID_PREFIX, PERMISSION_RPC_ID_PREFIX,
 };
 use crate::client_rpc::{CLIENT_RPC_ID_PREFIX, PendingClientRpcRegistry};
-use crate::commands::{AvailableCommand, build_available_commands_update, build_session_commands};
-use crate::event_bus::{ClientId, ReplayMode, SessionEventBus};
+use crate::commands::build_session_commands;
+use crate::event_bus::{ClientId, ReplayMode};
 use crate::server::protocol::{
     AcpClientCapabilities, InitializeParams, SessionCancelParams, SessionInfo, SessionListParams,
     SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
@@ -1290,15 +1290,19 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     ) -> Result<()> {
         let session_id = reg.session_id.clone();
         let (modes_json, config_options_json) = serialize_session_ui_state(&reg.session)?;
-        let (command_catalog, available_commands) = build_session_commands(&reg.session).await;
+        let (command_catalog, available_commands_update) =
+            build_session_commands(&reg.session).await;
 
         let Some(registered) = self
             .host
             .register_session(
                 reg,
                 command_catalog,
-                modes_json.clone(),
-                config_options_json.clone(),
+                SessionUiSnapshot {
+                    modes_json: modes_json.clone(),
+                    config_options_json: config_options_json.clone(),
+                    available_commands_update: available_commands_update.clone(),
+                },
                 Some(InitialClientAttach {
                     client_id: self.client_id,
                     writer: &self.writer,
@@ -1331,23 +1335,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             };
             _ = self.writer.send_result(id, result).await?;
         }
-        self.send_available_commands_update(&event_bus, &session_id, &available_commands)
+        _ = event_bus
+            .publish_update(&session_id, available_commands_update)
             .await;
         Ok(())
-    }
-
-    async fn send_available_commands_update(
-        &self,
-        event_bus: &SessionEventBus,
-        session_id: &str,
-        available_commands: &[AvailableCommand],
-    ) {
-        _ = event_bus
-            .publish_update(
-                session_id,
-                build_available_commands_update(available_commands),
-            )
-            .await;
     }
 
     async fn open_persisted_session(
@@ -1471,18 +1462,11 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         if replay_history {
             let tools = Arc::clone(session.agent().tools());
             let workdir = session.agent().workdir().to_path_buf();
-            match replay_session_history(&self.writer, &session_id, &tools, &workdir, &messages)
-                .await
+            if replay_session_history(&self.writer, &session_id, &tools, &workdir, &messages).await
+                == WriteStatus::Closed
             {
-                Ok(WriteStatus::Written) => {}
-                Ok(WriteStatus::Closed) => {
-                    session.run_shutdown().await;
-                    return Ok(());
-                }
-                Err(err) => {
-                    session.run_shutdown().await;
-                    return Err(err);
-                }
+                session.run_shutdown().await;
+                return Ok(());
             }
         }
 

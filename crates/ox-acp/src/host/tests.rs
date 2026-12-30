@@ -3086,76 +3086,6 @@ async fn session_steering_validates_actions_and_rejects_idle_session() {
     host_task.await.expect("join host task").expect("host ok");
 }
 
-fn mailbox_team_factory(
-    workdir: PathBuf,
-    wire: Arc<dyn Wire>,
-    mailbox: Arc<AgentMailbox>,
-) -> Arc<dyn SessionFactory> {
-    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
-        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
-        let agent = AgentTestBuilder::new(cwd)
-            .wire(Arc::clone(&wire))
-            .build()
-            .with_permission_handler(req.permission_handler);
-        let (team_tx, team_rx) = mpsc::unbounded_channel();
-        let spawner =
-            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
-        let team = Arc::new(
-            TeamHandle::with_mailbox(spawner, Arc::clone(&mailbox)).with_event_sender(team_tx),
-        );
-        Ok(AcpSession::new(agent).with_team(team, team_rx))
-    }))
-}
-
-async fn open_initialized_daemon_session(
-    host: &Arc<SessionHost>,
-    cwd: &Path,
-) -> (
-    tokio::io::DuplexStream,
-    BufReader<tokio::io::DuplexStream>,
-    tokio::task::JoinHandle<Result<()>>,
-    String,
-) {
-    let (mut writer, mut reader, host_task) = spawn_test_connection(host, None);
-    let _init = send_test_rpc(
-        &mut writer,
-        &mut reader,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": 1,
-                "clientCapabilities": { "session": { "notices": true, "team": true } }
-            }
-        }),
-    )
-    .await;
-    let created = send_test_rpc(
-        &mut writer,
-        &mut reader,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": { "cwd": cwd.display().to_string() }
-        }),
-    )
-    .await;
-    let session_id = created["result"]["sessionId"]
-        .as_str()
-        .expect("sessionId")
-        .to_owned();
-    let initial_update = tokio::time::timeout(Duration::from_secs(2), read_test_frame(&mut reader))
-        .await
-        .expect("initial available_commands_update");
-    assert_eq!(
-        initial_update["params"]["update"]["sessionUpdate"],
-        json!("available_commands_update")
-    );
-    (writer, reader, host_task, session_id)
-}
-
 #[tokio::test]
 async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_turn() {
     let dir = TempDir::new().expect("tempdir");
@@ -3166,14 +3096,22 @@ async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_tur
     let (initial_tx, _initial_rx) = steering_channel();
     _ = mailbox.register(ROOT_PEER_ID, initial_tx);
 
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn(
-        "handled background result",
-    )]));
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        text_turn("handled background result"),
+        text_turn("handled plain peer mail"),
+    ]));
+    // A blocking `UserPromptSubmit` hook proves `PeerMail` propagates `SteeringOrigin::PeerMail`
+    // even for plain peer messages without `BackgroundNotifications` metadata.
     let mut cfg = SessionHostConfig::daemon(1024 * 1024);
     cfg.session_store = Some(Arc::clone(&store));
     let host = SessionHost::new(
         cfg,
-        mailbox_team_factory(dir.path().to_path_buf(), wire, Arc::clone(&mailbox)),
+        mailbox_team_factory(
+            dir.path().to_path_buf(),
+            wire,
+            Arc::clone(&mailbox),
+            Some(blocking_user_prompt_submit_hooks()),
+        ),
     );
     let (writer, mut reader, host_task, session_id) =
         open_initialized_daemon_session(&host, dir.path()).await;
@@ -3189,23 +3127,7 @@ async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_tur
         .send_background_notification("worker-1", ROOT_PEER_ID, "worker finished", notification)
         .expect("send background notification");
 
-    let mut updates = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let frame = read_test_frame(&mut reader).await;
-            if frame["method"] == "session/update" {
-                let update = frame["params"]["update"].clone();
-                let is_done = update["sessionUpdate"] == "turn_complete";
-                updates.push(update);
-                if is_done {
-                    break;
-                }
-            }
-        }
-    })
-    .await
-    .expect("idle root session should wake on mailbox notification and finish turn");
-
+    let updates = read_updates_through_turn_complete(&mut reader).await;
     let user_chunk = updates
         .iter()
         .find(|u| u["sessionUpdate"] == "user_message_chunk")
@@ -3230,10 +3152,28 @@ async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_tur
     );
     assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), Vec::new());
 
+    // Plain peer mail without `BackgroundNotifications` must also bypass `UserPromptSubmit` hooks
+    // and preserve the default untitled session state.
+    _ = mailbox
+        .send("worker-2", ROOT_PEER_ID, "plain peer ping")
+        .expect("send plain peer mail");
+    let plain_updates = read_updates_through_turn_complete(&mut reader).await;
+    assert!(plain_updates.iter().any(|u| {
+        u["sessionUpdate"] == "agent_message_chunk"
+            && u["content"]["text"] == json!("handled plain peer mail")
+    }));
+
+    assert_eq!(host.list_live_sessions(None)[0].title, None);
+    let record = lock_unpoisoned(&store)
+        .get_session(&session_id)
+        .expect("get session")
+        .expect("session record");
+    assert_eq!(record.title, super::DEFAULT_ACP_SESSION_TITLE);
+
     let persisted = lock_unpoisoned(&store)
         .load_hydrated_active_messages(&session_id)
         .expect("load persisted messages");
-    assert_eq!(persisted.len(), 2);
+    assert_eq!(persisted.len(), 4);
     assert!(matches!(
         persisted[0].content.first(),
         Some(ContentBlock::Text { text }) if text.contains("worker finished")
@@ -3246,6 +3186,7 @@ async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_tur
         persisted[1],
         Message::assistant("handled background result")
     );
+    assert_eq!(persisted[3], Message::assistant("handled plain peer mail"));
 
     drop(writer);
     drop(reader);
@@ -3282,7 +3223,7 @@ async fn daemon_mailbox_notification_during_close_exits_without_spurious_turn() 
     });
     let host = SessionHost::new(
         SessionHostConfig::daemon(1024 * 1024),
-        mailbox_team_factory(dir.path().to_path_buf(), wire, Arc::clone(&mailbox)),
+        mailbox_team_factory(dir.path().to_path_buf(), wire, Arc::clone(&mailbox), None),
     );
     let (mut writer, mut reader, host_task, session_id) =
         open_initialized_daemon_session(&host, dir.path()).await;
@@ -3339,4 +3280,264 @@ async fn daemon_mailbox_notification_during_close_exits_without_spurious_turn() 
     drop(writer);
     drop(reader);
     host_task.await.expect("join host task").expect("host ok");
+}
+
+#[tokio::test]
+async fn live_session_resume_and_post_refresh_snapshot_attach_emit_latest_commands() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let refreshed = Arc::new(AtomicBool::new(false));
+    let (plugin, factory) =
+        dynamic_command_plugin_factory(dir.path().to_path_buf(), Arc::clone(&refreshed)).await;
+
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(store);
+    let host = SessionHost::new(cfg, factory);
+    let cwd_str = dir.path().display().to_string();
+
+    let (w1, mut r1, t1, session_id) = open_initialized_daemon_session(&host, dir.path()).await;
+
+    // Live `session/resume` emits `available_commands_update` directly to the resuming client.
+    let (mut w2, mut r2, t2) = spawn_test_connection(&host, None);
+    _ = send_test_rpc(
+        &mut w2,
+        &mut r2,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .await;
+    let resumed = send_test_rpc(
+        &mut w2,
+        &mut r2,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/resume",
+            "params": { "sessionId": session_id, "cwd": cwd_str }
+        }),
+    )
+    .await;
+    assert!(resumed.get("result").is_some(), "resume failed: {resumed}");
+    let resume_cmds = read_available_commands_update(&mut r2).await;
+    assert!(
+        resume_cmds.iter().any(|name| name == "demo:ping"),
+        "expected demo:ping on live session/resume: {resume_cmds:?}"
+    );
+
+    // Refresh commands on the live worker, then verify a snapshot attach (`session/load`) sees
+    // the updated command catalog.
+    refreshed.store(true, Ordering::Release);
+    host.refresh_all_commands();
+    let refreshed_cmds = read_available_commands_update(&mut r1).await;
+    assert!(
+        refreshed_cmds.iter().any(|name| name == "demo:pong"),
+        "expected demo:pong after refresh_all_commands: {refreshed_cmds:?}"
+    );
+
+    let (mut w3, mut r3, t3) = spawn_test_connection(&host, None);
+    _ = send_test_rpc(
+        &mut w3,
+        &mut r3,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .await;
+    write_test_rpc(
+        &mut w3,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/load",
+            "params": { "sessionId": session_id, "cwd": cwd_str }
+        }),
+    )
+    .await;
+    let load_cmds = read_available_commands_update(&mut r3).await;
+    assert!(
+        load_cmds.iter().any(|name| name == "demo:pong"),
+        "expected refreshed demo:pong on snapshot attach: {load_cmds:?}"
+    );
+    assert!(
+        !load_cmds.iter().any(|name| name == "demo:ping"),
+        "stale demo:ping must not remain after refresh: {load_cmds:?}"
+    );
+
+    drop((w1, r1, w2, r2, w3, r3));
+    t1.await.expect("join t1").expect("t1 ok");
+    t2.await.expect("join t2").expect("t2 ok");
+    t3.await.expect("join t3").expect("t3 ok");
+    host.shutdown_all().await;
+    _ = plugin.shutdown().await;
+}
+
+fn blocking_user_prompt_submit_hooks() -> HookRunner {
+    HookRunner::new(vec![ox_core::hooks::HookConfig {
+        event: ox_core::hooks::HookEvent::UserPromptSubmit,
+        matchers: Vec::new(),
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "printf '%s' '{\"decision\":\"block\",\"reason\":\"user prompts blocked\"}'".to_owned(),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: ox_core::hooks::HookErrorPolicy::default(),
+    }])
+}
+
+async fn dynamic_command_plugin_factory(
+    workdir: PathBuf,
+    refreshed: Arc<AtomicBool>,
+) -> (Arc<PluginClient>, Arc<dyn SessionFactory>) {
+    let manifest: PluginManifest = serde_json::from_value(json!({
+        "name": "demo",
+        "version": "0.1.0",
+        "protocol_version": 1,
+        "commands": [{ "name": "ping", "description": "initial command" }],
+    }))
+    .expect("manifest");
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("command/list", move |_| {
+                let name = if refreshed.load(Ordering::Acquire) {
+                    "pong"
+                } else {
+                    "ping"
+                };
+                ox_core::test_support::ScriptedReply::Result(json!({
+                    "commands": [{ "name": name, "description": "dynamic command" }]
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![Arc::clone(&plugin)]));
+    let factory: Arc<dyn SessionFactory> =
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+            let agent = AgentTestBuilder::new(cwd)
+                .build()
+                .with_plugins(Arc::clone(&plugins))
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }));
+    (plugin, factory)
+}
+
+fn mailbox_team_factory(
+    workdir: PathBuf,
+    wire: Arc<dyn Wire>,
+    mailbox: Arc<AgentMailbox>,
+    hooks: Option<HookRunner>,
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+        let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+        let mut agent = AgentTestBuilder::new(cwd)
+            .wire(Arc::clone(&wire))
+            .build()
+            .with_permission_handler(req.permission_handler);
+        if let Some(hooks) = hooks.clone() {
+            agent = agent.with_hooks(hooks);
+        }
+        let (team_tx, team_rx) = mpsc::unbounded_channel();
+        let spawner =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(
+            TeamHandle::with_mailbox(spawner, Arc::clone(&mailbox)).with_event_sender(team_tx),
+        );
+        Ok(AcpSession::new(agent).with_team(team, team_rx))
+    }))
+}
+
+async fn open_initialized_daemon_session(
+    host: &Arc<SessionHost>,
+    cwd: &Path,
+) -> (
+    tokio::io::DuplexStream,
+    BufReader<tokio::io::DuplexStream>,
+    tokio::task::JoinHandle<Result<()>>,
+    String,
+) {
+    let (mut writer, mut reader, host_task) = spawn_test_connection(host, None);
+    _ = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": { "session": { "notices": true, "team": true } }
+            }
+        }),
+    )
+    .await;
+    let created = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": cwd.display().to_string() }
+        }),
+    )
+    .await;
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    let initial_update = tokio::time::timeout(Duration::from_secs(2), read_test_frame(&mut reader))
+        .await
+        .expect("initial available_commands_update");
+    assert_eq!(
+        initial_update["params"]["update"]["sessionUpdate"],
+        json!("available_commands_update")
+    );
+    (writer, reader, host_task, session_id)
+}
+
+async fn read_updates_through_turn_complete(
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+) -> Vec<Value> {
+    let mut updates = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = read_test_frame(reader).await;
+            if frame["method"] == "session/update" {
+                let update = frame["params"]["update"].clone();
+                let is_done = update["sessionUpdate"] == "turn_complete";
+                updates.push(update);
+                if is_done {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("session should emit updates through turn_complete");
+    updates
+}
+
+async fn read_available_commands_update(
+    reader: &mut BufReader<tokio::io::DuplexStream>,
+) -> Vec<String> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let frame = read_test_frame(reader).await;
+            if frame["method"] == "session/update"
+                && frame["params"]["update"]["sessionUpdate"] == "available_commands_update"
+            {
+                return frame["params"]["update"]["availableCommands"]
+                    .as_array()
+                    .expect("availableCommands array")
+                    .iter()
+                    .filter_map(|cmd| cmd["name"].as_str().map(str::to_owned))
+                    .collect();
+            }
+        }
+    })
+    .await
+    .expect("available_commands_update timeout")
 }

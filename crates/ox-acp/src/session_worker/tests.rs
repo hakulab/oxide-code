@@ -3251,3 +3251,154 @@ async fn stream_steering_injected_and_rejected_sync_published_queue() {
         );
     }
 }
+
+#[tokio::test]
+async fn out_of_band_error_and_persist_error_emit_warning_notice_and_turn_complete() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let (mut worker, _cmd_tx, mut out_rx, (writer, client_router), _) =
+        make_worker(dir.path(), "s-missing-oob", Vec::new(), Some(store), false);
+    worker.daemon_mode = true;
+    client_router.attach_initial(
+        1,
+        AttachMode::Interactive,
+        writer,
+        AcpClientCapabilities {
+            session: ClientSessionCapabilities {
+                notices: true,
+                ..ClientSessionCapabilities::default()
+            },
+            ..AcpClientCapabilities::default()
+        },
+    );
+
+    let exit = worker
+        .handle_prompt_outcome(
+            PromptOutcome::Error {
+                message: "upstream error".to_owned(),
+                compacted: false,
+                saw_steering_injected: false,
+                saw_assistant_output: false,
+                peer_mail_injected: 0,
+            },
+            FinishPromptTurn {
+                id: None,
+                reply_to: None,
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("mail prompt"),
+                origin: SteeringOrigin::PeerMail,
+            },
+        )
+        .await;
+    assert!(!exit);
+
+    let err_frames = drain_outbound(&mut out_rx);
+    assert_warning_notice_then_turn_complete(&err_frames, "upstream error");
+
+    let persist_exit = worker
+        .finish_prompt_turn(
+            FinishPromptTurn {
+                id: None,
+                reply_to: None,
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("mail prompt"),
+                origin: SteeringOrigin::PeerMail,
+            },
+            CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: Some(vec![Message::user("mail prompt"), Message::assistant("ok")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!persist_exit);
+
+    let persist_frames = drain_outbound(&mut out_rx);
+    assert_warning_notice_then_turn_complete(&persist_frames, "failed to persist turn messages");
+}
+
+fn assert_warning_notice_then_turn_complete(frames: &[Value], expected_fragment: &str) {
+    assert_eq!(
+        frames.len(),
+        2,
+        "expected warning notice + turn_complete: {frames:?}"
+    );
+    assert_eq!(
+        frames[0]["params"]["update"]["sessionUpdate"],
+        json!("notice")
+    );
+    assert_eq!(frames[0]["params"]["update"]["level"], json!("warning"));
+    assert!(
+        frames[0]["params"]["update"]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains(expected_fragment)),
+        "expected `{expected_fragment}` in notice frame: {}",
+        frames[0]
+    );
+    assert_eq!(
+        frames[1]["params"]["update"]["sessionUpdate"],
+        json!("turn_complete")
+    );
+}
+
+#[tokio::test]
+async fn maybe_auto_close_idle_detached_defers_and_enqueues_unread_mailbox_mail() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, _out_rx, (_, client_router), _) =
+        make_worker(dir.path(), "s-auto-close-mail", Vec::new(), None, false);
+    client_router.detach(1);
+
+    let mailbox = Arc::new(ox_core::mailbox::AgentMailbox::new());
+    let (initial_tx, _initial_rx) = steering_channel();
+    let notify = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, initial_tx);
+    let wire: Arc<dyn ox_core::client::Wire> =
+        Arc::new(ox_core::test_support::ScriptedWire::from_turns([]));
+    let spawner =
+        ox_core::subagent::AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let team = Arc::new(ox_core::subagent::TeamHandle::with_mailbox(
+        spawner,
+        Arc::clone(&mailbox),
+    ));
+    worker.team = Some(team);
+    worker.mailbox_notify = Some(notify);
+    worker.daemon_mode = true;
+
+    let claimed = Arc::new(AtomicBool::new(false));
+    let claimed_for_hook = Arc::clone(&claimed);
+    worker.try_claim_auto_close = Some(Box::new(move || {
+        claimed_for_hook.store(true, Ordering::SeqCst);
+        Some(Box::new(|| {}))
+    }));
+
+    _ = mailbox
+        .send(
+            "worker-1",
+            ox_core::mailbox::ROOT_PEER_ID,
+            "late subagent result",
+        )
+        .expect("send unread mail");
+
+    let before = worker.session.agent().session_close_hook_count();
+    assert!(!worker.maybe_auto_close_idle_detached(before).await);
+    assert!(
+        !claimed.load(Ordering::SeqCst),
+        "auto-close must not claim while unread ROOT_PEER_ID mail is pending"
+    );
+    assert!(matches!(
+        worker.prompt_queue.front(),
+        Some(QueuedWork::MailboxPrompt(_))
+    ));
+    assert_eq!(
+        mailbox.drain_inbox(ox_core::mailbox::ROOT_PEER_ID),
+        Vec::new()
+    );
+}

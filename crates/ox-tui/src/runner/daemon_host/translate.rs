@@ -129,7 +129,7 @@ pub(crate) enum TranslatedSessionUpdate {
         session_id: String,
         commands: Vec<DaemonCommandSpec>,
     },
-    /// Out-of-band turn completed on the daemon.
+    /// Turn completed on the daemon.
     TurnComplete { session_id: String },
     /// Ignored or unrecognized update kind.
     Ignored,

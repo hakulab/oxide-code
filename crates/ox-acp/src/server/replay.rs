@@ -3,14 +3,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::Result;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::tools::ToolRegistry;
 
 use crate::permissions::format_tool_title;
 use crate::session_worker::{
     InFlightToolCall, ToolCallStartInput, UpdateSink, publish_text_chunk, publish_tool_call_result,
-    publish_user_content_chunk, publish_user_message_chunks, record_and_publish_tool_call_start,
+    publish_user_content_chunk, record_and_publish_tool_call_start,
 };
 use crate::updates::build_tool_result_updates;
 use crate::writer::{OutboundWriter, WriteStatus};
@@ -21,16 +20,16 @@ pub(crate) async fn replay_session_history(
     tools: &ToolRegistry,
     workdir: &Path,
     messages: &[Message],
-) -> Result<WriteStatus> {
+) -> WriteStatus {
     let mut tool_calls: HashMap<String, InFlightToolCall> = HashMap::new();
     for message in messages {
-        if replay_message(writer, session_id, tools, workdir, &mut tool_calls, message).await?
+        if replay_message(writer, session_id, tools, workdir, &mut tool_calls, message).await
             == WriteStatus::Closed
         {
-            return Ok(WriteStatus::Closed);
+            return WriteStatus::Closed;
         }
     }
-    Ok(WriteStatus::Written)
+    WriteStatus::Written
 }
 
 async fn replay_message(
@@ -40,16 +39,8 @@ async fn replay_message(
     workdir: &Path,
     tool_calls: &mut HashMap<String, InFlightToolCall>,
     message: &Message,
-) -> Result<WriteStatus> {
+) -> WriteStatus {
     let sink = UpdateSink::Writer(writer);
-    if message.role == Role::User
-        && !message
-            .display_content()
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    {
-        return Ok(publish_user_message_chunks(sink, session_id, message).await);
-    }
     let mut user_chunk_idx = 0usize;
     for block in message.display_content() {
         let status = match (message.role, block) {
@@ -126,10 +117,10 @@ async fn replay_message(
             _ => WriteStatus::Written,
         };
         if status == WriteStatus::Closed {
-            return Ok(WriteStatus::Closed);
+            return WriteStatus::Closed;
         }
     }
-    Ok(WriteStatus::Written)
+    WriteStatus::Written
 }
 
 #[cfg(test)]
@@ -178,9 +169,8 @@ mod tests {
             ),
         ];
 
-        let status = replay_session_history(&writer, "s-replay", &tools, dir.path(), &messages)
-            .await
-            .expect("replay ok");
+        let status =
+            replay_session_history(&writer, "s-replay", &tools, dir.path(), &messages).await;
         assert_eq!(status, WriteStatus::Written);
 
         let mut frames = Vec::new();

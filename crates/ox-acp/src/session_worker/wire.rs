@@ -535,6 +535,14 @@ impl SessionWorker {
         .await
     }
 
+    pub(super) async fn write_turn_complete(&mut self) -> WriteStatus {
+        if !self.daemon_mode {
+            return self.write_status();
+        }
+        self.send_session_update(json!({ "sessionUpdate": "turn_complete" }))
+            .await
+    }
+
     pub(super) async fn send_session_update(&mut self, update: Value) -> WriteStatus {
         self.event_bus
             .publish_update(&self.session_id, update)

@@ -449,24 +449,6 @@ impl SessionWorker {
         meta.cumulative_cost_micros = self.cumulative_cost_micros;
     }
 
-    fn enqueue_pending_mailbox_turn(&mut self) -> bool {
-        if self.mailbox_notify.is_none() || self.session_cancel.is_cancelled() {
-            return false;
-        }
-        let Some(team) = &self.team else {
-            return false;
-        };
-        let incoming = team.mailbox().drain_inbox(ROOT_PEER_ID);
-        if incoming.is_empty() {
-            return false;
-        }
-        self.prompt_queue
-            .push_back(QueuedWork::MailboxPrompt(PeerMessage::to_user_message(
-                &incoming,
-            )));
-        true
-    }
-
     async fn run(mut self) {
         let output_closed = self.output_closed.clone();
         loop {
@@ -537,7 +519,7 @@ impl SessionWorker {
                     Some(cmd) => cmd,
                     None => break,
                 },
-                () = await_optional_notified(mailbox_wait.as_mut()), if mailbox_notify.is_some() => {
+                () = await_optional_notified(mailbox_wait.as_mut()) => {
                     continue;
                 }
             };
@@ -551,6 +533,24 @@ impl SessionWorker {
         if let Some(on_exit) = self.on_exit.take() {
             on_exit();
         }
+    }
+
+    fn enqueue_pending_mailbox_turn(&mut self) -> bool {
+        if self.mailbox_notify.is_none() || self.session_cancel.is_cancelled() {
+            return false;
+        }
+        let Some(team) = &self.team else {
+            return false;
+        };
+        let incoming = team.mailbox().drain_inbox(ROOT_PEER_ID);
+        if incoming.is_empty() {
+            return false;
+        }
+        self.prompt_queue
+            .push_back(QueuedWork::MailboxPrompt(PeerMessage::to_user_message(
+                &incoming,
+            )));
+        true
     }
 
     /// Drains immediately ready commands before starting the next queued prompt.
@@ -803,11 +803,7 @@ impl SessionWorker {
             .await
                 == WriteStatus::Closed
         {
-            self.event_bus.finish_turn(self.messages.clone());
-            let mut meta = lock_unpoisoned(&self.runtime_meta);
-            meta.is_running = false;
-            meta.updated_at_ms = Timestamp::now().as_millisecond();
-            return true;
+            return self.finalize_prompt_turn(true).await;
         }
 
         let cancel = CancellationToken::new();
@@ -824,7 +820,8 @@ impl SessionWorker {
             RunOptions::default()
                 .with_cancel(cancel.clone())
                 .with_detach(detach.clone())
-                .with_steering(steering_rx),
+                .with_steering(steering_rx)
+                .with_prompt_origin(origin),
         );
 
         let outcome = self
@@ -871,71 +868,6 @@ impl SessionWorker {
         }
         self.maybe_auto_close_idle_detached(session_close_count_before)
             .await
-    }
-
-    async fn handle_prompt_outcome(
-        &mut self,
-        outcome: PromptOutcome,
-        ctx: FinishPromptTurn<'_>,
-    ) -> bool {
-        match outcome {
-            PromptOutcome::Error {
-                message,
-                compacted,
-                saw_steering_injected,
-                saw_assistant_output,
-                ..
-            } => {
-                if compacted || saw_steering_injected {
-                    self.reload_session_messages(ctx.user_message, ctx.origin)
-                        .await;
-                } else if saw_assistant_output {
-                    self.persist_submitted_user_message(ctx.user_message, ctx.origin)
-                        .await;
-                }
-                if let Some(reply_to) = ctx.reply_to {
-                    self.send_error_to(reply_to, ctx.id, RpcError::internal_error(message))
-                        .await
-                        == WriteStatus::Closed
-                } else {
-                    tracing::warn!(
-                        session_id = %self.session_id,
-                        error = %message,
-                        "out-of-band prompt turn failed"
-                    );
-                    self.write_warning_notice(&message, &message).await == WriteStatus::Closed
-                }
-            }
-
-            PromptOutcome::Done(done) => self.finish_prompt_turn(ctx, done).await,
-        }
-    }
-
-    async fn finalize_prompt_turn(&mut self, mut should_exit: bool) -> bool {
-        if should_exit {
-            self.last_published_user_steering.clear();
-        } else {
-            if self.clear_published_steering_queue().await == WriteStatus::Closed {
-                should_exit = true;
-            }
-            if !should_exit
-                && self.daemon_mode
-                && self
-                    .send_session_update(json!({ "sessionUpdate": "turn_complete" }))
-                    .await
-                    == WriteStatus::Closed
-            {
-                should_exit = true;
-            }
-        }
-
-        self.event_bus.finish_turn(self.messages.clone());
-        {
-            let mut meta = lock_unpoisoned(&self.runtime_meta);
-            meta.is_running = false;
-            meta.updated_at_ms = Timestamp::now().as_millisecond();
-        }
-        should_exit
     }
 
     async fn drive_prompt_stream(
@@ -1429,6 +1361,50 @@ impl SessionWorker {
         self.write_steering_queue_update(&[]).await
     }
 
+    async fn handle_prompt_outcome(
+        &mut self,
+        outcome: PromptOutcome,
+        ctx: FinishPromptTurn<'_>,
+    ) -> bool {
+        match outcome {
+            PromptOutcome::Error {
+                message,
+                compacted,
+                saw_steering_injected,
+                saw_assistant_output,
+                ..
+            } => {
+                if compacted || saw_steering_injected {
+                    self.reload_session_messages(ctx.user_message, ctx.origin)
+                        .await;
+                } else if saw_assistant_output {
+                    self.persist_submitted_user_message(ctx.user_message, ctx.origin)
+                        .await;
+                }
+                if let Some(reply_to) = ctx.reply_to {
+                    if self.write_turn_complete().await == WriteStatus::Closed {
+                        return true;
+                    }
+                    self.send_error_to(reply_to, ctx.id, RpcError::internal_error(message))
+                        .await
+                        == WriteStatus::Closed
+                } else {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        error = %message,
+                        "out-of-band prompt turn failed"
+                    );
+                    if self.write_warning_notice(&message, &message).await == WriteStatus::Closed {
+                        return true;
+                    }
+                    self.write_turn_complete().await == WriteStatus::Closed
+                }
+            }
+
+            PromptOutcome::Done(done) => self.finish_prompt_turn(ctx, done).await,
+        }
+    }
+
     async fn finish_prompt_turn(
         &mut self,
         ctx: FinishPromptTurn<'_>,
@@ -1473,41 +1449,19 @@ impl SessionWorker {
                         error = %err,
                         "failed to persist ACP turn messages"
                     );
-                } else if let Some(reply_to) = reply_to {
-                    if self
-                        .send_error_to(
+                } else {
+                    return self
+                        .handle_persist_turn_error(
                             reply_to,
                             id,
-                            crate::internal_error(format!(
-                                "failed to persist turn messages: {err}"
-                            )),
+                            err,
+                            session_close_count_before,
+                            control,
                         )
-                        .await
-                        == WriteStatus::Closed
-                    {
-                        return true;
-                    }
-                    return self
-                        .finish_worker_control(session_close_count_before, control)
-                        .await;
-                } else {
-                    let msg = format!("failed to persist turn messages: {err}");
-                    tracing::warn!(
-                        session_id = %self.session_id,
-                        error = %err,
-                        "failed to persist out-of-band ACP turn messages"
-                    );
-                    if self.write_warning_notice(&msg, &msg).await == WriteStatus::Closed {
-                        return true;
-                    }
-                    return self
-                        .finish_worker_control(session_close_count_before, control)
                         .await;
                 }
             }
-            if origin != SteeringOrigin::PeerMail {
-                self.maybe_update_session_title(&user_message).await;
-            }
+            self.maybe_update_session_title(&user_message, origin).await;
             self.messages = updated;
         } else if compacted || saw_steering_injected {
             self.reload_session_messages(user_message, origin).await;
@@ -1517,6 +1471,9 @@ impl SessionWorker {
         }
 
         if matches!(control, WorkerControl::OutputClosed) {
+            return true;
+        }
+        if !control.is_terminating() && self.write_turn_complete().await == WriteStatus::Closed {
             return true;
         }
 
@@ -1530,6 +1487,45 @@ impl SessionWorker {
             }
         }
 
+        self.finish_worker_control(session_close_count_before, control)
+            .await
+    }
+
+    async fn handle_persist_turn_error(
+        &mut self,
+        reply_to: Option<&OutboundWriter>,
+        id: Option<Value>,
+        err: ox_core::session::SessionError,
+        session_close_count_before: u64,
+        control: WorkerControl,
+    ) -> bool {
+        let msg = format!("failed to persist turn messages: {err}");
+        if let Some(reply_to) = reply_to {
+            if !control.is_terminating() && self.write_turn_complete().await == WriteStatus::Closed
+            {
+                return true;
+            }
+            if self
+                .send_error_to(reply_to, id, crate::internal_error(msg))
+                .await
+                == WriteStatus::Closed
+            {
+                return true;
+            }
+        } else {
+            tracing::warn!(
+                session_id = %self.session_id,
+                error = %err,
+                "failed to persist out-of-band ACP turn messages"
+            );
+            if self.write_warning_notice(&msg, &msg).await == WriteStatus::Closed {
+                return true;
+            }
+            if !control.is_terminating() && self.write_turn_complete().await == WriteStatus::Closed
+            {
+                return true;
+            }
+        }
         self.finish_worker_control(session_close_count_before, control)
             .await
     }
@@ -1580,6 +1576,22 @@ impl SessionWorker {
                 true
             }
         }
+    }
+
+    async fn finalize_prompt_turn(&mut self, mut should_exit: bool) -> bool {
+        if should_exit {
+            self.last_published_user_steering.clear();
+        } else if self.clear_published_steering_queue().await == WriteStatus::Closed {
+            should_exit = true;
+        }
+
+        self.event_bus.finish_turn(self.messages.clone());
+        {
+            let mut meta = lock_unpoisoned(&self.runtime_meta);
+            meta.is_running = false;
+            meta.updated_at_ms = Timestamp::now().as_millisecond();
+        }
+        should_exit
     }
 
     async fn maybe_auto_close_idle_detached(&mut self, session_close_count_before: u64) -> bool {
@@ -1901,14 +1913,12 @@ impl SessionWorker {
         } else {
             user_message
         };
-        if origin != SteeringOrigin::PeerMail {
-            self.maybe_update_session_title(&user_message).await;
-        }
+        self.maybe_update_session_title(&user_message, origin).await;
         self.messages.push(user_message);
     }
 
-    async fn maybe_update_session_title(&mut self, user_message: &Message) {
-        if !self.needs_title_update {
+    async fn maybe_update_session_title(&mut self, user_message: &Message, origin: SteeringOrigin) {
+        if !self.needs_title_update || origin == SteeringOrigin::PeerMail {
             return;
         }
         let Some(title) = derive_session_title_from_message(user_message) else {
@@ -1934,9 +1944,7 @@ impl SessionWorker {
     }
 
     async fn reload_session_messages(&mut self, user_message: Message, origin: SteeringOrigin) {
-        if origin != SteeringOrigin::PeerMail {
-            self.maybe_update_session_title(&user_message).await;
-        }
+        self.maybe_update_session_title(&user_message, origin).await;
         let reloaded = if let Some(store) = &self.session_store {
             let session_id = self.session_id.clone();
             Some(
@@ -1991,6 +1999,12 @@ enum WorkerControl {
     Close(Option<Value>, OutboundWriter),
     Shutdown,
     OutputClosed,
+}
+
+impl WorkerControl {
+    const fn is_terminating(&self) -> bool {
+        matches!(self, Self::Close(..) | Self::Shutdown | Self::OutputClosed)
+    }
 }
 
 struct CompletedPromptTurn {

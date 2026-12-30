@@ -20,9 +20,7 @@ use super::{DEFAULT_ACP_SESSION_TITLE, HostedSession, SessionHost};
 use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
 use crate::client_router::{AttachMode, AttachedClientRouter, SessionElicitationHandler};
 use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
-use crate::commands::{
-    available_commands_from_catalog, build_available_commands_update, build_session_commands,
-};
+use crate::commands::build_session_commands;
 use crate::config::{build_config_options, build_mode_state};
 use crate::event_bus::{ClientId, SessionEventBus};
 use crate::permissions::{PendingAcpPermission, permission_channel_with_router};
@@ -211,7 +209,7 @@ impl SessionHost {
                 return None;
             }
         };
-        let (command_catalog, _available_commands) = build_session_commands(&session).await;
+        let (command_catalog, available_commands_update) = build_session_commands(&session).await;
 
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let title = (!record.title.is_empty()).then_some(record.title);
@@ -233,8 +231,11 @@ impl SessionHost {
                     auto_close_when_idle_detached: true,
                 },
                 command_catalog,
-                modes_json,
-                config_options_json,
+                SessionUiSnapshot {
+                    modes_json,
+                    config_options_json,
+                    available_commands_update,
+                },
                 None,
                 Some(&mut hydration_guard),
             )
@@ -352,27 +353,18 @@ impl SessionHost {
         self: &Arc<Self>,
         reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
-        modes_json: Value,
-        config_options_json: Value,
+        ui_snapshot: SessionUiSnapshot,
         initial_client: Option<InitialClientAttach<'_>>,
     ) -> Option<RegisteredSession> {
-        self.register_session_inner(
-            reg,
-            command_catalog,
-            modes_json,
-            config_options_json,
-            initial_client,
-            None,
-        )
-        .await
+        self.register_session_inner(reg, command_catalog, ui_snapshot, initial_client, None)
+            .await
     }
 
     async fn register_session_inner(
         self: &Arc<Self>,
         reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
-        modes_json: Value,
-        config_options_json: Value,
+        ui_snapshot: SessionUiSnapshot,
         initial_client: Option<InitialClientAttach<'_>>,
         hydration_guard: Option<&mut HydrationGuard<'_>>,
     ) -> Option<RegisteredSession> {
@@ -406,13 +398,11 @@ impl SessionHost {
 
         let runtime_meta = build_runtime_meta(
             &session,
-            &command_catalog,
             RuntimeMetaInit {
                 title,
                 initial_cost_micros,
                 created_at_ms,
-                modes_json,
-                config_options_json,
+                ui_snapshot,
             },
         );
 
@@ -627,22 +617,24 @@ pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value,
     Ok((modes_json, config_options_json))
 }
 
+pub(super) struct SessionUiSnapshot {
+    pub(super) modes_json: Value,
+    pub(super) config_options_json: Value,
+    pub(super) available_commands_update: Value,
+}
+
 struct RuntimeMetaInit {
     title: Option<String>,
     initial_cost_micros: Option<i64>,
     created_at_ms: i64,
-    modes_json: Value,
-    config_options_json: Value,
+    ui_snapshot: SessionUiSnapshot,
 }
 
 fn build_runtime_meta(
     session: &AcpSession,
-    command_catalog: &HeadlessCommandCatalog,
     init: RuntimeMetaInit,
 ) -> Arc<Mutex<SessionRuntimeMeta>> {
     let agent = session.agent();
-    let available_commands_update =
-        build_available_commands_update(&available_commands_from_catalog(command_catalog));
     Arc::new(Mutex::new(SessionRuntimeMeta {
         workdir: agent.workdir().to_path_buf(),
         tools: Arc::clone(agent.tools()),
@@ -655,9 +647,9 @@ fn build_runtime_meta(
         latest_context_tokens: 0,
         context_window: agent.config().context_window,
         cumulative_cost_micros: init.initial_cost_micros,
-        modes_json: init.modes_json,
-        config_options_json: init.config_options_json,
-        available_commands_update,
+        modes_json: init.ui_snapshot.modes_json,
+        config_options_json: init.ui_snapshot.config_options_json,
+        available_commands_update: init.ui_snapshot.available_commands_update,
     }))
 }
 

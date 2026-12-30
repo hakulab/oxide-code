@@ -74,11 +74,11 @@ pub(crate) fn build_available_commands_update(available_commands: &[AvailableCom
     })
 }
 
-/// Builds the live [`HeadlessCommandCatalog`] and ACP `availableCommands` list for `session`
-/// without holding `&AcpSession` across `.await`.
+/// Builds the live [`HeadlessCommandCatalog`] and ACP `available_commands_update` wire payload
+/// for `session` without holding `&AcpSession` across `.await`.
 pub(crate) fn build_session_commands(
     session: &AcpSession,
-) -> impl Future<Output = (HeadlessCommandCatalog, Vec<AvailableCommand>)> + Send + 'static {
+) -> impl Future<Output = (HeadlessCommandCatalog, Value)> + Send + 'static {
     let has_doctor = session.doctor_runner().is_some();
     let skills = Arc::clone(session.agent().skills());
     let plugins = session.agent().plugins().cloned();
@@ -90,7 +90,8 @@ pub(crate) fn build_session_commands(
         let catalog =
             HeadlessCommandCatalog::build(has_doctor, Some(skills.as_ref()), &plugin_commands);
         let available = available_commands_from_catalog(&catalog);
-        (catalog, available)
+        let update = build_available_commands_update(&available);
+        (catalog, update)
     }
 }
 
