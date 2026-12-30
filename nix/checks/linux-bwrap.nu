@@ -23,15 +23,9 @@ def main []: nothing -> nothing {
   )
   assert ($core_offset >= 0)
 
-  let core_version = (
-    ^$core_bin --version
-    | complete
-  )
+  let core_version = ^$core_bin --version | complete
   assert equal $core_version.exit_code 0 $core_version.stderr
 
-  let default_version = (
-    ^$default_bin --version
-    | complete
-  )
+  let default_version = ^$default_bin --version | complete
   assert equal $default_version.exit_code 0 $default_version.stderr
 }

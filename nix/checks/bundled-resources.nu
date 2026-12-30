@@ -35,8 +35,7 @@ def main []: nothing -> nothing {
         XDG_STATE_HOME: $dirs.state
         XDG_CACHE_HOME: $dirs.cache
       } {
-        ^$env.OX_BIN doctor --json
-        | from json
+        ^$env.OX_BIN doctor --json | from json
       }
     )
 
