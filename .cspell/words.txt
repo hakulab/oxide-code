@@ -41,6 +41,7 @@ GOMODCACHE
 GOPATH
 hakula
 hakulattic
+hustcer
 idents
 idna
 indoc

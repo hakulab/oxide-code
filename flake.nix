@@ -150,26 +150,12 @@
         # ------------------------------------------------------------------------------------------
         # Checks
         # ------------------------------------------------------------------------------------------
-        checks = {
-          package = self.packages.${system}.default;
-          bundled-resources =
-            pkgs.runCommand "ox-bundled-resources-check"
-              {
-                OX_BIN = "${self.packages.${system}.default}/bin/ox";
-                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-                nativeBuildInputs = [ pkgs.jq ];
-              }
-              ''
-                bash ${./nix/check-bundled-resources.sh}
-                touch "$out"
-              '';
-        }
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          linux-bwrap-wrapper = pkgs.runCommand "ox-linux-bwrap-wrapper-check" {
-            BWRAP_BIN = pkgs.lib.makeBinPath [ pkgs.bubblewrap ];
-            OX_CORE = self.packages.${system}.ox;
-            OX_DEFAULT = self.packages.${system}.default;
-          } (builtins.readFile ./nix/check-linux-bwrap.sh);
+        checks = nixLib.mkChecks {
+          inherit
+            pkgs
+            self
+            system
+            ;
         };
 
         # ------------------------------------------------------------------------------------------
@@ -215,6 +201,11 @@
       }
     ))
     // {
+      # --------------------------------------------------------------------------------------------
+      # Library
+      # --------------------------------------------------------------------------------------------
+      lib.mkOx = nixLib.mkOx;
+
       # --------------------------------------------------------------------------------------------
       # Overlays
       # --------------------------------------------------------------------------------------------

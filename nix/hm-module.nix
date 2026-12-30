@@ -17,6 +17,7 @@ self: {
         cfg = config.programs.oxide-code;
         selfPkgs = self.packages.${pkgs.stdenv.hostPlatform.system};
         toml = pkgs.formats.toml { };
+        mkOx = import ./mk-ox.nix;
 
         plugins = import ./plugins.nix lib;
         officialPlugins = lib.mapAttrs' (_: plugin: lib.nameValuePair plugin.shortName plugin) plugins;
@@ -27,12 +28,17 @@ self: {
           ) officialPlugins
         );
 
-        defaultResourcePackages = lib.genAttrs selfPkgs.ox-resources.packageNames (
-          name: "${selfPkgs.ox-resources}/share/ox/packages/${name}"
-        );
+        bundledResourcePackages =
+          lib.optionalAttrs cfg.defaultResources.enable selfPkgs.ox-resources.packages
+          // cfg.resourcePackages;
 
-        linkedResourcePackages =
-          lib.optionalAttrs cfg.defaultResources.enable defaultResourcePackages // cfg.resourcePackages;
+        finalPackage = mkOx {
+          inherit pkgs;
+          ox = cfg.package;
+          plugins = cfg.plugins ++ defaultPluginPackages;
+          resourcePackages = bundledResourcePackages;
+          inherit (cfg) extraWrapperArgs;
+        };
       in
       {
         # ------------------------------------------------------------------------------------------
@@ -45,7 +51,7 @@ self: {
             type = lib.types.package;
             default = selfPkgs.ox;
             defaultText = lib.literalExpression "inputs.oxide-code.packages.\${pkgs.stdenv.hostPlatform.system}.ox";
-            description = "The oxide-code package to install.";
+            description = "Core oxide-code package to wrap and install.";
           };
 
           defaultPlugins = lib.mapAttrs (
@@ -53,7 +59,7 @@ self: {
             lib.mkOption {
               type = lib.types.bool;
               default = true;
-              description = "Whether to install `${plugin.package}`: ${plugin.description}.";
+              description = "Whether to bundle `${plugin.package}` on `ox`'s `PATH`: ${plugin.description}.";
             }
           ) officialPlugins;
 
@@ -61,13 +67,13 @@ self: {
             type = lib.types.listOf lib.types.package;
             default = [ ];
             example = lib.literalExpression "[ pkgs.my-ox-plugin ]";
-            description = "Extra plugin packages to install alongside oxide-code.";
+            description = "Extra plugin packages to add to `ox`'s `PATH`.";
           };
 
           defaultResources.enable = lib.mkOption {
             type = lib.types.bool;
             default = true;
-            description = "Whether to install the bundled resource packages into `$XDG_DATA_HOME/ox/packages/`.";
+            description = "Whether to bundle the official resource packages on `ox`'s `XDG_DATA_DIRS`.";
           };
 
           resourcePackages = lib.mkOption {
@@ -78,7 +84,20 @@ self: {
                 hakula-languages = "''${inputs.plugins}/plugins/hakula-languages";
               }
             '';
-            description = "Extra resource packages to link into `$XDG_DATA_HOME/ox/packages/<name>`.";
+            description = "Extra resource packages to bundle on `ox`'s `XDG_DATA_DIRS` under `share/ox/packages/<name>`.";
+          };
+
+          extraWrapperArgs = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "Extra arguments passed to `makeWrapper` when wrapping `ox`.";
+          };
+
+          finalPackage = lib.mkOption {
+            type = lib.types.package;
+            readOnly = true;
+            default = finalPackage;
+            description = "Final wrapped oxide-code package with enabled plugins, resource packages, and wrapper arguments.";
           };
 
           settings = lib.mkOption {
@@ -102,19 +121,11 @@ self: {
         # Config
         # ------------------------------------------------------------------------------------------
         config = lib.mkIf cfg.enable {
-          home.packages = [ cfg.package ] ++ defaultPluginPackages ++ cfg.plugins;
+          home.packages = [ cfg.finalPackage ];
 
           xdg.configFile."ox/config.toml" = lib.mkIf (cfg.settings != { }) {
             source = toml.generate "ox-config.toml" cfg.settings;
           };
-
-          xdg.dataFile = lib.mapAttrs' (
-            name: source:
-            lib.nameValuePair "ox/packages/${name}" {
-              inherit source;
-              recursive = true;
-            }
-          ) linkedResourcePackages;
         };
       }
     )

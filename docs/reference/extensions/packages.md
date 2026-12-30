@@ -13,8 +13,8 @@ Resource packages bundle reusable declarative configuration, skills, prompts, th
 
 1. `<exe-dir>/packages/*`: extracted release archives
 2. `<exe-dir>/../share/ox/packages/*`: Homebrew and FHS installs
-3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS`: wrapped Nix packages, where earlier `XDG_DATA_DIRS` entries take precedence
-4. `$XDG_DATA_HOME/ox/packages/*`: Home Manager and user data installs
+3. `<dir>/ox/packages/*` for each entry in `$XDG_DATA_DIRS`: wrapped Nix and Home Manager packages, where earlier `XDG_DATA_DIRS` entries take precedence
+4. `$XDG_DATA_HOME/ox/packages/*`: user data installs
 
 Bundled packages load even without a user `config.toml`, and `ox doctor` reports all discovered packages.
 
@@ -80,7 +80,7 @@ Install additional packages from [`hakulab/plugins`][hakulab-plugins-root] or an
 
 - **User data directory (`$XDG_DATA_HOME/ox/packages/<name>`)**: Copy or symlink a directory containing `package.toml` into `$XDG_DATA_HOME/ox/packages/<name>` so `ox` auto-discovers it without changing `config.toml`.
 
-- **Home Manager (`programs.oxide-code.resourcePackages`)**: Link flake-pinned packages declaratively into `$XDG_DATA_HOME/ox/packages/<name>` (see [Nix]).
+- **Home Manager (`programs.oxide-code.resourcePackages`)**: Bundle flake-pinned packages declaratively onto `ox`'s `XDG_DATA_DIRS` (see [Nix]).
 
   ```nix
   programs.oxide-code.resourcePackages = {
