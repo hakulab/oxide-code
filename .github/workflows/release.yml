@@ -14,7 +14,7 @@ on:
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
       - 'flake.lock'
-      - 'nix/check-bundled-resources.sh'
+      - 'nix/check-bundled-resources.nu'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
       - 'packages/**'
@@ -159,6 +159,9 @@ jobs:
           dry-run: true
           dry-run-intended: true
 
+      - name: Setup Nushell
+        uses: hustcer/setup-nu@v3
+
       - name: Smoke test extracted archive
         env:
           ARCHIVE: ${{ steps.binary.outputs.tar }}
@@ -166,7 +169,7 @@ jobs:
           extract_dir=$(mktemp -d)
           trap 'rm -rf "$extract_dir"' EXIT
           tar -xzf "$ARCHIVE" -C "$extract_dir"
-          OX_BIN="$extract_dir/ox" bash nix/check-bundled-resources.sh
+          OX_BIN="$extract_dir/ox" nu nix/check-bundled-resources.nu
 
       - name: Upload archive
         uses: actions/upload-artifact@v7

@@ -158,10 +158,10 @@
               {
                 OX_BIN = "${self.packages.${system}.default}/bin/ox";
                 SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-                nativeBuildInputs = [ pkgs.jq ];
+                nativeBuildInputs = [ pkgs.nushell ];
               }
               ''
-                bash ${./nix/check-bundled-resources.sh}
+                nu ${./nix/check-bundled-resources.nu}
                 touch "$out"
               '';
 
@@ -241,19 +241,26 @@
                 OX_DEFAULT = self.packages.${system}.default;
                 OX_CUSTOM = customOx;
                 SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-                nativeBuildInputs = [ pkgs.jq ];
+                nativeBuildInputs = [ pkgs.nushell ];
               }
               ''
-                bash ${./nix/check-wrapped-layout.sh}
+                nu ${./nix/check-wrapped-layout.nu}
                 touch "$out"
               '';
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          linux-bwrap-wrapper = pkgs.runCommand "ox-linux-bwrap-wrapper-check" {
-            BWRAP_BIN = pkgs.lib.makeBinPath [ pkgs.bubblewrap ];
-            OX_CORE = self.packages.${system}.ox;
-            OX_DEFAULT = self.packages.${system}.default;
-          } (builtins.readFile ./nix/check-linux-bwrap.sh);
+          linux-bwrap-wrapper =
+            pkgs.runCommand "ox-linux-bwrap-wrapper-check"
+              {
+                BWRAP_BIN = pkgs.lib.makeBinPath [ pkgs.bubblewrap ];
+                OX_CORE = self.packages.${system}.ox;
+                OX_DEFAULT = self.packages.${system}.default;
+                nativeBuildInputs = [ pkgs.nushell ];
+              }
+              ''
+                nu ${./nix/check-linux-bwrap.nu}
+                touch "$out"
+              '';
         };
 
         # ------------------------------------------------------------------------------------------
