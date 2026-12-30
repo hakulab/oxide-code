@@ -116,6 +116,12 @@ pub(super) struct SessionRegistration {
     pub(super) auto_close_when_idle_detached: bool,
 }
 
+pub(super) struct SessionUiSnapshot {
+    pub(super) modes_json: Value,
+    pub(super) config_options_json: Value,
+    pub(super) available_commands_update: Value,
+}
+
 enum HydrationLookup {
     Ready(Box<SessionRecord>, Vec<Message>),
     NotFound,
@@ -209,7 +215,7 @@ impl SessionHost {
                 return None;
             }
         };
-        let (command_catalog, _available_commands) = build_session_commands(&session).await;
+        let (command_catalog, available_commands_update) = build_session_commands(&session).await;
 
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let title = (!record.title.is_empty()).then_some(record.title);
@@ -231,8 +237,11 @@ impl SessionHost {
                     auto_close_when_idle_detached: true,
                 },
                 command_catalog,
-                modes_json,
-                config_options_json,
+                SessionUiSnapshot {
+                    modes_json,
+                    config_options_json,
+                    available_commands_update,
+                },
                 None,
                 Some(&mut hydration_guard),
             )
@@ -350,27 +359,18 @@ impl SessionHost {
         self: &Arc<Self>,
         reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
-        modes_json: Value,
-        config_options_json: Value,
+        ui_snapshot: SessionUiSnapshot,
         initial_client: Option<InitialClientAttach<'_>>,
     ) -> Option<RegisteredSession> {
-        self.register_session_inner(
-            reg,
-            command_catalog,
-            modes_json,
-            config_options_json,
-            initial_client,
-            None,
-        )
-        .await
+        self.register_session_inner(reg, command_catalog, ui_snapshot, initial_client, None)
+            .await
     }
 
     async fn register_session_inner(
         self: &Arc<Self>,
         reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
-        modes_json: Value,
-        config_options_json: Value,
+        ui_snapshot: SessionUiSnapshot,
         initial_client: Option<InitialClientAttach<'_>>,
         hydration_guard: Option<&mut HydrationGuard<'_>>,
     ) -> Option<RegisteredSession> {
@@ -402,19 +402,15 @@ impl SessionHost {
             event_bus.subscribe_live(client.client_id, client.writer.clone(), drop_on_full);
         }
 
-        let now_ms = Timestamp::now().as_millisecond();
-        let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
-            workdir: session.agent().workdir().to_path_buf(),
-            tools: Arc::clone(session.agent().tools()),
-            title,
-            model: session.agent().config().model.clone(),
-            mode: session.agent().session_mode(),
-            is_running: false,
-            created_at_ms,
-            updated_at_ms: now_ms,
-            modes_json,
-            config_options_json,
-        }));
+        let runtime_meta = build_runtime_meta(
+            &session,
+            RuntimeMetaInit {
+                title,
+                initial_cost_micros,
+                created_at_ms,
+                ui_snapshot,
+            },
+        );
 
         let (team, team_event_rx) = session.take_team();
         let output_closed = self
@@ -454,6 +450,7 @@ impl SessionHost {
             session_lease,
             initial_cost_micros,
             client_session_caps,
+            daemon_mode: !self.config.single_connection_mode,
             try_claim_auto_close,
             on_exit: Some(on_exit),
         });
@@ -624,6 +621,36 @@ pub(super) fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value,
     let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
     let config_options_json = serde_json::to_value(build_config_options(session))?;
     Ok((modes_json, config_options_json))
+}
+
+struct RuntimeMetaInit {
+    title: Option<String>,
+    initial_cost_micros: Option<i64>,
+    created_at_ms: i64,
+    ui_snapshot: SessionUiSnapshot,
+}
+
+fn build_runtime_meta(
+    session: &AcpSession,
+    init: RuntimeMetaInit,
+) -> Arc<Mutex<SessionRuntimeMeta>> {
+    let agent = session.agent();
+    Arc::new(Mutex::new(SessionRuntimeMeta {
+        workdir: agent.workdir().to_path_buf(),
+        tools: Arc::clone(agent.tools()),
+        title: init.title,
+        model: agent.config().model.clone(),
+        mode: agent.session_mode(),
+        is_running: false,
+        created_at_ms: init.created_at_ms,
+        updated_at_ms: Timestamp::now().as_millisecond(),
+        latest_context_tokens: 0,
+        context_window: agent.config().context_window,
+        cumulative_cost_micros: init.initial_cost_micros,
+        modes_json: init.ui_snapshot.modes_json,
+        config_options_json: init.ui_snapshot.config_options_json,
+        available_commands_update: init.ui_snapshot.available_commands_update,
+    }))
 }
 
 fn make_auto_close_claim_hook(

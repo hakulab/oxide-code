@@ -144,6 +144,8 @@ pub(super) enum DaemonHostEvent {
     SteeringRecalled { message: SteeringMessage },
     /// Agent event received while no local turn stream is active.
     OutOfBandAgentEvent { event: AgentEvent },
+    /// An out-of-band turn completed on the primary session.
+    TurnComplete,
     /// Usage and cumulative cost update from the daemon.
     UsageUpdate {
         used_tokens: u64,

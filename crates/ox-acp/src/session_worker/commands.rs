@@ -712,6 +712,7 @@ impl SessionWorker {
             Ok(outcome) => {
                 self.event_bus.set_committed_messages(self.messages.clone());
                 self.latest_context_tokens = 0;
+                self.sync_runtime_usage();
                 self.session.agent_mut().refresh_system_prompt();
                 let summary_chars = outcome.summary.chars().count();
                 let before = outcome.before_messages;
@@ -853,6 +854,7 @@ impl SessionWorker {
             }
             self.session.agent_mut().reset_context_fill();
             self.latest_context_tokens = 0;
+            self.sync_runtime_usage();
             self.event_bus.set_committed_messages(self.messages.clone());
             self.sync_runtime_meta();
         }
@@ -1186,13 +1188,10 @@ impl SessionWorker {
     }
 
     pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
-        let (catalog, available_commands) = build_session_commands(&self.session).await;
+        let (catalog, update) = build_session_commands(&self.session).await;
         self.command_catalog = catalog;
-        self.send_session_update(json!({
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": available_commands,
-        }))
-        .await
+        lock_unpoisoned(&self.runtime_meta).available_commands_update = update.clone();
+        self.send_session_update(update).await
     }
 
     fn session_context_snapshot(&self) -> SessionContextSnapshot {

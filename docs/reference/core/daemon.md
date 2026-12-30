@@ -67,10 +67,10 @@ Inside an interactive daemon-backed TUI session, run [`/detach`][commands-detach
 
 Manage the daemon explicitly with [`ox daemon`][cli-daemon], attach to live sessions with [`ox attach <session-id>`][cli-attach] (supports `--observer` and `--raw`), and detach from a TUI session without stopping it via [`/detach`][commands-detach].
 
-Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (default `1800`, or `0` to disable idle exit) once the idle predicate holds continuously:
+Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (default `1800`, or `0` to disable idle exit) once the idle predicate holds continuously across connected client sockets, live sessions, and active standing hooks (while `daemon/status` reports `attachedClients` as connected clients attached to at least one live session):
 
 ```text
-attached_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
+connected_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
 ```
 
 Plugins with active standing hooks (such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals in live sessions) report active work to the daemon so an auto-started daemon stays alive while background work is armed. When a scheduled prompt targets a stopped persisted session, the daemon hydrates that session on demand, runs and persists the turn, and automatically closes the worker once idle and detached so the daemon can still idle-exit afterward (promoting it to a persistent live session if a client attaches before it exits). Archived sessions and sessions whose working directory no longer exists are skipped. `ox-plugin-goal` pauses active goals on session close and starts with zero standing state on restart so stale goal files never block idle shutdown. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.

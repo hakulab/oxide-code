@@ -6,7 +6,8 @@ use futures_util::stream;
 use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, DetachHandle,
-    PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
+    PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, SteeringOrigin,
+    steering_channel,
 };
 use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
@@ -31,8 +32,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::{
     ActiveTurnState, ClientSessionCapabilities, CompactReplyMode, CompletedPromptTurn,
-    InFlightCommandRegistry, PromptOutcome, QueuedPrompt, QueuedWork, SessionCommand,
-    SessionRuntimeMeta, SessionWorker, SteeringAction, WorkerControl,
+    FinishPromptTurn, InFlightCommandRegistry, PromptOutcome, QueuedPrompt, QueuedWork,
+    SessionCommand, SessionRuntimeMeta, SessionWorker, SteeringAction, WorkerControl,
     encode_user_attachment_content,
 };
 use crate::AcpSession;
@@ -101,10 +102,14 @@ fn make_worker(
         is_running: false,
         created_at_ms: 0,
         updated_at_ms: 0,
+        latest_context_tokens: 0,
+        context_window: session.agent().config().context_window,
+        cumulative_cost_micros: None,
         modes_json: serde_json::to_value(crate::config::build_mode_state(session.agent()))
             .expect("modes json"),
         config_options_json: serde_json::to_value(crate::config::build_config_options(&session))
             .expect("config options json"),
+        available_commands_update: crate::commands::build_available_commands_update(&[]),
     }));
     let worker = SessionWorker {
         session_id: session_id.to_owned(),
@@ -113,6 +118,8 @@ fn make_worker(
         permission_rx,
         team: None,
         team_event_rx: None,
+        mailbox_notify: None,
+        daemon_mode: false,
         cumulative_usage: Usage::default(),
         cumulative_cost_micros: None,
         latest_context_tokens: 0,
@@ -167,11 +174,14 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
 
     let exit = worker
         .finish_prompt_turn(
-            Some(json!(1)),
-            &writer,
-            0,
-            0,
-            Message::user("hello"),
+            FinishPromptTurn {
+                id: Some(json!(1)),
+                reply_to: Some(&writer),
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("hello"),
+                origin: SteeringOrigin::User,
+            },
             CompletedPromptTurn {
                 stop_reason: "end_turn",
                 final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
@@ -199,11 +209,14 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
 
     let exit = worker
         .finish_prompt_turn(
-            Some(json!(2)),
-            &writer,
-            0,
-            0,
-            Message::user("cancelled prompt"),
+            FinishPromptTurn {
+                id: Some(json!(2)),
+                reply_to: Some(&writer),
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("cancelled prompt"),
+                origin: SteeringOrigin::User,
+            },
             CompletedPromptTurn {
                 stop_reason: "cancelled",
                 final_messages: Some(vec![Message::user("cancelled prompt")]),
@@ -222,7 +235,7 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
     assert_eq!(lines[0]["result"]["stopReason"], json!("cancelled"));
 
     worker
-        .persist_submitted_user_message(Message::user("fallback user"))
+        .persist_submitted_user_message(Message::user("fallback user"), SteeringOrigin::User)
         .await;
     assert_eq!(
         worker.messages.last(),
@@ -483,7 +496,7 @@ async fn reload_session_messages_replaces_cached_messages_from_store() {
     );
 
     worker
-        .reload_session_messages(Message::user("fallback"))
+        .reload_session_messages(Message::user("fallback"), SteeringOrigin::User)
         .await;
 
     assert_eq!(
@@ -507,7 +520,10 @@ async fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_
         false,
     );
     ephemeral
-        .reload_session_messages(Message::user("prompt after compaction"))
+        .reload_session_messages(
+            Message::user("prompt after compaction"),
+            SteeringOrigin::User,
+        )
         .await;
     assert_eq!(
         ephemeral.messages,
@@ -544,7 +560,7 @@ async fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_
     let (mut backed, _cmd_tx2, _, _, _) =
         make_worker(dir.path(), "s-corrupt", Vec::new(), Some(store), false);
     backed
-        .reload_session_messages(Message::user("preserved on error"))
+        .reload_session_messages(Message::user("preserved on error"), SteeringOrigin::User)
         .await;
     assert_eq!(backed.messages, vec![Message::user("preserved on error")]);
 }
@@ -2394,11 +2410,14 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
     assert!(
         !worker
             .finish_prompt_turn(
-                Some(json!(2)),
-                &writer,
-                0,
-                0,
-                Message::user("blocked prompt"),
+                FinishPromptTurn {
+                    id: Some(json!(2)),
+                    reply_to: Some(&writer),
+                    pre_turn_len: 0,
+                    session_close_count_before: 0,
+                    user_message: Message::user("blocked prompt"),
+                    origin: SteeringOrigin::User,
+                },
                 done,
             )
             .await
@@ -3231,4 +3250,245 @@ async fn stream_steering_injected_and_rejected_sync_published_queue() {
             "expected empty steering_queue_update after stream event for `{text}`"
         );
     }
+}
+
+#[tokio::test]
+async fn out_of_band_error_and_persist_error_emit_warning_notice_and_turn_complete() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let (mut worker, _cmd_tx, mut out_rx, (writer, client_router), _) =
+        make_worker(dir.path(), "s-missing-oob", Vec::new(), Some(store), false);
+    worker.daemon_mode = true;
+    client_router.attach_initial(
+        1,
+        AttachMode::Interactive,
+        writer,
+        AcpClientCapabilities {
+            session: ClientSessionCapabilities {
+                notices: true,
+                ..ClientSessionCapabilities::default()
+            },
+            ..AcpClientCapabilities::default()
+        },
+    );
+
+    let exit = worker
+        .handle_prompt_outcome(
+            PromptOutcome::Error {
+                message: "upstream error".to_owned(),
+                compacted: false,
+                saw_steering_injected: false,
+                saw_assistant_output: false,
+                peer_mail_injected: 0,
+            },
+            FinishPromptTurn {
+                id: None,
+                reply_to: None,
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("mail prompt"),
+                origin: SteeringOrigin::PeerMail,
+            },
+        )
+        .await;
+    assert!(!exit);
+
+    let err_frames = drain_outbound(&mut out_rx);
+    assert_warning_notice_then_turn_complete(&err_frames, "upstream error");
+
+    let persist_exit = worker
+        .finish_prompt_turn(
+            FinishPromptTurn {
+                id: None,
+                reply_to: None,
+                pre_turn_len: 0,
+                session_close_count_before: 0,
+                user_message: Message::user("mail prompt"),
+                origin: SteeringOrigin::PeerMail,
+            },
+            CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: Some(vec![Message::user("mail prompt"), Message::assistant("ok")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!persist_exit);
+
+    let persist_frames = drain_outbound(&mut out_rx);
+    assert_warning_notice_then_turn_complete(&persist_frames, "failed to persist turn messages");
+}
+
+fn assert_warning_notice_then_turn_complete(frames: &[Value], expected_fragment: &str) {
+    assert_eq!(
+        frames.len(),
+        2,
+        "expected warning notice + turn_complete: {frames:?}"
+    );
+    assert_eq!(
+        frames[0]["params"]["update"]["sessionUpdate"],
+        json!("notice")
+    );
+    assert_eq!(frames[0]["params"]["update"]["level"], json!("warning"));
+    let notice = &frames[0];
+    assert!(
+        notice["params"]["update"]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains(expected_fragment)),
+        "expected `{expected_fragment}` in notice frame: {notice}"
+    );
+    assert_eq!(
+        frames[1]["params"]["update"]["sessionUpdate"],
+        json!("turn_complete")
+    );
+}
+
+#[tokio::test]
+async fn maybe_auto_close_idle_detached_defers_and_enqueues_unread_mailbox_mail() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, _out_rx, (_, client_router), _) =
+        make_worker(dir.path(), "s-auto-close-mail", Vec::new(), None, false);
+    client_router.detach(1);
+
+    let mailbox = Arc::new(ox_core::mailbox::AgentMailbox::new());
+    let (initial_tx, _initial_rx) = steering_channel();
+    let notify = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, initial_tx);
+    let wire: Arc<dyn ox_core::client::Wire> =
+        Arc::new(ox_core::test_support::ScriptedWire::from_turns([]));
+    let spawner =
+        ox_core::subagent::AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let team = Arc::new(ox_core::subagent::TeamHandle::with_mailbox(
+        spawner,
+        Arc::clone(&mailbox),
+    ));
+    worker.team = Some(team);
+    worker.mailbox_notify = Some(notify);
+    worker.daemon_mode = true;
+
+    let claimed = Arc::new(AtomicBool::new(false));
+    let claimed_for_hook = Arc::clone(&claimed);
+    worker.try_claim_auto_close = Some(Box::new(move || {
+        claimed_for_hook.store(true, Ordering::SeqCst);
+        Some(Box::new(|| {}))
+    }));
+
+    _ = mailbox
+        .send(
+            "worker-1",
+            ox_core::mailbox::ROOT_PEER_ID,
+            "late subagent result",
+        )
+        .expect("send unread mail");
+
+    let before = worker.session.agent().session_close_hook_count();
+    assert!(!worker.maybe_auto_close_idle_detached(before).await);
+    assert!(
+        !claimed.load(Ordering::SeqCst),
+        "auto-close must not claim while unread ROOT_PEER_ID mail is pending"
+    );
+    assert!(matches!(
+        worker.prompt_queue.front(),
+        Some(QueuedWork::MailboxPrompt(_))
+    ));
+    assert_eq!(
+        mailbox.drain_inbox(ox_core::mailbox::ROOT_PEER_ID),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn daemon_turn_complete_precedes_rpc_reply_and_is_suppressed_on_close() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
+        make_worker(dir.path(), "s-order", Vec::new(), None, false);
+    worker.daemon_mode = true;
+    let make_ctx = |id: u64, prompt: &str| FinishPromptTurn {
+        id: Some(json!(id)),
+        reply_to: Some(&writer),
+        pre_turn_len: 0,
+        session_close_count_before: 0,
+        user_message: Message::user(prompt),
+        origin: SteeringOrigin::User,
+    };
+
+    let exit = worker
+        .finish_prompt_turn(
+            make_ctx(1, "hello"),
+            CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: Some(vec![Message::user("hello"), Message::assistant("hi")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!exit);
+    let ok_frames = drain_outbound(&mut out_rx);
+    assert_eq!(ok_frames.len(), 2);
+    assert_eq!(
+        ok_frames[0]["params"]["update"]["sessionUpdate"],
+        json!("turn_complete")
+    );
+    assert_eq!(ok_frames[1]["id"], json!(1));
+    assert_eq!(ok_frames[1]["result"]["stopReason"], json!("end_turn"));
+
+    let err_exit = worker
+        .handle_prompt_outcome(
+            PromptOutcome::Error {
+                message: "provider error".to_owned(),
+                compacted: false,
+                saw_steering_injected: false,
+                saw_assistant_output: false,
+                peer_mail_injected: 0,
+            },
+            make_ctx(2, "fail"),
+        )
+        .await;
+    assert!(!err_exit);
+    let err_frames = drain_outbound(&mut out_rx);
+    assert_eq!(err_frames.len(), 2);
+    assert_eq!(
+        err_frames[0]["params"]["update"]["sessionUpdate"],
+        json!("turn_complete")
+    );
+    assert_eq!(err_frames[1]["id"], json!(2));
+    assert_eq!(err_frames[1]["error"]["message"], json!("provider error"));
+
+    let close_exit = worker
+        .finish_prompt_turn(
+            make_ctx(3, "closing"),
+            CompletedPromptTurn {
+                stop_reason: "cancelled",
+                final_messages: None,
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Close(Some(json!(4)), writer.clone()),
+            },
+        )
+        .await;
+    assert!(close_exit);
+    let close_frames = drain_outbound(&mut out_rx);
+    assert!(
+        !close_frames
+            .iter()
+            .any(|f| f["params"]["update"]["sessionUpdate"] == json!("turn_complete")),
+        "terminating close must not emit turn_complete: {close_frames:?}"
+    );
+    assert_eq!(close_frames[0]["id"], json!(3));
+    assert_eq!(close_frames[1]["id"], json!(4));
+    assert_eq!(close_frames[1]["result"]["closed"], json!(true));
 }

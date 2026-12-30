@@ -129,6 +129,8 @@ pub(crate) enum TranslatedSessionUpdate {
         session_id: String,
         commands: Vec<DaemonCommandSpec>,
     },
+    /// Turn completed on the daemon.
+    TurnComplete { session_id: String },
     /// Ignored or unrecognized update kind.
     Ignored,
 }
@@ -189,6 +191,7 @@ pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, Translat
         ),
         "session_rewound" => translate_session_rewound(&session_id, update),
         "available_commands_update" => translate_available_commands_update(&session_id, update),
+        "turn_complete" => TranslatedSessionUpdate::TurnComplete { session_id },
         _ => TranslatedSessionUpdate::Ignored,
     };
 

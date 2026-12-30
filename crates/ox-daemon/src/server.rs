@@ -36,7 +36,7 @@ pub struct DaemonServerConfig {
     /// Whether this daemon was transparently auto-started.
     pub auto_started: bool,
     /// Optional idle-shutdown timeout (used for auto-started daemons). When `Some`, the daemon
-    /// exits after the timeout elapses with `attached_clients == 0 && live_sessions == 0 &&
+    /// exits after the timeout elapses with `connected_clients == 0 && live_sessions == 0 &&
     /// active_standing_hooks == 0`.
     pub idle_timeout: Option<Duration>,
     /// External cancellation token (for example, SIGINT or SIGTERM in `--foreground` mode).
@@ -47,7 +47,7 @@ pub struct DaemonServerConfig {
 pub struct DaemonServer {
     config: DaemonServerConfig,
     host: Arc<SessionHost>,
-    attached_clients: Arc<AtomicUsize>,
+    connected_clients: Arc<AtomicUsize>,
     active_standing_hooks: Arc<AtomicUsize>,
     activity_notify: Arc<Notify>,
     started_instant: Instant,
@@ -60,7 +60,7 @@ impl DaemonServer {
         Self {
             config,
             host,
-            attached_clients: Arc::new(AtomicUsize::new(0)),
+            connected_clients: Arc::new(AtomicUsize::new(0)),
             active_standing_hooks: Arc::new(AtomicUsize::new(0)),
             activity_notify: Arc::new(Notify::new()),
             started_instant: Instant::now(),
@@ -82,10 +82,10 @@ impl DaemonServer {
     }
 
     /// Evaluates the daemon idle-shutdown predicate:
-    /// `attached_clients == 0 && live_sessions == 0 && active_standing_hooks == 0`.
+    /// `connected_clients == 0 && live_sessions == 0 && active_standing_hooks == 0`.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.attached_clients.load(Ordering::Acquire) == 0
+        self.connected_clients.load(Ordering::Acquire) == 0
             && self.host.live_session_count() == 0
             && self.active_standing_hooks.load(Ordering::Acquire) == 0
     }
@@ -216,7 +216,6 @@ impl DaemonServer {
             auto_started: self.config.auto_started,
             started_instant: self.started_instant,
             started_at: self.started_at,
-            attached_clients: Arc::clone(&self.attached_clients),
             active_standing_hooks: Arc::clone(&self.active_standing_hooks),
             shutdown_requested,
             shutdown_force,
@@ -230,9 +229,9 @@ impl DaemonServer {
         handler: Arc<dyn ExtraMethodHandler>,
         shutdown_requested: Arc<AtomicBool>,
     ) {
-        self.attached_clients.fetch_add(1, Ordering::AcqRel);
+        self.connected_clients.fetch_add(1, Ordering::AcqRel);
         let host = Arc::clone(&self.host);
-        let clients = Arc::clone(&self.attached_clients);
+        let clients = Arc::clone(&self.connected_clients);
         let notify = Arc::clone(&self.activity_notify);
         let conn_shutdown = self.config.shutdown.clone();
         client_tasks.spawn(async move {
@@ -273,7 +272,6 @@ struct DaemonExtraMethodHandler {
     auto_started: bool,
     started_instant: Instant,
     started_at: Timestamp,
-    attached_clients: Arc<AtomicUsize>,
     active_standing_hooks: Arc<AtomicUsize>,
     shutdown_requested: Arc<AtomicBool>,
     shutdown_force: Arc<AtomicBool>,
@@ -313,7 +311,7 @@ impl DaemonExtraMethodHandler {
                 started_at: self.started_at.to_string(),
                 uptime_secs: self.started_instant.elapsed().as_secs(),
                 auto_started: self.auto_started,
-                attached_clients: self.attached_clients.load(Ordering::Acquire),
+                attached_clients: ctx.host.attached_client_count(),
                 live_sessions: ctx.host.live_session_count(),
                 active_standing_hooks: self.active_standing_hooks.load(Ordering::Acquire),
                 config_path: self.config_path.clone(),

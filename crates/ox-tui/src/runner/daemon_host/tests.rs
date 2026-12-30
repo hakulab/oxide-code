@@ -19,11 +19,11 @@ use super::DaemonHostEvent;
 use super::translate::{
     TranslatedSessionUpdate, build_permission_request_from_rpc, translate_session_update,
 };
-use crate::app::{App, AppAction, ResumeState, SessionTarget, TranscriptEntry};
+use crate::app::{App, AppAction, ResumeState, SessionTarget, ToolCallStatus, TranscriptEntry};
 use crate::input::command::DaemonCommandSpec;
 use crate::permissions::PendingPermissionRequest;
 use crate::runner::actions::apply_compact_outcome;
-use crate::runner::events::apply_daemon_host_event;
+use crate::runner::events::{apply_daemon_host_event, handle_daemon_select};
 use crate::runner::host::CompactPrepared;
 use crate::runner::tests::TestHost;
 use crate::runner::{CompactOutcome, LoopContext, LoopControl, LoopState, handle_app_action};
@@ -1855,4 +1855,102 @@ fn daemon_pending_steering_observer_and_reset_paths() {
         _ = apply_daemon_host_event(clear_event, &mut app);
         assert_eq!(app.pending_steering(), Vec::new());
     }
+}
+
+#[test]
+fn turn_complete_clears_busy_status_and_finalizes_running_tools_after_out_of_band_turn() {
+    assert_eq!(
+        translate_update(&json!({ "sessionUpdate": "turn_complete" })),
+        TranslatedSessionUpdate::TurnComplete {
+            session_id: "s1".to_owned(),
+        }
+    );
+
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::OutOfBandAgentEvent {
+            event: AgentEvent::ToolCallStart {
+                id: "call-oob-1".to_owned(),
+                name: "bash".to_owned(),
+                arguments: json!({ "command": "sleep 60" }),
+                summary: Some("sleep 60".to_owned()),
+            },
+        },
+        &mut app,
+    );
+    assert!(app.is_busy());
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Running(_),
+            ..
+        } if id == "call-oob-1"
+    )));
+
+    _ = apply_daemon_host_event(DaemonHostEvent::TurnComplete, &mut app);
+    assert!(!app.is_busy());
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Error(_),
+            ..
+        } if id == "call-oob-1"
+    )));
+}
+
+#[tokio::test]
+async fn handle_daemon_select_ignores_turn_complete_during_active_turn_or_manual_compact() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut host: TestHost<'_, TestBackend> = TestHost::default();
+
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    app.apply_agent_event(AgentEvent::Compacting {
+        attempt: 1,
+        max_attempts: 1,
+    });
+    assert!(app.is_busy());
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+    let (_gen, _cancel) = state.active_manual_compact.start();
+    let timer = tokio::time::sleep(std::time::Duration::from_secs(60));
+    tokio::pin!(timer);
+
+    let ctrl = handle_daemon_select(
+        Some(DaemonHostEvent::TurnComplete),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+        timer.as_mut(),
+    )
+    .await
+    .expect("handle_daemon_select during compact");
+    assert!(matches!(ctrl, LoopControl::Continue));
+    assert!(
+        app.is_busy(),
+        "TurnComplete must not clear busy status during active manual compaction"
+    );
+
+    let mut app2 = App::new(TEST_MODEL).with_daemon_mode(true);
+    app2.apply_agent_event(AgentEvent::TextDelta("streaming".to_owned()));
+    assert!(app2.is_busy());
+    let mut state2 = LoopState::new((80, 24), &mut app2, &host);
+    state2.active_turn.stream = Some(Box::pin(futures_util::stream::pending()));
+
+    let ctrl2 = handle_daemon_select(
+        Some(DaemonHostEvent::TurnComplete),
+        &mut terminal,
+        &mut app2,
+        &mut state2,
+        &mut host,
+        timer.as_mut(),
+    )
+    .await
+    .expect("handle_daemon_select during foreground turn");
+    assert!(matches!(ctrl2, LoopControl::Continue));
+    assert!(
+        app2.is_busy(),
+        "TurnComplete must not clear busy status during an active foreground turn"
+    );
 }

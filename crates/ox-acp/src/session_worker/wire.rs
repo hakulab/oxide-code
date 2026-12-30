@@ -106,6 +106,7 @@ impl SessionWorker {
     pub(super) async fn write_team_event(&mut self, event: &TeamEvent) -> WriteStatus {
         if let TeamEvent::TurnCost { cost_micros, .. } = event {
             self.add_cost_micros(*cost_micros);
+            self.sync_runtime_usage();
             let update = build_usage_update(
                 self.latest_context_tokens,
                 self.session.agent().config().context_window,
@@ -131,6 +132,7 @@ impl SessionWorker {
         {
             self.add_cost_micros(turn_cost_micros);
         }
+        self.sync_runtime_usage_with_window(context_window);
         let update = build_usage_update(
             self.latest_context_tokens,
             context_window,
@@ -177,12 +179,8 @@ impl SessionWorker {
                 arguments,
                 summary,
             } => {
-                let workdir = self.session.agent().workdir();
-                record_and_publish_tool_call_start(
-                    UpdateSink::Bus(&self.event_bus),
-                    &self.session_id,
+                self.write_tool_call_start_event(
                     tools,
-                    workdir,
                     tool_calls,
                     ToolCallStartInput {
                         call_id: &id,
@@ -242,6 +240,7 @@ impl SessionWorker {
                 ..
             } => {
                 self.latest_context_tokens = 0;
+                self.sync_runtime_usage();
                 self.session.agent_mut().refresh_system_prompt();
                 self.write_compacted(before_messages, after_messages, summary_chars, trigger)
                     .await
@@ -260,6 +259,24 @@ impl SessionWorker {
             | AgentEvent::PromptRejected { .. }
             | AgentEvent::Error(_) => WriteStatus::Written,
         }
+    }
+
+    async fn write_tool_call_start_event(
+        &mut self,
+        tools: &ToolRegistry,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
+        input: ToolCallStartInput<'_>,
+    ) -> WriteStatus {
+        let workdir = self.session.agent().workdir();
+        record_and_publish_tool_call_start(
+            UpdateSink::Bus(&self.event_bus),
+            &self.session_id,
+            tools,
+            workdir,
+            tool_calls,
+            input,
+        )
+        .await
     }
 
     async fn write_tool_call_progress(
@@ -518,6 +535,14 @@ impl SessionWorker {
         .await
     }
 
+    pub(super) async fn write_turn_complete(&mut self) -> WriteStatus {
+        if !self.daemon_mode {
+            return self.write_status();
+        }
+        self.send_session_update(json!({ "sessionUpdate": "turn_complete" }))
+            .await
+    }
+
     pub(super) async fn send_session_update(&mut self, update: Value) -> WriteStatus {
         self.event_bus
             .publish_update(&self.session_id, update)
@@ -607,6 +632,54 @@ pub(crate) async fn publish_text_chunk(
         }),
     )
     .await
+}
+
+pub(crate) async fn publish_user_message_chunks(
+    sink: UpdateSink<'_>,
+    session_id: &str,
+    message: &Message,
+) -> WriteStatus {
+    let mut chunk_idx = 0usize;
+    for block in message.display_content() {
+        if publish_user_content_chunk(
+            sink,
+            session_id,
+            block,
+            message.display_metadata(),
+            &mut chunk_idx,
+        )
+        .await
+            == WriteStatus::Closed
+        {
+            return WriteStatus::Closed;
+        }
+    }
+    WriteStatus::Written
+}
+
+pub(crate) async fn publish_user_content_chunk(
+    sink: UpdateSink<'_>,
+    session_id: &str,
+    block: &ContentBlock,
+    display: Option<&MessageDisplay>,
+    chunk_idx: &mut usize,
+) -> WriteStatus {
+    let Some(content) = encode_user_content_block(block) else {
+        return WriteStatus::Written;
+    };
+    let mut update = json!({
+        "sessionUpdate": "user_message_chunk",
+        "content": content,
+    });
+    if *chunk_idx > 0 {
+        update["append"] = json!(true);
+    } else if let Some(display @ MessageDisplay::BackgroundNotifications { .. }) = display
+        && let Ok(display_value) = serde_json::to_value(display)
+    {
+        update["display"] = display_value;
+    }
+    *chunk_idx += 1;
+    sink.send_session_update(session_id, update).await
 }
 
 pub(crate) async fn record_and_publish_tool_call_start(

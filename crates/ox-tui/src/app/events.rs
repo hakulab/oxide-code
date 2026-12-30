@@ -347,6 +347,21 @@ impl App {
         ));
     }
 
+    /// Finalizes any running root tool calls and clears busy status after an out-of-band daemon
+    /// turn completes.
+    pub fn finish_out_of_band_daemon_turn(&mut self) {
+        let now = self.task_clock_now();
+        let is_focused = *self.sessions.focused() == SessionTarget::Root;
+        let session = self.sessions.root_mut();
+        finalize_running_tool_calls_on_done(&mut session.transcript.entries, now);
+        session.activity.clear_busy();
+        session.live_turn_start_entry_idx = session.transcript.entries.len();
+        if is_focused {
+            self.evaluate_hints();
+            self.sync_live_overlay();
+        }
+    }
+
     fn apply_done_for(
         &mut self,
         target: &SessionTarget,

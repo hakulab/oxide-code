@@ -63,7 +63,7 @@ pub struct DaemonStatusResult {
     pub uptime_secs: u64,
     /// Whether this daemon was transparently auto-started.
     pub auto_started: bool,
-    /// Number of currently connected client sockets.
+    /// Number of connected clients currently attached to at least one live session.
     pub attached_clients: usize,
     /// Number of currently live hosted sessions.
     pub live_sessions: usize,
