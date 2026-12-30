@@ -272,6 +272,81 @@ fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_f
     }
 }
 
+#[test]
+fn subagent_sessions_resolve_model_display_name_on_spawn_and_state_change() {
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    app.set_daemon_model_options(vec![
+        crate::app::DaemonModelOption {
+            value: "alias-a".to_owned(),
+            name: "alias-a".to_owned(),
+            description: None,
+            display_name: Some("Model Alpha".to_owned()),
+        },
+        crate::app::DaemonModelOption {
+            value: "alias-b".to_owned(),
+            name: "alias-b".to_owned(),
+            description: None,
+            display_name: Some("Model Beta".to_owned()),
+        },
+    ]);
+
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-display".into(),
+        profile: None,
+        model: "alias-a".into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: ox_core::client::Usage::default(),
+        description: "inspect".into(),
+        lifecycle: SpawnLifecycle::OneShot,
+        state: TeammateState::Running,
+        turns: 0,
+        session_id: None,
+    }));
+
+    let target = SessionTarget::Subagent("worker-display".into());
+    assert_eq!(
+        app.session(&target)
+            .expect("worker session")
+            .meta
+            .model_display_name
+            .as_deref(),
+        Some("Model Alpha")
+    );
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker-display".into(),
+        model: "alias-b".into(),
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: None,
+    });
+    assert_eq!(
+        app.session(&target)
+            .expect("worker session")
+            .meta
+            .model_display_name
+            .as_deref(),
+        Some("Model Beta")
+    );
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker-display".into(),
+        model: "uncataloged-raw".into(),
+        state: TeammateState::Completed,
+        turns: 2,
+        session_id: None,
+    });
+    assert_eq!(
+        app.session(&target)
+            .expect("worker session")
+            .meta
+            .model_display_name
+            .as_deref(),
+        Some("uncataloged-raw")
+    );
+}
+
 fn spawn_running_subagent_with_tools(name: &str, description: &str, tools: &[(&str, &str)]) -> App {
     let mut app = App::new(TEST_MODEL);
     app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {

@@ -168,11 +168,14 @@ fn apply_daemon_notice(
 }
 
 pub(in crate::runner) fn apply_daemon_config_update(app: &mut App, update: DaemonConfigUpdate) {
-    if let Some(model) = update.model {
-        app.set_daemon_model(model);
-    }
     if !update.model_options.is_empty() {
         app.set_daemon_model_options(update.model_options);
+    }
+    if let Some(model) = update.model {
+        app.set_daemon_model(model, update.model_display_name);
+    }
+    if let Some(window) = update.context_window {
+        app.set_context_window(Some(window));
     }
     match update.effort {
         EffortUpdate::Unchanged => {}

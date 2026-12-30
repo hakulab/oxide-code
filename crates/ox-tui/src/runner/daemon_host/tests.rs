@@ -317,10 +317,13 @@ fn translate_session_update_routes_btw_mode_config_and_rewind() {
                 session_id: "s1".to_owned(),
                 update: super::DaemonConfigUpdate {
                     model: Some("test-model".to_owned()),
+                    model_display_name: None,
+                    context_window: None,
                     model_options: vec![crate::app::DaemonModelOption {
                         value: "test-model".to_owned(),
                         name: "test-model".to_owned(),
                         description: Some("Default".to_owned()),
+                        display_name: None,
                     }],
                     effort: super::EffortUpdate::Set(ReasoningEffort::High),
                     mode: Some(SessionMode::Yolo),
@@ -357,6 +360,8 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
             session_id: "s1".to_owned(),
             update: super::DaemonConfigUpdate {
                 model: Some("test-model".to_owned()),
+                model_display_name: None,
+                context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
                 mode: None,
@@ -375,6 +380,8 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
             session_id: "s1".to_owned(),
             update: super::DaemonConfigUpdate {
                 model: Some("test-model".to_owned()),
+                model_display_name: None,
+                context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
                 mode: None,
@@ -393,6 +400,8 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
             session_id: "s1".to_owned(),
             update: super::DaemonConfigUpdate {
                 model: None,
+                model_display_name: None,
+                context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Unchanged,
                 mode: Some(SessionMode::Plan),
@@ -400,6 +409,133 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
             },
         }
     );
+}
+
+#[test]
+fn parse_config_options_decodes_model_meta_and_option_display_names() {
+    let translated = translate_update(&json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            {
+                "id": "model",
+                "currentValue": "primary",
+                "_meta": {
+                    "displayName": "  Primary Pretty  ",
+                    "contextWindow": 200_000
+                },
+                "options": [
+                    {
+                        "value": "primary",
+                        "name": "primary",
+                        "description": "test-model (openai)",
+                        "_meta": { "displayName": "Primary Pretty" }
+                    },
+                    {
+                        "value": "fallback-name",
+                        "name": "Friendly Fallback"
+                    },
+                    {
+                        "value": "raw-only",
+                        "name": "raw-only"
+                    }
+                ]
+            }
+        ]
+    }));
+
+    assert_eq!(
+        translated,
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                model: Some("primary".to_owned()),
+                model_display_name: Some("Primary Pretty".to_owned()),
+                context_window: Some(200_000),
+                model_options: vec![
+                    crate::app::DaemonModelOption {
+                        value: "primary".to_owned(),
+                        name: "primary".to_owned(),
+                        description: Some("test-model (openai)".to_owned()),
+                        display_name: Some("Primary Pretty".to_owned()),
+                    },
+                    crate::app::DaemonModelOption {
+                        value: "fallback-name".to_owned(),
+                        name: "Friendly Fallback".to_owned(),
+                        description: None,
+                        display_name: Some("Friendly Fallback".to_owned()),
+                    },
+                    crate::app::DaemonModelOption {
+                        value: "raw-only".to_owned(),
+                        name: "raw-only".to_owned(),
+                        description: None,
+                        display_name: None,
+                    },
+                ],
+                effort: super::EffortUpdate::Clear,
+                mode: None,
+                has_permission_classifier: None,
+            },
+        }
+    );
+
+    let zero_window = translate_update(&json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            {
+                "id": "model",
+                "currentValue": "raw-only",
+                "_meta": {
+                    "displayName": "   ",
+                    "contextWindow": 0
+                }
+            }
+        ]
+    }));
+    assert_eq!(
+        zero_window,
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                model: Some("raw-only".to_owned()),
+                model_display_name: None,
+                context_window: None,
+                model_options: Vec::new(),
+                effort: super::EffortUpdate::Clear,
+                mode: None,
+                has_permission_classifier: None,
+            },
+        }
+    );
+}
+
+#[test]
+fn daemon_config_update_merge_clears_stale_display_name_on_model_change() {
+    let mut base = super::DaemonConfigUpdate {
+        model: Some("primary".to_owned()),
+        model_display_name: Some("Primary Pretty".to_owned()),
+        context_window: Some(128_000),
+        ..super::DaemonConfigUpdate::default()
+    };
+
+    base.merge(super::DaemonConfigUpdate {
+        model: Some("uncataloged-model".to_owned()),
+        model_display_name: None,
+        context_window: Some(64_000),
+        ..super::DaemonConfigUpdate::default()
+    });
+
+    assert_eq!(base.model.as_deref(), Some("uncataloged-model"));
+    assert_eq!(base.model_display_name, None);
+    assert_eq!(base.context_window, Some(64_000));
+
+    base.merge(super::DaemonConfigUpdate {
+        model: None,
+        model_display_name: Some("Backfilled Name".to_owned()),
+        ..super::DaemonConfigUpdate::default()
+    });
+
+    assert_eq!(base.model.as_deref(), Some("uncataloged-model"));
+    assert_eq!(base.model_display_name.as_deref(), Some("Backfilled Name"));
 }
 
 #[test]
@@ -438,6 +574,8 @@ fn translate_config_option_update_extracts_permission_classifier_from_mode_optio
                 session_id: "s1".to_owned(),
                 update: super::DaemonConfigUpdate {
                     model: None,
+                    model_display_name: None,
+                    context_window: None,
                     model_options: Vec::new(),
                     effort: super::EffortUpdate::Unchanged,
                     mode: Some(expected_mode),
@@ -921,6 +1059,8 @@ fn apply_daemon_host_event_covers_all_variants() {
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
             model: Some("next-model".to_owned()),
+            model_display_name: None,
+            context_window: None,
             model_options: Vec::new(),
             effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
             mode: Some(SessionMode::Yolo),
@@ -992,11 +1132,14 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
         value: "next-model".to_owned(),
         name: "next-model".to_owned(),
         description: Some("Next".to_owned()),
+        display_name: Some("Next Pretty".to_owned()),
     }];
 
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
             model: Some("next-model".to_owned()),
+            model_display_name: None,
+            context_window: Some(200_000),
             model_options: advertised.clone(),
             effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
             mode: Some(SessionMode::Yolo),
@@ -1005,13 +1148,32 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
         &mut app,
     );
     assert_eq!(app.model(), "next-model");
+    assert_eq!(app.model_display_name(), "Next Pretty");
+    assert_eq!(app.context_window(), Some(200_000));
     assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::Medium));
     assert_eq!(app.daemon_model_options(), advertised.as_slice());
     assert_eq!(app.session_mode(), SessionMode::Yolo);
 
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            model: Some("next-model".to_owned()),
+            model_display_name: Some("Explicit Meta Name".to_owned()),
+            context_window: Some(128_000),
+            model_options: Vec::new(),
+            effort: super::EffortUpdate::Unchanged,
+            mode: None,
+            has_permission_classifier: None,
+        }),
+        &mut app,
+    );
+    assert_eq!(app.model_display_name(), "Explicit Meta Name");
+    assert_eq!(app.context_window(), Some(128_000));
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
             model: None,
+            model_display_name: None,
+            context_window: None,
             model_options: Vec::new(),
             effort: super::EffortUpdate::Unchanged,
             mode: Some(SessionMode::Manual),
@@ -1026,6 +1188,8 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
             model: None,
+            model_display_name: None,
+            context_window: None,
             model_options: Vec::new(),
             effort: super::EffortUpdate::Clear,
             mode: None,

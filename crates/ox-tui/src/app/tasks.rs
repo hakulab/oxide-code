@@ -150,7 +150,7 @@ impl App {
         let target = SessionTarget::Subagent(snapshot.name.clone());
         let mut state = SessionViewState::new(snapshot.model.clone());
         if !snapshot.model.is_empty() {
-            state.meta.model_display_name = Some(snapshot.model.clone());
+            state.meta.model_display_name = Some(self.resolve_model_display_name(&snapshot.model));
         }
         state.meta.reasoning_effort = snapshot.reasoning_effort;
         state.meta.session_id.clone_from(&snapshot.session_id);
@@ -178,10 +178,12 @@ impl App {
     ) {
         let target = SessionTarget::Subagent(name.to_owned());
         let daemon_mode = self.is_daemon_mode();
+        let resolved_display_name =
+            (!model.is_empty()).then(|| self.resolve_model_display_name(model));
         if let Some(session) = self.sessions.get_mut(&target) {
-            if !model.is_empty() {
+            if let Some(display_name) = resolved_display_name {
                 model.clone_into(&mut session.meta.model);
-                session.meta.model_display_name = Some(model.to_owned());
+                session.meta.model_display_name = Some(display_name);
             }
             if let Some(id) = session_id {
                 session.meta.session_id = Some(id.to_owned());

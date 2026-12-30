@@ -290,6 +290,9 @@ impl ConfigModelResolver {
         if target.catalog_model.is_none() {
             target.catalog_model = catalog_entry.cloned();
         }
+        if target.display_name.is_none() {
+            target.display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
+        }
         if let Some(requested) = reasoning_effort {
             target.reasoning_effort = catalog_entry.map_or(Some(requested), |entry| {
                 entry.clamp_reasoning_effort(requested)
@@ -832,6 +835,63 @@ mod tests {
             .expect("inherited target should resolve");
         assert_eq!(inherited.reasoning_effort, Some(ReasoningEffort::Medium));
         assert_eq!(inherited.resolution, ModelResolution::Inherited);
+    }
+
+    #[test]
+    fn resolve_inherited_target_backfills_display_name_from_catalog() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "catalog-model"
+            name = "Catalog Pretty Name"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 16384
+        "#})
+        .expect("parse catalog");
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: "corp/alias-wire".to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            reasoning_effort: None,
+            catalog_model: None,
+            resolution: ModelResolution::Inherited,
+        };
+        let models = BTreeMap::from([(
+            "corp".to_owned(),
+            ModelConfig {
+                provider: "relay".to_owned(),
+                model: "corp/alias-wire".to_owned(),
+                extends: Some("catalog-model".to_owned()),
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                pricing: None,
+            },
+        )]);
+        let resolver = ConfigModelResolver::new(
+            wire,
+            Some("relay".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            models,
+            BTreeMap::new(),
+            catalog,
+        )
+        .with_default_model_key(Some("corp".to_owned()));
+
+        let inherited = resolver
+            .resolve(None, None, None)
+            .expect("inherited target should resolve");
+        assert_eq!(
+            inherited.display_name.as_deref(),
+            Some("Catalog Pretty Name")
+        );
+        assert_eq!(inherited.display_model(), "Catalog Pretty Name");
     }
 
     #[test]
