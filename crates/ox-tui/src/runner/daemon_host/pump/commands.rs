@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode};
+use ox_core::agent::AgentEvent;
 use ox_core::permissions::SessionMode;
 use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
@@ -18,8 +18,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::handshake::session_new_params;
 use super::super::{
-    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonInvokePluginCommand, DaemonTuiExit,
-    encode_content_blocks,
+    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonInvokePluginCommand, DaemonSteeringAction,
+    DaemonTuiExit, encode_content_blocks,
 };
 use super::{DaemonPump, PendingAfterNewSession, PendingPluginCommand, PendingRpcKind};
 
@@ -35,11 +35,7 @@ impl DaemonPump {
                 self.cmd_start_prompt(session_id, cwd, prompt, event_tx)
                     .await
             }
-            DaemonCommand::SendSteering {
-                session_id,
-                message,
-                mode,
-            } => self.cmd_send_steering(session_id, &message, mode).await,
+            DaemonCommand::Steer { session_id, action } => self.cmd_steer(session_id, action).await,
             DaemonCommand::CancelTurn { session_id } => self.cmd_cancel_turn(session_id).await,
             DaemonCommand::DetachTask { session_id } => self.cmd_detach_task(session_id).await,
             DaemonCommand::SetMode { session_id, mode } => {
@@ -140,22 +136,33 @@ impl DaemonPump {
         }
     }
 
-    async fn cmd_send_steering(
-        &mut self,
-        session_id: String,
-        message: &SteeringMessage,
-        mode: SteeringMode,
-    ) -> bool {
-        let mode_str = match mode {
-            SteeringMode::Queue => "queue",
-            SteeringMode::Interrupt => "interrupt",
-        };
-        let blocks = encode_content_blocks(&message.content);
-        self.send_notification_or_disconnect(
-            SESSION_STEERING_METHOD,
-            json!({ "sessionId": session_id, "mode": mode_str, "prompt": blocks }),
-        )
-        .await
+    async fn cmd_steer(&mut self, session_id: String, action: DaemonSteeringAction) -> bool {
+        match action {
+            DaemonSteeringAction::Send { message, mode } => {
+                let blocks = encode_content_blocks(&message.content);
+                self.send_notification_or_disconnect(
+                    SESSION_STEERING_METHOD,
+                    json!({ "sessionId": session_id, "mode": mode.as_str(), "prompt": blocks }),
+                )
+                .await
+            }
+            DaemonSteeringAction::Recall => {
+                self.send_rpc_or_disconnect(
+                    SESSION_STEERING_METHOD,
+                    json!({ "sessionId": session_id, "action": "pop_last" }),
+                    PendingRpcKind::RecallSteering { session_id },
+                )
+                .await
+            }
+            DaemonSteeringAction::Promote => {
+                self.send_rpc_or_disconnect(
+                    SESSION_STEERING_METHOD,
+                    json!({ "sessionId": session_id, "action": "promote" }),
+                    PendingRpcKind::FireAndForget,
+                )
+                .await
+            }
+        }
     }
 
     async fn cmd_cancel_turn(&mut self, session_id: Option<String>) -> bool {

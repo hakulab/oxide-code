@@ -200,7 +200,8 @@ pub(crate) struct SessionPromptParams {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionSteeringParams {
     pub(crate) session_id: String,
-    pub(crate) prompt: PromptInput,
+    pub(crate) action: Option<String>,
+    pub(crate) prompt: Option<PromptInput>,
     pub(crate) mode: Option<String>,
 }
 

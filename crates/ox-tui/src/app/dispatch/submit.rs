@@ -176,6 +176,11 @@ impl App {
                 .is_some_and(SteeringSender::promote_user_interrupt)
             {
                 session.activity.clear_typing();
+                return None;
+            }
+            if session.activity.has_daemon_pending_steering() {
+                session.activity.clear_typing();
+                return Some(AppAction::PromotePendingSteering);
             }
             return None;
         }

@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::app::{App, OverlayKind};
+use crate::app::{App, AppAction, OverlayKind};
 use crate::hints::HINT_ID_CLEAR_INPUT;
 use crate::input::history::format_history_preview;
 use crate::input::keymap::CommandId;
@@ -10,14 +10,27 @@ use crate::input::overlay::Overlay;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::parse_shell_prefix;
 
+enum SteeringRecall {
+    Recalled,
+    RequestDaemon,
+    None,
+}
+
 impl App {
     #[cfg(test)]
-    pub(in crate::app) fn execute_input_command(&mut self, command: CommandId) {
+    pub(in crate::app) fn execute_input_command(
+        &mut self,
+        command: CommandId,
+    ) -> Option<AppAction> {
         let now = self.task_clock_now();
-        self.execute_input_command_at(command, now);
+        self.execute_input_command_at(command, now)
     }
 
-    pub(super) fn execute_input_command_at(&mut self, command: CommandId, now: Instant) {
+    pub(super) fn execute_input_command_at(
+        &mut self,
+        command: CommandId,
+        now: Instant,
+    ) -> Option<AppAction> {
         match command {
             CommandId::Backspace => {
                 let session = self.active_session_mut();
@@ -79,8 +92,14 @@ impl App {
                 }
             }
             CommandId::HistoryPrev => {
-                if self.active_session().composer.is_empty() && self.recall_pending_steering() {
-                    return;
+                if self.active_session().composer.is_empty() {
+                    match self.recall_pending_steering() {
+                        SteeringRecall::Recalled => return None,
+                        SteeringRecall::RequestDaemon => {
+                            return Some(AppAction::RecallPendingSteering);
+                        }
+                        SteeringRecall::None => {}
+                    }
                 }
                 if self.active_session_mut().composer.move_up() {
                     self.clamp_cursor_to_shell_body();
@@ -111,6 +130,7 @@ impl App {
                 }
             }
         }
+        None
     }
 
     fn clamp_cursor_to_shell_body(&mut self) {
@@ -123,18 +143,24 @@ impl App {
         }
     }
 
-    fn recall_pending_steering(&mut self) -> bool {
+    fn recall_pending_steering(&mut self) -> SteeringRecall {
         let session = self.sessions.active_mut();
-        let Some(sender) = session.activity.active_steering() else {
-            return false;
-        };
-        let Some((msg, _mode)) = sender.pop_last_user() else {
-            return false;
-        };
-        session
-            .composer
-            .load_blocks(msg.into_display_content(), &self.tui_config.glyphs);
-        true
+        if session.is_read_only() {
+            return SteeringRecall::None;
+        }
+        if let Some(sender) = session.activity.active_steering() {
+            let Some((msg, _mode)) = sender.pop_last_user() else {
+                return SteeringRecall::None;
+            };
+            session
+                .composer
+                .load_blocks(msg.into_display_content(), &self.tui_config.glyphs);
+            return SteeringRecall::Recalled;
+        }
+        if session.activity.has_daemon_pending_steering() {
+            return SteeringRecall::RequestDaemon;
+        }
+        SteeringRecall::None
     }
 
     pub(super) fn open_reverse_search(&mut self) {

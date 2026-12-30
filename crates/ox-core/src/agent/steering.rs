@@ -21,6 +21,17 @@ pub enum SteeringMode {
     Interrupt,
 }
 
+impl SteeringMode {
+    /// Returns the wire representation (`"queue"` or `"interrupt"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Interrupt => "interrupt",
+        }
+    }
+}
+
 /// Source of a mid-stream steering message.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringOrigin {
@@ -237,6 +248,16 @@ impl SteeringSender {
             .collect()
     }
 
+    /// Returns a FIFO snapshot of currently queued user-origin steering messages with their modes.
+    pub fn snapshot_user(&self) -> Vec<(SteeringMessage, SteeringMode)> {
+        lock_unpoisoned(&self.state)
+            .queue
+            .iter()
+            .filter(|(msg, _)| msg.origin == SteeringOrigin::User)
+            .cloned()
+            .collect()
+    }
+
     /// Returns `true` when no steering messages are queued.
     pub fn is_empty(&self) -> bool {
         lock_unpoisoned(&self.state).queue.is_empty()
@@ -401,5 +422,35 @@ impl LoopState {
         }
 
         Ok(injected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SteeringMessage, SteeringMode, steering_channel};
+
+    #[test]
+    fn snapshot_user_excludes_peer_mail_and_preserves_fifo_order_and_modes() {
+        let (tx, _rx) = steering_channel();
+        tx.send(SteeringMessage::text("first user"), SteeringMode::Queue)
+            .expect("send first user");
+        tx.send(SteeringMessage::peer_mail("from peer"), SteeringMode::Queue)
+            .expect("send peer mail");
+        tx.send(
+            SteeringMessage::text("second user"),
+            SteeringMode::Interrupt,
+        )
+        .expect("send second user");
+
+        assert_eq!(
+            tx.snapshot_user(),
+            vec![
+                (SteeringMessage::text("first user"), SteeringMode::Queue),
+                (
+                    SteeringMessage::text("second user"),
+                    SteeringMode::Interrupt
+                ),
+            ]
+        );
     }
 }

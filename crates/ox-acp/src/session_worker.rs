@@ -41,12 +41,12 @@ use tokio::task::JoinHandle;
 
 use self::registry::InFlightCommandRegistry;
 pub(crate) use self::registry::{PermissionOption, permission_options_for};
-use self::wire::PermissionSendStatus;
 pub use self::wire::encode_user_attachment_content;
 pub(crate) use self::wire::{
-    InFlightToolCall, ToolCallStartInput, UpdateSink, publish_text_chunk, publish_tool_call_result,
-    record_and_publish_tool_call_start,
+    InFlightToolCall, ToolCallStartInput, UpdateSink, encode_user_content_block,
+    publish_text_chunk, publish_tool_call_result, record_and_publish_tool_call_start,
 };
+use self::wire::{PermissionSendStatus, encode_user_content_blocks};
 use crate::AcpSession;
 use crate::client_router::AttachedClientRouter;
 use crate::client_rpc::PendingClientRpcRegistry;
@@ -164,6 +164,16 @@ pub(crate) struct InvokePluginCommandRequest {
     pub(crate) render: Option<Value>,
 }
 
+/// Action requested by `_session/steering`.
+pub(crate) enum SteeringAction {
+    Enqueue {
+        message: SteeringMessage,
+        mode: SteeringMode,
+    },
+    PopLast,
+    Promote,
+}
+
 /// Control and request messages sent from a client loop to a [`SessionWorker`].
 pub(crate) enum SessionCommand {
     Prompt(QueuedPrompt),
@@ -177,8 +187,7 @@ pub(crate) enum SessionCommand {
     Steer {
         id: Option<Value>,
         reply_to: OutboundWriter,
-        message: SteeringMessage,
-        mode: SteeringMode,
+        action: SteeringAction,
     },
     Rewind {
         id: Option<Value>,
@@ -323,6 +332,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
         try_claim_auto_close: init.try_claim_auto_close,
+        last_published_user_steering: Vec::new(),
         cleaned_up: false,
         on_exit: init.on_exit,
     };
@@ -356,6 +366,7 @@ struct SessionWorker {
     session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
     try_claim_auto_close: Option<AutoCloseClaimFn>,
+    last_published_user_steering: Vec<(SteeringMessage, SteeringMode)>,
     cleaned_up: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -676,6 +687,7 @@ impl SessionWorker {
         turn_messages.extend(self.messages.iter().cloned());
         turn_messages.push(user_message.clone());
 
+        self.last_published_user_steering.clear();
         self.event_bus.mark_turn_start();
         lock_unpoisoned(&self.runtime_meta).is_running = true;
 
@@ -721,7 +733,7 @@ impl SessionWorker {
             }
         }
 
-        let should_exit = match outcome {
+        let mut should_exit = match outcome {
             PromptOutcome::Error {
                 message,
                 compacted,
@@ -752,6 +764,12 @@ impl SessionWorker {
                 .await
             }
         };
+
+        if should_exit {
+            self.last_published_user_steering.clear();
+        } else if self.clear_published_steering_queue().await == WriteStatus::Closed {
+            should_exit = true;
+        }
 
         self.event_bus.finish_turn(self.messages.clone());
         {
@@ -794,7 +812,13 @@ impl SessionWorker {
 
                 event = stream.next() => {
                     match self
-                        .handle_stream_event(event, tools, &mut active_perm_ids, &mut state)
+                        .handle_stream_event(
+                            event,
+                            tools,
+                            &steering_tx,
+                            &mut active_perm_ids,
+                            &mut state,
+                        )
                         .await
                     {
                         StreamStep::Continue => {}
@@ -848,13 +872,21 @@ impl SessionWorker {
             }
         };
 
-        self.cancel_and_drain(&cancel, &mut active_perm_ids, &mut stream, state, control)
-            .await
+        self.cancel_and_drain(
+            &cancel,
+            &steering_tx,
+            &mut active_perm_ids,
+            &mut stream,
+            state,
+            control,
+        )
+        .await
     }
 
     async fn cancel_and_drain(
         &mut self,
         cancel: &CancellationToken,
+        steering_tx: &SteeringSender,
         active_perm_ids: &mut HashSet<String>,
         stream: &mut AgentEventStream,
         mut state: ActiveTurnState,
@@ -886,6 +918,8 @@ impl SessionWorker {
                                 state.saw_steering_injected = true;
                                 if origin == SteeringOrigin::PeerMail {
                                     state.peer_mail_injected += 1;
+                                } else {
+                                    _ = self.sync_steering_queue_update(steering_tx).await;
                                 }
                             }
                             Some(AgentEvent::PromptRejected { .. }) => {
@@ -939,6 +973,7 @@ impl SessionWorker {
         &mut self,
         event: Option<AgentEvent>,
         tools: &ToolRegistry,
+        steering_tx: &SteeringSender,
         active_perm_ids: &mut HashSet<String>,
         state: &mut ActiveTurnState,
     ) -> StreamStep {
@@ -1020,16 +1055,27 @@ impl SessionWorker {
                 ) {
                     state.peer_mail_injected += 1;
                 }
+                let sync_steering_queue = matches!(
+                    other,
+                    AgentEvent::SteeringInjected {
+                        origin: SteeringOrigin::User,
+                        ..
+                    } | AgentEvent::SteeringRejected { .. }
+                );
                 state.saw_assistant_output |= is_assistant_output(&other);
                 if self
                     .write_agent_update(tools, &mut state.tool_calls, other)
                     .await
                     == WriteStatus::Closed
                 {
-                    StreamStep::Stop(WorkerControl::OutputClosed)
-                } else {
-                    StreamStep::Continue
+                    return StreamStep::Stop(WorkerControl::OutputClosed);
                 }
+                if sync_steering_queue
+                    && self.sync_steering_queue_update(steering_tx).await == WriteStatus::Closed
+                {
+                    return StreamStep::Stop(WorkerControl::OutputClosed);
+                }
+                StreamStep::Continue
             }
         }
     }
@@ -1069,10 +1115,9 @@ impl SessionWorker {
             SessionCommand::Steer {
                 id,
                 reply_to,
-                message,
-                mode,
+                action,
             } => (self
-                .handle_in_flight_steer(id, &reply_to, message, mode, steering_tx)
+                .handle_in_flight_steer(id, &reply_to, action, steering_tx)
                 .await
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
@@ -1149,28 +1194,85 @@ impl SessionWorker {
         &mut self,
         id: Option<Value>,
         reply_to: &OutboundWriter,
-        message: SteeringMessage,
-        mode: SteeringMode,
+        action: SteeringAction,
         steering_tx: Option<&SteeringSender>,
     ) -> WriteStatus {
-        match steering_tx {
-            Some(tx) if tx.send(message, mode).is_ok() => match id {
-                Some(id) => self.send_result_to(reply_to, id, json!({})).await,
-                None => self.write_status(),
-            },
-            Some(_) => {
-                let session_id = &self.session_id;
-                let msg = format!("session `{session_id}` prompt is no longer accepting steering");
-                self.send_error_to(reply_to, id, RpcError::invalid_request(msg))
-                    .await
+        let Some(tx) = steering_tx else {
+            let session_id = &self.session_id;
+            let msg = format!("session `{session_id}` has no active prompt to steer");
+            return self
+                .send_error_to(reply_to, id, RpcError::invalid_request(msg))
+                .await;
+        };
+
+        let result = if tx.is_closed() {
+            None
+        } else {
+            match action {
+                SteeringAction::Enqueue { message, mode } => {
+                    if tx.send(message, mode).is_err() {
+                        None
+                    } else {
+                        if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
+                            return WriteStatus::Closed;
+                        }
+                        Some(json!({}))
+                    }
+                }
+
+                SteeringAction::PopLast => {
+                    if let Some((msg, _mode)) = tx.pop_last_user() {
+                        if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
+                            return WriteStatus::Closed;
+                        }
+                        let content = encode_user_content_blocks(msg.display_content());
+                        Some(json!({ "message": { "content": content } }))
+                    } else {
+                        Some(json!({ "message": Value::Null }))
+                    }
+                }
+
+                SteeringAction::Promote => {
+                    let promoted = tx.promote_user_interrupt();
+                    if promoted && self.sync_steering_queue_update(tx).await == WriteStatus::Closed
+                    {
+                        return WriteStatus::Closed;
+                    }
+                    Some(json!({ "promoted": promoted }))
+                }
             }
-            None => {
-                let session_id = &self.session_id;
-                let msg = format!("session `{session_id}` has no active prompt to steer");
-                self.send_error_to(reply_to, id, RpcError::invalid_request(msg))
-                    .await
-            }
+        };
+
+        let Some(result) = result else {
+            let session_id = &self.session_id;
+            let msg = format!("session `{session_id}` prompt is no longer accepting steering");
+            return self
+                .send_error_to(reply_to, id, RpcError::invalid_request(msg))
+                .await;
+        };
+
+        match id {
+            Some(id) => self.send_result_to(reply_to, id, result).await,
+            None => self.write_status(),
         }
+    }
+
+    async fn sync_steering_queue_update(&mut self, steering_tx: &SteeringSender) -> WriteStatus {
+        let current = steering_tx.snapshot_user();
+        if current == self.last_published_user_steering {
+            return self.write_status();
+        }
+        let status = self.write_steering_queue_update(&current).await;
+        self.last_published_user_steering = current;
+        status
+    }
+
+    async fn clear_published_steering_queue(&mut self) -> WriteStatus {
+        if self.last_published_user_steering.is_empty() {
+            return self.write_status();
+        }
+        self.last_published_user_steering.clear();
+        self.write_steering_queue_update(&[]).await
     }
 
     async fn finish_prompt_turn(
@@ -1455,7 +1557,7 @@ impl SessionWorker {
             if let Some(reply) = delivery_tx {
                 _ = reply.send(EnqueueDelivery::QueuedSteering);
             }
-            return self.write_status();
+            return self.sync_steering_queue_update(tx).await;
         }
         if !wake_if_idle {
             if let Some(tx) = delivery_tx {

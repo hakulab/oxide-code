@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use ox_core::agent::SteeringMessage;
 use ox_core::attachments::{decoded_base64_len, load_attachment_from_path};
 use ox_core::message::{AttachmentSource, ContentBlock};
+use ox_protocol::session::{filename_from_uri, percent_decode_uri};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -149,15 +150,6 @@ fn validate_inline_base64_size(data: &str, max_bytes: usize) -> Result<(), Strin
     Ok(())
 }
 
-fn filename_from_uri(uri: &str) -> Option<String> {
-    let trimmed = uri.trim_end_matches('/');
-    let segment = trimmed.split('/').next_back()?;
-    if segment.is_empty() {
-        return None;
-    }
-    percent_decode_uri(segment).or_else(|| Some(segment.to_owned()))
-}
-
 fn parse_file_uri(uri: &str) -> Result<PathBuf, String> {
     let Some(rest) = uri.strip_prefix("file://") else {
         return Err(format!(
@@ -173,33 +165,6 @@ fn parse_file_uri(uri: &str) -> Result<PathBuf, String> {
     let decoded = percent_decode_uri(path_part)
         .ok_or_else(|| format!("invalid percent-encoding in URI `{uri}`"))?;
     Ok(PathBuf::from(decoded))
-}
-
-fn percent_decode_uri(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' {
-            let hi = hex_nibble(*bytes.get(idx + 1)?)?;
-            let lo = hex_nibble(*bytes.get(idx + 2)?)?;
-            out.push((hi << 4) | lo);
-            idx += 3;
-        } else {
-            out.push(bytes[idx]);
-            idx += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-const fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

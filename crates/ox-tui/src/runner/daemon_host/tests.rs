@@ -1,10 +1,10 @@
 mod pump;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::agent::AgentEvent;
+use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode, SteeringOrigin};
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::ContentBlock;
 use ox_core::permissions::{PermissionCacheTarget, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
@@ -55,7 +55,11 @@ fn translate_session_update_handles_chunks_and_tools() {
             json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "hi there" } }),
             TranslatedSessionUpdate::UserMessageChunk {
                 session_id: "s1".to_owned(),
-                text: "hi there".to_owned(),
+                block: ContentBlock::Text {
+                    text: "hi there".to_owned(),
+                },
+                display: None,
+                append: false,
             },
         ),
         (
@@ -800,7 +804,13 @@ fn replay_complete_clears_busy_status_for_idle_session_and_preserves_for_busy() 
 #[test]
 fn snapshot_reset_clears_transcript_before_replay_while_delta_preserves_existing() {
     let mut app = App::new("test-model").with_daemon_mode(true);
-    app.append_replayed_user_message(Message::user("first"));
+    app.append_replayed_user_chunk(
+        ContentBlock::Text {
+            text: "first".to_owned(),
+        },
+        None,
+        false,
+    );
     assert_eq!(app.entries().len(), 1);
 
     _ = apply_daemon_host_event(
@@ -815,7 +825,11 @@ fn snapshot_reset_clears_transcript_before_replay_while_delta_preserves_existing
     assert_eq!(app.entries(), []);
     _ = apply_daemon_host_event(
         DaemonHostEvent::UserMessageChunk {
-            text: "first".to_owned(),
+            block: ContentBlock::Text {
+                text: "first".to_owned(),
+            },
+            display: None,
+            append: false,
         },
         &mut app,
     );
@@ -910,7 +924,13 @@ fn observer_read_only_mode_blocks_mutations_rewind_and_mode_cycle_but_allows_det
     let mut app = App::new("test-model")
         .with_daemon_mode(true)
         .with_read_only(true);
-    app.append_replayed_user_message(Message::user("prior turn"));
+    app.append_replayed_user_chunk(
+        ContentBlock::Text {
+            text: "prior turn".to_owned(),
+        },
+        None,
+        false,
+    );
     assert!(app.active_session().is_read_only());
 
     app.set_input("hello world".to_owned());
@@ -1037,7 +1057,13 @@ fn resume_overlay_renders_live_daemon_session_badges() {
 #[test]
 fn apply_daemon_host_event_covers_all_variants() {
     let mut app = App::new("test-model").with_daemon_mode(true);
-    app.append_replayed_user_message(Message::user("first"));
+    app.append_replayed_user_chunk(
+        ContentBlock::Text {
+            text: "first".to_owned(),
+        },
+        None,
+        false,
+    );
 
     _ = apply_daemon_host_event(
         DaemonHostEvent::UsageUpdate {
@@ -1510,5 +1536,323 @@ fn notice_update(
         level: level.to_owned(),
         message: message.map(str::to_owned),
         started_at_ms,
+    }
+}
+
+#[test]
+fn translate_steering_injected_preserves_background_notification_and_attachment_order() {
+    let notification = ox_core::message::BackgroundNotification::Subagent(
+        ox_core::message::SubagentNotification {
+            agent_name: "worker-1".to_owned(),
+            description: "run checks".to_owned(),
+            status: ox_core::message::SubagentNotificationStatus::Completed,
+            summary: "all green".to_owned(),
+            detail: "full log".to_owned(),
+        },
+    );
+    let display_json =
+        serde_json::to_value(ox_core::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![notification.clone()],
+        })
+        .expect("serialize display");
+
+    let peer_translated = translate_update(&json!({
+        "sessionUpdate": "steering_injected",
+        "mode": "queue",
+        "origin": "peer_mail",
+        "content": [{ "type": "text", "text": "raw peer text" }],
+        "display": display_json,
+    }));
+    let TranslatedSessionUpdate::Agent {
+        event: peer_event, ..
+    } = peer_translated
+    else {
+        panic!("expected Agent event for peer_mail steering_injected");
+    };
+    assert!(matches!(
+        &peer_event,
+        AgentEvent::SteeringInjected {
+            origin: SteeringOrigin::PeerMail,
+            mode: SteeringMode::Queue,
+            ..
+        }
+    ));
+
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    app.apply_agent_event(peer_event);
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::BackgroundNotification {
+            notifications: vec![notification],
+        }]
+    );
+
+    let user_translated = translate_update(&json!({
+        "sessionUpdate": "steering_injected",
+        "mode": "interrupt",
+        "origin": "user",
+        "content": [
+            { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+            { "type": "text", "text": "look at this" },
+        ],
+    }));
+    let TranslatedSessionUpdate::Agent {
+        event: user_event, ..
+    } = user_translated
+    else {
+        panic!("expected Agent event for user steering_injected");
+    };
+    let AgentEvent::SteeringInjected {
+        ref message,
+        mode,
+        origin,
+    } = user_event
+    else {
+        panic!("expected SteeringInjected");
+    };
+    assert_eq!(mode, SteeringMode::Interrupt);
+    assert_eq!(origin, SteeringOrigin::User);
+    assert_eq!(
+        message.content,
+        vec![
+            ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: None,
+                source: ox_core::message::AttachmentSource::Base64 {
+                    data: "aGVsbG8=".to_owned(),
+                },
+            },
+            ContentBlock::Text {
+                text: "look at this".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn replayed_user_chunks_coalesce_attachments_and_background_notifications() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    let apply_update = |app: &mut App, update: serde_json::Value| {
+        let (_, translated) =
+            translate_session_update(&json!({ "sessionId": "s1", "update": update }));
+        let TranslatedSessionUpdate::UserMessageChunk {
+            block,
+            display,
+            append,
+            ..
+        } = translated
+        else {
+            panic!("expected UserMessageChunk");
+        };
+        _ = apply_daemon_host_event(
+            DaemonHostEvent::UserMessageChunk {
+                block,
+                display,
+                append,
+            },
+            app,
+        );
+    };
+
+    apply_update(
+        &mut app,
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" }
+        }),
+    );
+    apply_update(
+        &mut app,
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "caption" },
+            "append": true
+        }),
+    );
+
+    assert_eq!(app.entries().len(), 1);
+    let TranscriptEntry::User(ref user_msg) = app.entries()[0] else {
+        panic!("expected coalesced User entry");
+    };
+    assert_eq!(
+        user_msg.parts(),
+        &[
+            crate::app::UserMessagePart::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: None,
+            },
+            crate::app::UserMessagePart::Text(" caption".to_owned()),
+        ]
+    );
+
+    let notification = ox_core::message::BackgroundNotification::Subagent(
+        ox_core::message::SubagentNotification {
+            agent_name: "scout".to_owned(),
+            description: "audit".to_owned(),
+            status: ox_core::message::SubagentNotificationStatus::Completed,
+            summary: "ok".to_owned(),
+            detail: "details".to_owned(),
+        },
+    );
+    apply_update(
+        &mut app,
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "raw body" },
+            "display": ox_core::message::MessageDisplay::BackgroundNotifications {
+                notifications: vec![notification.clone()],
+            }
+        }),
+    );
+    assert_eq!(app.entries().len(), 2);
+    assert_eq!(
+        app.entries()[1],
+        TranscriptEntry::BackgroundNotification {
+            notifications: vec![notification],
+        }
+    );
+
+    // A continuation chunk arriving after a non-user entry must not mutate the prior user message.
+    app.apply_agent_event(AgentEvent::TextDelta("assistant reply".to_owned()));
+    let messages_before = app.root_messages().len();
+    app.append_replayed_user_chunk(
+        ContentBlock::Text {
+            text: "detached chunk".to_owned(),
+        },
+        None,
+        true,
+    );
+    assert_eq!(app.root_messages().len(), messages_before + 1);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::User(crate::app::UserMessage::from(
+            "detached chunk"
+        )))
+    );
+}
+
+#[test]
+fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    _ = app.submit_user_message("hello".to_owned(), Vec::new());
+    assert!(app.is_busy());
+
+    let translated = translate_update(&json!({
+        "sessionUpdate": "steering_queue_update",
+        "pending": [
+            { "mode": "queue", "content": [{ "type": "text", "text": "follow up" }] }
+        ]
+    }));
+    let TranslatedSessionUpdate::SteeringQueueUpdated { pending, .. } = translated else {
+        panic!("expected SteeringQueueUpdated");
+    };
+    _ = apply_daemon_host_event(DaemonHostEvent::SteeringQueueUpdated { pending }, &mut app);
+    assert_eq!(app.pending_steering().len(), 1);
+
+    // Up with empty composer requests daemon recall; SteeringRecalled prepends blocks without
+    // clobbering concurrent typing, and preserves attachments.
+    let recall_action = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(recall_action, Some(AppAction::RecallPendingSteering));
+    app.set_input("draft".to_owned());
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::SteeringRecalled {
+            message: SteeringMessage::blocks(vec![
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: None,
+                    source: ox_core::message::AttachmentSource::Base64 {
+                        data: "aGVsbG8=".to_owned(),
+                    },
+                },
+                ContentBlock::Text {
+                    text: "follow up".to_owned(),
+                },
+            ]),
+        },
+        &mut app,
+    );
+    assert!(app.input().contains("follow up"));
+    assert!(app.input().contains("draft"));
+    let resubmitted = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let Some(AppAction::Steer { message, .. }) = resubmitted else {
+        panic!("expected resubmitted Steer action, got {resubmitted:?}");
+    };
+    assert!(
+        message.content.iter().any(|block| matches!(
+            block,
+            ContentBlock::Attachment { media_type, .. } if media_type == "image/png"
+        )),
+        "recalled image attachment must survive prepend_blocks and resubmit"
+    );
+    assert_eq!(app.input(), "");
+
+    // Empty Ctrl+Enter promotes queued daemon steering.
+    let promote_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+    assert_eq!(promote_action, Some(AppAction::PromotePendingSteering));
+
+    // Read-write turn Done restores unconsumed daemon pending steering into composer and clears it.
+    app.apply_agent_event(AgentEvent::Done {
+        reason: ox_core::agent::AgentStopReason::Completed(ox_core::client::StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    assert_eq!(app.pending_steering(), Vec::new());
+    assert_eq!(app.input(), "follow up");
+}
+
+#[test]
+fn daemon_pending_steering_observer_and_reset_paths() {
+    let mut observer = App::new("test-model")
+        .with_daemon_mode(true)
+        .with_read_only(true);
+    observer.apply_agent_event(AgentEvent::TextDelta("working".to_owned()));
+    assert!(observer.is_busy());
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::SteeringQueueUpdated {
+            pending: vec![SteeringMessage::text("peer queued")],
+        },
+        &mut observer,
+    );
+    assert_eq!(observer.pending_steering().len(), 1);
+    assert_eq!(
+        observer.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(
+        observer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+        None
+    );
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::SteeringRecalled {
+            message: SteeringMessage::text("should not load"),
+        },
+        &mut observer,
+    );
+    assert_eq!(observer.input(), "");
+    observer.apply_agent_event(AgentEvent::Done {
+        reason: ox_core::agent::AgentStopReason::Completed(ox_core::client::StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    assert_eq!(observer.pending_steering(), Vec::new());
+    assert_eq!(observer.input(), "");
+
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    for clear_event in [
+        DaemonHostEvent::SteeringQueueUpdated {
+            pending: Vec::new(),
+        },
+        DaemonHostEvent::SnapshotReset,
+        DaemonHostEvent::ReplayComplete { is_busy: false },
+    ] {
+        _ = apply_daemon_host_event(
+            DaemonHostEvent::SteeringQueueUpdated {
+                pending: vec![SteeringMessage::text("queued")],
+            },
+            &mut app,
+        );
+        assert_eq!(app.pending_steering().len(), 1);
+        _ = apply_daemon_host_event(clear_event, &mut app);
+        assert_eq!(app.pending_steering(), Vec::new());
     }
 }

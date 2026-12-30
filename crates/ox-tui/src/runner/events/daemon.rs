@@ -1,29 +1,61 @@
 //! Out-of-band daemon host event dispatch for [`super::super::run_loop`].
 
-use ox_core::agent::AgentEvent;
-use ox_core::message::Message;
+use std::pin::Pin;
 
+use anyhow::Result;
+use futures_util::{FutureExt as _, StreamExt as _};
+use ox_core::agent::AgentEvent;
+use ratatui::Terminal;
+
+use super::agent::handle_agent_select;
 use crate::app::{App, MODEL_SWITCH_NOTICE_KEY};
 use crate::notices::NoticeSeverity;
 use crate::runner::actions::upsert_model_notice;
 use crate::runner::daemon_host::{DaemonConfigUpdate, DaemonHostEvent, EffortUpdate};
-use crate::runner::{LoopControl, LoopState};
+use crate::runner::host::RunnerHost;
+use crate::runner::{LoopControl, LoopState, SyncOutputBackend};
 
 const DAEMON_NOTICE_KEY: &str = "daemon.notice";
 const DAEMON_DISCONNECT_NOTICE_KEY: &str = "daemon.disconnected";
 
-pub(in crate::runner) fn handle_daemon_select(
+pub(in crate::runner) async fn handle_daemon_select<B, H>(
     maybe_event: Option<DaemonHostEvent>,
+    terminal: &mut Terminal<B>,
     app: &mut App,
     state: &mut LoopState,
-) -> LoopControl {
+    host: &mut H,
+    mut redraw_timer: Pin<&mut tokio::time::Sleep>,
+) -> Result<LoopControl>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
     let Some(event) = maybe_event else {
         state.daemon_event_rx = None;
-        return LoopControl::Continue;
+        return Ok(LoopControl::Continue);
     };
+    if matches!(event, DaemonHostEvent::SteeringQueueUpdated { .. }) {
+        while let Some(maybe_agent) = state
+            .active_turn
+            .stream
+            .as_mut()
+            .and_then(|stream| stream.next().now_or_never())
+        {
+            handle_agent_select(
+                maybe_agent,
+                terminal,
+                app,
+                state,
+                host,
+                redraw_timer.as_mut(),
+            )
+            .await?;
+        }
+    }
     let control = apply_daemon_host_event(event, app);
     state.redraw.needs_redraw = true;
-    control
+    Ok(control)
 }
 
 pub(in crate::runner) fn apply_daemon_host_event(
@@ -43,8 +75,20 @@ pub(in crate::runner) fn apply_daemon_host_event(
             }
         }
 
-        DaemonHostEvent::UserMessageChunk { text } => {
-            app.append_replayed_user_message(Message::user(text));
+        DaemonHostEvent::UserMessageChunk {
+            block,
+            display,
+            append,
+        } => {
+            app.append_replayed_user_chunk(block, display, append);
+        }
+
+        DaemonHostEvent::SteeringQueueUpdated { pending } => {
+            app.set_daemon_pending_steering(pending);
+        }
+
+        DaemonHostEvent::SteeringRecalled { message } => {
+            app.load_recalled_steering(message);
         }
 
         DaemonHostEvent::OutOfBandAgentEvent { event } => {
@@ -57,12 +101,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
             used_tokens,
             context_window,
             cost_micros,
-        } => {
-            if let Some(window) = context_window {
-                app.set_context_window(Some(window));
-            }
-            app.set_daemon_usage(used_tokens, cost_micros);
-        }
+        } => apply_daemon_usage_update(app, used_tokens, context_window, cost_micros),
 
         DaemonHostEvent::Notice {
             key,
@@ -138,6 +177,18 @@ pub(in crate::runner) fn apply_daemon_host_event(
         }
     }
     LoopControl::Continue
+}
+
+fn apply_daemon_usage_update(
+    app: &mut App,
+    used_tokens: u64,
+    context_window: Option<u64>,
+    cost_micros: Option<i64>,
+) {
+    if let Some(window) = context_window {
+        app.set_context_window(Some(window));
+    }
+    app.set_daemon_usage(used_tokens, cost_micros);
 }
 
 fn apply_daemon_notice(

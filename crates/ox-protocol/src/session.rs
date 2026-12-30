@@ -495,6 +495,111 @@ pub fn encode_base64_attachment_block(
     }
 }
 
+/// Decodes a single ACP content block JSON value (`text`, `image`, `audio`, or embedded
+/// `resource`) into an [`AcpPromptBlock`].
+#[must_use]
+pub fn decode_acp_content_block(value: &Value) -> Option<AcpPromptBlock> {
+    match value.get("type").and_then(Value::as_str)? {
+        "text" => {
+            let text = value.get("text").and_then(Value::as_str)?;
+            Some(AcpPromptBlock::Text {
+                text: text.to_owned(),
+            })
+        }
+        "image" | "audio" => {
+            let data = value.get("data").and_then(Value::as_str)?;
+            let media_type = value.get("mimeType").and_then(Value::as_str)?;
+            Some(AcpPromptBlock::Base64Attachment {
+                media_type: media_type.to_owned(),
+                filename: None,
+                data: data.to_owned(),
+            })
+        }
+        "resource" => {
+            let resource = value.get("resource")?;
+            let text = resource.get("text").and_then(Value::as_str);
+            let blob = resource.get("blob").and_then(Value::as_str);
+            match (text, blob) {
+                (Some(text), None) => Some(AcpPromptBlock::Text {
+                    text: text.to_owned(),
+                }),
+                (None, Some(blob)) => {
+                    let media_type = resource
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("application/octet-stream")
+                        .to_owned();
+                    let filename = resource
+                        .get("uri")
+                        .and_then(Value::as_str)
+                        .and_then(filename_from_uri);
+                    Some(AcpPromptBlock::Base64Attachment {
+                        media_type,
+                        filename,
+                        data: blob.to_owned(),
+                    })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Decodes a slice of ACP content block JSON values into [`AcpPromptBlock`]s, skipping
+/// unrecognized or malformed entries.
+#[must_use]
+pub fn decode_acp_content_blocks(values: &[Value]) -> Vec<AcpPromptBlock> {
+    values.iter().filter_map(decode_acp_content_block).collect()
+}
+
+/// Extracts and percent-decodes the final path segment of a URI, stripping any `?query` or
+/// `#fragment` suffix and returning `None` when no non-empty filename segment is present.
+#[must_use]
+pub fn filename_from_uri(uri: &str) -> Option<String> {
+    let without_query = uri.split(['?', '#']).next().unwrap_or(uri);
+    let path = match without_query.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        None => without_query,
+    };
+    let trimmed = path.trim_end_matches('/');
+    let segment = trimmed.split('/').next_back()?;
+    if segment.is_empty() {
+        return None;
+    }
+    percent_decode_uri(segment).or_else(|| Some(segment.to_owned()))
+}
+
+/// Percent-decodes a UTF-8 URI component, returning `None` on malformed `%XX` sequences or
+/// invalid UTF-8.
+#[must_use]
+pub fn percent_decode_uri(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hi = hex_nibble(*bytes.get(idx + 1)?)?;
+            let lo = hex_nibble(*bytes.get(idx + 2)?)?;
+            out.push((hi << 4) | lo);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn percent_encode_uri_path(path: &str) -> String {
     let mut encoded = String::with_capacity(path.len());
     for byte in path.bytes() {
@@ -513,7 +618,11 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{AcpPromptBlock, encode_base64_attachment_block, encode_prompt_blocks};
+    use super::{
+        AcpPromptBlock, decode_acp_content_block, decode_acp_content_blocks,
+        encode_base64_attachment_block, encode_prompt_block, encode_prompt_blocks,
+        filename_from_uri,
+    };
 
     #[test]
     fn encode_prompt_blocks_handles_text_image_audio_resource_and_file_link() {
@@ -577,5 +686,164 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn decode_acp_content_block_round_trips_text_image_audio_and_resources() {
+        let round_trip_cases = [
+            (
+                "text",
+                AcpPromptBlock::Text {
+                    text: "inspect this".to_owned(),
+                },
+                AcpPromptBlock::Text {
+                    text: "inspect this".to_owned(),
+                },
+            ),
+            (
+                "image",
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: None,
+                    data: "aGVsbG8=".to_owned(),
+                },
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: None,
+                    data: "aGVsbG8=".to_owned(),
+                },
+            ),
+            (
+                "audio",
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "audio/wav".to_owned(),
+                    filename: None,
+                    data: "aGVsbG8=".to_owned(),
+                },
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "audio/wav".to_owned(),
+                    filename: None,
+                    data: "aGVsbG8=".to_owned(),
+                },
+            ),
+            (
+                "resource_blob_percent_encoded",
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "application/pdf".to_owned(),
+                    filename: Some("/docs/my report%2B1.pdf".to_owned()),
+                    data: "aGVsbG8=".to_owned(),
+                },
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "application/pdf".to_owned(),
+                    filename: Some("my report%2B1.pdf".to_owned()),
+                    data: "aGVsbG8=".to_owned(),
+                },
+            ),
+        ];
+        for (label, input, expected) in round_trip_cases {
+            let encoded = encode_prompt_block(&input);
+            assert_eq!(
+                decode_acp_content_block(&encoded),
+                Some(expected),
+                "{label}"
+            );
+        }
+
+        let resource_text = json!({
+            "type": "resource",
+            "resource": { "uri": "file:///notes/readme.md", "text": "inline resource text" }
+        });
+        assert_eq!(
+            decode_acp_content_block(&resource_text),
+            Some(AcpPromptBlock::Text {
+                text: "inline resource text".to_owned(),
+            })
+        );
+
+        let resource_blob = json!({
+            "type": "resource",
+            "resource": { "uri": "file:///docs/my%20file.bin", "blob": "aGVsbG8=" }
+        });
+        assert_eq!(
+            decode_acp_content_block(&resource_blob),
+            Some(AcpPromptBlock::Base64Attachment {
+                media_type: "application/octet-stream".to_owned(),
+                filename: Some("my file.bin".to_owned()),
+                data: "aGVsbG8=".to_owned(),
+            })
+        );
+
+        let mixed = vec![
+            json!({ "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" }),
+            json!({ "type": "unknown", "foo": "bar" }),
+            json!({ "type": "text", "text": "after image" }),
+        ];
+        assert_eq!(
+            decode_acp_content_blocks(&mixed),
+            vec![
+                AcpPromptBlock::Base64Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: None,
+                    data: "aGVsbG8=".to_owned(),
+                },
+                AcpPromptBlock::Text {
+                    text: "after image".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn decode_acp_content_block_rejects_malformed_blocks_and_parses_uri_edge_cases() {
+        let malformed_cases = [
+            (
+                "resource_both_text_and_blob",
+                json!({
+                    "type": "resource",
+                    "resource": { "uri": "file:///a.txt", "text": "hi", "blob": "aGVsbG8=" }
+                }),
+            ),
+            (
+                "resource_neither_text_nor_blob",
+                json!({ "type": "resource", "resource": { "uri": "file:///a.txt" } }),
+            ),
+            ("resource_missing_object", json!({ "type": "resource" })),
+            (
+                "image_missing_mime",
+                json!({ "type": "image", "data": "aGVsbG8=" }),
+            ),
+            ("text_missing_body", json!({ "type": "text" })),
+        ];
+        for (label, input) in malformed_cases {
+            assert_eq!(decode_acp_content_block(&input), None, "{label}");
+        }
+
+        let uri_cases = [
+            ("root_file_uri", "file:///", None),
+            ("bare_scheme", "file://", None),
+            ("authority_only", "file://localhost/", None),
+            (
+                "query_and_fragment",
+                "file:///docs/report.pdf?download=1#page=2",
+                Some("report.pdf"),
+            ),
+            (
+                "lowercase_hex_nibbles",
+                "file:///docs/my%20file%2b1.txt",
+                Some("my file+1.txt"),
+            ),
+            (
+                "invalid_percent_fallback",
+                "file:///docs/100%ZZ.txt",
+                Some("100%ZZ.txt"),
+            ),
+        ];
+        for (label, uri, expected) in uri_cases {
+            assert_eq!(
+                filename_from_uri(uri).as_deref(),
+                expected,
+                "{label}: {uri}"
+            );
+        }
     }
 }
