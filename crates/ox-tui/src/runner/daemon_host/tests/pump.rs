@@ -2032,7 +2032,13 @@ async fn clear_action_under_no_session_detaches_daemon_session() {
 
     let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
     app.set_session_id("s-new");
-    app.append_replayed_user_message(Message::user("hello"));
+    app.append_replayed_user_chunk(
+        ContentBlock::Text {
+            text: "hello".to_owned(),
+        },
+        None,
+        false,
+    );
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
     let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
     let mut ctx = LoopContext {

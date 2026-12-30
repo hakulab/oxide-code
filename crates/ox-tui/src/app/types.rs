@@ -422,6 +422,8 @@ pub enum AppAction {
         message: SteeringMessage,
         mode: SteeringMode,
     },
+    RecallPendingSteering,
+    PromotePendingSteering,
     AskSideQuestion(String),
     CancelSideQuestion,
     Rewind {

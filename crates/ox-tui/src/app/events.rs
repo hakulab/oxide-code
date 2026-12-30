@@ -481,6 +481,9 @@ impl App {
             return;
         };
         let pending = session.activity.take_pending_steering();
+        if session.is_read_only() {
+            return;
+        }
         let mut blocks = Vec::new();
         for msg in pending {
             if msg.origin == SteeringOrigin::PeerMail || msg.content.is_empty() {

@@ -314,6 +314,16 @@ pub(super) trait RunnerHost<B: Backend> {
         false
     }
 
+    /// Pops the most recently queued user steering message from a daemon-hosted turn.
+    fn recall_daemon_steering(&mut self) -> bool {
+        false
+    }
+
+    /// Promotes queued user steering messages to interrupt mode on a daemon-hosted turn.
+    fn promote_daemon_steering(&mut self) -> bool {
+        false
+    }
+
     /// Requests cancellation of an in-progress turn on the host when no local turn cancellation
     /// token is active (for example after attaching to or resuming a busy daemon session).
     fn cancel_active_turn(&mut self) {}

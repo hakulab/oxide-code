@@ -17,7 +17,8 @@ pub use ox_protocol::session::{
     SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
     SessionInjectContextParams, SessionInjectContextResult, SessionInvokePluginCommandParams,
     SessionInvokePluginCommandResult, SessionRewindParams, SessionRewindResult,
-    encode_base64_attachment_block, encode_prompt_block, encode_prompt_blocks,
+    decode_acp_content_block, decode_acp_content_blocks, encode_base64_attachment_block,
+    encode_prompt_block, encode_prompt_blocks,
 };
 
 /// JSON-RPC method returning daemon runtime metadata and liveness counters.

@@ -1,7 +1,6 @@
 //! Out-of-band daemon host event dispatch for [`super::super::run_loop`].
 
 use ox_core::agent::AgentEvent;
-use ox_core::message::Message;
 
 use crate::app::{App, MODEL_SWITCH_NOTICE_KEY};
 use crate::notices::NoticeSeverity;
@@ -43,8 +42,20 @@ pub(in crate::runner) fn apply_daemon_host_event(
             }
         }
 
-        DaemonHostEvent::UserMessageChunk { text } => {
-            app.append_replayed_user_message(Message::user(text));
+        DaemonHostEvent::UserMessageChunk {
+            block,
+            display,
+            append,
+        } => {
+            app.append_replayed_user_chunk(block, display, append);
+        }
+
+        DaemonHostEvent::SteeringQueueUpdated { pending } => {
+            app.set_daemon_pending_steering(pending);
+        }
+
+        DaemonHostEvent::SteeringRecalled { message } => {
+            app.load_recalled_steering(message);
         }
 
         DaemonHostEvent::OutOfBandAgentEvent { event } => {
@@ -57,12 +68,7 @@ pub(in crate::runner) fn apply_daemon_host_event(
             used_tokens,
             context_window,
             cost_micros,
-        } => {
-            if let Some(window) = context_window {
-                app.set_context_window(Some(window));
-            }
-            app.set_daemon_usage(used_tokens, cost_micros);
-        }
+        } => apply_daemon_usage_update(app, used_tokens, context_window, cost_micros),
 
         DaemonHostEvent::Notice {
             key,
@@ -138,6 +144,18 @@ pub(in crate::runner) fn apply_daemon_host_event(
         }
     }
     LoopControl::Continue
+}
+
+fn apply_daemon_usage_update(
+    app: &mut App,
+    used_tokens: u64,
+    context_window: Option<u64>,
+    cost_micros: Option<i64>,
+) {
+    if let Some(window) = context_window {
+        app.set_context_window(Some(window));
+    }
+    app.set_daemon_usage(used_tokens, cost_micros);
 }
 
 fn apply_daemon_notice(

@@ -237,6 +237,16 @@ impl SteeringSender {
             .collect()
     }
 
+    /// Returns a FIFO snapshot of currently queued user-origin steering messages with their modes.
+    pub fn snapshot_user(&self) -> Vec<(SteeringMessage, SteeringMode)> {
+        lock_unpoisoned(&self.state)
+            .queue
+            .iter()
+            .filter(|(msg, _)| msg.origin == SteeringOrigin::User)
+            .cloned()
+            .collect()
+    }
+
     /// Returns `true` when no steering messages are queued.
     pub fn is_empty(&self) -> bool {
         lock_unpoisoned(&self.state).queue.is_empty()

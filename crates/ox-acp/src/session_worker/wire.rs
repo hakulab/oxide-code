@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use ox_core::agent::{AgentEvent, SteeringMode};
+use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode, SteeringOrigin};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::Usage;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginNoticeEvent, PluginNoticeSeverity};
 use ox_core::subagent::TeamEvent;
@@ -221,9 +221,11 @@ impl SessionWorker {
                 .await
             }
 
-            AgentEvent::SteeringInjected { message, mode, .. } => {
-                self.write_steering_injected(&message, mode).await
-            }
+            AgentEvent::SteeringInjected {
+                message,
+                mode,
+                origin,
+            } => self.write_steering_injected(&message, mode, origin).await,
 
             AgentEvent::SteeringRejected { reason } => self.write_steering_rejected(&reason).await,
 
@@ -308,20 +310,61 @@ impl SessionWorker {
         &mut self,
         message: &Message,
         mode: SteeringMode,
+        origin: SteeringOrigin,
     ) -> WriteStatus {
         let mode_str = match mode {
             SteeringMode::Queue => "queue",
             SteeringMode::Interrupt => "interrupt",
+        };
+        let origin_str = match origin {
+            SteeringOrigin::User => "user",
+            SteeringOrigin::PeerMail => "peer_mail",
         };
         let content: Vec<Value> = message
             .display_content()
             .iter()
             .filter_map(encode_user_content_block)
             .collect();
-        self.send_session_update(json!({
+        let mut payload = json!({
             "sessionUpdate": "steering_injected",
             "mode": mode_str,
+            "origin": origin_str,
             "content": content,
+        });
+        if let Some(display @ MessageDisplay::BackgroundNotifications { .. }) =
+            message.display_metadata()
+            && let Ok(display_value) = serde_json::to_value(display)
+        {
+            payload["display"] = display_value;
+        }
+        self.send_session_update(payload).await
+    }
+
+    pub(super) async fn write_steering_queue_update(
+        &mut self,
+        pending: &[(SteeringMessage, SteeringMode)],
+    ) -> WriteStatus {
+        let items: Vec<Value> = pending
+            .iter()
+            .map(|(msg, mode)| {
+                let mode_str = match mode {
+                    SteeringMode::Queue => "queue",
+                    SteeringMode::Interrupt => "interrupt",
+                };
+                let content: Vec<Value> = msg
+                    .display_content()
+                    .iter()
+                    .filter_map(encode_user_content_block)
+                    .collect();
+                json!({
+                    "mode": mode_str,
+                    "content": content,
+                })
+            })
+            .collect();
+        self.send_session_update(json!({
+            "sessionUpdate": "steering_queue_update",
+            "pending": items,
         }))
         .await
     }
@@ -674,7 +717,7 @@ pub fn encode_user_attachment_content(
     Some(encode_base64_attachment_block(media_type, filename, data))
 }
 
-fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
+pub(super) fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
     match block {
         ContentBlock::Text { text } if !text.is_empty() => Some(json!({
             "type": "text",

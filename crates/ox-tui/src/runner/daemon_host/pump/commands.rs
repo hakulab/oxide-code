@@ -40,6 +40,12 @@ impl DaemonPump {
                 message,
                 mode,
             } => self.cmd_send_steering(session_id, &message, mode).await,
+            DaemonCommand::RecallSteering { session_id } => {
+                self.cmd_recall_steering(session_id).await
+            }
+            DaemonCommand::PromoteSteering { session_id } => {
+                self.cmd_promote_steering(session_id).await
+            }
             DaemonCommand::CancelTurn { session_id } => self.cmd_cancel_turn(session_id).await,
             DaemonCommand::DetachTask { session_id } => self.cmd_detach_task(session_id).await,
             DaemonCommand::SetMode { session_id, mode } => {
@@ -72,6 +78,12 @@ impl DaemonPump {
             DaemonCommand::ForkSession { params, reply_tx } => {
                 self.cmd_fork_session(params, reply_tx).await
             }
+            other => self.handle_session_and_misc_command(other).await,
+        }
+    }
+
+    async fn handle_session_and_misc_command(&mut self, cmd: DaemonCommand) -> bool {
+        match cmd {
             DaemonCommand::StartSideTurn {
                 session_id,
                 source_session_id,
@@ -121,6 +133,7 @@ impl DaemonPump {
             DaemonCommand::CloseAndShutdown { session_id, ack_tx } => {
                 self.cmd_close_and_shutdown(session_id, ack_tx).await
             }
+            _ => unreachable!("handled in handle_command"),
         }
     }
 
@@ -154,6 +167,24 @@ impl DaemonPump {
         self.send_notification_or_disconnect(
             SESSION_STEERING_METHOD,
             json!({ "sessionId": session_id, "mode": mode_str, "prompt": blocks }),
+        )
+        .await
+    }
+
+    async fn cmd_recall_steering(&mut self, session_id: String) -> bool {
+        self.send_rpc_or_disconnect(
+            SESSION_STEERING_METHOD,
+            json!({ "sessionId": session_id, "action": "pop_last" }),
+            PendingRpcKind::RecallSteering,
+        )
+        .await
+    }
+
+    async fn cmd_promote_steering(&mut self, session_id: String) -> bool {
+        self.send_rpc_or_disconnect(
+            SESSION_STEERING_METHOD,
+            json!({ "sessionId": session_id, "action": "promote" }),
+            PendingRpcKind::FireAndForget,
         )
         .await
     }

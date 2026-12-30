@@ -93,6 +93,7 @@ enum PendingRpcKind {
         exit: DaemonTuiExit,
         ack_tx: oneshot::Sender<DaemonTuiExit>,
     },
+    RecallSteering,
     FireAndForget,
 }
 

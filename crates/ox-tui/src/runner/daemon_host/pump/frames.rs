@@ -1,6 +1,6 @@
 //! Inbound daemon frame handling for [`super::DaemonPump`].
 
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMessage};
 use ox_core::client::{StopReason, Usage};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::super::handshake::{extract_modes_and_config, extract_modes_and_config_from_value};
 use super::super::translate::{
     DaemonConfigUpdate, TranslatedSessionUpdate, build_permission_request_from_rpc,
-    parse_config_options, rpc_id_to_string, translate_session_update,
+    decode_acp_content_array, parse_config_options, rpc_id_to_string, translate_session_update,
 };
 use super::super::{
     ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
@@ -73,6 +73,12 @@ impl DaemonPump {
         self.dispatch_session_update(translated);
     }
 
+    fn send_primary(&self, session_id: &str, event: DaemonHostEvent) {
+        if self.is_primary_session(session_id) {
+            _ = self.daemon_tx.send(event);
+        }
+    }
+
     fn dispatch_session_update(&mut self, translated: TranslatedSessionUpdate) {
         match translated {
             TranslatedSessionUpdate::Btw { btw_id, event } => {
@@ -86,35 +92,46 @@ impl DaemonPump {
                     _ = tx.send(event);
                 } else if let Some(tx) = self.active_turn_streams.get(&session_id) {
                     _ = tx.send(event);
-                } else if self.is_primary_session(&session_id) {
-                    _ = self
-                        .daemon_tx
-                        .send(DaemonHostEvent::OutOfBandAgentEvent { event });
+                } else {
+                    self.send_primary(&session_id, DaemonHostEvent::OutOfBandAgentEvent { event });
                 }
             }
 
-            TranslatedSessionUpdate::UserMessageChunk { session_id, text } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self
-                        .daemon_tx
-                        .send(DaemonHostEvent::UserMessageChunk { text });
-                }
-            }
+            TranslatedSessionUpdate::UserMessageChunk {
+                session_id,
+                block,
+                display,
+                append,
+            } => self.send_primary(
+                &session_id,
+                DaemonHostEvent::UserMessageChunk {
+                    block,
+                    display,
+                    append,
+                },
+            ),
+
+            TranslatedSessionUpdate::SteeringQueueUpdated {
+                session_id,
+                pending,
+            } => self.send_primary(
+                &session_id,
+                DaemonHostEvent::SteeringQueueUpdated { pending },
+            ),
 
             TranslatedSessionUpdate::UsageUpdate {
                 session_id,
                 used_tokens,
                 context_window,
                 cost_micros,
-            } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self.daemon_tx.send(DaemonHostEvent::UsageUpdate {
-                        used_tokens,
-                        context_window,
-                        cost_micros,
-                    });
-                }
-            }
+            } => self.send_primary(
+                &session_id,
+                DaemonHostEvent::UsageUpdate {
+                    used_tokens,
+                    context_window,
+                    cost_micros,
+                },
+            ),
 
             TranslatedSessionUpdate::Notice {
                 session_id,
@@ -122,29 +139,22 @@ impl DaemonPump {
                 level,
                 message,
                 started_at_ms,
-            } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-                        key,
-                        level,
-                        message,
-                        started_at_ms,
-                    });
-                }
-            }
+            } => self.send_primary(
+                &session_id,
+                DaemonHostEvent::Notice {
+                    key,
+                    level,
+                    message,
+                    started_at_ms,
+                },
+            ),
 
             TranslatedSessionUpdate::ModeUpdated { session_id, mode } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self.daemon_tx.send(DaemonHostEvent::ModeUpdated { mode });
-                }
+                self.send_primary(&session_id, DaemonHostEvent::ModeUpdated { mode });
             }
 
             TranslatedSessionUpdate::ConfigOptionsUpdated { session_id, update } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self
-                        .daemon_tx
-                        .send(DaemonHostEvent::ConfigOptionsUpdated(update));
-                }
+                self.send_primary(&session_id, DaemonHostEvent::ConfigOptionsUpdated(update));
             }
 
             TranslatedSessionUpdate::Team(event) => {
@@ -155,25 +165,18 @@ impl DaemonPump {
                 session_id,
                 turn_index,
                 files_only,
-            } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self.daemon_tx.send(DaemonHostEvent::SessionRewound {
-                        turn_index,
-                        files_only,
-                    });
-                }
-            }
+            } => self.send_primary(
+                &session_id,
+                DaemonHostEvent::SessionRewound {
+                    turn_index,
+                    files_only,
+                },
+            ),
 
             TranslatedSessionUpdate::AvailableCommands {
                 session_id,
                 commands,
-            } => {
-                if self.is_primary_session(&session_id) {
-                    _ = self
-                        .daemon_tx
-                        .send(DaemonHostEvent::AvailableCommands(commands));
-                }
-            }
+            } => self.send_primary(&session_id, DaemonHostEvent::AvailableCommands(commands)),
 
             TranslatedSessionUpdate::Ignored => {}
         }
@@ -309,6 +312,7 @@ impl DaemonPump {
                 _ = ack_tx.send(exit);
                 return false;
             }
+            PendingRpcKind::RecallSteering => self.resp_recall_steering(&resp),
             PendingRpcKind::FireAndForget => {}
         }
 
@@ -478,6 +482,25 @@ impl DaemonPump {
     fn resp_inject_context(&self, resp: RpcResponse) {
         if let Some(err) = resp.error {
             self.emit_shell_inject_error(&err.message);
+        }
+    }
+
+    fn resp_recall_steering(&self, resp: &RpcResponse) {
+        if resp.error.is_none()
+            && let Some(content) = resp
+                .result
+                .as_ref()
+                .and_then(|res| res.get("message"))
+                .and_then(|msg| msg.get("content"))
+                .and_then(Value::as_array)
+        {
+            let blocks = decode_acp_content_array(content);
+            let message = SteeringMessage::blocks(blocks);
+            if !message.is_empty() {
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::SteeringRecalled { message });
+            }
         }
     }
 

@@ -49,7 +49,9 @@ use crate::server::protocol::{
     SessionSetConfigOptionParams, SessionSetModeParams, SessionSteeringParams, parse_mcp_servers,
 };
 use crate::server::replay::replay_session_history;
-use crate::session_worker::{InvokePluginCommandRequest, QueuedPrompt, SessionCommand};
+use crate::session_worker::{
+    InvokePluginCommandRequest, QueuedPrompt, SessionCommand, SteeringAction,
+};
 use crate::writer::{OutboundWriter, WriteStatus, parse_optional_params, parse_required_params};
 use crate::{ACP_CANCEL_REQUEST_METHOD, AcpMcpServer, AcpSession};
 
@@ -899,32 +901,61 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Ok(());
         }
 
-        let mode = match parsed.mode.as_deref() {
-            None | Some("queue") => SteeringMode::Queue,
-            Some("interrupt") => SteeringMode::Interrupt,
+        let action = match parsed.action.as_deref() {
+            None | Some("enqueue") => {
+                let mode = match parsed.mode.as_deref() {
+                    None | Some("queue") => SteeringMode::Queue,
+                    Some("interrupt") => SteeringMode::Interrupt,
+                    Some(other) => {
+                        _ = self
+                            .writer
+                            .send_error(
+                                id,
+                                RpcError::invalid_params(format!(
+                                    "invalid steering mode `{other}`: expected `queue` or `interrupt`"
+                                )),
+                            )
+                            .await?;
+                        return Ok(());
+                    }
+                };
+
+                let Some(prompt) = parsed.prompt else {
+                    _ = self
+                        .writer
+                        .send_error(
+                            id,
+                            RpcError::invalid_params("steering enqueue requires `prompt`"),
+                        )
+                        .await?;
+                    return Ok(());
+                };
+
+                let message =
+                    match prompt.into_steering_message(self.host.config.attachment_max_bytes) {
+                        Ok(message) => message,
+                        Err(err) => {
+                            _ = self
+                                .writer
+                                .send_error(id, RpcError::invalid_params(err))
+                                .await?;
+                            return Ok(());
+                        }
+                    };
+
+                SteeringAction::Enqueue { message, mode }
+            }
+            Some("pop_last") => SteeringAction::PopLast,
+            Some("promote") => SteeringAction::Promote,
             Some(other) => {
                 _ = self
                     .writer
                     .send_error(
                         id,
                         RpcError::invalid_params(format!(
-                            "invalid steering mode `{other}`: expected `queue` or `interrupt`"
+                            "invalid steering action `{other}`: expected `enqueue`, `pop_last`, or `promote`"
                         )),
                     )
-                    .await?;
-                return Ok(());
-            }
-        };
-
-        let message = match parsed
-            .prompt
-            .into_steering_message(self.host.config.attachment_max_bytes)
-        {
-            Ok(message) => message,
-            Err(err) => {
-                _ = self
-                    .writer
-                    .send_error(id, RpcError::invalid_params(err))
                     .await?;
                 return Ok(());
             }
@@ -933,8 +964,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         let cmd = SessionCommand::Steer {
             id: id.clone(),
             reply_to: self.writer.clone(),
-            message,
-            mode,
+            action,
         };
         self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_request)
             .await

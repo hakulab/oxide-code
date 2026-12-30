@@ -570,10 +570,7 @@ impl App {
             }
             CommandId::CycleEffort => self.cycle_reasoning_effort(),
             CommandId::CycleSessionMode => self.cycle_session_mode(),
-            other => {
-                self.execute_input_command_at(other, now);
-                None
-            }
+            other => self.execute_input_command_at(other, now),
         }
     }
 

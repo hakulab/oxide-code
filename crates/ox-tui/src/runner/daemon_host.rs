@@ -20,7 +20,7 @@ use ox_core::compaction::{CompactionError, CompactionTrigger};
 use ox_core::context::AgentContextMetadata;
 use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::HookInput;
-use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginError;
 use ox_core::session::{ForkPoint, SessionRecord};
@@ -132,8 +132,16 @@ pub(super) enum DaemonHostEvent {
     SnapshotReset,
     /// Signals that history replay finished and reports whether the session is currently busy.
     ReplayComplete { is_busy: bool },
-    /// Replayed or peer-submitted user message text chunk.
-    UserMessageChunk { text: String },
+    /// Replayed or peer-submitted user content chunk.
+    UserMessageChunk {
+        block: ContentBlock,
+        display: Option<MessageDisplay>,
+        append: bool,
+    },
+    /// Updated pending user steering queue from the daemon.
+    SteeringQueueUpdated { pending: Vec<SteeringMessage> },
+    /// Recalled pending user steering message from `_session/steering` (`pop_last`).
+    SteeringRecalled { message: SteeringMessage },
     /// Agent event received while no local turn stream is active.
     OutOfBandAgentEvent { event: AgentEvent },
     /// Usage and cumulative cost update from the daemon.
@@ -187,6 +195,12 @@ pub(super) enum DaemonCommand {
         session_id: String,
         message: SteeringMessage,
         mode: SteeringMode,
+    },
+    RecallSteering {
+        session_id: String,
+    },
+    PromoteSteering {
+        session_id: String,
     },
     CancelTurn {
         session_id: Option<String>,
@@ -555,6 +569,30 @@ where
                 message,
                 mode,
             });
+        }
+        true
+    }
+
+    fn recall_daemon_steering(&mut self) -> bool {
+        if self.read_only {
+            return true;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self
+                .cmd_tx
+                .send(DaemonCommand::RecallSteering { session_id });
+        }
+        true
+    }
+
+    fn promote_daemon_steering(&mut self) -> bool {
+        if self.read_only {
+            return true;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            _ = self
+                .cmd_tx
+                .send(DaemonCommand::PromoteSteering { session_id });
         }
         true
     }

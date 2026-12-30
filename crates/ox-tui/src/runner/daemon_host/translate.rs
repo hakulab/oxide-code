@@ -1,12 +1,13 @@
 //! Pure ACP notification and permission request translation for [`super::DaemonRunnerHost`].
 
-use ox_core::agent::{AgentEvent, SteeringMode, SteeringOrigin};
+use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode, SteeringOrigin};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
-use ox_core::message::Message;
+use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::{PermissionCacheTarget, PermissionDecisionScope, SessionMode};
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+use ox_daemon::{AcpPromptBlock, decode_acp_content_block, decode_acp_content_blocks};
 use ox_jsonrpc::Request as RpcRequest;
 use ox_protocol::display::ToolDisplay;
 use serde_json::{Value, json};
@@ -78,8 +79,18 @@ pub(crate) enum TranslatedSessionUpdate {
         session_id: String,
         event: AgentEvent,
     },
-    /// User message chunk from history replay or another attached client.
-    UserMessageChunk { session_id: String, text: String },
+    /// User content chunk from history replay or another attached client.
+    UserMessageChunk {
+        session_id: String,
+        block: ContentBlock,
+        display: Option<MessageDisplay>,
+        append: bool,
+    },
+    /// Updated pending user steering queue from the daemon.
+    SteeringQueueUpdated {
+        session_id: String,
+        pending: Vec<SteeringMessage>,
+    },
     /// Usage and cost update.
     UsageUpdate {
         session_id: String,
@@ -156,15 +167,12 @@ pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, Translat
         "agent_thought_chunk" => {
             translate_text_chunk(&session_id, update, AgentEvent::ThinkingDelta)
         }
-        "user_message_chunk" => extract_chunk_text(update)
-            .filter(|t| !t.is_empty())
-            .map_or(TranslatedSessionUpdate::Ignored, |text| {
-                TranslatedSessionUpdate::UserMessageChunk { session_id, text }
-            }),
+        "user_message_chunk" => translate_user_message_chunk(&session_id, update),
         "tool_call" => translate_tool_call_start(&session_id, update),
         "tool_call_update" => translate_tool_call_update(&session_id, update),
         "usage_update" => translate_usage_update(&session_id, update),
         "steering_injected" => translate_steering_injected(&session_id, update),
+        "steering_queue_update" => translate_steering_queue_update(&session_id, update),
         "compaction_update" => translate_compaction_update(&session_id, update),
         "notice" => translate_notice_update(&session_id, update),
         "current_mode_update" => update
@@ -664,28 +672,108 @@ fn translate_usage_update(session_id: &str, update: &Value) -> TranslatedSession
     }
 }
 
+pub(super) fn acp_block_to_content_block(block: AcpPromptBlock) -> Option<ContentBlock> {
+    match block {
+        AcpPromptBlock::Text { text } => (!text.is_empty()).then_some(ContentBlock::Text { text }),
+        AcpPromptBlock::Base64Attachment {
+            media_type,
+            filename,
+            data,
+        } => Some(ContentBlock::Attachment {
+            media_type,
+            filename,
+            source: AttachmentSource::Base64 { data },
+        }),
+        AcpPromptBlock::FileLink { .. } => None,
+    }
+}
+
+pub(super) fn decode_acp_content_array(values: &[Value]) -> Vec<ContentBlock> {
+    decode_acp_content_blocks(values)
+        .into_iter()
+        .filter_map(acp_block_to_content_block)
+        .collect()
+}
+
+fn translate_user_message_chunk(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let Some(content) = update.get("content") else {
+        return TranslatedSessionUpdate::Ignored;
+    };
+    let block = decode_acp_content_block(content)
+        .and_then(acp_block_to_content_block)
+        .or_else(|| {
+            content
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(|text| ContentBlock::Text {
+                    text: text.to_owned(),
+                })
+        });
+    let Some(block) = block else {
+        return TranslatedSessionUpdate::Ignored;
+    };
+    let display = update
+        .get("display")
+        .and_then(|value| serde_json::from_value::<MessageDisplay>(value.clone()).ok());
+    let append = update
+        .get("append")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    TranslatedSessionUpdate::UserMessageChunk {
+        session_id: session_id.to_owned(),
+        block,
+        display,
+        append,
+    }
+}
+
 fn translate_steering_injected(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
     let mode = match update.get("mode").and_then(Value::as_str) {
         Some("interrupt") => SteeringMode::Interrupt,
         _ => SteeringMode::Queue,
     };
-    let text = update
+    let origin = match update.get("origin").and_then(Value::as_str) {
+        Some("peer_mail") => SteeringOrigin::PeerMail,
+        _ => SteeringOrigin::User,
+    };
+    let blocks = update
         .get("content")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|b| b.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+        .map(|arr| decode_acp_content_array(arr))
         .unwrap_or_default();
+    let mut message = Message::user_blocks(blocks);
+    if let Some(display) = update
+        .get("display")
+        .and_then(|value| serde_json::from_value::<MessageDisplay>(value.clone()).ok())
+    {
+        message = message.with_display(display);
+    }
     TranslatedSessionUpdate::Agent {
         session_id: session_id.to_owned(),
         event: AgentEvent::SteeringInjected {
-            message: Message::user(text),
+            message,
             mode,
-            origin: SteeringOrigin::User,
+            origin,
         },
+    }
+}
+
+fn translate_steering_queue_update(session_id: &str, update: &Value) -> TranslatedSessionUpdate {
+    let Some(entries) = update.get("pending").and_then(Value::as_array) else {
+        return TranslatedSessionUpdate::Ignored;
+    };
+    let pending = entries
+        .iter()
+        .filter_map(|item| {
+            let content = item.get("content").and_then(Value::as_array)?;
+            let blocks = decode_acp_content_array(content);
+            let message = SteeringMessage::blocks(blocks);
+            (!message.is_empty()).then_some(message)
+        })
+        .collect();
+    TranslatedSessionUpdate::SteeringQueueUpdated {
+        session_id: session_id.to_owned(),
+        pending,
     }
 }
 

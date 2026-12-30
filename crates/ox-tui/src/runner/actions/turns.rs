@@ -159,9 +159,7 @@ async fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     }
     let cancel = CancellationToken::new();
     let detach = DetachHandle::new();
-    app.set_active_steering(Some(tx.clone()));
     app.set_active_detach(Some(detach.clone()));
-    active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
     active_turn.detach = Some(detach.clone());
     active_turn.peer_steering_injected = 0;
@@ -169,6 +167,13 @@ async fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(host.start_turn(messages, rx, cancel, detach, origin));
+    if tx.is_closed() {
+        app.set_active_steering(None);
+        active_turn.steering = None;
+    } else {
+        app.set_active_steering(Some(tx.clone()));
+        active_turn.steering = Some(tx);
+    }
     app.set_root_busy(true);
 }
 

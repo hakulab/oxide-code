@@ -200,13 +200,21 @@ impl UsageState {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) enum PendingSteeringSource {
+    #[default]
+    None,
+    Local(SteeringSender),
+    Daemon(Vec<SteeringMessage>),
+}
+
 #[derive(Debug)]
 pub(super) struct ActivityState {
     status: AppStatus,
     turn_started_at: Option<Instant>,
     elapsed_turn_secs_override: Option<u64>,
     spinner_tick: usize,
-    active_steering: Option<SteeringSender>,
+    pending_steering: PendingSteeringSource,
     last_activity_at: Instant,
     last_typing_at: Option<Instant>,
     idle_compacted_this_window: bool,
@@ -220,7 +228,7 @@ impl Default for ActivityState {
             turn_started_at: None,
             elapsed_turn_secs_override: None,
             spinner_tick: 0,
-            active_steering: None,
+            pending_steering: PendingSteeringSource::None,
             last_activity_at: Instant::now(),
             last_typing_at: None,
             idle_compacted_this_window: false,
@@ -234,7 +242,7 @@ impl ActivityState {
         self.status = AppStatus::Thinking;
         self.turn_started_at = Some(now);
         self.spinner_tick = 0;
-        self.active_steering = None;
+        self.pending_steering = PendingSteeringSource::None;
     }
 
     pub(super) fn set_busy(&mut self, status: AppStatus, now: Instant) {
@@ -250,39 +258,74 @@ impl ActivityState {
         self.status = AppStatus::Idle;
         self.turn_started_at = None;
         self.spinner_tick = 0;
-        self.active_steering = None;
+        self.pending_steering = PendingSteeringSource::None;
     }
 
     pub(super) fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
-        self.active_steering = steering;
+        self.pending_steering = match steering {
+            Some(sender) => PendingSteeringSource::Local(sender),
+            None => PendingSteeringSource::None,
+        };
+    }
+
+    pub(super) fn set_daemon_pending_steering(&mut self, pending: Vec<SteeringMessage>) {
+        self.pending_steering = if pending.is_empty() {
+            PendingSteeringSource::None
+        } else {
+            PendingSteeringSource::Daemon(pending)
+        };
+    }
+
+    pub(super) fn clear_daemon_pending_steering(&mut self) {
+        if matches!(self.pending_steering, PendingSteeringSource::Daemon(_)) {
+            self.pending_steering = PendingSteeringSource::None;
+        }
     }
 
     pub(super) const fn active_steering(&self) -> Option<&SteeringSender> {
-        self.active_steering.as_ref()
+        match &self.pending_steering {
+            PendingSteeringSource::Local(sender) => Some(sender),
+            PendingSteeringSource::None | PendingSteeringSource::Daemon(_) => None,
+        }
+    }
+
+    pub(super) const fn has_daemon_pending_steering(&self) -> bool {
+        matches!(&self.pending_steering, PendingSteeringSource::Daemon(items) if !items.is_empty())
     }
 
     pub(super) fn pending_steering(&self) -> Vec<SteeringMessage> {
-        self.active_steering
-            .as_ref()
-            .map(SteeringSender::snapshot)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|msg| msg.origin == SteeringOrigin::User)
-            .collect()
+        match &self.pending_steering {
+            PendingSteeringSource::None => Vec::new(),
+            PendingSteeringSource::Local(sender) => sender
+                .snapshot()
+                .into_iter()
+                .filter(|msg| msg.origin == SteeringOrigin::User)
+                .collect(),
+            PendingSteeringSource::Daemon(items) => items
+                .iter()
+                .filter(|msg| msg.origin == SteeringOrigin::User)
+                .cloned()
+                .collect(),
+        }
     }
 
     pub(super) fn take_pending_steering(&mut self) -> Vec<SteeringMessage> {
-        let Some(sender) = self.active_steering.take() else {
-            return Vec::new();
-        };
-        let mut drained = Vec::new();
-        while let Some((msg, _mode)) = sender.pop_last() {
-            if !msg.is_empty() {
-                drained.push(msg);
+        match std::mem::take(&mut self.pending_steering) {
+            PendingSteeringSource::None => Vec::new(),
+            PendingSteeringSource::Local(sender) => {
+                let mut drained = Vec::new();
+                while let Some((msg, _mode)) = sender.pop_last() {
+                    if !msg.is_empty() {
+                        drained.push(msg);
+                    }
+                }
+                drained.reverse();
+                drained
+            }
+            PendingSteeringSource::Daemon(items) => {
+                items.into_iter().filter(|msg| !msg.is_empty()).collect()
             }
         }
-        drained.reverse();
-        drained
     }
 
     pub(super) const fn is_busy(&self) -> bool {

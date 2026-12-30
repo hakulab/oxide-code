@@ -2998,3 +2998,86 @@ async fn session_list_does_not_block_current_thread_runtime_while_store_mutex_is
     drop(reader);
     host_task.await.expect("join host task").expect("host ok");
 }
+
+#[tokio::test]
+async fn session_steering_validates_actions_and_rejects_idle_session() {
+    let dir = TempDir::new().expect("tempdir");
+    let host = SessionHost::new(
+        SessionHostConfig::stdio(1024 * 1024),
+        simple_factory(dir.path().to_path_buf()),
+    );
+    let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+
+    let _init = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .await;
+    let new_resp = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }),
+    )
+    .await;
+    let session_id = new_resp["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let unknown_action = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": SESSION_STEERING_METHOD,
+            "params": { "sessionId": session_id, "action": "bogus" }
+        }),
+    )
+    .await;
+    assert_eq!(unknown_action["error"]["code"], json!(INVALID_PARAMS));
+
+    let missing_prompt = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": SESSION_STEERING_METHOD,
+            "params": { "sessionId": session_id, "action": "enqueue" }
+        }),
+    )
+    .await;
+    assert_eq!(missing_prompt["error"]["code"], json!(INVALID_PARAMS));
+
+    let idle_pop = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": SESSION_STEERING_METHOD,
+            "params": { "sessionId": session_id, "action": "pop_last" }
+        }),
+    )
+    .await;
+    assert_eq!(idle_pop["error"]["code"], json!(INVALID_REQUEST));
+
+    let idle_promote = send_test_rpc(
+        &mut writer,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": SESSION_STEERING_METHOD,
+            "params": { "sessionId": session_id, "action": "promote" }
+        }),
+    )
+    .await;
+    assert_eq!(idle_promote["error"]["code"], json!(INVALID_REQUEST));
+
+    drop(writer);
+    drop(reader);
+    host_task.await.expect("join host task").expect("host ok");
+}

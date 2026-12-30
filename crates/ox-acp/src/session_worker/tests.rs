@@ -32,7 +32,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use super::{
     ActiveTurnState, ClientSessionCapabilities, CompactReplyMode, CompletedPromptTurn,
     InFlightCommandRegistry, PromptOutcome, QueuedPrompt, QueuedWork, SessionCommand,
-    SessionRuntimeMeta, SessionWorker, WorkerControl, encode_user_attachment_content,
+    SessionRuntimeMeta, SessionWorker, SteeringAction, WorkerControl,
+    encode_user_attachment_content,
 };
 use crate::AcpSession;
 use crate::client_router::{AttachMode, AttachedClientRouter, DetachedPermissionPolicy};
@@ -131,6 +132,7 @@ fn make_worker(
         session_lease: None,
         client_session_caps: session_caps,
         try_claim_auto_close: None,
+        last_published_user_steering: Vec::new(),
         cleaned_up: false,
         on_exit: None,
     };
@@ -366,8 +368,10 @@ async fn maybe_auto_close_idle_detached_replies_to_racing_client_rpcs_and_drops_
             .send(SessionCommand::Steer {
                 id: Some(json!(42)),
                 reply_to: writer_for_claim.clone(),
-                message: SteeringMessage::text("late steer"),
-                mode: SteeringMode::Interrupt,
+                action: SteeringAction::Enqueue {
+                    message: SteeringMessage::text("late steer"),
+                    mode: SteeringMode::Interrupt,
+                },
             })
             .expect("buffer Steer");
         let delivery_tx = delivery_slot.lock().expect("lock delivery slot").take();
@@ -667,8 +671,10 @@ async fn handle_in_flight_command_steer_rejects_unavailable_prompt() {
         let cmd = SessionCommand::Steer {
             id: Some(req_id.clone()),
             reply_to: writer,
-            message: SteeringMessage::new("redirect", Vec::new()),
-            mode: SteeringMode::Queue,
+            action: SteeringAction::Enqueue {
+                message: SteeringMessage::new("redirect", Vec::new()),
+                mode: SteeringMode::Queue,
+            },
         };
 
         let closed_tx = closed_sender.then(|| {
@@ -1142,27 +1148,23 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
         .send(SessionCommand::Steer {
             id: Some(json!(12)),
             reply_to: writer.clone(),
-            message: SteeringMessage::new("redirect", Vec::new()),
-            mode: SteeringMode::Queue,
+            action: SteeringAction::Enqueue {
+                message: SteeringMessage::new("redirect", Vec::new()),
+                mode: SteeringMode::Queue,
+            },
         })
         .expect("send steering");
 
     let mut saw_stream_delta = false;
     let mut saw_steer_ok = false;
-    for _ in 0..2 {
-        let msg = recv_json(
-            &mut out_rx,
-            "active prompt stream and steering must not stall",
-        )
-        .await;
-        if msg["params"]["update"]["content"]["text"] == json!("still streaming") {
-            saw_stream_delta = true;
-        } else if msg["id"] == json!(12) {
+    while !(saw_stream_delta && saw_steer_ok) {
+        let msg = recv_json(&mut out_rx, "prompt stream and steering must not stall").await;
+        saw_stream_delta |= msg["params"]["update"]["content"]["text"] == json!("still streaming");
+        if msg["id"] == json!(12) {
             assert_eq!(msg["result"], json!({}));
             saw_steer_ok = true;
         }
     }
-    assert!(saw_stream_delta && saw_steer_ok);
     assert!(steering_rx.try_recv().is_some());
 
     tokio::spawn(async move {
@@ -2881,4 +2883,249 @@ async fn publish_plugin_notice_emits_keyed_accent_and_clear_updates() {
         .await;
     assert_eq!(skipped, WriteStatus::Written);
     assert!(out_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn steering_injected_preserves_peer_mail_display_and_user_attachments() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (_writer, _), _) =
+        make_worker(dir.path(), "s-steer-wire", Vec::new(), None, false);
+    let tools = ToolRegistry::new();
+    let mut tool_calls = HashMap::new();
+
+    let notification = ox_core::message::BackgroundNotification::Subagent(
+        ox_core::message::SubagentNotification {
+            agent_name: "researcher".to_owned(),
+            description: "check docs".to_owned(),
+            status: ox_core::message::SubagentNotificationStatus::Completed,
+            summary: "done".to_owned(),
+            detail: "detailed output".to_owned(),
+        },
+    );
+    let peer_msg = Message::user("raw peer body").with_display(
+        ox_core::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![notification.clone()],
+        },
+    );
+    let status = worker
+        .write_agent_update(
+            &tools,
+            &mut tool_calls,
+            AgentEvent::SteeringInjected {
+                message: peer_msg,
+                mode: SteeringMode::Queue,
+                origin: ox_core::agent::SteeringOrigin::PeerMail,
+            },
+        )
+        .await;
+    assert_eq!(status, WriteStatus::Written);
+
+    let user_msg = Message::user_blocks(vec![
+        ox_core::message::ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: None,
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".to_owned(),
+            },
+        },
+        ox_core::message::ContentBlock::Text {
+            text: "check this screenshot".to_owned(),
+        },
+    ]);
+    let status = worker
+        .write_agent_update(
+            &tools,
+            &mut tool_calls,
+            AgentEvent::SteeringInjected {
+                message: user_msg,
+                mode: SteeringMode::Interrupt,
+                origin: ox_core::agent::SteeringOrigin::User,
+            },
+        )
+        .await;
+    assert_eq!(status, WriteStatus::Written);
+
+    let lines = drain_outbound(&mut out_rx);
+    assert_eq!(lines.len(), 2);
+
+    let peer_update = &lines[0]["params"]["update"];
+    assert_eq!(peer_update["sessionUpdate"], json!("steering_injected"));
+    assert_eq!(peer_update["mode"], json!("queue"));
+    assert_eq!(peer_update["origin"], json!("peer_mail"));
+    assert_eq!(
+        peer_update["display"],
+        serde_json::to_value(ox_core::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![notification],
+        })
+        .expect("serialize display")
+    );
+
+    let user_update = &lines[1]["params"]["update"];
+    assert_eq!(user_update["sessionUpdate"], json!("steering_injected"));
+    assert_eq!(user_update["mode"], json!("interrupt"));
+    assert_eq!(user_update["origin"], json!("user"));
+    assert!(user_update.get("display").is_none());
+    assert_eq!(
+        user_update["content"],
+        json!([
+            { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+            { "type": "text", "text": "check this screenshot" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn steering_actions_enqueue_promote_and_pop_last_publish_queue_updates() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
+        make_worker(dir.path(), "s-steer-actions", Vec::new(), None, false);
+    let (steering_tx, _steering_rx) = steering_channel();
+
+    let img_msg = SteeringMessage::blocks(vec![
+        ox_core::message::ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: None,
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".to_owned(),
+            },
+        },
+        ox_core::message::ContentBlock::Text {
+            text: "first steer".to_owned(),
+        },
+    ]);
+    for (id, action) in [
+        (
+            1,
+            SteeringAction::Enqueue {
+                message: img_msg,
+                mode: SteeringMode::Queue,
+            },
+        ),
+        (
+            2,
+            SteeringAction::Enqueue {
+                message: SteeringMessage::text("second steer"),
+                mode: SteeringMode::Queue,
+            },
+        ),
+        (3, SteeringAction::Promote),
+        (4, SteeringAction::PopLast),
+    ] {
+        assert_eq!(
+            worker
+                .handle_in_flight_steer(Some(json!(id)), &writer, action, Some(&steering_tx))
+                .await,
+            WriteStatus::Written
+        );
+    }
+
+    let frames = drain_outbound(&mut out_rx);
+    let updates: Vec<&Value> = frames
+        .iter()
+        .filter(|f| f["params"]["update"]["sessionUpdate"] == json!("steering_queue_update"))
+        .map(|f| &f["params"]["update"])
+        .collect();
+    assert_eq!(updates.len(), 4);
+    assert_eq!(updates[0]["pending"][0]["mode"], json!("queue"));
+    assert_eq!(updates[1]["pending"].as_array().unwrap().len(), 2);
+    assert_eq!(updates[2]["pending"][0]["mode"], json!("interrupt"));
+    assert_eq!(updates[2]["pending"][1]["mode"], json!("interrupt"));
+    assert_eq!(
+        updates[3]["pending"],
+        json!([{
+            "mode": "interrupt",
+            "content": [
+                { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+                { "type": "text", "text": "first steer" },
+            ]
+        }])
+    );
+
+    let promote_resp = frames
+        .iter()
+        .find(|f| f["id"] == json!(3))
+        .expect("promote resp");
+    assert_eq!(promote_resp["result"], json!({ "promoted": true }));
+    let pop_resp = frames
+        .iter()
+        .find(|f| f["id"] == json!(4))
+        .expect("pop resp");
+    assert_eq!(
+        pop_resp["result"],
+        json!({ "message": { "content": [{ "type": "text", "text": "second steer" }] } })
+    );
+
+    _ = steering_tx.pop_last_user();
+    assert_eq!(
+        worker
+            .handle_in_flight_steer(
+                Some(json!(5)),
+                &writer,
+                SteeringAction::PopLast,
+                Some(&steering_tx),
+            )
+            .await,
+        WriteStatus::Written
+    );
+    let empty_pop_frames = drain_outbound(&mut out_rx);
+    assert_eq!(empty_pop_frames.len(), 1);
+    assert_eq!(empty_pop_frames[0]["result"], json!({ "message": null }));
+}
+
+#[tokio::test]
+async fn steering_queue_update_clears_after_prompt_response_at_turn_end() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
+        make_worker(dir.path(), "s-steer-clear", Vec::new(), None, false);
+    let (steering_tx, _steering_rx) = steering_channel();
+
+    assert_eq!(
+        worker
+            .handle_in_flight_steer(
+                Some(json!(1)),
+                &writer,
+                SteeringAction::Enqueue {
+                    message: SteeringMessage::text("unconsumed"),
+                    mode: SteeringMode::Queue,
+                },
+                Some(&steering_tx),
+            )
+            .await,
+        WriteStatus::Written
+    );
+    _ = drain_outbound(&mut out_rx);
+
+    let should_exit = worker
+        .finish_prompt_turn(
+            Some(json!(99)),
+            &writer,
+            0,
+            0,
+            Message::user("hi"),
+            CompletedPromptTurn {
+                stop_reason: "end_turn",
+                final_messages: Some(vec![Message::user("hi"), Message::assistant("done")]),
+                turn_usage: None,
+                compacted: false,
+                saw_steering_injected: false,
+                peer_mail_injected: 0,
+                prompt_rejected: false,
+                control: WorkerControl::Continue,
+            },
+        )
+        .await;
+    assert!(!should_exit);
+    assert_eq!(
+        worker.clear_published_steering_queue().await,
+        WriteStatus::Written
+    );
+
+    let end_frames = drain_outbound(&mut out_rx);
+    assert_eq!(end_frames.len(), 2);
+    assert_eq!(end_frames[0]["id"], json!(99));
+    assert_eq!(end_frames[0]["result"]["stopReason"], json!("end_turn"));
+    assert_eq!(
+        end_frames[1]["params"]["update"],
+        json!({ "sessionUpdate": "steering_queue_update", "pending": [] })
+    );
 }

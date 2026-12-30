@@ -36,7 +36,7 @@ use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::context::AgentContextMetadata;
 use ox_core::doctor::DoctorRunner;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::{ContentBlock, Message, MessageDisplay, Role};
 use ox_core::permissions::{
     AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode, SessionPermissionCache,
 };
@@ -54,6 +54,7 @@ use self::doctor_inspector::DoctorInspectorState;
 #[cfg(test)]
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
 pub(crate) use self::events::current_turn_running_tools;
+use self::events::user_message_to_transcript_entry;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 use self::session_view::SessionViews;
@@ -296,19 +297,52 @@ impl App {
     /// Clears the root session transcript before applying snapshot replay frames from
     /// `daemon/attach` (`replayed_from == "snapshot"`) so replayed messages are never duplicated.
     pub fn reset_transcript_for_snapshot(&mut self) {
-        self.sessions.root_mut().transcript.clear();
+        let session = self.sessions.root_mut();
+        session.transcript.clear();
+        session.activity.clear_daemon_pending_steering();
     }
 
-    /// Appends a replayed or peer-submitted user message to the root session transcript without
-    /// modifying composer state or transitioning to busy.
-    pub fn append_replayed_user_message(&mut self, message: Message) {
-        let user_msg = UserMessage::from_blocks(message.display_content());
+    /// Appends a replayed or peer-submitted user content chunk to the root session transcript
+    /// without modifying composer state or transitioning to busy.
+    pub fn append_replayed_user_chunk(
+        &mut self,
+        block: ContentBlock,
+        display: Option<MessageDisplay>,
+        append: bool,
+    ) {
         let session = self.sessions.root_mut();
+        if append
+            && let Some(last_msg) = session
+                .transcript
+                .messages
+                .last_mut()
+                .filter(|msg| msg.role == Role::User)
+        {
+            last_msg.content.push(block);
+            let entry = user_message_to_transcript_entry(last_msg);
+            let updated = session.transcript.entries.mutate_last_if(|last_entry| {
+                if matches!(
+                    last_entry,
+                    TranscriptEntry::User(_) | TranscriptEntry::BackgroundNotification { .. }
+                ) {
+                    *last_entry = entry.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+            if !updated {
+                session.transcript.entries.push(entry);
+            }
+            return;
+        }
+        let mut message = Message::user_blocks(vec![block]);
+        if let Some(display) = display {
+            message = message.with_display(display);
+        }
+        let entry = user_message_to_transcript_entry(&message);
         session.transcript.messages.push(message);
-        session
-            .transcript
-            .entries
-            .push(TranscriptEntry::User(user_msg));
+        session.transcript.entries.push(entry);
     }
 
     pub fn set_context_window(&mut self, window: Option<u64>) {
@@ -1583,6 +1617,23 @@ impl App {
             .root_mut()
             .activity
             .set_active_steering(steering);
+    }
+
+    pub fn set_daemon_pending_steering(&mut self, pending: Vec<SteeringMessage>) {
+        self.sessions
+            .root_mut()
+            .activity
+            .set_daemon_pending_steering(pending);
+    }
+
+    pub fn load_recalled_steering(&mut self, message: SteeringMessage) {
+        let session = self.sessions.root_mut();
+        if session.is_read_only() {
+            return;
+        }
+        session
+            .composer
+            .load_blocks(message.into_display_content(), &self.tui_config.glyphs);
     }
 
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
