@@ -8,6 +8,12 @@
       "matchPackageNames": ["astro", "astro-*", "@astrojs/*", "@*/starlight*"],
       "groupName": "Astro and Starlight",
       "automerge": true
+    },
+    {
+      "description": "Pin sse-stream-rmcp to 0.2 to match rmcp's StreamableHttpClient trait.",
+      "matchManagers": ["cargo"],
+      "matchDepNames": ["sse-stream-rmcp"],
+      "allowedVersions": "<0.3"
     }
   ]
 }
