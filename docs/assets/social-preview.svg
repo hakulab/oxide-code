@@ -95,16 +95,16 @@
     <line class="metrics-divider" x1="246" y1="16" x2="246" y2="120" />
     <line class="metrics-divider" x1="20" y1="68" x2="472" y2="68" />
 
-    <text class="mono metric-val" x="24" y="34" fill="#e6ecff">22.8 MiB</text>
-    <text class="body metric-label" x="24" y="54">stripped binary · ~16× smaller</text>
+    <text class="mono metric-val" x="24" y="34" fill="#e6ecff">23.0 MiB</text>
+    <text class="body metric-label" x="24" y="54">stripped binary · ~15× smaller</text>
 
-    <text class="mono metric-val" x="270" y="34" fill="#a6e3a1">15.7 MiB</text>
+    <text class="mono metric-val" x="270" y="34" fill="#a6e3a1">15.8 MiB</text>
     <text class="body metric-label" x="270" y="54">idle TUI resident memory</text>
 
-    <text class="mono metric-val" x="24" y="100" fill="#89b4fa">7.3 ms</text>
+    <text class="mono metric-val" x="24" y="100" fill="#89b4fa">6.6 ms</text>
     <text class="body metric-label" x="24" y="120">median CLI startup latency</text>
 
-    <text class="mono metric-val" x="270" y="100" fill="#cba6f7">138 µs</text>
+    <text class="mono metric-val" x="270" y="100" fill="#cba6f7">136 µs</text>
     <text class="body metric-label" x="270" y="120">full 120×40 TUI frame draw</text>
   </g>
 
