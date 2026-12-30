@@ -191,7 +191,7 @@ fn render_body(
         return;
     }
 
-    _ = render_entries(
+    render_entries(
         EntriesView {
             tracked: &record.entries,
             slice_start: 0,

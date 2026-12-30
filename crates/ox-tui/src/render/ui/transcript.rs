@@ -206,7 +206,7 @@ pub(super) fn render_transcript(
         .saturating_sub(app.visible_entries().len());
     let show_jump_pill =
         !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
-    let scrolled_up = render_entries(
+    render_entries(
         EntriesView {
             tracked: app.tracked_entries(),
             slice_start,
@@ -231,7 +231,7 @@ pub(super) fn render_transcript(
         area,
         hits,
     );
-    show_jump_pill && scrolled_up
+    show_jump_pill && app.scroll_state().is_scrolled_up()
 }
 
 pub(super) fn render_entries(
@@ -241,7 +241,7 @@ pub(super) fn render_entries(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-) -> bool {
+) {
     if let Some(target) = view.pane_target {
         hits.push(area, target);
     }
@@ -284,15 +284,13 @@ pub(super) fn render_entries(
     let visible = render_cache.collect_viewport(start, inner_height, area, hits);
     frame.render_widget(Paragraph::new(visible), area);
 
-    let scrolled_up = clamped_scroll > 0;
     if let Some(pill_target) = view.jump_pill_target
-        && scrolled_up
+        && clamped_scroll > 0
     {
         let ascii = config.glyphs.is_ascii();
         let (label, style) = build_jump_to_bottom_pill(view.scroll, ctx, ascii);
         render_jump_to_bottom_pill_overlay(&label, style, pill_target, ascii, frame, area, hits);
     }
-    scrolled_up
 }
 
 pub(super) fn build_jump_to_bottom_pill(

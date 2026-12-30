@@ -326,6 +326,7 @@ fn render_main_layout(
     let areas = Layout::vertical(constraints).split(root_area);
 
     let mut slots_out = MainSlotAreas::default();
+    let mut show_jump_pill = false;
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
         match slot {
@@ -338,8 +339,7 @@ fn render_main_layout(
             }
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
                 slots_out.transcript = Some(area);
-                slots_out.show_jump_pill =
-                    transcript::render_transcript(app, ctx, config, frame, area, hits);
+                show_jump_pill = transcript::render_transcript(app, ctx, config, frame, area, hits);
             }
             ResolvedSlot::Configured(LayoutSlot::Input) => {
                 slots_out.input = Some(area);
@@ -375,8 +375,16 @@ fn render_main_layout(
         }
     }
 
-    if slots_out.show_jump_pill {
-        render_main_jump_pill(app, activity_notice, slots_out, ctx, ascii, frame, hits);
+    if show_jump_pill {
+        render_main_jump_pill(
+            app,
+            activity_notice,
+            (slots_out.system_status, slots_out.transcript),
+            ctx,
+            ascii,
+            frame,
+            hits,
+        );
     }
 
     render_floating_pass(
@@ -399,7 +407,6 @@ struct MainSlotAreas {
     transcript: Option<Rect>,
     system_status: Option<Rect>,
     input: Option<Rect>,
-    show_jump_pill: bool,
 }
 
 fn steer_interrupt_hint(app: &App) -> Option<String> {
@@ -413,14 +420,14 @@ fn steer_interrupt_hint(app: &App) -> Option<String> {
 fn render_main_jump_pill(
     app: &App,
     activity_notice: ActivityNoticeLayout<'_>,
-    slots: MainSlotAreas,
+    (system_status_area, transcript_area): (Option<Rect>, Option<Rect>),
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
     hits: &mut HitMap,
 ) {
     let (label, style) = transcript::build_jump_to_bottom_pill(app.scroll_state(), ctx, ascii);
-    if let Some(status_area) = slots.system_status
+    if let Some(status_area) = system_status_area
         && let Some(pill_rect) =
             place_system_status_jump_pill(activity_notice, status_area, label.width())
     {
@@ -429,7 +436,7 @@ fn render_main_jump_pill(
             pill_rect,
         );
         hits.push(pill_rect, HitTarget::JumpToBottom);
-    } else if let Some(transcript_area) = slots.transcript {
+    } else if let Some(transcript_area) = transcript_area {
         transcript::render_jump_to_bottom_pill_overlay(
             &label,
             style,
