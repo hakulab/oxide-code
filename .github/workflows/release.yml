@@ -14,7 +14,7 @@ on:
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
       - 'flake.lock'
-      - 'nix/check-bundled-resources.nu'
+      - 'nix/checks/bundled-resources.nu'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
       - 'packages/**'
@@ -169,7 +169,7 @@ jobs:
           extract_dir=$(mktemp -d)
           trap 'rm -rf "$extract_dir"' EXIT
           tar -xzf "$ARCHIVE" -C "$extract_dir"
-          OX_BIN="$extract_dir/ox" nu nix/check-bundled-resources.nu
+          OX_BIN="$extract_dir/ox" nu nix/checks/bundled-resources.nu
 
       - name: Upload archive
         uses: actions/upload-artifact@v7
