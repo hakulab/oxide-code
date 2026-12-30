@@ -520,22 +520,24 @@ fn daemon_config_update_merge_clears_stale_display_name_on_model_change() {
     base.merge(super::DaemonConfigUpdate {
         model: Some("uncataloged-model".to_owned()),
         model_display_name: None,
-        context_window: Some(64_000),
+        context_window: None,
         ..super::DaemonConfigUpdate::default()
     });
 
     assert_eq!(base.model.as_deref(), Some("uncataloged-model"));
     assert_eq!(base.model_display_name, None);
-    assert_eq!(base.context_window, Some(64_000));
+    assert_eq!(base.context_window, None);
 
     base.merge(super::DaemonConfigUpdate {
         model: None,
         model_display_name: Some("Backfilled Name".to_owned()),
+        context_window: Some(64_000),
         ..super::DaemonConfigUpdate::default()
     });
 
     assert_eq!(base.model.as_deref(), Some("uncataloged-model"));
     assert_eq!(base.model_display_name.as_deref(), Some("Backfilled Name"));
+    assert_eq!(base.context_window, Some(64_000));
 }
 
 #[test]
@@ -1159,10 +1161,7 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
             model: Some("next-model".to_owned()),
             model_display_name: Some("Explicit Meta Name".to_owned()),
             context_window: Some(128_000),
-            model_options: Vec::new(),
-            effort: super::EffortUpdate::Unchanged,
-            mode: None,
-            has_permission_classifier: None,
+            ..super::DaemonConfigUpdate::default()
         }),
         &mut app,
     );
@@ -1171,13 +1170,8 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
 
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
-            model: None,
-            model_display_name: None,
-            context_window: None,
-            model_options: Vec::new(),
-            effort: super::EffortUpdate::Unchanged,
             mode: Some(SessionMode::Manual),
-            has_permission_classifier: None,
+            ..super::DaemonConfigUpdate::default()
         }),
         &mut app,
     );
@@ -1187,13 +1181,8 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
 
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
-            model: None,
-            model_display_name: None,
-            context_window: None,
-            model_options: Vec::new(),
             effort: super::EffortUpdate::Clear,
-            mode: None,
-            has_permission_classifier: None,
+            ..super::DaemonConfigUpdate::default()
         }),
         &mut app,
     );
@@ -1209,7 +1198,18 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
         .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
         .expect("confirmed model switch notice");
     assert_eq!(ok_notice.severity, crate::notices::NoticeSeverity::Info);
-    assert_eq!(ok_notice.message, "Model: next-model");
+    assert_eq!(ok_notice.message, "Model: Next Pretty");
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            model: Some("windowless-model".to_owned()),
+            ..super::DaemonConfigUpdate::default()
+        }),
+        &mut app,
+    );
+    assert_eq!(app.model(), "windowless-model");
+    assert_eq!(app.model_display_name(), "windowless-model");
+    assert_eq!(app.context_window(), None);
 
     _ = apply_daemon_host_event(
         DaemonHostEvent::ModelSwitchResult(Err("unknown model".to_owned())),

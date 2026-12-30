@@ -171,11 +171,17 @@ pub(in crate::runner) fn apply_daemon_config_update(app: &mut App, update: Daemo
     if !update.model_options.is_empty() {
         app.set_daemon_model_options(update.model_options);
     }
+    let model_changed = update
+        .model
+        .as_deref()
+        .is_some_and(|next| next != app.root_model());
     if let Some(model) = update.model {
         app.set_daemon_model(model, update.model_display_name);
     }
     if let Some(window) = update.context_window {
         app.set_context_window(Some(window));
+    } else if model_changed {
+        app.set_context_window(None);
     }
     match update.effort {
         EffortUpdate::Unchanged => {}
@@ -192,12 +198,15 @@ pub(in crate::runner) fn apply_daemon_config_update(app: &mut App, update: Daemo
 
 fn apply_daemon_model_switch_result(app: &mut App, result: Result<String, String>) {
     match result {
-        Ok(model) => upsert_model_notice(
-            app,
-            MODEL_SWITCH_NOTICE_KEY,
-            NoticeSeverity::Info,
-            format!("Model: {model}"),
-        ),
+        Ok(model) => {
+            let display = app.resolve_model_display_name(&model);
+            upsert_model_notice(
+                app,
+                MODEL_SWITCH_NOTICE_KEY,
+                NoticeSeverity::Info,
+                format!("Model: {display}"),
+            );
+        }
         Err(err) => upsert_model_notice(
             app,
             MODEL_SWITCH_NOTICE_KEY,

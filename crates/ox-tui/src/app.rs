@@ -341,6 +341,9 @@ impl App {
         {
             return name.to_owned();
         }
+        if let Some(entry) = BUILTIN_CATALOG.get(raw) {
+            return entry.display_name().to_owned();
+        }
         raw.to_owned()
     }
 
