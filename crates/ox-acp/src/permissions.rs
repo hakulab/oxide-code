@@ -67,6 +67,7 @@ pub(crate) struct AcpPermissionHandler {
     cache: Arc<SessionPermissionCache>,
     capability_router: Weak<CapabilityRouter>,
     is_root: bool,
+    handles_unspecified: bool,
 }
 
 impl AcpPermissionHandler {
@@ -76,6 +77,7 @@ impl AcpPermissionHandler {
             cache: Arc::clone(&self.cache),
             capability_router: self.capability_router.clone(),
             is_root: false,
+            handles_unspecified: self.handles_unspecified,
         })
     }
 
@@ -91,7 +93,7 @@ impl AcpPermissionHandler {
 #[async_trait]
 impl PermissionHandler for AcpPermissionHandler {
     fn handles_unspecified(&self) -> bool {
-        true
+        self.handles_unspecified
     }
 
     fn lookup_cached(&self, request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
@@ -137,7 +139,7 @@ pub(crate) fn permission_channel() -> (
     Arc<AcpPermissionHandler>,
     mpsc::UnboundedReceiver<PendingAcpPermission>,
 ) {
-    permission_channel_with_router(Weak::new())
+    permission_channel_with_router(Weak::new(), true)
 }
 
 /// Creates a paired [`AcpPermissionHandler`] and receiver wired to `capability_router` so
@@ -148,6 +150,7 @@ pub(crate) fn permission_channel() -> (
 /// session teardown.
 pub(crate) fn permission_channel_with_router(
     capability_router: Weak<CapabilityRouter>,
+    handles_unspecified: bool,
 ) -> (
     Arc<AcpPermissionHandler>,
     mpsc::UnboundedReceiver<PendingAcpPermission>,
@@ -160,6 +163,7 @@ pub(crate) fn permission_channel_with_router(
             cache,
             capability_router,
             is_root: true,
+            handles_unspecified,
         }),
         rx,
     )
@@ -284,10 +288,21 @@ mod tests {
         assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
     }
 
+    #[test]
+    fn handles_unspecified_propagates_to_subagents() {
+        let (stdio_handler, _rx1) = permission_channel_with_router(std::sync::Weak::new(), true);
+        assert!(stdio_handler.handles_unspecified());
+        assert!(stdio_handler.for_subagent().handles_unspecified());
+
+        let (daemon_handler, _rx2) = permission_channel_with_router(std::sync::Weak::new(), false);
+        assert!(!daemon_handler.handles_unspecified());
+        assert!(!daemon_handler.for_subagent().handles_unspecified());
+    }
+
     #[tokio::test]
     async fn bash_bypasses_cached_host_approval_when_client_terminal_is_active() {
         let router = Arc::new(CapabilityRouter::new("session-1".to_owned(), true));
-        let (handler, mut rx) = permission_channel_with_router(Arc::downgrade(&router));
+        let (handler, mut rx) = permission_channel_with_router(Arc::downgrade(&router), true);
         let subagent_handler = handler.for_subagent();
 
         let args = json!({ "command": "cargo test" });

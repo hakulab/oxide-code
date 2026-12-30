@@ -288,8 +288,12 @@ impl SessionHost {
             capability_router.attach_client(client.client_id, client.caps, rpc);
         }
 
-        let (permission_handler, permission_rx) =
-            permission_channel_with_router(Arc::downgrade(&capability_router));
+        // Standalone stdio ACP clients manage unspecified read-only tool permissions, while
+        // multi-client daemon sessions pass them through to match standalone TUI behavior.
+        let (permission_handler, permission_rx) = permission_channel_with_router(
+            Arc::downgrade(&capability_router),
+            self.config.single_connection_mode,
+        );
         let subagent_permission_handler = permission_handler.for_subagent();
 
         let effective = initial_client
