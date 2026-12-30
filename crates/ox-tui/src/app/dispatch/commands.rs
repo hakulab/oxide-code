@@ -523,11 +523,21 @@ impl App {
             }
             let suffix = if is_active { " (active)" } else { "" };
             let name = &option.name;
-            let label = match option.description.as_deref() {
-                Some(desc) if !desc.is_empty() && desc != name => {
-                    format!("{name} - {desc}{suffix}")
-                }
-                _ => format!("{name}{suffix}"),
+            let detail = option
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|desc| !desc.is_empty() && *desc != name)
+                .or_else(|| {
+                    option
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|display| !display.is_empty() && *display != name)
+                });
+            let label = match detail {
+                Some(detail) => format!("{name} - {detail}{suffix}"),
+                None => format!("{name}{suffix}"),
             };
             items.push(label);
             model_keys.push(option.value.clone());
@@ -557,6 +567,7 @@ impl App {
         let mut model_keys = Vec::with_capacity(models.len());
         let mut selected = 0;
 
+        let catalog = resolver.catalog();
         for (idx, (key, cfg)) in models.iter().enumerate() {
             let is_active = match active_key {
                 Some(active) => active == key,
@@ -566,12 +577,9 @@ impl App {
                 selected = idx;
             }
             let suffix = if is_active { " (active)" } else { "" };
-            let provider = &cfg.provider;
-            let model = &cfg.model;
-            let label = if key == model {
-                format!("{key} ({provider}){suffix}")
-            } else {
-                format!("{key} - {model} ({provider}){suffix}")
+            let label = match catalog.describe_model_option(key, cfg).description {
+                Some(desc) => format!("{key} - {desc}{suffix}"),
+                None => format!("{key}{suffix}"),
             };
             items.push(label);
             model_keys.push(key.clone());

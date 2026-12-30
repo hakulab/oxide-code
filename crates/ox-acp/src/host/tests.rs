@@ -2490,6 +2490,7 @@ async fn invoke_plugin_command_forwards_render_context_privately_for_interactive
     let result1 = invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "week", &render_c1).await;
     assert_eq!(result1.mode, PluginCommandOutputMode::Markdown);
     assert_eq!(result1.content, "# Stats");
+    assert_eq!(result1.description.as_deref(), Some("Usage Stats"));
     assert_eq!(result1.view.as_ref().expect("view")["title"], "Stats");
     assert!(!result1.manifest_refreshed);
 
@@ -2519,6 +2520,7 @@ async fn invoke_plugin_command_forwards_render_context_privately_for_interactive
     );
     let result_obs: SessionInvokePluginCommandResult =
         serde_json::from_value(first_obs_frame["result"].clone()).expect("decode observer result");
+    assert_eq!(result_obs.description.as_deref(), Some("Usage Stats"));
     assert_eq!(result_obs.view.as_ref().expect("view")["title"], "Stats");
 
     let calls = lock_unpoisoned(&captured).clone();
@@ -2886,6 +2888,7 @@ async fn handle_stats_view_invoke(
                 json!({
                     "mode": "markdown",
                     "content": "# Stats",
+                    "description": "Usage Stats",
                     "view": {
                         "title": "Stats",
                         "tabs": [{

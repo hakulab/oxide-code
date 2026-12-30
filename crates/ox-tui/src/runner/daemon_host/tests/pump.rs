@@ -1728,7 +1728,8 @@ async fn runner_host_invoke_daemon_plugin_command_forwards_render_and_parses_vie
     assert_eq!(view.title, "Stats");
     assert_eq!(view.active_filter.as_deref(), Some("week"));
     assert_eq!(view.tabs.len(), 1);
-    assert!(outcome.result.is_ok());
+    let output = outcome.result.expect("plugin command output");
+    assert_eq!(output.description.as_deref(), Some("Usage Stats"));
 
     _ = res.host.finish().await;
 
@@ -1917,6 +1918,7 @@ fn spawn_plugin_command_daemon() -> MockDaemon {
                                 json!({
                                     "mode": "markdown",
                                     "content": "# Stats",
+                                    "description": "Usage Stats",
                                     "view": {
                                         "title": "Stats",
                                         "active_filter": "week",

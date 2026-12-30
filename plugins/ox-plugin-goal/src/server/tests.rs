@@ -480,6 +480,7 @@ async fn goal_command_and_stop_loop_enqueue_on_continue_and_terminate_on_verdict
     let store = GoalStore::new(dir.path().to_path_buf());
     let persisted = store.load("session-loop").expect("load").expect("state");
     assert_eq!(persisted.status, GoalStatus::Completed);
+    assert!(persisted.ended_at_ms.is_some());
     assert_eq!(persisted.rounds_started, 1);
 
     harness.shutdown().await;
@@ -611,6 +612,7 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
 
     let mut round_capped = store.load("session-cost").expect("load").expect("state");
     round_capped.status = GoalStatus::Active;
+    round_capped.ended_at_ms = None;
     round_capped.max_cost_usd = None;
     round_capped.rounds_started = 10;
     round_capped.max_rounds = Some(10);
@@ -619,6 +621,7 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
 
     let mut time_capped = store.load("session-cost").expect("load").expect("state");
     time_capped.status = GoalStatus::Active;
+    time_capped.ended_at_ms = None;
     time_capped.rounds_started = 0;
     time_capped.started_at_ms = 0;
     time_capped.max_duration_secs = Some(60);
@@ -633,6 +636,7 @@ async fn turn_end_accumulates_cost_and_enforces_budget_caps() {
 
     let mut uncapped = store.load("session-cost").expect("load").expect("state");
     uncapped.status = GoalStatus::Active;
+    uncapped.ended_at_ms = None;
     uncapped.rounds_started = 100;
     uncapped.started_at_ms = 0;
     uncapped.max_rounds = None;
@@ -690,10 +694,9 @@ async fn assert_budget_cap(
         harness.standing_states.last().map(|s| s.active_count),
         Some(0)
     );
-    assert_eq!(
-        store.load(session_id).expect("load").expect("state").status,
-        GoalStatus::Blocked
-    );
+    let persisted = store.load(session_id).expect("load").expect("state");
+    assert_eq!(persisted.status, GoalStatus::Blocked);
+    assert!(persisted.ended_at_ms.is_some());
 }
 
 #[tokio::test]
@@ -1007,6 +1010,7 @@ async fn continue_enqueue_failure_deactivates_goal_without_stale_standing_state(
             .expect("load")
             .expect("state");
         assert_eq!(persisted.status, GoalStatus::Blocked, "case={label}");
+        assert!(persisted.ended_at_ms.is_some(), "case={label}");
         assert_eq!(persisted.rounds_started, 0, "case={label}");
 
         harness.shutdown().await;
@@ -1192,6 +1196,7 @@ async fn verifier_errors_block_at_cap_within_single_stop() {
     let store = GoalStore::new(dir.path().to_path_buf());
     let capped = store.load("session-err").expect("load").expect("state");
     assert_eq!(capped.status, GoalStatus::Blocked);
+    assert!(capped.ended_at_ms.is_some());
     assert_eq!(capped.consecutive_errors, MAX_CONSECUTIVE_VERIFIER_ERRORS);
     assert_eq!(
         harness.notices.last().and_then(|n| n.message.as_ref()),

@@ -222,16 +222,25 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
                 return true;
             }
             match output.mode {
-                PluginCommandOutputMode::Markdown => app.open_overlay(Overlay::info(
-                    format!(
-                        "{}{}:{}",
-                        app.command_prefix(),
-                        outcome.plugin,
-                        outcome.command
-                    ),
-                    output.content,
-                    false,
-                )),
+                PluginCommandOutputMode::Markdown => {
+                    let title = output
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(
+                            || {
+                                format!(
+                                    "{}{}:{}",
+                                    app.command_prefix(),
+                                    outcome.plugin,
+                                    outcome.command
+                                )
+                            },
+                            str::to_owned,
+                        );
+                    app.open_overlay(Overlay::info(title, output.content, false));
+                }
 
                 PluginCommandOutputMode::System => app.push_system_message(output.content),
 

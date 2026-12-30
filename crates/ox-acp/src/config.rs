@@ -261,21 +261,14 @@ fn build_model_config_option(session: &AcpSession) -> SessionConfigOption {
             if key == &current_value {
                 current_present = true;
             }
-            let description = if key == &cfg.model {
-                cfg.provider.clone()
-            } else {
-                let (model, provider) = (&cfg.model, &cfg.provider);
-                format!("{model} ({provider})")
-            };
-            let meta = catalog
-                .resolve_for_config(cfg)
-                .map(|entry| SessionConfigSelectOptionMeta {
-                    display_name: entry.display_name().to_owned(),
-                });
+            let option_desc = catalog.describe_model_option(key, cfg);
+            let meta = option_desc
+                .display_name
+                .map(|display_name| SessionConfigSelectOptionMeta { display_name });
             options.push(SessionConfigSelectOption {
                 value: key.clone(),
                 name: key.clone(),
-                description: Some(description),
+                description: option_desc.description,
                 meta,
             });
         }
@@ -815,6 +808,112 @@ mod tests {
         let first_choice = &model_opt["options"][0];
         assert_eq!(first_choice["value"], "uncataloged-model");
         assert!(first_choice.get("_meta").is_none());
+    }
+
+    #[test]
+    fn build_model_config_option_resolves_display_names_and_deduplicates_provider() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "test-model"
+            name = "Primary Test"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 16384
+            supports_reasoning = false
+        "#})
+        .expect("parse catalog");
+        let model = |provider: &str, wire_model: &str| ModelConfig {
+            provider: provider.to_owned(),
+            model: wire_model.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        };
+        let models = BTreeMap::from([
+            ("Primary Test".to_owned(), model("openai", TEST_MODEL)),
+            ("alias".to_owned(), model("openai", TEST_MODEL)),
+            ("openai".to_owned(), model("openai", "openai")),
+            ("openai/custom".to_owned(), model("openai", "raw-wire")),
+            ("openai/fast".to_owned(), model("openai", TEST_MODEL)),
+            ("openai:fast".to_owned(), model("openai", TEST_MODEL)),
+            (
+                "openai/uncataloged".to_owned(),
+                model("openai", "openai/uncataloged"),
+            ),
+            ("openai-extra/fast".to_owned(), model("openai", TEST_MODEL)),
+        ]);
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&wire),
+            Some("openai".to_owned()),
+            ResolvedModelTarget {
+                wire: Arc::clone(&wire),
+                model: TEST_MODEL.to_owned(),
+                provider: Some("openai".to_owned()),
+                pricing: None,
+                display_name: Some("Primary Test".to_owned()),
+                context_window: Some(128_000),
+                max_output_tokens: Some(16_384),
+                reasoning_effort: None,
+                catalog_model: None,
+                resolution: ox_core::subagent::ModelResolution::Inherited,
+            },
+            BTreeMap::new(),
+            models,
+            BTreeMap::new(),
+            catalog,
+        ));
+        let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+        let session = AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("openai/fast");
+
+        let serialized = serde_json::to_value(build_config_options(&session)).expect("serialize");
+        let model_opt = serialized
+            .as_array()
+            .expect("configOptions array")
+            .iter()
+            .find(|opt| opt["id"] == CONFIG_ID_MODEL)
+            .expect("model option");
+        let by_value: BTreeMap<&str, &serde_json::Value> = model_opt["options"]
+            .as_array()
+            .expect("model options")
+            .iter()
+            .map(|opt| (opt["value"].as_str().expect("value string"), opt))
+            .collect();
+
+        for (key, expected_desc, expected_meta) in [
+            ("Primary Test", Some("openai"), Some("Primary Test")),
+            ("alias", Some("Primary Test (openai)"), Some("Primary Test")),
+            ("openai", None, None),
+            (
+                "openai-extra/fast",
+                Some("Primary Test (openai)"),
+                Some("Primary Test"),
+            ),
+            ("openai/custom", Some("raw-wire"), None),
+            ("openai/fast", Some("Primary Test"), Some("Primary Test")),
+            ("openai/uncataloged", None, None),
+            ("openai:fast", Some("Primary Test"), Some("Primary Test")),
+        ] {
+            let opt = by_value[key];
+            assert_eq!(opt["value"].as_str(), Some(key), "{key}");
+            assert_eq!(opt["name"].as_str(), Some(key), "{key}");
+            assert_eq!(
+                opt.get("description").and_then(serde_json::Value::as_str),
+                expected_desc,
+                "{key}"
+            );
+            assert_eq!(
+                opt.pointer("/_meta/displayName")
+                    .and_then(serde_json::Value::as_str),
+                expected_meta,
+                "{key}"
+            );
+        }
     }
 
     fn test_model_resolver(

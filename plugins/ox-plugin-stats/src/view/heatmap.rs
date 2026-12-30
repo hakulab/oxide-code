@@ -11,10 +11,11 @@ use unicode_width::UnicodeWidthStr as _;
 use super::table::{TableSpec, render_table_widget, table_height};
 use super::theme::{DrawCtx, StatsTheme, fg_only};
 use super::{section_heading_line, wide_vertical_divider};
-use crate::db::DailyActivity;
+use crate::db::{DailyActivity, HEATMAP_DAYS};
 use crate::metrics::active_days_count;
 
 const HEATMAP_GUTTER_WIDTH: usize = 4;
+const MAX_HEATMAP_WEEKS: usize = HEATMAP_DAYS / 7;
 
 pub(super) fn render_heatmap(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<String> {
     let lines = heatmap_lines(days, width, ctx);
@@ -81,7 +82,7 @@ fn heatmap_lines(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<Line<'
     }
 
     let weeks = build_heatmap_weeks(days);
-    let max_weeks = width_usize.saturating_sub(HEATMAP_GUTTER_WIDTH) / 2;
+    let max_weeks = (width_usize.saturating_sub(HEATMAP_GUTTER_WIDTH) / 2).min(MAX_HEATMAP_WEEKS);
     let visible = if max_weeks == 0 {
         &weeks[weeks.len().saturating_sub(1)..]
     } else if weeks.len() > max_weeks {
@@ -205,6 +206,7 @@ fn heatmap_level_style(level: usize, theme: StatsTheme) -> Style {
 
 #[cfg(test)]
 mod tests {
+    use super::super::theme::{ASCII_GLYPHS, Breakpoint};
     use super::*;
 
     #[test]
@@ -258,5 +260,83 @@ mod tests {
             weeks[2].slots.map(|slot| slot.map(|day| day.date.as_str())),
             [None, Some("not-a-date"), None, None, None, None, None]
         );
+    }
+
+    #[test]
+    fn heatmap_lines_drops_partial_leading_week_to_align_24_weeks_flush_left() {
+        let ctx = DrawCtx {
+            theme: StatsTheme::default(),
+            glyphs: &ASCII_GLYPHS,
+            breakpoint: Breakpoint::Wide,
+        };
+        let make_168_days = |end_date: Date| -> Vec<DailyActivity> {
+            let span = i64::try_from(HEATMAP_DAYS).expect("HEATMAP_DAYS fits i64");
+            (0..span)
+                .rev()
+                .map(|offset| {
+                    let date = end_date - jiff::ToSpan::days(offset);
+                    DailyActivity {
+                        date: date.to_string(),
+                        value: 100,
+                        level: 2,
+                    }
+                })
+                .collect()
+        };
+
+        for (label, end_date, width, expected_raw_weeks, expected_visible_weeks) in [
+            (
+                "wednesday_end_drops_partial_leading_week",
+                Date::constant(2026, 4, 15),
+                80u16,
+                25usize,
+                MAX_HEATMAP_WEEKS,
+            ),
+            (
+                "sunday_end_keeps_all_24_weeks",
+                Date::constant(2026, 4, 19),
+                80,
+                24,
+                MAX_HEATMAP_WEEKS,
+            ),
+            (
+                "narrow_width_caps_below_24_weeks",
+                Date::constant(2026, 4, 15),
+                30,
+                25,
+                13,
+            ),
+        ] {
+            let days = make_168_days(end_date);
+            assert_eq!(
+                build_heatmap_weeks(&days).len(),
+                expected_raw_weeks,
+                "{label}"
+            );
+
+            let lines = heatmap_lines(&days, width, ctx);
+            let mon_idx = lines
+                .iter()
+                .position(|line| {
+                    line.spans
+                        .first()
+                        .is_some_and(|span| span.content.as_ref() == "Mon ")
+                })
+                .expect("Mon row");
+            let grid_rows = &lines[mon_idx..(mon_idx + 7)];
+            for (dow, row) in grid_rows.iter().enumerate() {
+                let row_text: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
+                let cells = &row_text[HEATMAP_GUTTER_WIDTH..];
+                assert!(
+                    cells.starts_with('+'),
+                    "{label}: dow={dow} must start flush-left with a cell, got {row_text:?}"
+                );
+                assert_eq!(
+                    cells.len(),
+                    expected_visible_weeks * 2 - 1,
+                    "{label}: dow={dow} should span {expected_visible_weeks} week columns, got {row_text:?}"
+                );
+            }
+        }
     }
 }

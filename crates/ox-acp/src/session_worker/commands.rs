@@ -1072,6 +1072,7 @@ impl SessionWorker {
                         let payload = serde_json::to_value(SessionInvokePluginCommandResult {
                             mode: output.mode,
                             content: output.content,
+                            description: output.description,
                             view: output.view,
                             manifest_refreshed,
                         })

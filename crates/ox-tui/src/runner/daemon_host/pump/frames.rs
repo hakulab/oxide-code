@@ -678,7 +678,7 @@ fn resp_invoke_plugin_command(pending: PendingPluginCommand, resp: RpcResponse) 
                 result: Ok(PluginCommandOutput {
                     mode: res.mode,
                     content: res.content,
-                    description: None,
+                    description: res.description,
                     view: res.view,
                     manifest: None,
                 }),

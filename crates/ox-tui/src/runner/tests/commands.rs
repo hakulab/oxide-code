@@ -759,6 +759,65 @@ async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_err
 }
 
 #[tokio::test]
+async fn apply_plugin_command_outcome_uses_trimmed_markdown_description_as_title() {
+    for (label, description, expected_title) in [
+        (
+            "trimmed description",
+            Some("  Goal Status  "),
+            "Goal Status",
+        ),
+        (
+            "blank description falls back",
+            Some("   "),
+            "/ox-plugin-goal:goal",
+        ),
+        (
+            "absent description falls back",
+            None,
+            "/ox-plugin-goal:goal",
+        ),
+    ] {
+        let mut app = App::new("test-model");
+        let mut active_turn = ActiveTurn::default();
+        let mut host = TestHost::<TestBackend>::default();
+
+        apply_plugin_command_outcome(
+            &mut app,
+            PluginCommandOutcome {
+                plugin: "ox-plugin-goal".into(),
+                command: "goal".into(),
+                args: "status".into(),
+                viewport: (104, 25),
+                resize_generation: None,
+                parsed_view: None,
+                refreshed_prompt_sections: None,
+                result: Ok(PluginCommandOutput {
+                    content: "- **Status**: `active`".into(),
+                    description: description.map(str::to_owned),
+                    mode: PluginCommandOutputMode::Markdown,
+                    view: None,
+                    manifest: None,
+                }),
+            },
+            &mut active_turn,
+            &mut ActiveBackgroundOp::default(),
+            &mut host,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                app.overlay(),
+                Some(Overlay::Info { title, body, streaming: false, .. })
+                    if title == expected_title && body == "- **Status**: `active`"
+            ),
+            "{label}: expected title {expected_title:?}, got {:?}",
+            app.overlay()
+        );
+    }
+}
+
+#[tokio::test]
 async fn apply_plugin_command_outcome_starts_prompt_turn() {
     let mut app = App::new("test-model");
     let mut active_turn = ActiveTurn::default();

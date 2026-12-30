@@ -19,7 +19,8 @@ use self::lists::{
 };
 use self::prompts::{
     PreparedConfirm, PreparedPermission, confirm_button_rows, confirm_message_lines,
-    permission_button_rows, render_confirm_overlay, render_permission_overlay,
+    permission_body_lines, permission_button_rows, render_confirm_overlay,
+    render_permission_overlay,
 };
 use self::scrollable::{
     PreparedInfo, RenderedInspector, build_inspector_lines, info_body_lines, render_info_overlay,
@@ -386,15 +387,8 @@ fn prepare_confirm_overlay<'a>(
     let button_rows = confirm_button_rows(labels.0, labels.1, prep.content_width);
     let button_row_count = u16::try_from(button_rows.len()).unwrap_or(1);
     let fixed_rows = 3_u16.saturating_add(button_row_count);
-    let max_body = prompt_max_body_rows(fixed_rows, prep.max_height);
-    let message_lines = confirm_message_lines(
-        message,
-        None,
-        prep.content_width,
-        usize::from(max_body),
-        prep.ctx,
-        prep.chrome.ascii,
-    );
+    let message_lines =
+        confirm_message_lines(message, prep.content_width, prep.ctx, prep.chrome.ascii);
     let height = prompt_overlay_height(message_lines.len(), fixed_rows, prep.max_height);
     (
         height,
@@ -428,7 +422,7 @@ fn prepare_permission_overlay<'a>(
     let fixed_rows = rule_rows.saturating_add(3).saturating_add(button_row_count);
     let capped_max = permission_max_height(fixed_rows, prep.max_height);
     let max_body = prompt_max_body_rows(fixed_rows, capped_max);
-    let message_lines = confirm_message_lines(
+    let (pinned_lines, message_lines) = permission_body_lines(
         message,
         arguments,
         prep.content_width,
@@ -436,11 +430,16 @@ fn prepare_permission_overlay<'a>(
         prep.ctx,
         prep.chrome.ascii,
     );
-    let height = prompt_overlay_height(message_lines.len(), fixed_rows, capped_max);
+    let height = prompt_overlay_height(
+        pinned_lines.len() + message_lines.len(),
+        fixed_rows,
+        capped_max,
+    );
     (
         height,
         PreparedOverlayKind::Permission(PreparedPermission {
             title,
+            pinned_lines,
             message_lines,
             session_rule,
             allow_session,

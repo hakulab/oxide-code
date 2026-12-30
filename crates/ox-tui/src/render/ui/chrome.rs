@@ -561,18 +561,18 @@ pub(super) fn build_activity_parts<'a>(
     app: &App,
     config: &'a TuiConfig,
 ) -> Option<ActivityParts<'a>> {
-    let mut tool_secs = None;
-    let label = match app.status() {
+    let waiting_for_approval = app.active_permission_prompt().is_some();
+    let (label, tool_secs) = match app.status() {
         AppStatus::Idle => return None,
-        AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
+        _ if waiting_for_approval => ("Waiting for approval...".to_owned(), None),
+        AppStatus::Thinking | AppStatus::Streaming => ("Thinking...".to_owned(), None),
         AppStatus::RunningTool(name) => {
             if let Some((summary_label, max_secs)) =
                 running_tools_summary(app.entries(), app.task_clock_now())
             {
-                tool_secs = max_secs;
-                summary_label
+                (summary_label, max_secs)
             } else {
-                running_tool_label(name)
+                (running_tool_label(name), None)
             }
         }
         AppStatus::Compacting {
@@ -580,24 +580,27 @@ pub(super) fn build_activity_parts<'a>(
             max_attempts,
             ..
         } => {
-            if *attempt <= 1 {
+            let text = if *attempt <= 1 {
                 "Compacting context...".to_owned()
             } else {
                 format!("Compacting context (attempt {attempt}/{max_attempts})...")
-            }
+            };
+            (text, None)
         }
     };
     let spinner = config.glyphs.spinner_frame(app.spinner_tick());
     let sep = &config.glyphs.status_separator;
-    let detach_hint = (app.can_detach_running_task() && !app.is_detach_confirm_pending())
-        .then(|| {
-            app.keymap()
-                .sequences_for(CommandId::DetachTask)
-                .into_iter()
-                .next()
-                .map(|seq| format!("{sep}{seq} background"))
-        })
-        .flatten();
+    let detach_hint = (!waiting_for_approval
+        && app.can_detach_running_task()
+        && !app.is_detach_confirm_pending())
+    .then(|| {
+        app.keymap()
+            .sequences_for(CommandId::DetachTask)
+            .into_iter()
+            .next()
+            .map(|seq| format!("{sep}{seq} background"))
+    })
+    .flatten();
     Some(ActivityParts::new(
         spinner,
         label,

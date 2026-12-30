@@ -502,6 +502,28 @@ impl ModelCatalog {
             .or_else(|| self.get(&model_cfg.model))
     }
 
+    /// Resolves the catalog display name and secondary picker description for `[models.<key>]`,
+    /// omitting the model label or provider when already implied by `key`.
+    #[must_use]
+    pub fn describe_model_option(&self, key: &str, cfg: &ModelConfig) -> ModelOptionDescription {
+        let display_name = self
+            .resolve_for_config(cfg)
+            .map(|entry| entry.display_name().to_owned());
+        let model_label = display_name.as_deref().unwrap_or(cfg.model.as_str());
+        let redundant_provider = key_implies_provider(key, &cfg.provider);
+        let provider = &cfg.provider;
+        let description = match (key == model_label, redundant_provider) {
+            (true, true) => None,
+            (true, false) => Some(provider.clone()),
+            (false, true) => Some(model_label.to_owned()),
+            (false, false) => Some(format!("{model_label} ({provider})")),
+        };
+        ModelOptionDescription {
+            display_name,
+            description,
+        }
+    }
+
     /// Merges another catalog into `self`, overriding entries with matching IDs.
     pub fn merge(&mut self, other: Self) {
         self.models.extend(other.models);
@@ -558,6 +580,23 @@ impl ModelCatalog {
     pub fn models(&self) -> impl Iterator<Item = &CatalogModel> {
         self.models.values()
     }
+}
+
+/// Resolved display metadata for a configured model option (`[models.<key>]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOptionDescription {
+    /// Human-readable catalog display name when the model resolves in the catalog.
+    pub display_name: Option<String>,
+    /// Secondary picker description (display name, provider, or both), omitting parts already
+    /// implied by the configured model key.
+    pub description: Option<String>,
+}
+
+fn key_implies_provider(key: &str, provider: &str) -> bool {
+    key == provider
+        || key
+            .strip_prefix(provider)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with(':'))
 }
 
 #[expect(

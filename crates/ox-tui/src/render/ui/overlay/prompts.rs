@@ -19,6 +19,7 @@ use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines
 use crate::style::theme::RenderCtx;
 
 const CONFIRM_BUTTON_GAP: &str = "  ";
+const MIN_SCROLLABLE_ARG_ROWS: usize = 3;
 
 pub(super) struct PreparedConfirm<'a> {
     pub(super) title: &'a str,
@@ -31,6 +32,7 @@ pub(super) struct PreparedConfirm<'a> {
 
 pub(super) struct PreparedPermission<'a> {
     pub(super) title: &'a str,
+    pub(super) pinned_lines: Vec<Line<'static>>,
     pub(super) message_lines: Vec<Line<'static>>,
     pub(super) session_rule: Option<&'a str>,
     pub(super) allow_session: bool,
@@ -43,6 +45,7 @@ pub(super) struct PreparedPermission<'a> {
 struct ButtonPromptView<'a, T> {
     title: &'a str,
     hint: &'a str,
+    pinned_lines: Vec<Line<'static>>,
     message_lines: Vec<Line<'static>>,
     session_rule: Option<&'a str>,
     selected: T,
@@ -64,6 +67,7 @@ pub(super) fn render_confirm_overlay(
     let prompt = ButtonPromptView {
         title: view.title,
         hint: &hint,
+        pinned_lines: Vec::new(),
         message_lines: view.message_lines,
         session_rule: None,
         selected: view.selected,
@@ -101,6 +105,7 @@ pub(super) fn render_permission_overlay(
     let prompt = ButtonPromptView {
         title: view.title,
         hint: &hint,
+        pinned_lines: view.pinned_lines,
         message_lines: view.message_lines,
         session_rule: view.session_rule,
         selected: view.selected,
@@ -142,8 +147,19 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
     let footer_rows = rule_rows + 1 + view.button_rows.len();
-    let visible_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
-    let total_body_rows = view.message_lines.len();
+    let available_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
+    let (pinned_lines, body_lines) = if view.pinned_lines.is_empty()
+        || view.pinned_lines.len() + MIN_SCROLLABLE_ARG_ROWS <= available_body_rows
+    {
+        (view.pinned_lines, view.message_lines)
+    } else {
+        let mut merged = view.pinned_lines;
+        merged.extend(view.message_lines);
+        (Vec::new(), merged)
+    };
+    let pinned_rows = pinned_lines.len();
+    let visible_body_rows = available_body_rows.saturating_sub(pinned_rows);
+    let total_body_rows = body_lines.len();
     let max_scroll = total_body_rows.saturating_sub(visible_body_rows);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
     let visible_u16 = u16::try_from(visible_body_rows).unwrap_or(u16::MAX);
@@ -171,20 +187,66 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
         );
     }
 
-    let mut lines: Vec<Line<'static>> = view
-        .message_lines
-        .into_iter()
-        .skip(usize::from(clamped_scroll))
-        .take(visible_body_rows)
-        .collect();
+    let mut lines: Vec<Line<'static>> = pinned_lines;
+    lines.extend(
+        body_lines
+            .into_iter()
+            .skip(usize::from(clamped_scroll))
+            .take(visible_body_rows),
+    );
     if let Some(rule) = view.session_rule {
         lines.push(Line::default());
         lines.push(session_rule_line(rule, content_width, ctx, ascii));
     }
     lines.push(Line::default());
+    append_button_rows(
+        &mut lines,
+        PromptButtons {
+            rows: view.button_rows,
+            selected: view.selected,
+            guarded: view.guarded,
+        },
+        &to_hit_target,
+        ctx,
+        inner,
+        hits,
+    );
 
+    let widget = Paragraph::new(lines).block(block);
+    frame.render_widget(widget, area);
+
+    if scrollable {
+        paint_border_scrollbar(
+            frame,
+            area,
+            BorderScrollbar {
+                top_offset: pinned_rows,
+                visible_rows: visible_body_rows,
+                total_rows: total_body_rows,
+                scroll_offset: usize::from(clamped_scroll),
+                style: ctx.theme.chrome.border_focused,
+                ascii,
+            },
+        );
+    }
+}
+
+struct PromptButtons<T> {
+    rows: Vec<Vec<(T, String)>>,
+    selected: T,
+    guarded: bool,
+}
+
+fn append_button_rows<T: Copy + Eq>(
+    lines: &mut Vec<Line<'static>>,
+    buttons: PromptButtons<T>,
+    to_hit_target: &impl Fn(T) -> HitTarget,
+    ctx: RenderCtx<'_>,
+    inner: Rect,
+    hits: &mut HitMap,
+) {
     let gap_width = CONFIRM_BUTTON_GAP.width();
-    for row in view.button_rows {
+    for row in buttons.rows {
         let row_offset = lines.len();
         let mut spans = Vec::new();
         let mut col_offset = 0usize;
@@ -193,9 +255,9 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
                 spans.push(Span::raw(CONFIRM_BUTTON_GAP));
                 col_offset += gap_width;
             }
-            let style = if view.guarded {
+            let style = if buttons.guarded {
                 ctx.theme.chrome.muted
-            } else if view.selected == choice {
+            } else if buttons.selected == choice {
                 ctx.theme.overlay.selected
             } else {
                 ctx.theme.overlay.item
@@ -213,52 +275,41 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
         }
         lines.push(Line::from(spans));
     }
-
-    let widget = Paragraph::new(lines).block(block);
-    frame.render_widget(widget, area);
-
-    if scrollable {
-        paint_border_scrollbar(
-            frame,
-            area,
-            visible_body_rows,
-            total_body_rows,
-            usize::from(clamped_scroll),
-            ctx.theme.chrome.border_focused,
-            ascii,
-        );
-    }
 }
 
-fn paint_border_scrollbar(
-    frame: &mut Frame,
-    area: Rect,
+#[derive(Clone, Copy)]
+struct BorderScrollbar {
+    top_offset: usize,
     visible_rows: usize,
     total_rows: usize,
     scroll_offset: usize,
     style: ratatui::style::Style,
     ascii: bool,
-) {
-    let max_scroll = total_rows.saturating_sub(visible_rows);
-    if area.width < 2 || visible_rows < 2 || max_scroll == 0 {
+}
+
+fn paint_border_scrollbar(frame: &mut Frame, area: Rect, bar: BorderScrollbar) {
+    let max_scroll = bar.total_rows.saturating_sub(bar.visible_rows);
+    if area.width < 2 || bar.visible_rows < 2 || max_scroll == 0 {
         return;
     }
-    let thumb_len = (visible_rows * visible_rows / total_rows).clamp(1, visible_rows - 1);
-    let max_thumb_offset = visible_rows - thumb_len;
-    let clamped = scroll_offset.min(max_scroll);
+    let thumb_len =
+        (bar.visible_rows * bar.visible_rows / bar.total_rows).clamp(1, bar.visible_rows - 1);
+    let max_thumb_offset = bar.visible_rows - thumb_len;
+    let clamped = bar.scroll_offset.min(max_scroll);
     let thumb_offset = (clamped * max_thumb_offset + max_scroll / 2) / max_scroll;
-    let thumb_glyph = if ascii { "#" } else { "┃" };
+    let thumb_glyph = if bar.ascii { "#" } else { "┃" };
     let x = area.right() - 1;
+    let track_start = area
+        .y
+        .saturating_add(1)
+        .saturating_add(u16::try_from(bar.top_offset).unwrap_or(u16::MAX));
     let buf = frame.buffer_mut();
     for offset in thumb_offset..(thumb_offset + thumb_len) {
-        let y = area
-            .y
-            .saturating_add(1)
-            .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+        let y = track_start.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         if y < area.bottom().saturating_sub(1)
             && let Some(cell) = buf.cell_mut((x, y))
         {
-            cell.set_symbol(thumb_glyph).set_style(style);
+            cell.set_symbol(thumb_glyph).set_style(bar.style);
         }
     }
 }
@@ -323,9 +374,56 @@ fn wrap_button_rows<T: Copy>(
 
 pub(super) fn confirm_message_lines(
     message: &str,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    non_empty_lines(render_prompt_markdown(message, content_width, ctx, ascii))
+}
+
+pub(super) fn permission_body_lines(
+    message: &str,
     arguments: Option<&str>,
     content_width: u16,
     max_body_rows: usize,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let mut header_lines = render_prompt_markdown(message, content_width, ctx, ascii);
+    let Some(arguments) = arguments else {
+        return (Vec::new(), non_empty_lines(header_lines));
+    };
+
+    let raw_arg_lines: Vec<Line<'_>> = arguments
+        .lines()
+        .map(|line| {
+            Line::from(Span::styled(
+                crate::sanitize_body_line(line),
+                ctx.theme.markdown.inline_code,
+            ))
+        })
+        .collect();
+    let arg_lines = wrap_lines(&raw_arg_lines, usize::from(content_width));
+    let needs_separator =
+        !header_lines.is_empty() && !header_lines.last().is_some_and(|l| l.spans.is_empty());
+
+    if header_lines.len() + arg_lines.len() <= max_body_rows {
+        if needs_separator && header_lines.len() + 1 + arg_lines.len() <= max_body_rows {
+            header_lines.push(Line::default());
+        }
+        header_lines.extend(arg_lines);
+        return (Vec::new(), non_empty_lines(header_lines));
+    }
+
+    if needs_separator {
+        header_lines.push(Line::default());
+    }
+    (header_lines, arg_lines)
+}
+
+fn render_prompt_markdown(
+    message: &str,
+    content_width: u16,
     ctx: RenderCtx<'_>,
     ascii: bool,
 ) -> Vec<Line<'static>> {
@@ -335,31 +433,15 @@ pub(super) fn confirm_message_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(message, &md_opts);
-    let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
-    if let Some(arguments) = arguments {
-        let raw_arg_lines: Vec<Line<'_>> = arguments
-            .lines()
-            .map(|line| {
-                Line::from(Span::styled(
-                    crate::sanitize_body_line(line),
-                    ctx.theme.markdown.inline_code,
-                ))
-            })
-            .collect();
-        let arg_lines = wrap_lines(&raw_arg_lines, usize::from(content_width));
-        let needs_separator =
-            !wrapped.is_empty() && !wrapped.last().is_some_and(|l| l.spans.is_empty());
-        let fits_with_separator = wrapped.len() + 1 + arg_lines.len() <= max_body_rows;
-        let already_overflows = wrapped.len() + arg_lines.len() > max_body_rows;
-        if needs_separator && (fits_with_separator || already_overflows) {
-            wrapped.push(Line::default());
-        }
-        wrapped.extend(arg_lines);
+    wrap_markdown_lines(&rendered, usize::from(content_width))
+}
+
+fn non_empty_lines(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    if lines.is_empty() {
+        vec![Line::default()]
+    } else {
+        lines
     }
-    if wrapped.is_empty() {
-        return vec![Line::default()];
-    }
-    wrapped
 }
 
 fn session_rule_line(
