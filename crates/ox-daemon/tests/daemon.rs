@@ -2,6 +2,7 @@
 
 //! Hermetic integration tests for `ox-daemon`.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,7 @@ use ox_daemon::{
     SessionCloseResult, SessionForkParams, SessionInjectContextResult,
     SessionInvokePluginCommandParams, SessionRewindParams,
 };
+use ox_jsonrpc::unix::bind_private_unix_listener;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
@@ -850,7 +852,7 @@ async fn list_sessions_filters_by_cwd_and_force_shutdown_aborts_blocked_turn() {
 }
 
 #[tokio::test]
-async fn run_with_cleanup_rejects_connects_during_cleanup_and_unlinks_socket_after() {
+async fn run_with_cleanup_unlinks_socket_before_cleanup_and_holds_lock_until_after() {
     let dir = TempDir::new().expect("tempdir");
     let socket_path = dir.path().join("cleanup-order.sock");
     let workdir = dir.path().to_path_buf();
@@ -888,13 +890,16 @@ async fn run_with_cleanup_rejects_connects_during_cleanup_and_unlinks_socket_aft
         server
             .run_with_cleanup(move || async move {
                 assert!(
-                    cleanup_sock.exists(),
-                    "socket path should remain reserved while on_shutdown runs"
+                    !cleanup_sock.exists(),
+                    "socket path should be unlinked before on_shutdown runs"
                 );
                 assert!(
                     DaemonClient::connect(&cleanup_sock).await.is_err(),
-                    "new client connects must fail once listener drops before on_shutdown"
+                    "new client connects must fail once socket is unlinked before on_shutdown"
                 );
+                let rebind_err = bind_private_unix_listener(&cleanup_sock)
+                    .expect_err("companion lock must remain held while on_shutdown runs");
+                assert_eq!(rebind_err.kind(), ErrorKind::AddrInUse);
                 cleanup_entered_clone.notify_one();
                 release_cleanup_clone.notified().await;
             })
@@ -909,13 +914,16 @@ async fn run_with_cleanup_rejects_connects_during_cleanup_and_unlinks_socket_aft
         .await
         .expect("on_shutdown should start after daemon/shutdown");
     assert!(
-        socket_path.exists(),
-        "socket path should still exist while on_shutdown is blocked"
+        !socket_path.exists(),
+        "socket path should remain unlinked while on_shutdown is blocked"
     );
     assert!(
         DaemonClient::connect(&socket_path).await.is_err(),
         "connect must fail while on_shutdown is running"
     );
+    let rebind_err = bind_private_unix_listener(&socket_path)
+        .expect_err("rebind must fail while on_shutdown holds the companion lock");
+    assert_eq!(rebind_err.kind(), ErrorKind::AddrInUse);
 
     release_cleanup.notify_one();
     tokio::time::timeout(Duration::from_secs(2), server_task)
@@ -925,8 +933,12 @@ async fn run_with_cleanup_rejects_connects_during_cleanup_and_unlinks_socket_aft
         .expect("server ok");
     assert!(
         !socket_path.exists(),
-        "socket path must be unlinked after run_with_cleanup returns"
+        "socket path must remain unlinked after run_with_cleanup returns"
     );
+    let (rebound_listener, rebound_guard) = bind_private_unix_listener(&socket_path)
+        .expect("rebind must succeed after run_with_cleanup releases the companion lock");
+    drop(rebound_listener);
+    drop(rebound_guard);
 }
 
 #[tokio::test]
