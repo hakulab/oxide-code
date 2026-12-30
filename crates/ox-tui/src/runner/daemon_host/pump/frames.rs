@@ -518,7 +518,10 @@ impl DaemonPump {
             .and_then(Value::as_array)
         {
             let parsed = parse_config_options(opts);
-            resolved_model.clone_from(&parsed.model);
+            resolved_model = parsed
+                .model_display_name
+                .clone()
+                .or_else(|| parsed.model.clone());
             _ = self
                 .daemon_tx
                 .send(DaemonHostEvent::ConfigOptionsUpdated(parsed));

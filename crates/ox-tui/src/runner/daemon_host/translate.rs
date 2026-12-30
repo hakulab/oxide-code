@@ -30,6 +30,8 @@ pub(crate) enum EffortUpdate {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DaemonConfigUpdate {
     pub(crate) model: Option<String>,
+    pub(crate) model_display_name: Option<String>,
+    pub(crate) context_window: Option<u64>,
     pub(crate) model_options: Vec<DaemonModelOption>,
     pub(crate) effort: EffortUpdate,
     pub(crate) mode: Option<SessionMode>,
@@ -38,8 +40,18 @@ pub(crate) struct DaemonConfigUpdate {
 
 impl DaemonConfigUpdate {
     pub(crate) fn merge(&mut self, other: Self) {
-        if other.model.is_some() {
-            self.model = other.model;
+        if let Some(next_model) = other.model {
+            if self.model.as_deref() != Some(next_model.as_str()) {
+                self.model_display_name = None;
+                self.context_window = None;
+            }
+            self.model = Some(next_model);
+        }
+        if other.model_display_name.is_some() {
+            self.model_display_name = other.model_display_name;
+        }
+        if other.context_window.is_some() {
+            self.context_window = other.context_window;
         }
         if !other.model_options.is_empty() {
             self.model_options = other.model_options;
@@ -254,6 +266,13 @@ pub(super) fn parse_config_options(options: &[Value]) -> DaemonConfigUpdate {
                 if let Some(val) = current.filter(|v| !v.is_empty()) {
                     parsed.model = Some(val.to_owned());
                 }
+                if let Some(meta) = opt.get("_meta") {
+                    parsed.model_display_name = trimmed_non_empty(meta, "displayName");
+                    parsed.context_window = meta
+                        .get("contextWindow")
+                        .and_then(Value::as_u64)
+                        .filter(|&w| w > 0);
+                }
                 if let Some(entries) = opt.get("options").and_then(Value::as_array) {
                     parsed.model_options = entries
                         .iter()
@@ -267,16 +286,16 @@ pub(super) fn parse_config_options(options: &[Value]) -> DaemonConfigUpdate {
                                 .and_then(Value::as_str)
                                 .filter(|v| !v.is_empty())
                                 .unwrap_or(value);
-                            let description = item
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|v| !v.is_empty())
-                                .map(str::to_owned);
+                            let description = trimmed_non_empty(item, "description");
+                            let display_name = item
+                                .get("_meta")
+                                .and_then(|meta| trimmed_non_empty(meta, "displayName"))
+                                .or_else(|| (name != value).then(|| name.to_owned()));
                             Some(DaemonModelOption {
                                 value: value.to_owned(),
                                 name: name.to_owned(),
                                 description,
+                                display_name,
                             })
                         })
                         .collect();
@@ -321,6 +340,14 @@ pub(super) fn rpc_id_to_string(id: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+fn trimmed_non_empty(obj: &Value, key: &str) -> Option<String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 fn translate_btw_update(btw_id: &str, kind: &str, update: &Value) -> TranslatedSessionUpdate {

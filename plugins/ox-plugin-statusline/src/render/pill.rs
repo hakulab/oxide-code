@@ -216,7 +216,9 @@ fn render_pill_context(
             let label = if ctx.ascii {
                 used
             } else {
-                format!("◐ {used}")
+                let pct = if ctx.used_tokens == 0 { 0 } else { 50 };
+                let icon = context_usage_icon(pct, ctx.nerd);
+                format!("{icon} {used}")
             };
             let (bg, style) = neutral_pill_style(theme);
             (label, bg, style)
@@ -604,25 +606,28 @@ mod tests {
     }
 
     #[test]
-    fn pill_context_without_window_formats_raw_tokens_in_unicode_and_ascii() {
+    fn pill_context_without_window_formats_raw_tokens_in_unicode_nerd_and_ascii() {
         let cfg = StatusLineConfig::with_segments(vec![StatusSegment::context()], vec![]);
-        let cases: &[(Option<u64>, u64, bool, &str)] = &[
-            (None, 0, false, " ◐ 0k "),
-            (None, 1_500, false, " ◐ 1.5k "),
-            (Some(0), 12_000, false, " ◐ 12k "),
-            (None, 12_500, true, "[12k]"),
+        let cases: &[(Option<u64>, u64, bool, bool, &str)] = &[
+            (None, 0, false, false, " ○ 0k "),
+            (None, 1_500, false, false, " ◑ 1.5k "),
+            (Some(0), 12_000, false, false, " ◑ 12k "),
+            (None, 0, true, false, "\u{e0b6}\u{f0130} 0k\u{e0b4}"),
+            (None, 1_500, true, false, "\u{e0b6}\u{f0aa1} 1.5k\u{e0b4}"),
+            (None, 12_500, false, true, "[12k]"),
         ];
 
-        for &(window_size, used_tokens, ascii, expected) in cases {
+        for &(window_size, used_tokens, nerd, ascii, expected) in cases {
             let mut input = sample_input();
             input.context.window_size = window_size;
             input.context.used_tokens = used_tokens;
+            input.glyphs.nerd = nerd;
             input.glyphs.ascii = ascii;
 
             let plain = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
             assert_eq!(
                 plain, expected,
-                "window={window_size:?} tokens={used_tokens} ascii={ascii}"
+                "window={window_size:?} tokens={used_tokens} nerd={nerd} ascii={ascii}"
             );
         }
     }

@@ -323,11 +323,38 @@ impl App {
         }
     }
 
-    pub fn set_daemon_model(&mut self, model: String) {
+    #[must_use]
+    pub(crate) fn resolve_model_display_name(&self, raw: &str) -> String {
+        if let Some(entry) = self
+            .model_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.0.catalog_model_for(Some(raw), raw))
+        {
+            return entry.display_name().to_owned();
+        }
+        if let Some(name) = self
+            .daemon_model_options
+            .iter()
+            .find(|opt| opt.value == raw)
+            .and_then(|opt| opt.display_name.as_deref())
+            .filter(|name| !name.is_empty())
+        {
+            return name.to_owned();
+        }
+        if let Some(entry) = BUILTIN_CATALOG.get(raw) {
+            return entry.display_name().to_owned();
+        }
+        raw.to_owned()
+    }
+
+    pub fn set_daemon_model(&mut self, model: String, display_name: Option<String>) {
+        let resolved = display_name
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.resolve_model_display_name(&model));
         let meta = &mut self.sessions.root_mut().meta;
         meta.model.clone_from(&model);
-        meta.active_model_key = Some(model.clone());
-        meta.model_display_name = Some(model);
+        meta.active_model_key = Some(model);
+        meta.model_display_name = Some(resolved);
     }
 
     #[must_use]

@@ -2162,17 +2162,19 @@ fn login_command_dispatches_respects_read_only_guard_and_cancels_on_esc() {
 #[test]
 fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
     let mut app = test_app().with_daemon_mode(true);
-    app.set_daemon_model("alt".to_owned());
+    app.set_daemon_model("alt".to_owned(), None);
     app.set_daemon_model_options(vec![
         DaemonModelOption {
             value: "primary".to_owned(),
             name: "primary".to_owned(),
             description: Some("Primary model".to_owned()),
+            display_name: None,
         },
         DaemonModelOption {
             value: "alt".to_owned(),
             name: "alt".to_owned(),
             description: Some("Alt model".to_owned()),
+            display_name: None,
         },
     ]);
 

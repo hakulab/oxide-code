@@ -73,6 +73,23 @@ struct SessionModeOption {
     description: String,
 }
 
+/// Optional metadata attached to a [`SessionConfigOption`] under `_meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionConfigOptionMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
+}
+
+/// Optional metadata attached to a [`SessionConfigSelectOption`] under `_meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionConfigSelectOptionMeta {
+    display_name: String,
+}
+
 /// ACP `SessionConfigOption` (`select` kind) advertised in `configOptions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +103,8 @@ pub(crate) struct SessionConfigOption {
     kind: &'static str,
     current_value: String,
     options: Vec<SessionConfigSelectOption>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    meta: Option<SessionConfigOptionMeta>,
 }
 
 impl SessionConfigOption {
@@ -106,6 +125,8 @@ struct SessionConfigSelectOption {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    meta: Option<SessionConfigSelectOptionMeta>,
 }
 
 /// Outcome of applying a `session/set_mode` request.
@@ -146,11 +167,7 @@ pub(crate) fn build_mode_state(agent: &Agent) -> SessionModeState {
 pub(crate) fn build_config_options(session: &AcpSession) -> Vec<SessionConfigOption> {
     let mut options = Vec::with_capacity(3);
     options.push(build_mode_config_option(session.agent()));
-    options.push(build_model_config_option(
-        session.agent(),
-        session.model_resolver(),
-        session.active_model_key(),
-    ));
+    options.push(build_model_config_option(session));
     if let Some(thought_level) = build_thought_level_config_option(
         session.agent(),
         session.model_resolver(),
@@ -214,6 +231,7 @@ fn build_mode_config_option(agent: &Agent) -> SessionConfigOption {
             value: mode.as_str().to_owned(),
             name: mode.display_name().to_owned(),
             description: Some(mode.description().to_owned()),
+            meta: None,
         })
         .collect();
     SessionConfigOption {
@@ -224,14 +242,14 @@ fn build_mode_config_option(agent: &Agent) -> SessionConfigOption {
         kind: "select",
         current_value: current.as_str().to_owned(),
         options,
+        meta: None,
     }
 }
 
-fn build_model_config_option(
-    agent: &Agent,
-    resolver: Option<&ConfigModelResolver>,
-    active_model_key: Option<&str>,
-) -> SessionConfigOption {
+fn build_model_config_option(session: &AcpSession) -> SessionConfigOption {
+    let agent = session.agent();
+    let resolver = session.model_resolver();
+    let active_model_key = session.active_model_key();
     let active_wire_model = agent.config().model.as_str();
     let current_value = resolve_current_model_value(active_wire_model, resolver, active_model_key);
     let catalog = catalog_for(resolver);
@@ -249,28 +267,47 @@ fn build_model_config_option(
                 let (model, provider) = (&cfg.model, &cfg.provider);
                 format!("{model} ({provider})")
             };
+            let meta = catalog
+                .resolve_for_config(cfg)
+                .map(|entry| SessionConfigSelectOptionMeta {
+                    display_name: entry.display_name().to_owned(),
+                });
             options.push(SessionConfigSelectOption {
                 value: key.clone(),
                 name: key.clone(),
                 description: Some(description),
+                meta,
             });
         }
     }
 
     if !current_present {
-        let display_name = catalog.get(active_wire_model).map_or_else(
-            || current_value.clone(),
-            |entry| entry.display_name().to_owned(),
-        );
+        let resolved_display_name = catalog
+            .get(active_wire_model)
+            .map(|entry| entry.display_name().to_owned());
+        let name = resolved_display_name
+            .clone()
+            .unwrap_or_else(|| current_value.clone());
+        let meta = resolved_display_name
+            .map(|display_name| SessionConfigSelectOptionMeta { display_name });
         options.insert(
             0,
             SessionConfigSelectOption {
                 value: current_value.clone(),
-                name: display_name,
+                name,
                 description: None,
+                meta,
             },
         );
     }
+
+    let display_name = crate::commands::resolve_session_model_display_name(session);
+    let context_window = agent.config().context_window.filter(|&w| w > 0);
+    let meta =
+        (display_name.is_some() || context_window.is_some()).then_some(SessionConfigOptionMeta {
+            display_name,
+            context_window,
+        });
 
     SessionConfigOption {
         id: CONFIG_ID_MODEL.to_owned(),
@@ -280,6 +317,7 @@ fn build_model_config_option(
         kind: "select",
         current_value,
         options,
+        meta,
     }
 }
 
@@ -307,12 +345,14 @@ pub(crate) fn build_thought_level_config_option(
         value: THOUGHT_LEVEL_DEFAULT.to_owned(),
         name: "Default".to_owned(),
         description: Some("Use the provider or model default reasoning effort".to_owned()),
+        meta: None,
     });
     for level in levels {
         options.push(SessionConfigSelectOption {
             value: level.to_string(),
             name: reasoning_effort_display_name(level).to_owned(),
             description: None,
+            meta: None,
         });
     }
 
@@ -324,6 +364,7 @@ pub(crate) fn build_thought_level_config_option(
         kind: "select",
         current_value,
         options,
+        meta: None,
     })
 }
 
@@ -703,6 +744,77 @@ mod tests {
         let options = build_config_options(&session);
         assert_eq!(options[2].id, CONFIG_ID_THOUGHT_LEVEL);
         assert_eq!(options[2].current_value, THOUGHT_LEVEL_DEFAULT);
+    }
+
+    #[test]
+    fn build_config_options_emits_model_meta_and_updates_on_switch() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let resolver = test_model_resolver(Arc::clone(&wire), None);
+        let mut config = ox_core::agent::AgentConfig::new(TEST_MODEL);
+        config.context_window = Some(128_000);
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(wire)
+            .config(config)
+            .build();
+        let mut session = AcpSession::new(agent)
+            .with_model_resolver(resolver)
+            .with_active_model_key("primary");
+
+        let initial = serde_json::to_value(build_config_options(&session)).expect("serialize");
+        let opts = initial.as_array().expect("configOptions array");
+        assert!(opts[0].get("_meta").is_none());
+        assert!(opts[2].get("_meta").is_none());
+
+        let model_opt = &opts[1];
+        assert_eq!(model_opt["_meta"]["displayName"], "Primary Test");
+        assert_eq!(model_opt["_meta"]["contextWindow"], 128_000);
+        let select_opts = model_opt["options"].as_array().expect("model options");
+        let plain_opt = select_opts
+            .iter()
+            .find(|item| item["value"] == "plain")
+            .expect("plain option");
+        assert_eq!(plain_opt["name"], "plain");
+        assert_eq!(plain_opt["_meta"]["displayName"], "Plain Alt");
+        let primary_opt = select_opts
+            .iter()
+            .find(|item| item["value"] == "primary")
+            .expect("primary option");
+        assert_eq!(primary_opt["name"], "primary");
+        assert_eq!(primary_opt["_meta"]["displayName"], "Primary Test");
+
+        let switched = apply_config_option(&mut session, CONFIG_ID_MODEL, "plain")
+            .expect("switching to plain should succeed");
+        assert!(switched.changed);
+
+        let after = serde_json::to_value(build_config_options(&session)).expect("serialize");
+        let after_model = &after.as_array().expect("configOptions array")[1];
+        assert_eq!(after_model["currentValue"], "plain");
+        assert_eq!(after_model["_meta"]["displayName"], "Plain Alt");
+        assert_eq!(after_model["_meta"]["contextWindow"], 64_000);
+    }
+
+    #[test]
+    fn build_config_options_omits_meta_when_model_is_uncataloged_and_window_absent() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(wire)
+            .model("uncataloged-model")
+            .build();
+        let session = AcpSession::new(agent);
+
+        let serialized = serde_json::to_value(build_config_options(&session)).expect("serialize");
+        let model_opt = serialized
+            .as_array()
+            .expect("configOptions array")
+            .iter()
+            .find(|opt| opt["id"] == CONFIG_ID_MODEL)
+            .expect("model option");
+        assert!(model_opt.get("_meta").is_none());
+        let first_choice = &model_opt["options"][0];
+        assert_eq!(first_choice["value"], "uncataloged-model");
+        assert!(first_choice.get("_meta").is_none());
     }
 
     fn test_model_resolver(

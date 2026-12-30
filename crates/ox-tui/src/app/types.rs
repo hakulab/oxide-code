@@ -46,6 +46,7 @@ pub(crate) struct DaemonModelOption {
     pub(crate) value: String,
     pub(crate) name: String,
     pub(crate) description: Option<String>,
+    pub(crate) display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
