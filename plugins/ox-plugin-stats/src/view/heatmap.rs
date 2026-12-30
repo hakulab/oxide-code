@@ -11,11 +11,11 @@ use unicode_width::UnicodeWidthStr as _;
 use super::table::{TableSpec, render_table_widget, table_height};
 use super::theme::{DrawCtx, StatsTheme, fg_only};
 use super::{section_heading_line, wide_vertical_divider};
-use crate::db::DailyActivity;
+use crate::db::{DailyActivity, HEATMAP_DAYS};
 use crate::metrics::active_days_count;
 
 const HEATMAP_GUTTER_WIDTH: usize = 4;
-const MAX_HEATMAP_WEEKS: usize = crate::db::HEATMAP_DAYS / 7;
+const MAX_HEATMAP_WEEKS: usize = HEATMAP_DAYS / 7;
 
 pub(super) fn render_heatmap(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<String> {
     let lines = heatmap_lines(days, width, ctx);
@@ -206,6 +206,7 @@ fn heatmap_level_style(level: usize, theme: StatsTheme) -> Style {
 
 #[cfg(test)]
 mod tests {
+    use super::super::theme::{ASCII_GLYPHS, Breakpoint};
     use super::*;
 
     #[test]
@@ -265,11 +266,11 @@ mod tests {
     fn heatmap_lines_drops_partial_leading_week_to_align_24_weeks_flush_left() {
         let ctx = DrawCtx {
             theme: StatsTheme::default(),
-            glyphs: &super::super::theme::ASCII_GLYPHS,
-            breakpoint: super::super::theme::Breakpoint::Wide,
+            glyphs: &ASCII_GLYPHS,
+            breakpoint: Breakpoint::Wide,
         };
         let make_168_days = |end_date: Date| -> Vec<DailyActivity> {
-            let span = i64::try_from(crate::db::HEATMAP_DAYS).expect("HEATMAP_DAYS fits i64");
+            let span = i64::try_from(HEATMAP_DAYS).expect("HEATMAP_DAYS fits i64");
             (0..span)
                 .rev()
                 .map(|offset| {
@@ -283,16 +284,27 @@ mod tests {
                 .collect()
         };
 
-        for (label, end_date, expected_raw_weeks) in [
+        for (label, end_date, width, expected_raw_weeks, expected_visible_weeks) in [
             (
                 "wednesday_end_drops_partial_leading_week",
                 Date::constant(2026, 4, 15),
-                25,
+                80u16,
+                25usize,
+                MAX_HEATMAP_WEEKS,
             ),
             (
                 "sunday_end_keeps_all_24_weeks",
                 Date::constant(2026, 4, 19),
+                80,
                 24,
+                MAX_HEATMAP_WEEKS,
+            ),
+            (
+                "narrow_width_caps_below_24_weeks",
+                Date::constant(2026, 4, 15),
+                30,
+                25,
+                13,
             ),
         ] {
             let days = make_168_days(end_date);
@@ -302,7 +314,7 @@ mod tests {
                 "{label}"
             );
 
-            let lines = heatmap_lines(&days, 80, ctx);
+            let lines = heatmap_lines(&days, width, ctx);
             let mon_idx = lines
                 .iter()
                 .position(|line| {
@@ -321,8 +333,8 @@ mod tests {
                 );
                 assert_eq!(
                     cells.len(),
-                    MAX_HEATMAP_WEEKS * 2 - 1,
-                    "{label}: dow={dow} should span exactly 24 week columns, got {row_text:?}"
+                    expected_visible_weeks * 2 - 1,
+                    "{label}: dow={dow} should span {expected_visible_weeks} week columns, got {row_text:?}"
                 );
             }
         }

@@ -377,6 +377,9 @@ pub struct SessionInvokePluginCommandResult {
     pub mode: PluginCommandOutputMode,
     /// Rendered Markdown, system message, or prompt text returned by the plugin.
     pub content: String,
+    /// Optional human-readable description or modal title for the command output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Optional structured interactive view payload (`PluginView`) rendered by the TUI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,

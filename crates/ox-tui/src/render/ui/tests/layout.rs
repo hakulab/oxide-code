@@ -861,20 +861,6 @@ fn render_activity_indicator_shows_waiting_for_approval_while_busy_with_permissi
     let detach = DetachHandle::new();
     let _guard = detach.arm_for_test(CancellationToken::new());
 
-    let mut idle_app = test_app();
-    let (idle_tx, _idle_rx) = tokio::sync::oneshot::channel();
-    idle_app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
-        "bash",
-        serde_json::json!({ "command": "ls" }),
-        None,
-        idle_tx,
-    ));
-    let idle_screen = render_to_string(&idle_app, 90, 20);
-    assert!(
-        !idle_screen.contains("Waiting for approval..."),
-        "idle status must not render an activity spinner:\n{idle_screen}"
-    );
-
     let mut app = test_app();
     app.set_task_clock_override(Some(base));
     app.set_active_detach(Some(detach));
@@ -916,6 +902,20 @@ fn render_activity_indicator_shows_waiting_for_approval_while_busy_with_permissi
         resumed_screen.contains("Running bash... (turn 10s)")
             && resumed_screen.contains("background"),
         "resolving permission prompt should restore tool status and detach hint:\n{resumed_screen}"
+    );
+
+    let mut idle_app = test_app();
+    let (idle_tx, _idle_rx) = tokio::sync::oneshot::channel();
+    idle_app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "ls" }),
+        None,
+        idle_tx,
+    ));
+    let idle_screen = render_to_string(&idle_app, 90, 20);
+    assert!(
+        !idle_screen.contains("Waiting for approval..."),
+        "idle status must not render an activity spinner:\n{idle_screen}"
     );
 }
 

@@ -242,7 +242,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{TOOL_GOAL_REPORT, TOOL_GOAL_STATUS, TOOL_GOAL_UPDATE, execute_tool_call};
-    use crate::state::{GoalLifecycleEffect, GoalStore};
+    use crate::config::GoalConfig;
+    use crate::state::{
+        GoalBudgetOverrides, GoalLifecycleEffect, GoalState, GoalStatus, GoalStore,
+    };
 
     fn call(name: &str, arguments: Value, session_id: Option<&str>) -> ToolCallParams {
         ToolCallParams {
@@ -311,10 +314,10 @@ mod tests {
     fn goal_report_freezes_elapsed_time_and_goal_status_keeps_heading() {
         let dir = TempDir::new().expect("tempdir");
         let store = GoalStore::new(dir.path().to_path_buf());
-        let state = crate::state::GoalState::new(
+        let state = GoalState::new(
             "Ship tools".to_owned(),
-            &crate::config::GoalConfig::default(),
-            crate::state::GoalBudgetOverrides::default(),
+            &GoalConfig::default(),
+            GoalBudgetOverrides::default(),
             1_000,
         );
         store.save("s1", &state).expect("save active");
@@ -343,7 +346,7 @@ mod tests {
         );
 
         let persisted = store.load("s1").expect("load").expect("state");
-        assert_eq!(persisted.status, crate::state::GoalStatus::Completed);
+        assert_eq!(persisted.status, GoalStatus::Completed);
         let ended_at_ms = persisted
             .ended_at_ms
             .expect("tool_report must stamp ended_at_ms");

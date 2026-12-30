@@ -106,7 +106,7 @@ pub struct GoalState {
     /// Unix epoch millisecond timestamp when the goal started.
     pub started_at_ms: i64,
     /// Unix epoch millisecond timestamp when the goal reached a terminal state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<i64>,
     /// Number of continuation rounds started so far.
     #[serde(default)]
@@ -160,7 +160,17 @@ impl GoalState {
     }
 
     /// Transitions the goal to a terminal `status`, freezing elapsed time at `now_ms`.
-    pub fn mark_terminal(&mut self, status: GoalStatus, reason: String, note: String, now_ms: i64) {
+    pub(crate) fn mark_terminal(
+        &mut self,
+        status: GoalStatus,
+        reason: String,
+        note: String,
+        now_ms: i64,
+    ) {
+        debug_assert!(
+            status.is_terminal(),
+            "mark_terminal requires a terminal GoalStatus, got {status}"
+        );
         self.status = status;
         self.ended_at_ms = Some(now_ms);
         self.last_verdict_reason = Some(reason);
@@ -170,7 +180,10 @@ impl GoalState {
     /// Returns elapsed whole seconds since [`Self::started_at_ms`], frozen at
     /// [`Self::ended_at_ms`] once the goal terminates.
     pub fn elapsed_secs(&self, now_ms: i64) -> u64 {
-        let end_ms = self.ended_at_ms.unwrap_or(now_ms);
+        let end_ms = self
+            .ended_at_ms
+            .filter(|_| self.status.is_terminal())
+            .unwrap_or(now_ms);
         let delta_ms = end_ms.saturating_sub(self.started_at_ms).max(0);
         u64::try_from(delta_ms / 1_000).unwrap_or(0)
     }

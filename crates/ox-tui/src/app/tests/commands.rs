@@ -2215,6 +2215,60 @@ fn daemon_model_picker_opens_from_advertised_options_or_warns_when_empty() {
 }
 
 #[test]
+fn daemon_model_picker_falls_back_to_display_name_and_deduplicates_name() {
+    let mut app = test_app().with_daemon_mode(true);
+    app.set_daemon_model("exact".to_owned(), None);
+    app.set_daemon_model_options(vec![
+        DaemonModelOption {
+            value: "trimmed".to_owned(),
+            name: "trimmed".to_owned(),
+            description: Some("  Primary (openai)  ".to_owned()),
+            display_name: Some("Ignored Fallback".to_owned()),
+        },
+        DaemonModelOption {
+            value: "fallback".to_owned(),
+            name: "provider/slug".to_owned(),
+            description: Some("   ".to_owned()),
+            display_name: Some("  Friendly Name  ".to_owned()),
+        },
+        DaemonModelOption {
+            value: "same-desc".to_owned(),
+            name: "same-desc".to_owned(),
+            description: Some("same-desc".to_owned()),
+            display_name: Some("Display Fallback".to_owned()),
+        },
+        DaemonModelOption {
+            value: "blank-display".to_owned(),
+            name: "blank-display".to_owned(),
+            description: None,
+            display_name: Some("   ".to_owned()),
+        },
+        DaemonModelOption {
+            value: "exact".to_owned(),
+            name: "exact".to_owned(),
+            description: None,
+            display_name: Some("exact".to_owned()),
+        },
+    ]);
+
+    type_text(&mut app, "/model");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(Overlay::Select { list, .. }) = app.overlay() else {
+        panic!("expected daemon model picker overlay");
+    };
+    assert_eq!(
+        list.items,
+        vec![
+            "trimmed - Primary (openai)",
+            "provider/slug - Friendly Name",
+            "same-desc - Display Fallback",
+            "blank-display",
+            "exact (active)",
+        ]
+    );
+}
+
+#[test]
 fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider() {
     let catalog = ModelCatalog::from_toml(indoc! {r#"
         [[models]]
@@ -2248,6 +2302,7 @@ fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider()
         ("Test Model".to_owned(), model("openai", TEST_MODEL)),
         ("alias".to_owned(), model("openai", TEST_MODEL)),
         ("openai".to_owned(), model("openai", "openai")),
+        ("openai/custom".to_owned(), model("openai", "raw-wire")),
         ("openai/fast".to_owned(), model("openai", TEST_MODEL)),
         ("openai:alt".to_owned(), model("openai", TEST_MODEL_ALT)),
         (
@@ -2292,60 +2347,14 @@ fn local_model_picker_resolves_catalog_display_names_and_deduplicates_provider()
     assert_eq!(
         list.items,
         vec![
-            "Test Model (openai)",
+            "Test Model - openai",
             "alias - Test Model (openai)",
             "openai",
             "openai-extra/fast - Test Model (openai)",
+            "openai/custom - raw-wire",
             "openai/fast - Test Model (active)",
             "openai/raw-wire",
             "openai:alt - Test Model Alt",
-        ]
-    );
-}
-
-#[test]
-fn daemon_model_picker_falls_back_to_display_name_and_deduplicates_name() {
-    let mut app = test_app().with_daemon_mode(true);
-    app.set_daemon_model("exact".to_owned(), None);
-    app.set_daemon_model_options(vec![
-        DaemonModelOption {
-            value: "trimmed".to_owned(),
-            name: "trimmed".to_owned(),
-            description: Some("  Primary (openai)  ".to_owned()),
-            display_name: Some("Ignored Fallback".to_owned()),
-        },
-        DaemonModelOption {
-            value: "fallback".to_owned(),
-            name: "provider/slug".to_owned(),
-            description: Some("   ".to_owned()),
-            display_name: Some("  Friendly Name  ".to_owned()),
-        },
-        DaemonModelOption {
-            value: "same-desc".to_owned(),
-            name: "same-desc".to_owned(),
-            description: Some("same-desc".to_owned()),
-            display_name: Some("Display Fallback".to_owned()),
-        },
-        DaemonModelOption {
-            value: "exact".to_owned(),
-            name: "exact".to_owned(),
-            description: None,
-            display_name: Some("exact".to_owned()),
-        },
-    ]);
-
-    type_text(&mut app, "/model");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    let Some(Overlay::Select { list, .. }) = app.overlay() else {
-        panic!("expected daemon model picker overlay");
-    };
-    assert_eq!(
-        list.items,
-        vec![
-            "trimmed - Primary (openai)",
-            "provider/slug - Friendly Name",
-            "same-desc - Display Fallback",
-            "exact (active)",
         ]
     );
 }

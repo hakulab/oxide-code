@@ -148,12 +148,10 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
     let footer_rows = rule_rows + 1 + view.button_rows.len();
     let available_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
-    let (pinned_lines, body_lines) = if !view.pinned_lines.is_empty()
-        && view.pinned_lines.len() + MIN_SCROLLABLE_ARG_ROWS <= available_body_rows
+    let (pinned_lines, body_lines) = if view.pinned_lines.is_empty()
+        || view.pinned_lines.len() + MIN_SCROLLABLE_ARG_ROWS <= available_body_rows
     {
         (view.pinned_lines, view.message_lines)
-    } else if view.pinned_lines.is_empty() {
-        (Vec::new(), view.message_lines)
     } else {
         let mut merged = view.pinned_lines;
         merged.extend(view.message_lines);
@@ -417,19 +415,10 @@ pub(super) fn permission_body_lines(
         return (Vec::new(), non_empty_lines(header_lines));
     }
 
-    let pinned_count = header_lines.len() + usize::from(needs_separator);
-    if pinned_count + MIN_SCROLLABLE_ARG_ROWS <= max_body_rows {
-        if needs_separator {
-            header_lines.push(Line::default());
-        }
-        return (header_lines, arg_lines);
-    }
-
     if needs_separator {
         header_lines.push(Line::default());
     }
-    header_lines.extend(arg_lines);
-    (Vec::new(), non_empty_lines(header_lines))
+    (header_lines, arg_lines)
 }
 
 fn render_prompt_markdown(

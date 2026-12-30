@@ -261,25 +261,14 @@ fn build_model_config_option(session: &AcpSession) -> SessionConfigOption {
             if key == &current_value {
                 current_present = true;
             }
-            let resolved_display_name = catalog
-                .resolve_for_config(cfg)
-                .map(|entry| entry.display_name().to_owned());
-            let model_label = resolved_display_name
-                .as_deref()
-                .unwrap_or(cfg.model.as_str());
-            let redundant_provider = key_implies_provider(key, &cfg.provider);
-            let description = match (key == model_label, redundant_provider) {
-                (true, true) => None,
-                (true, false) => Some(cfg.provider.clone()),
-                (false, true) => Some(model_label.to_owned()),
-                (false, false) => Some(format!("{model_label} ({})", cfg.provider)),
-            };
-            let meta = resolved_display_name
+            let option_desc = catalog.describe_model_option(key, cfg);
+            let meta = option_desc
+                .display_name
                 .map(|display_name| SessionConfigSelectOptionMeta { display_name });
             options.push(SessionConfigSelectOption {
                 value: key.clone(),
                 name: key.clone(),
-                description,
+                description: option_desc.description,
                 meta,
             });
         }
@@ -528,13 +517,6 @@ fn resolve_current_model_value(
         }
     }
     active_wire_model.to_owned()
-}
-
-fn key_implies_provider(key: &str, provider: &str) -> bool {
-    key == provider
-        || key
-            .strip_prefix(provider)
-            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with(':'))
 }
 
 fn catalog_for(resolver: Option<&ConfigModelResolver>) -> &ModelCatalog {
@@ -855,6 +837,7 @@ mod tests {
             ("Primary Test".to_owned(), model("openai", TEST_MODEL)),
             ("alias".to_owned(), model("openai", TEST_MODEL)),
             ("openai".to_owned(), model("openai", "openai")),
+            ("openai/custom".to_owned(), model("openai", "raw-wire")),
             ("openai/fast".to_owned(), model("openai", TEST_MODEL)),
             ("openai:fast".to_owned(), model("openai", TEST_MODEL)),
             (
@@ -863,22 +846,21 @@ mod tests {
             ),
             ("openai-extra/fast".to_owned(), model("openai", TEST_MODEL)),
         ]);
-        let default_target = ResolvedModelTarget {
-            wire: Arc::clone(&wire),
-            model: TEST_MODEL.to_owned(),
-            provider: Some("openai".to_owned()),
-            pricing: None,
-            display_name: Some("Primary Test".to_owned()),
-            context_window: Some(128_000),
-            max_output_tokens: Some(16_384),
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ox_core::subagent::ModelResolution::Inherited,
-        };
         let resolver = Arc::new(ConfigModelResolver::new(
             Arc::clone(&wire),
             Some("openai".to_owned()),
-            default_target,
+            ResolvedModelTarget {
+                wire: Arc::clone(&wire),
+                model: TEST_MODEL.to_owned(),
+                provider: Some("openai".to_owned()),
+                pricing: None,
+                display_name: Some("Primary Test".to_owned()),
+                context_window: Some(128_000),
+                max_output_tokens: Some(16_384),
+                reasoning_effort: None,
+                catalog_model: None,
+                resolution: ox_core::subagent::ModelResolution::Inherited,
+            },
             BTreeMap::new(),
             models,
             BTreeMap::new(),
@@ -903,7 +885,7 @@ mod tests {
             .map(|opt| (opt["value"].as_str().expect("value string"), opt))
             .collect();
 
-        let expected: [(&str, Option<&str>, Option<&str>); 7] = [
+        for (key, expected_desc, expected_meta) in [
             ("Primary Test", Some("openai"), Some("Primary Test")),
             ("alias", Some("Primary Test (openai)"), Some("Primary Test")),
             ("openai", None, None),
@@ -912,11 +894,11 @@ mod tests {
                 Some("Primary Test (openai)"),
                 Some("Primary Test"),
             ),
+            ("openai/custom", Some("raw-wire"), None),
             ("openai/fast", Some("Primary Test"), Some("Primary Test")),
             ("openai/uncataloged", None, None),
             ("openai:fast", Some("Primary Test"), Some("Primary Test")),
-        ];
-        for (key, expected_desc, expected_meta) in expected {
+        ] {
             let opt = by_value[key];
             assert_eq!(opt["value"].as_str(), Some(key), "{key}");
             assert_eq!(opt["name"].as_str(), Some(key), "{key}");
