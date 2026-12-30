@@ -33,6 +33,7 @@ use crate::style::theme::RenderCtx;
 const MAX_HINT_ROWS: usize = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
+const JUMP_PILL_GAP: usize = 2;
 const MIN_NOTICE_MESSAGE_COLS: usize = 12;
 const MIN_NARROW_NOTICE_MESSAGE_COLS: usize = 4;
 
@@ -479,6 +480,14 @@ pub(super) struct ActivityParts<'a> {
     detach_hint: Option<String>,
 }
 
+enum ActivityFit {
+    SpinnerOnly,
+    Full,
+    LabelAndElapsed,
+    TruncatedLabelAndElapsed { label_budget: usize },
+    LabelOnly { label_budget: usize },
+}
+
 impl<'a> ActivityParts<'a> {
     fn new(
         spinner: &'a str,
@@ -509,6 +518,42 @@ impl<'a> ActivityParts<'a> {
             + self.label.width()
             + self.elapsed.as_deref().map_or(0, str::width)
             + self.detach_hint.as_deref().map_or(0, str::width)
+    }
+
+    fn fit(&self, max_width: usize) -> ActivityFit {
+        let prefix_w = self.spinner_prefix.width();
+        if prefix_w >= max_width {
+            return ActivityFit::SpinnerOnly;
+        }
+        let remaining = max_width - prefix_w;
+        let label_w = self.label.width();
+        let elapsed_w = self.elapsed.as_deref().map_or(0, str::width);
+        let detach_w = self.detach_hint.as_deref().map_or(0, str::width);
+        if self.detach_hint.is_some() && label_w + elapsed_w + detach_w <= remaining {
+            ActivityFit::Full
+        } else if self.elapsed.is_some() && label_w + elapsed_w <= remaining {
+            ActivityFit::LabelAndElapsed
+        } else if self.elapsed.is_some() && elapsed_w + 4 <= remaining {
+            ActivityFit::TruncatedLabelAndElapsed {
+                label_budget: remaining - elapsed_w,
+            }
+        } else {
+            ActivityFit::LabelOnly {
+                label_budget: remaining,
+            }
+        }
+    }
+
+    fn rendered_width(&self, max_width: usize) -> usize {
+        let prefix_w = self.spinner_prefix.width();
+        match self.fit(max_width) {
+            ActivityFit::SpinnerOnly | ActivityFit::TruncatedLabelAndElapsed { .. } => max_width,
+            ActivityFit::Full => self.natural_width(),
+            ActivityFit::LabelAndElapsed => {
+                prefix_w + self.label.width() + self.elapsed.as_deref().map_or(0, str::width)
+            }
+            ActivityFit::LabelOnly { .. } => (prefix_w + self.label.width()).min(max_width),
+        }
     }
 }
 
@@ -634,6 +679,56 @@ pub(super) fn resolve_activity_notice_layout<'a>(
     }
 }
 
+pub(super) fn place_system_status_jump_pill(
+    layout: ActivityNoticeLayout<'_>,
+    area: Rect,
+    pill_width: usize,
+) -> Option<Rect> {
+    let area_w = usize::from(area.width);
+    if area_w == 0 || area.height == 0 || pill_width == 0 {
+        return None;
+    }
+
+    let rail_area = inset_left(area, CHROME_LEFT_RAIL);
+    let left_inset = usize::from(rail_area.x.saturating_sub(area.x));
+    let rail_w = usize::from(rail_area.width);
+    let right_bound = area_w.saturating_sub(usize::from(area_w > 1));
+
+    let (row_y, activity, notice) = match layout {
+        ActivityNoticeLayout::None => (area.y, None, None),
+        ActivityNoticeLayout::ActivityOnly(activity) => (area.y, Some(activity), None),
+        ActivityNoticeLayout::NoticeOnly(notice) => (area.y, None, Some(notice)),
+        ActivityNoticeLayout::CoLocated { activity, notice } => {
+            (area.y, Some(activity), Some(notice))
+        }
+        ActivityNoticeLayout::Stacked { activity, .. } => {
+            let y = if area.height >= 2 {
+                area.y.saturating_add(1)
+            } else {
+                area.y
+            };
+            (y, Some(activity), None)
+        }
+    };
+
+    let min_x = activity.map_or(left_inset, |activity| {
+        left_inset + activity.rendered_width(rail_w) + JUMP_PILL_GAP
+    });
+    let max_end = notice.map_or(right_bound, |notice| {
+        area_w.saturating_sub(notice.natural_width().min(rail_w) + JUMP_PILL_GAP)
+    });
+
+    if min_x.saturating_add(pill_width) > max_end {
+        return None;
+    }
+
+    let centered_x = area_w.saturating_sub(pill_width) / 2;
+    let pill_x = centered_x.clamp(min_x, max_end - pill_width);
+    let x = area.x.saturating_add(u16::try_from(pill_x).ok()?);
+    let w = u16::try_from(pill_width).ok()?;
+    Some(Rect::new(x, row_y, w, 1))
+}
+
 pub(super) fn render_system_status_row(
     layout: ActivityNoticeLayout<'_>,
     ctx: RenderCtx<'_>,
@@ -712,8 +807,8 @@ pub(super) fn render_activity_indicator(
     if width == 0 {
         return;
     }
-    let prefix_w = parts.spinner_prefix.width();
-    if prefix_w >= width {
+    let fit = parts.fit(width);
+    if matches!(fit, ActivityFit::SpinnerOnly) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 truncate_to_width(parts.spinner, width, ascii),
@@ -724,36 +819,42 @@ pub(super) fn render_activity_indicator(
         return;
     }
 
-    let remaining = width - prefix_w;
-    let label_w = parts.label.width();
-    let elapsed_w = parts.elapsed.as_deref().map_or(0, str::width);
-    let detach_w = parts.detach_hint.as_deref().map_or(0, str::width);
     let mut spans = vec![Span::styled(
         parts.spinner_prefix.clone(),
         ctx.theme.tool.running,
     )];
-    if let Some(detach_hint) = &parts.detach_hint
-        && label_w + elapsed_w + detach_w <= remaining
-    {
-        spans.push(Span::styled(parts.label.clone(), ctx.theme.overlay.title));
-        if let Some(secs_text) = &parts.elapsed {
-            spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
+    match fit {
+        ActivityFit::SpinnerOnly => unreachable!(),
+        ActivityFit::Full => {
+            spans.push(Span::styled(parts.label.clone(), ctx.theme.overlay.title));
+            if let Some(secs_text) = &parts.elapsed {
+                spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
+            }
+            if let Some(detach_hint) = &parts.detach_hint {
+                spans.push(Span::styled(detach_hint.clone(), ctx.theme.chrome.muted));
+            }
         }
-        spans.push(Span::styled(detach_hint.clone(), ctx.theme.chrome.muted));
-    } else if let Some(secs_text) = &parts.elapsed
-        && (label_w + elapsed_w <= remaining || elapsed_w + 4 <= remaining)
-    {
-        let label_budget = remaining - elapsed_w;
-        spans.push(Span::styled(
-            truncate_to_width(&parts.label, label_budget, ascii),
-            ctx.theme.overlay.title,
-        ));
-        spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
-    } else {
-        spans.push(Span::styled(
-            truncate_to_width(&parts.label, remaining, ascii),
-            ctx.theme.overlay.title,
-        ));
+        ActivityFit::LabelAndElapsed => {
+            spans.push(Span::styled(parts.label.clone(), ctx.theme.overlay.title));
+            if let Some(secs_text) = &parts.elapsed {
+                spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
+            }
+        }
+        ActivityFit::TruncatedLabelAndElapsed { label_budget } => {
+            spans.push(Span::styled(
+                truncate_to_width(&parts.label, label_budget, ascii),
+                ctx.theme.overlay.title,
+            ));
+            if let Some(secs_text) = &parts.elapsed {
+                spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
+            }
+        }
+        ActivityFit::LabelOnly { label_budget } => {
+            spans.push(Span::styled(
+                truncate_to_width(&parts.label, label_budget, ascii),
+                ctx.theme.overlay.title,
+            ));
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

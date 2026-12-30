@@ -3509,3 +3509,272 @@ fn notice_bar_accent_ascii_spinner_and_theme_fallback() {
     )];
     assert_eq!(fb_cell.fg, app.theme().overlay.title.fg.expect("title fg"));
 }
+
+const JUMP_PILL: &str = " ↓ Back to bottom ";
+
+fn display_width_u16(text: &str) -> u16 {
+    u16::try_from(text.width()).expect("display width fits u16")
+}
+
+fn app_with_scrollable_history() -> App {
+    let mut app = test_app();
+    for idx in 0..12 {
+        app.submit_user_message(format!("turn {idx}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(format!("reply {idx}")));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
+    app
+}
+
+#[test]
+fn jump_pill_centers_on_system_status_row_with_activity_and_idle_without_shifting() {
+    let mut app = app_with_scrollable_history();
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let idle_buf = render_buffer(&app, 80, 16);
+    let pill_w = display_width_u16(JUMP_PILL);
+    let expected_x = (80 - pill_w) / 2;
+    let (idle_col, idle_row) = find_text(&idle_buf, JUMP_PILL);
+    let idle_screen = buffer_text(&idle_buf);
+    let input_top_rule_y = u16::try_from(
+        idle_screen
+            .lines()
+            .position(|line| {
+                line.trim_end_matches(" MANUAL ")
+                    .chars()
+                    .all(|ch| ch == '─')
+                    && line.chars().count() == 80
+            })
+            .expect("input top border row"),
+    )
+    .expect("row fits u16");
+
+    assert_eq!(idle_col, expected_x, "idle pill should center on 80 cols");
+    assert_eq!(
+        idle_row + 1,
+        input_top_rule_y,
+        "idle pill should sit on SystemStatusRow directly above input"
+    );
+
+    app.submit_user_message("next turn".into(), Vec::new());
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(4)));
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let busy_buf = render_buffer(&app, 80, 16);
+    let (busy_col, busy_row) = find_text(&busy_buf, JUMP_PILL);
+    let (thinking_col, thinking_row) = find_text(&busy_buf, "Thinking...");
+
+    assert_eq!(
+        (busy_col, busy_row),
+        (idle_col, idle_row),
+        "pill coordinates must stay identical when Thinking... starts"
+    );
+    assert_eq!(
+        busy_row, thinking_row,
+        "pill must share SystemStatusRow with Thinking..."
+    );
+
+    let hits = app.hit_map().borrow();
+    assert_eq!(
+        hits.hit_test(busy_col + 1, busy_row),
+        Some(HitTarget::JumpToBottom),
+        "clicking centered pill should hit JumpToBottom"
+    );
+    assert_eq!(
+        hits.hit_test(thinking_col, thinking_row),
+        None,
+        "clicking Thinking... must not hit JumpToBottom"
+    );
+}
+
+#[test]
+fn jump_pill_clamps_right_when_activity_and_detach_hint_cross_center() {
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    let mut app = app_with_scrollable_history();
+    app.set_active_detach(Some(detach));
+    app.submit_user_message("run build".into(), Vec::new());
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(5)));
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let buf = render_buffer(&app, 80, 16);
+    let pill_w = display_width_u16(JUMP_PILL);
+    let (pill_col, pill_row) = find_text(&buf, JUMP_PILL);
+    let (hint_col, hint_row) = find_text(&buf, "Ctrl+B Ctrl+B background");
+    let hint_end = hint_col + display_width_u16("Ctrl+B Ctrl+B background");
+
+    assert_eq!(
+        pill_row, hint_row,
+        "clamped pill should stay on SystemStatusRow beside detach hint"
+    );
+    assert!(
+        pill_col >= hint_end + 2,
+        "clamped pill must keep >= 2 cols gap from detach hint ({pill_col} < {hint_end} + 2)"
+    );
+    assert!(
+        pill_col + pill_w < 80,
+        "clamped pill must keep >= 1 col right margin ({pill_col} + {pill_w} >= 80)"
+    );
+    assert_eq!(
+        app.hit_map().borrow().hit_test(pill_col + 1, pill_row),
+        Some(HitTarget::JumpToBottom)
+    );
+}
+
+#[test]
+fn jump_pill_clamps_left_beside_notice_only_and_coexists_with_notice_hit_target() {
+    let mut app = app_with_scrollable_history();
+    app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
+    );
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let buf = render_buffer(&app, 80, 16);
+    let pill_w = display_width_u16(JUMP_PILL);
+    let (pill_col, pill_row) = find_text(&buf, JUMP_PILL);
+    let (notice_col, notice_row) = find_text(&buf, "✗ proxy/db: failed");
+
+    assert_eq!(
+        pill_row, notice_row,
+        "NoticeOnly layout should keep jump pill on SystemStatusRow beside notice"
+    );
+    assert!(
+        pill_col < (80 - pill_w) / 2,
+        "right-aligned notice crossing center should clamp pill left of center ({pill_col})"
+    );
+    assert!(pill_col >= 2, "clamped pill must respect left chrome rail");
+    assert!(
+        pill_col + pill_w + 2 <= notice_col,
+        "clamped pill must keep >= 2 cols gap before notice ({pill_col} + {pill_w} + 2 > {notice_col})"
+    );
+
+    let hits = app.hit_map().borrow();
+    assert_eq!(
+        hits.hit_test(pill_col + 1, pill_row),
+        Some(HitTarget::JumpToBottom),
+        "clicking left-clamped pill should hit JumpToBottom"
+    );
+    assert_eq!(
+        hits.hit_test(notice_col + 2, notice_row),
+        Some(HitTarget::NoticeBar),
+        "clicking right-aligned notice on shared row should hit NoticeBar"
+    );
+}
+
+#[test]
+fn jump_pill_shares_wide_colocated_row_and_falls_back_on_crowded_colocated_row() {
+    let mut app = app_with_scrollable_history();
+    app.submit_user_message("check status".into(), Vec::new());
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(12)));
+    app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
+    );
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let pill_w = display_width_u16(JUMP_PILL);
+
+    let wide_buf = render_buffer(&app, 120, 16);
+    let (wide_act_col, wide_act_row) = find_text(&wide_buf, "Thinking... (12s)");
+    let (wide_pill_col, wide_pill_row) = find_text(&wide_buf, JUMP_PILL);
+    let (wide_notice_col, wide_notice_row) = find_text(&wide_buf, "✗ proxy/db: failed");
+    let wide_act_end = wide_act_col + display_width_u16("Thinking... (12s)");
+
+    assert_eq!(wide_act_row, wide_notice_row);
+    assert_eq!(
+        wide_pill_row, wide_act_row,
+        "wide CoLocated row should fit activity, centered pill, and notice together"
+    );
+    assert_eq!(wide_pill_col, (120 - pill_w) / 2);
+    assert!(wide_pill_col >= wide_act_end + 2);
+    assert!(wide_pill_col + pill_w + 2 <= wide_notice_col);
+
+    let crowded_buf = render_buffer(&app, 80, 16);
+    let (_, crowded_act_row) = find_text(&crowded_buf, "Thinking... (12s)");
+    let (_, crowded_notice_row) = find_text(&crowded_buf, "✗ proxy/db: failed");
+    let (crowded_pill_col, crowded_pill_row) = find_text(&crowded_buf, JUMP_PILL);
+
+    assert_eq!(
+        crowded_act_row, crowded_notice_row,
+        "80 cols should remain CoLocated for activity and notice"
+    );
+    assert!(
+        crowded_pill_row < crowded_act_row,
+        "crowded CoLocated row should fall back to transcript overlay above SystemStatusRow"
+    );
+    assert_eq!(
+        crowded_pill_col,
+        80 - pill_w - 1,
+        "Tier 3 fallback should right-align on transcript_area with 1-col right margin"
+    );
+    assert_eq!(
+        app.hit_map()
+            .borrow()
+            .hit_test(crowded_pill_col + 1, crowded_pill_row),
+        Some(HitTarget::JumpToBottom)
+    );
+}
+
+#[test]
+fn jump_pill_falls_back_on_narrow_terminal_and_places_on_stacked_activity_row() {
+    let mut narrow_app = app_with_scrollable_history();
+    narrow_app.submit_user_message("check status".into(), Vec::new());
+    narrow_app.set_turn_started_at(
+        narrow_app
+            .task_clock_now()
+            .checked_sub(Duration::from_secs(5)),
+    );
+    narrow_app.handle_key(key(KeyCode::PageUp));
+    assert!(narrow_app.scroll() > 0);
+
+    let pill_w = display_width_u16(JUMP_PILL);
+
+    let narrow_buf = render_buffer(&narrow_app, 36, 16);
+    let (_, narrow_act_row) = find_text(&narrow_buf, "Thinking... (5s)");
+    let (narrow_pill_col, narrow_pill_row) = find_text(&narrow_buf, JUMP_PILL);
+
+    assert!(
+        narrow_pill_row < narrow_act_row,
+        "narrow 36-col terminal should fall back to transcript overlay above SystemStatusRow"
+    );
+    assert_eq!(narrow_pill_col, 36 - pill_w - 1);
+
+    narrow_app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
+    );
+
+    let stacked_buf = render_buffer(&narrow_app, 48, 16);
+    let (_, stacked_notice_row) = find_text(&stacked_buf, "proxy/db: failed");
+    let (stacked_act_col, stacked_act_row) = find_text(&stacked_buf, "Thinking... (5s)");
+    let (stacked_pill_col, stacked_pill_row) = find_text(&stacked_buf, JUMP_PILL);
+    let stacked_act_end = stacked_act_col + display_width_u16("Thinking... (5s)");
+
+    assert_eq!(
+        stacked_notice_row + 1,
+        stacked_act_row,
+        "48 cols should stack notice on row 0 above activity on row 1"
+    );
+    assert_eq!(
+        stacked_pill_row, stacked_act_row,
+        "Stacked layout should place jump pill on row 1 alongside Thinking..."
+    );
+    assert!(stacked_pill_col >= stacked_act_end + 2);
+    assert!(stacked_pill_col + pill_w < 48);
+}
