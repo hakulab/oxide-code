@@ -163,6 +163,44 @@
                 bash ${./nix/check-bundled-resources.sh}
                 touch "$out"
               '';
+          wrapped-layout =
+            assert
+              nixLib.mkOx {
+                inherit pkgs;
+                ox = self.packages.${system}.ox;
+              } == self.packages.${system}.ox;
+            let
+              customResource = pkgs.writeTextDir "package.toml" ''
+                name = "custom-smoke"
+                version = "0.1.0"
+                description = "Smoke test resource package"
+              '';
+
+              customOx = nixLib.mkOx {
+                inherit pkgs;
+                ox = self.packages.${system}.ox;
+                plugins = [ self.packages.${system}.ox-plugin-tools ];
+                resourcePackages = {
+                  custom-smoke = customResource;
+                };
+                extraWrapperArgs = [
+                  "--run"
+                  "export OX_WRAPPER_SMOKE=1"
+                ];
+                name = "ox-wrapped-layout-test";
+              };
+            in
+            pkgs.runCommand "ox-wrapped-layout-check"
+              {
+                OX_DEFAULT = self.packages.${system}.default;
+                OX_CUSTOM = customOx;
+                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+                nativeBuildInputs = [ pkgs.jq ];
+              }
+              ''
+                bash ${./nix/check-wrapped-layout.sh}
+                touch "$out"
+              '';
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           linux-bwrap-wrapper = pkgs.runCommand "ox-linux-bwrap-wrapper-check" {
@@ -215,6 +253,11 @@
       }
     ))
     // {
+      # --------------------------------------------------------------------------------------------
+      # Library
+      # --------------------------------------------------------------------------------------------
+      lib.mkOx = nixLib.mkOx;
+
       # --------------------------------------------------------------------------------------------
       # Overlays
       # --------------------------------------------------------------------------------------------

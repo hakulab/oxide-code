@@ -108,22 +108,18 @@ let
         ${installCommands}
       '';
 
-  oxWithPlugins = pkgs.symlinkJoin {
+  mkOx = import ./mk-ox.nix;
+
+  defaultResourcePackages = pkgs.lib.genAttrs ox-resources.packageNames (
+    name: "${ox-resources}/share/ox/packages/${name}"
+  );
+
+  oxWithPlugins = mkOx {
+    inherit pkgs ox;
+    plugins = builtins.attrValues pluginPackages;
+    resourcePackages = defaultResourcePackages;
     name = "ox-${version}";
-    paths = [
-      ox
-      ox-resources
-    ]
-    ++ builtins.attrValues pluginPackages;
-    nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
-    postBuild = ''
-      wrapProgram $out/bin/ox \
-        --prefix PATH : $out/bin \
-        --prefix XDG_DATA_DIRS : $out/share
-    '';
-    meta = ox.meta // {
-      description = "oxide-code with bundled official plugins and resources";
-    };
+    description = "oxide-code with bundled official plugins and resources";
   };
 in
 {
