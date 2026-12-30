@@ -47,12 +47,12 @@ def main []: nothing -> nothing {
     )
     assert equal $packages.status "pass"
     assert (
-      $packages.details
+      $packages.details?
       | default []
       | any {|line| $line =~ '^bundled: default(\s|$)' }
     )
     assert (
-      $packages.details
+      $packages.details?
       | default []
       | any {|line| $line =~ '^bundled: essentials(\s|$)' }
     )
@@ -63,7 +63,7 @@ def main []: nothing -> nothing {
       | first
     )
     assert equal $skills.status "pass"
-    assert equal ($skills.details | default []) []
+    assert equal ($skills.details? | default []) []
 
     let count = (
       $skills.summary

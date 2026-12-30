@@ -24,7 +24,7 @@ def check-plugin-tools [checks: table]: nothing -> nothing {
   )
   assert equal $check.status "pass"
   assert (
-    $check.details
+    $check.details?
     | default []
     | any {|line| $line =~ '^command: /nix/store/.*/bin/ox-plugin-tools$' }
   )
@@ -77,7 +77,7 @@ def main []: nothing -> nothing {
     )
     assert equal $packages.status "pass"
     assert (
-      $packages.details
+      $packages.details?
       | default []
       | any {|line| $line =~ '^bundled: custom-smoke(\s|$)' }
     )
