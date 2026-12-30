@@ -87,6 +87,7 @@ let
         default = pkgs.lib.cleanSource ../packages/default;
       }
       // externalResourcePackages;
+      packageNames = builtins.attrNames resourcePackages;
       installCommands = pkgs.lib.concatStringsSep "\n" (
         pkgs.lib.mapAttrsToList (name: path: ''
           cp -r ${esc path} "$out/share/ox/packages/"${esc name}
@@ -96,7 +97,10 @@ let
     in
     pkgs.runCommand "ox-resources-${version}"
       {
-        passthru.packageNames = builtins.attrNames resourcePackages;
+        passthru = {
+          inherit packageNames;
+          packages = pkgs.lib.genAttrs packageNames (name: "${ox-resources}/share/ox/packages/${name}");
+        };
         meta = {
           description = "Bundled official resource packages for oxide-code";
           homepage = "https://github.com/hakulab/oxide-code";
@@ -110,15 +114,10 @@ let
 
   mkOx = import ./mk-ox.nix;
 
-  defaultResourcePackages = pkgs.lib.genAttrs ox-resources.packageNames (
-    name: "${ox-resources}/share/ox/packages/${name}"
-  );
-
   oxWithPlugins = mkOx {
     inherit pkgs ox;
     plugins = builtins.attrValues pluginPackages;
-    resourcePackages = defaultResourcePackages;
-    name = "ox-${version}";
+    resourcePackages = ox-resources.packages;
     description = "oxide-code with bundled official plugins and resources";
   };
 in

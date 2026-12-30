@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# Offline check verifying wrapped ox output layout, extraWrapperArgs handling,
-# and custom resource package discovery. Requires OX_DEFAULT and OX_CUSTOM.
+# Offline check verifying wrapped ox output layout, extraWrapperArgs runtime
+# execution, scoped plugin resolution, and custom resource package discovery.
+# Requires OX_DEFAULT and OX_CUSTOM.
 
 set -euo pipefail
 
@@ -25,6 +26,33 @@ assert_bin_only_ox() {
   fi
 }
 
+run_doctor() {
+  local label="$1"
+  local bin="$2"
+  local out_json="$3"
+  local out_err="$4"
+
+  if ! "$bin" doctor --json >"$out_json" 2>"$out_err"; then
+    cat "$out_err" >&2
+    cat "$out_json" >&2
+    fail "$label: ox doctor --json exited non-zero"
+  fi
+}
+
+assert_plugin_tools() {
+  local label="$1"
+  local doctor_json="$2"
+
+  if ! jq -e '
+    (.checks[] | select(.name == "plugin:tools"))
+    | .status == "pass"
+    and ((.details // []) | any(test("^command: /nix/store/.*/bin/ox-plugin-tools$")))
+  ' "$doctor_json" >/dev/null; then
+    cat "$doctor_json" >&2
+    fail "$label: plugin:tools check did not pass with a /nix/store/ binary"
+  fi
+}
+
 : "${OX_DEFAULT:?OX_DEFAULT must be set to the default wrapped ox package}"
 : "${OX_CUSTOM:?OX_CUSTOM must be set to the custom mkOx test package}"
 
@@ -34,12 +62,13 @@ trap cleanup EXIT
 assert_bin_only_ox "default" "$OX_DEFAULT"
 assert_bin_only_ox "custom" "$OX_CUSTOM"
 
-if ! grep -Fq -- "export OX_WRAPPER_SMOKE=1" "$OX_CUSTOM/bin/ox"; then
-  fail "custom: wrapper script missing extraWrapperArgs payload"
+marker_file="$tmp_dir/marker"
+if ! OX_WRAPPER_MARKER="$marker_file" "$OX_CUSTOM/bin/ox" --version >/dev/null; then
+  fail "custom: ox --version exited non-zero"
 fi
 
-if ! "$OX_CUSTOM/bin/ox" --version >/dev/null; then
-  fail "custom: ox --version exited non-zero"
+if [[ ! -f "$marker_file" ]] || [[ "$(<"$marker_file")" != "ok" ]]; then
+  fail "custom: extraWrapperArgs --run hook did not write expected marker"
 fi
 
 mkdir -p \
@@ -70,19 +99,21 @@ unset \
 
 cd "$tmp_dir/work"
 
-doctor_json="$tmp_dir/doctor.json"
-doctor_err="$tmp_dir/doctor.stderr"
-if ! "$OX_CUSTOM/bin/ox" doctor --json >"$doctor_json" 2>"$doctor_err"; then
-  cat "$doctor_err" >&2
-  cat "$doctor_json" >&2
-  fail "custom: ox doctor --json exited non-zero"
-fi
+default_doctor_json="$tmp_dir/default-doctor.json"
+default_doctor_err="$tmp_dir/default-doctor.stderr"
+run_doctor "default" "$OX_DEFAULT/bin/ox" "$default_doctor_json" "$default_doctor_err"
+assert_plugin_tools "default" "$default_doctor_json"
+
+custom_doctor_json="$tmp_dir/custom-doctor.json"
+custom_doctor_err="$tmp_dir/custom-doctor.stderr"
+run_doctor "custom" "$OX_CUSTOM/bin/ox" "$custom_doctor_json" "$custom_doctor_err"
+assert_plugin_tools "custom" "$custom_doctor_json"
 
 if ! jq -e '
   (.checks[] | select(.name == "packages"))
   | .status == "pass"
   and ((.details // []) | any(test("^bundled: custom-smoke([[:space:]]|$)")))
-' "$doctor_json" >/dev/null; then
-  cat "$doctor_json" >&2
+' "$custom_doctor_json" >/dev/null; then
+  cat "$custom_doctor_json" >&2
   fail "custom: packages check did not discover bundled custom-smoke package"
 fi

@@ -28,17 +28,14 @@ self: {
           ) officialPlugins
         );
 
-        defaultResourcePackages = lib.genAttrs selfPkgs.ox-resources.packageNames (
-          name: "${selfPkgs.ox-resources}/share/ox/packages/${name}"
-        );
-
         bundledResourcePackages =
-          lib.optionalAttrs cfg.defaultResources.enable defaultResourcePackages // cfg.resourcePackages;
+          lib.optionalAttrs cfg.defaultResources.enable selfPkgs.ox-resources.packages
+          // cfg.resourcePackages;
 
         finalPackage = mkOx {
           inherit pkgs;
           ox = cfg.package;
-          plugins = defaultPluginPackages ++ cfg.plugins;
+          plugins = cfg.plugins ++ defaultPluginPackages;
           resourcePackages = bundledResourcePackages;
           inherit (cfg) extraWrapperArgs;
         };
