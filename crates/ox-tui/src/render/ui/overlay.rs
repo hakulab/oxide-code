@@ -35,6 +35,9 @@ use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::RenderCtx;
 
 const MIN_CONFIRM_BODY_LINES: u16 = 4;
+const MAX_PERMISSION_OVERLAY_HEIGHT: u16 = 18;
+const PERMISSION_MAX_HEIGHT_NUM: u16 = 3;
+const PERMISSION_MAX_HEIGHT_DEN: u16 = 5;
 const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
 const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
 
@@ -423,7 +426,8 @@ fn prepare_permission_overlay<'a>(
     let button_rows = permission_button_rows(allow_session, prep.content_width);
     let button_row_count = u16::try_from(button_rows.len()).unwrap_or(1);
     let fixed_rows = rule_rows.saturating_add(3).saturating_add(button_row_count);
-    let max_body = prompt_max_body_rows(fixed_rows, prep.max_height);
+    let capped_max = permission_max_height(fixed_rows, prep.max_height);
+    let max_body = prompt_max_body_rows(fixed_rows, capped_max);
     let message_lines = confirm_message_lines(
         message,
         arguments,
@@ -432,7 +436,7 @@ fn prepare_permission_overlay<'a>(
         prep.ctx,
         prep.chrome.ascii,
     );
-    let height = prompt_overlay_height(message_lines.len(), fixed_rows, prep.max_height);
+    let height = prompt_overlay_height(message_lines.len(), fixed_rows, capped_max);
     (
         height,
         PreparedOverlayKind::Permission(PreparedPermission {
@@ -490,6 +494,14 @@ fn prepare_inspector_overlay<'a>(
     );
     let height = scrollable_overlay_height(rendered.lines.len(), prep.max_height);
     (height, PreparedOverlayKind::Inspector { state, rendered })
+}
+
+fn permission_max_height(fixed_rows: u16, max_height: u16) -> u16 {
+    let scaled = max_height.saturating_mul(PERMISSION_MAX_HEIGHT_NUM) / PERMISSION_MAX_HEIGHT_DEN;
+    scaled
+        .min(MAX_PERMISSION_OVERLAY_HEIGHT)
+        .max(fixed_rows.saturating_add(MIN_CONFIRM_BODY_LINES))
+        .min(max_height)
 }
 
 fn prompt_overlay_height(message_lines: usize, fixed_rows: u16, max_height: u16) -> u16 {
@@ -553,7 +565,8 @@ fn apply_overlay_footer<'a>(
     hint_body: &str,
     indicator: Option<&str>,
     border_budget: usize,
-    style: Style,
+    hint_style: Style,
+    indicator_style: Style,
     ascii: bool,
 ) -> Block<'a> {
     let hint = (!hint_body.is_empty()).then(|| format!(" {hint_body} "));
@@ -564,12 +577,12 @@ fn apply_overlay_footer<'a>(
         {
             block = block.title_bottom(Line::from(Span::styled(
                 truncate_to_width(hint, hint_budget, ascii),
-                style,
+                hint_style,
             )));
         }
         if indicator.width() <= border_budget {
             block = block.title_bottom(
-                Line::from(Span::styled(indicator.to_owned(), style)).right_aligned(),
+                Line::from(Span::styled(indicator.to_owned(), indicator_style)).right_aligned(),
             );
         }
     } else if let Some(hint) = hint.as_deref()
@@ -577,7 +590,7 @@ fn apply_overlay_footer<'a>(
     {
         block = block.title_bottom(Line::from(Span::styled(
             truncate_to_width(hint, border_budget, ascii),
-            style,
+            hint_style,
         )));
     }
     block

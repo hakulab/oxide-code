@@ -745,12 +745,12 @@ fn handle_prompt_scroll_key(scroll: &TopScrollState, key: KeyEvent) -> bool {
         height => height,
     };
     match (key.code, key.modifiers) {
-        (KeyCode::Up, KeyModifiers::NONE) if scroll.is_scrollable() => {
+        (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) if scroll.is_scrollable() => {
             scroll.scroll_by(1, true);
             true
         }
 
-        (KeyCode::Down, KeyModifiers::NONE) if scroll.is_scrollable() => {
+        (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) if scroll.is_scrollable() => {
             scroll.scroll_by(1, false);
             true
         }
