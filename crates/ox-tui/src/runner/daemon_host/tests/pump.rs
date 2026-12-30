@@ -20,7 +20,7 @@ use ox_daemon::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
     DaemonClient, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD,
     SESSION_CONTEXT_METADATA_METHOD, SESSION_FORK_METHOD, SESSION_INJECT_CONTEXT_METHOD,
-    SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
+    SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
@@ -2721,4 +2721,162 @@ fn spawn_classifier_switch_daemon() -> MockDaemon {
             standard_handler(req, w).await
         })
     })
+}
+
+fn spawn_steering_pump_daemon(seen: Arc<Mutex<Vec<Value>>>) -> MockDaemon {
+    let pop_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    MockDaemon::spawn(move |req, w| {
+        let seen = Arc::clone(&seen);
+        let pop_count = Arc::clone(&pop_count);
+        Box::pin(async move {
+            if req.method == SESSION_STEERING_METHOD {
+                let params = req.params.clone().unwrap_or(Value::Null);
+                seen.lock().expect("lock").push(params.clone());
+                match params["action"].as_str() {
+                    Some("pop_last") => {
+                        let n = pop_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let res = if n == 0 {
+                            json!({
+                                "message": {
+                                    "content": [
+                                        { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+                                        { "type": "text", "text": "recalled" }
+                                    ]
+                                }
+                            })
+                        } else {
+                            json!({ "message": null })
+                        };
+                        send_ok(w, &req, res).await;
+                    }
+                    Some("promote") => {
+                        send_ok(w, &req, json!({ "promoted": true })).await;
+                        send_update(
+                            w,
+                            "s-other",
+                            json!({
+                                "sessionUpdate": "steering_queue_update",
+                                "pending": [{ "mode": "queue", "content": [{ "type": "text", "text": "wrong" }] }]
+                            }),
+                        )
+                        .await;
+                        send_update(
+                            w,
+                            "s-new",
+                            json!({
+                                "sessionUpdate": "steering_queue_update",
+                                "pending": [{ "mode": "interrupt", "content": [{ "type": "text", "text": "kept" }] }]
+                            }),
+                        )
+                        .await;
+                    }
+                    _ => send_ok(w, &req, json!({})).await,
+                }
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    })
+}
+
+#[tokio::test]
+async fn pump_steering_queue_recall_promote_and_observer_guards() {
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let daemon = spawn_steering_pump_daemon(Arc::clone(&seen));
+    let client = DaemonClient::connect(&daemon.socket_path)
+        .await
+        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("handshake");
+    let mut daemon_rx =
+        <DaemonRunnerHost as RunnerHost<TestBackend>>::take_daemon_event_rx(&mut res.host)
+            .expect("daemon_rx");
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    let submit = AppAction::Submit {
+        content: vec![ContentBlock::Text {
+            text: "go".to_owned(),
+        }],
+        loaded_skills: Vec::new(),
+        display_content: None,
+    };
+    _ = handle_app_action(&mut ctx, submit).await.expect("submit");
+    assert!(ctx.state.active_turn.steering.is_none());
+
+    _ = handle_app_action(&mut ctx, AppAction::RecallPendingSteering)
+        .await
+        .expect("recall 1");
+    let recalled = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+        .await
+        .expect("recalled event")
+        .expect("some");
+    let DaemonHostEvent::SteeringRecalled { message } = recalled else {
+        panic!("expected SteeringRecalled, got {recalled:?}");
+    };
+    assert_eq!(
+        message.content,
+        vec![
+            ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: None,
+                source: AttachmentSource::Base64 {
+                    data: "aGVsbG8=".to_owned(),
+                },
+            },
+            ContentBlock::Text {
+                text: "recalled".to_owned(),
+            },
+        ]
+    );
+
+    _ = handle_app_action(&mut ctx, AppAction::RecallPendingSteering)
+        .await
+        .expect("recall 2");
+    _ = handle_app_action(&mut ctx, AppAction::PromotePendingSteering)
+        .await
+        .expect("promote");
+    let queued = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+        .await
+        .expect("queue update")
+        .expect("some");
+    let DaemonHostEvent::SteeringQueueUpdated { pending } = queued else {
+        panic!("expected SteeringQueueUpdated, got {queued:?}");
+    };
+    assert_eq!(pending, vec![SteeringMessage::text("kept")]);
+
+    let obs_daemon = spawn_steering_pump_daemon(Arc::clone(&seen));
+    let obs_client = obs_daemon.connect().await;
+    let mut obs_res = DaemonRunnerHost::connect(
+        obs_client,
+        default_daemon_opts(DaemonSessionStartup::Attach {
+            session_id: "s-new".to_owned(),
+            mode: DaemonAttachMode::Observer,
+        }),
+        None,
+        false,
+    )
+    .await
+    .expect("observer handshake");
+    let count_before = seen.lock().expect("lock").len();
+    <DaemonRunnerHost as RunnerHost<TestBackend>>::recall_daemon_steering(&mut obs_res.host);
+    <DaemonRunnerHost as RunnerHost<TestBackend>>::promote_daemon_steering(&mut obs_res.host);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(seen.lock().expect("lock").len(), count_before);
+
+    _ = res.host.finish().await;
+    _ = obs_res.host.finish().await;
 }

@@ -43,10 +43,10 @@ use self::registry::InFlightCommandRegistry;
 pub(crate) use self::registry::{PermissionOption, permission_options_for};
 pub use self::wire::encode_user_attachment_content;
 pub(crate) use self::wire::{
-    InFlightToolCall, ToolCallStartInput, UpdateSink, publish_text_chunk, publish_tool_call_result,
-    record_and_publish_tool_call_start,
+    InFlightToolCall, ToolCallStartInput, UpdateSink, encode_user_content_block,
+    publish_text_chunk, publish_tool_call_result, record_and_publish_tool_call_start,
 };
-use self::wire::{PermissionSendStatus, encode_user_content_block};
+use self::wire::{PermissionSendStatus, encode_user_content_blocks};
 use crate::AcpSession;
 use crate::client_router::AttachedClientRouter;
 use crate::client_rpc::PendingClientRpcRegistry;
@@ -872,13 +872,21 @@ impl SessionWorker {
             }
         };
 
-        self.cancel_and_drain(&cancel, &mut active_perm_ids, &mut stream, state, control)
-            .await
+        self.cancel_and_drain(
+            &cancel,
+            &steering_tx,
+            &mut active_perm_ids,
+            &mut stream,
+            state,
+            control,
+        )
+        .await
     }
 
     async fn cancel_and_drain(
         &mut self,
         cancel: &CancellationToken,
+        steering_tx: &SteeringSender,
         active_perm_ids: &mut HashSet<String>,
         stream: &mut AgentEventStream,
         mut state: ActiveTurnState,
@@ -910,6 +918,8 @@ impl SessionWorker {
                                 state.saw_steering_injected = true;
                                 if origin == SteeringOrigin::PeerMail {
                                     state.peer_mail_injected += 1;
+                                } else {
+                                    _ = self.sync_steering_queue_update(steering_tx).await;
                                 }
                             }
                             Some(AgentEvent::PromptRejected { .. }) => {
@@ -1203,7 +1213,7 @@ impl SessionWorker {
                 .await;
         }
 
-        match action {
+        let result = match action {
             SteeringAction::Enqueue { message, mode } => {
                 if tx.send(message, mode).is_err() {
                     let session_id = &self.session_id;
@@ -1216,29 +1226,18 @@ impl SessionWorker {
                 if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
                     return WriteStatus::Closed;
                 }
-                match id {
-                    Some(id) => self.send_result_to(reply_to, id, json!({})).await,
-                    None => self.write_status(),
-                }
+                json!({})
             }
 
             SteeringAction::PopLast => {
-                let result = if let Some((msg, _mode)) = tx.pop_last_user() {
+                if let Some((msg, _mode)) = tx.pop_last_user() {
                     if self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
                         return WriteStatus::Closed;
                     }
-                    let content: Vec<Value> = msg
-                        .display_content()
-                        .iter()
-                        .filter_map(encode_user_content_block)
-                        .collect();
+                    let content = encode_user_content_blocks(msg.display_content());
                     json!({ "message": { "content": content } })
                 } else {
                     json!({ "message": Value::Null })
-                };
-                match id {
-                    Some(id) => self.send_result_to(reply_to, id, result).await,
-                    None => self.write_status(),
                 }
             }
 
@@ -1247,14 +1246,13 @@ impl SessionWorker {
                 if promoted && self.sync_steering_queue_update(tx).await == WriteStatus::Closed {
                     return WriteStatus::Closed;
                 }
-                match id {
-                    Some(id) => {
-                        self.send_result_to(reply_to, id, json!({ "promoted": promoted }))
-                            .await
-                    }
-                    None => self.write_status(),
-                }
+                json!({ "promoted": promoted })
             }
+        };
+
+        match id {
+            Some(id) => self.send_result_to(reply_to, id, result).await,
+            None => self.write_status(),
         }
     }
 
@@ -1263,8 +1261,9 @@ impl SessionWorker {
         if current == self.last_published_user_steering {
             return self.write_status();
         }
-        self.last_published_user_steering = current.clone();
-        self.write_steering_queue_update(&current).await
+        let status = self.write_steering_queue_update(&current).await;
+        self.last_published_user_steering = current;
+        status
     }
 
     async fn clear_published_steering_queue(&mut self) -> WriteStatus {

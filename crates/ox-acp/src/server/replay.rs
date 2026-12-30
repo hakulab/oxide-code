@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::permissions::format_tool_title;
 use crate::session_worker::{
-    InFlightToolCall, ToolCallStartInput, UpdateSink, encode_user_attachment_content,
+    InFlightToolCall, ToolCallStartInput, UpdateSink, encode_user_content_block,
     publish_text_chunk, publish_tool_call_result, record_and_publish_tool_call_start,
 };
 use crate::updates::build_tool_result_updates;
@@ -132,21 +132,8 @@ async fn replay_user_block(
     display: Option<&MessageDisplay>,
     chunk_idx: &mut usize,
 ) -> Result<WriteStatus> {
-    let content = match block {
-        ContentBlock::Text { text } if !text.is_empty() => json!({ "type": "text", "text": text }),
-        ContentBlock::Attachment {
-            media_type,
-            filename,
-            source,
-        } => {
-            let Some(encoded) =
-                encode_user_attachment_content(media_type, filename.as_deref(), source)
-            else {
-                return Ok(WriteStatus::Written);
-            };
-            encoded
-        }
-        _ => return Ok(WriteStatus::Written),
+    let Some(content) = encode_user_content_block(block) else {
+        return Ok(WriteStatus::Written);
     };
     let mut update = json!({
         "sessionUpdate": "user_message_chunk",

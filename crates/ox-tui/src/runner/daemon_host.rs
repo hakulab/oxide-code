@@ -573,28 +573,26 @@ where
         true
     }
 
-    fn recall_daemon_steering(&mut self) -> bool {
+    fn recall_daemon_steering(&mut self) {
         if self.read_only {
-            return true;
+            return;
         }
         if let Some(session_id) = self.current_session_id() {
             _ = self
                 .cmd_tx
                 .send(DaemonCommand::RecallSteering { session_id });
         }
-        true
     }
 
-    fn promote_daemon_steering(&mut self) -> bool {
+    fn promote_daemon_steering(&mut self) {
         if self.read_only {
-            return true;
+            return;
         }
         if let Some(session_id) = self.current_session_id() {
             _ = self
                 .cmd_tx
                 .send(DaemonCommand::PromoteSteering { session_id });
         }
-        true
     }
 
     fn detach_daemon_task(&mut self) -> bool {

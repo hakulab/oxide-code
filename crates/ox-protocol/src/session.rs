@@ -553,8 +553,16 @@ pub fn decode_acp_content_blocks(values: &[Value]) -> Vec<AcpPromptBlock> {
     values.iter().filter_map(decode_acp_content_block).collect()
 }
 
-fn filename_from_uri(uri: &str) -> Option<String> {
-    let trimmed = uri.trim_end_matches('/');
+/// Extracts and percent-decodes the final path segment of a URI, stripping any `?query` or
+/// `#fragment` suffix and returning `None` when no non-empty filename segment is present.
+#[must_use]
+pub fn filename_from_uri(uri: &str) -> Option<String> {
+    let without_query = uri.split(['?', '#']).next().unwrap_or(uri);
+    let path = match without_query.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        None => without_query,
+    };
+    let trimmed = path.trim_end_matches('/');
     let segment = trimmed.split('/').next_back()?;
     if segment.is_empty() {
         return None;
@@ -562,7 +570,10 @@ fn filename_from_uri(uri: &str) -> Option<String> {
     percent_decode_uri(segment).or_else(|| Some(segment.to_owned()))
 }
 
-fn percent_decode_uri(input: &str) -> Option<String> {
+/// Percent-decodes a UTF-8 URI component, returning `None` on malformed `%XX` sequences or
+/// invalid UTF-8.
+#[must_use]
+pub fn percent_decode_uri(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0;
@@ -610,6 +621,7 @@ mod tests {
     use super::{
         AcpPromptBlock, decode_acp_content_block, decode_acp_content_blocks,
         encode_base64_attachment_block, encode_prompt_block, encode_prompt_blocks,
+        filename_from_uri,
     };
 
     #[test]
@@ -779,5 +791,59 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn decode_acp_content_block_rejects_malformed_blocks_and_parses_uri_edge_cases() {
+        let malformed_cases = [
+            (
+                "resource_both_text_and_blob",
+                json!({
+                    "type": "resource",
+                    "resource": { "uri": "file:///a.txt", "text": "hi", "blob": "aGVsbG8=" }
+                }),
+            ),
+            (
+                "resource_neither_text_nor_blob",
+                json!({ "type": "resource", "resource": { "uri": "file:///a.txt" } }),
+            ),
+            ("resource_missing_object", json!({ "type": "resource" })),
+            (
+                "image_missing_mime",
+                json!({ "type": "image", "data": "aGVsbG8=" }),
+            ),
+            ("text_missing_body", json!({ "type": "text" })),
+        ];
+        for (label, input) in malformed_cases {
+            assert_eq!(decode_acp_content_block(&input), None, "{label}");
+        }
+
+        let uri_cases = [
+            ("root_file_uri", "file:///", None),
+            ("bare_scheme", "file://", None),
+            ("authority_only", "file://localhost/", None),
+            (
+                "query_and_fragment",
+                "file:///docs/report.pdf?download=1#page=2",
+                Some("report.pdf"),
+            ),
+            (
+                "lowercase_hex_nibbles",
+                "file:///docs/my%20file%2b1.txt",
+                Some("my file+1.txt"),
+            ),
+            (
+                "invalid_percent_fallback",
+                "file:///docs/100%ZZ.txt",
+                Some("100%ZZ.txt"),
+            ),
+        ];
+        for (label, uri, expected) in uri_cases {
+            assert_eq!(
+                filename_from_uri(uri).as_deref(),
+                expected,
+                "{label}: {uri}"
+            );
+        }
     }
 }

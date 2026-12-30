@@ -311,29 +311,23 @@ impl App {
         append: bool,
     ) {
         let session = self.sessions.root_mut();
-        if append
-            && let Some(last_msg) = session
+        let can_coalesce = append
+            && matches!(
+                session.transcript.entries.last(),
+                Some(TranscriptEntry::User(_) | TranscriptEntry::BackgroundNotification { .. })
+            )
+            && session
                 .transcript
                 .messages
-                .last_mut()
-                .filter(|msg| msg.role == Role::User)
-        {
+                .last()
+                .is_some_and(|msg| msg.role == Role::User);
+        if can_coalesce && let Some(last_msg) = session.transcript.messages.last_mut() {
             last_msg.content.push(block);
             let entry = user_message_to_transcript_entry(last_msg);
-            let updated = session.transcript.entries.mutate_last_if(|last_entry| {
-                if matches!(
-                    last_entry,
-                    TranscriptEntry::User(_) | TranscriptEntry::BackgroundNotification { .. }
-                ) {
-                    *last_entry = entry.clone();
-                    true
-                } else {
-                    false
-                }
+            _ = session.transcript.entries.mutate_last_if(|last_entry| {
+                *last_entry = entry.clone();
+                true
             });
-            if !updated {
-                session.transcript.entries.push(entry);
-            }
             return;
         }
         let mut message = Message::user_blocks(vec![block]);
@@ -1633,7 +1627,7 @@ impl App {
         }
         session
             .composer
-            .load_blocks(message.into_display_content(), &self.tui_config.glyphs);
+            .prepend_blocks(message.into_display_content(), &self.tui_config.glyphs);
     }
 
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {

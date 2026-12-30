@@ -159,23 +159,20 @@ impl DaemonPump {
         message: &SteeringMessage,
         mode: SteeringMode,
     ) -> bool {
-        let mode_str = match mode {
-            SteeringMode::Queue => "queue",
-            SteeringMode::Interrupt => "interrupt",
-        };
         let blocks = encode_content_blocks(&message.content);
         self.send_notification_or_disconnect(
             SESSION_STEERING_METHOD,
-            json!({ "sessionId": session_id, "mode": mode_str, "prompt": blocks }),
+            json!({ "sessionId": session_id, "mode": mode.as_str(), "prompt": blocks }),
         )
         .await
     }
 
     async fn cmd_recall_steering(&mut self, session_id: String) -> bool {
+        let params = json!({ "sessionId": session_id, "action": "pop_last" });
         self.send_rpc_or_disconnect(
             SESSION_STEERING_METHOD,
-            json!({ "sessionId": session_id, "action": "pop_last" }),
-            PendingRpcKind::RecallSteering,
+            params,
+            PendingRpcKind::RecallSteering { session_id },
         )
         .await
     }

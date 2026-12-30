@@ -312,7 +312,9 @@ impl DaemonPump {
                 _ = ack_tx.send(exit);
                 return false;
             }
-            PendingRpcKind::RecallSteering => self.resp_recall_steering(&resp),
+            PendingRpcKind::RecallSteering { session_id } => {
+                self.resp_recall_steering(&session_id, &resp);
+            }
             PendingRpcKind::FireAndForget => {}
         }
 
@@ -485,7 +487,10 @@ impl DaemonPump {
         }
     }
 
-    fn resp_recall_steering(&self, resp: &RpcResponse) {
+    fn resp_recall_steering(&self, session_id: &str, resp: &RpcResponse) {
+        if !self.is_primary_session(session_id) {
+            return;
+        }
         if resp.error.is_none()
             && let Some(content) = resp
                 .result

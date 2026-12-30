@@ -290,7 +290,7 @@ impl ActivityState {
     }
 
     pub(super) const fn has_daemon_pending_steering(&self) -> bool {
-        matches!(&self.pending_steering, PendingSteeringSource::Daemon(items) if !items.is_empty())
+        matches!(self.pending_steering, PendingSteeringSource::Daemon(_))
     }
 
     pub(super) fn pending_steering(&self) -> Vec<SteeringMessage> {
@@ -301,11 +301,7 @@ impl ActivityState {
                 .into_iter()
                 .filter(|msg| msg.origin == SteeringOrigin::User)
                 .collect(),
-            PendingSteeringSource::Daemon(items) => items
-                .iter()
-                .filter(|msg| msg.origin == SteeringOrigin::User)
-                .cloned()
-                .collect(),
+            PendingSteeringSource::Daemon(items) => items.clone(),
         }
     }
 
@@ -322,9 +318,7 @@ impl ActivityState {
                 drained.reverse();
                 drained
             }
-            PendingSteeringSource::Daemon(items) => {
-                items.into_iter().filter(|msg| !msg.is_empty()).collect()
-            }
+            PendingSteeringSource::Daemon(items) => items,
         }
     }
 

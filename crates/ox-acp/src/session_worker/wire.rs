@@ -312,22 +312,14 @@ impl SessionWorker {
         mode: SteeringMode,
         origin: SteeringOrigin,
     ) -> WriteStatus {
-        let mode_str = match mode {
-            SteeringMode::Queue => "queue",
-            SteeringMode::Interrupt => "interrupt",
-        };
         let origin_str = match origin {
             SteeringOrigin::User => "user",
             SteeringOrigin::PeerMail => "peer_mail",
         };
-        let content: Vec<Value> = message
-            .display_content()
-            .iter()
-            .filter_map(encode_user_content_block)
-            .collect();
+        let content = encode_user_content_blocks(message.display_content());
         let mut payload = json!({
             "sessionUpdate": "steering_injected",
-            "mode": mode_str,
+            "mode": mode.as_str(),
             "origin": origin_str,
             "content": content,
         });
@@ -347,17 +339,9 @@ impl SessionWorker {
         let items: Vec<Value> = pending
             .iter()
             .map(|(msg, mode)| {
-                let mode_str = match mode {
-                    SteeringMode::Queue => "queue",
-                    SteeringMode::Interrupt => "interrupt",
-                };
-                let content: Vec<Value> = msg
-                    .display_content()
-                    .iter()
-                    .filter_map(encode_user_content_block)
-                    .collect();
+                let content = encode_user_content_blocks(msg.display_content());
                 json!({
-                    "mode": mode_str,
+                    "mode": mode.as_str(),
                     "content": content,
                 })
             })
@@ -717,7 +701,7 @@ pub fn encode_user_attachment_content(
     Some(encode_base64_attachment_block(media_type, filename, data))
 }
 
-pub(super) fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
+pub(crate) fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
     match block {
         ContentBlock::Text { text } if !text.is_empty() => Some(json!({
             "type": "text",
@@ -730,4 +714,11 @@ pub(super) fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
         } => encode_user_attachment_content(media_type, filename.as_deref(), source),
         _ => None,
     }
+}
+
+pub(crate) fn encode_user_content_blocks(blocks: &[ContentBlock]) -> Vec<Value> {
+    blocks
+        .iter()
+        .filter_map(encode_user_content_block)
+        .collect()
 }
