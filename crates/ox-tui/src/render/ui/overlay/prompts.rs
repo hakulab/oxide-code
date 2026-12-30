@@ -149,7 +149,8 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let visible_u16 = u16::try_from(visible_body_rows).unwrap_or(u16::MAX);
     let clamped_scroll = view.scroll.record_viewport(visible_u16, max_scroll_u16);
 
-    if total_body_rows > visible_body_rows && visible_body_rows > 0 {
+    let scrollable = total_body_rows > visible_body_rows && visible_body_rows > 0;
+    if scrollable {
         let indicator = scroll_position_indicator(
             clamped_scroll,
             max_scroll_u16,
@@ -165,6 +166,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
             Some(&indicator),
             border_budget,
             ctx.theme.chrome.muted,
+            ctx.theme.chrome.border_focused,
             ascii,
         );
     }
@@ -214,6 +216,51 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
 
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
+
+    if scrollable {
+        paint_border_scrollbar(
+            frame,
+            area,
+            visible_body_rows,
+            total_body_rows,
+            usize::from(clamped_scroll),
+            ctx.theme.chrome.border_focused,
+            ascii,
+        );
+    }
+}
+
+fn paint_border_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    visible_rows: usize,
+    total_rows: usize,
+    scroll_offset: usize,
+    style: ratatui::style::Style,
+    ascii: bool,
+) {
+    let max_scroll = total_rows.saturating_sub(visible_rows);
+    if area.width < 2 || visible_rows < 2 || max_scroll == 0 {
+        return;
+    }
+    let thumb_len = (visible_rows * visible_rows / total_rows).clamp(1, visible_rows - 1);
+    let max_thumb_offset = visible_rows - thumb_len;
+    let clamped = scroll_offset.min(max_scroll);
+    let thumb_offset = (clamped * max_thumb_offset + max_scroll / 2) / max_scroll;
+    let thumb_glyph = if ascii { "#" } else { "┃" };
+    let x = area.right() - 1;
+    let buf = frame.buffer_mut();
+    for offset in thumb_offset..(thumb_offset + thumb_len) {
+        let y = area
+            .y
+            .saturating_add(1)
+            .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+        if y < area.bottom().saturating_sub(1)
+            && let Some(cell) = buf.cell_mut((x, y))
+        {
+            cell.set_symbol(thumb_glyph).set_style(style);
+        }
+    }
 }
 
 pub(super) fn confirm_button_rows(

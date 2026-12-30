@@ -698,7 +698,7 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
-                let (over_side, over_diff, over_transcript) = {
+                let (over_side, over_diff) = {
                     let hits = self.hit_map().borrow();
                     let side = hits
                         .hit_test_matching(mouse.column, mouse.row, |t| {
@@ -710,19 +710,13 @@ impl App {
                             matches!(t, HitTarget::DiffPane)
                         })
                         .is_some();
-                    let main = hits.is_empty()
-                        || hits
-                            .hit_test_matching(mouse.column, mouse.row, |t| {
-                                matches!(t, HitTarget::TranscriptPane)
-                            })
-                            .is_some();
-                    (side, diff, main)
+                    (side, diff)
                 };
                 if over_side {
                     self.scroll_side_chat(step, up);
                 } else if over_diff {
                     self.scroll_diff_pane(step, up);
-                } else if over_transcript {
+                } else {
                     self.active_session().transcript.scroll_by(step, up);
                 }
                 None

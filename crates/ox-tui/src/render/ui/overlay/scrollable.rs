@@ -317,6 +317,7 @@ fn render_scrollable_overlay(
         indicator.as_deref(),
         border_budget,
         ctx.theme.chrome.muted,
+        ctx.theme.chrome.muted,
         ascii,
     );
 

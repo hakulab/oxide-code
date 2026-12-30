@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use futures_util::StreamExt as _;
 use indoc::{formatdoc, indoc};
 use insta::assert_snapshot;
@@ -1231,8 +1231,13 @@ fn inline_overlays_add_top_margin_above_transcript_and_drop_it_when_cramped() {
         }
 
         // At exact flush height (overlay_h + 3 input rows), the floating overlay drops its 1-row
-        // bottom gap and sits flush against input_area.y with top_y == 0.
-        let overlay_h = bottom_y - top_y + 1;
+        // bottom gap and sits flush against input_area.y with top_y == 0. Permission modals scale
+        // proportionally with viewport height down to their 10-row floor (6 fixed + 4 body rows).
+        let overlay_h = if label == "permission" {
+            10
+        } else {
+            bottom_y - top_y + 1
+        };
         let flush_total_h = overlay_h + 3;
         let cramped_buf = render_buffer(&app, 90, flush_total_h);
         let (cramped_top_y, cramped_bottom_y) = rounded_box_bounds(&cramped_buf, label);
@@ -1350,7 +1355,12 @@ fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
         .collect::<Vec<_>>()
         .join("\n");
     let cases = [
-        ("info", Overlay::info("Context", long_info_body, false)),
+        (
+            "info",
+            Overlay::info("Context", long_info_body, false),
+            0u16,
+            34u16,
+        ),
         (
             "permission",
             Overlay::permission(
@@ -1363,10 +1373,12 @@ fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
                 true,
                 Some("bash: cargo test".into()),
             ),
+            15u16,
+            18u16,
         ),
     ];
 
-    for (label, overlay) in cases {
+    for (label, overlay, expected_top, expected_height) in cases {
         let mut app = app_with_filled_transcript();
         for idx in 1..=3 {
             app.apply_team_event(spawn_subagent_event(
@@ -1380,15 +1392,30 @@ fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
         let buf = render_buffer(&app, 90, 40);
         let (top_y, bottom_y) = rounded_box_bounds(&buf, label);
         assert_eq!(
-            top_y, 0,
-            "{label}: tall floating overlay uses full height above input"
+            top_y, expected_top,
+            "{label}: unexpected top row on tall viewport"
         );
         // Below input: input (3) + 3 task rows (3) = 6 rows -> anchor_y = 34.
         assert_eq!(
             bottom_y - top_y + 1,
-            34,
-            "{label}: expected overlay to use full float height without starving task strip"
+            expected_height,
+            "{label}: unexpected overlay height on tall viewport"
         );
+        if label == "permission" {
+            let right_col = buf.area.width - 1;
+            let thumb_rows = ((top_y + 1)..bottom_y)
+                .filter(|&row| buf[(right_col, row)].symbol() == "┃")
+                .count();
+            assert!(
+                thumb_rows >= 1,
+                "permission overlay should paint right-border scrollbar thumb"
+            );
+            let footer_row = row_text(&buf, bottom_y);
+            assert!(
+                footer_row.contains("↓ 1-12/47"),
+                "expected permission scroll footer, got {footer_row:?}"
+            );
+        }
         for idx in 1..=3 {
             let row = 36 + idx;
             let task_row = row_text(&buf, row);
@@ -1600,4 +1627,149 @@ fn app_with_filled_transcript() -> App {
         });
     }
     app
+}
+
+#[test]
+fn permission_overlay_compact_small_modal_has_no_scroll_chrome() {
+    let mut app = app_with_filled_transcript();
+    app.open_overlay(Overlay::permission_with_arguments(
+        "Permission Required",
+        "Allow `bash` to run?",
+        Some("command: cargo test".into()),
+        true,
+        Some("bash: cargo test".into()),
+    ));
+
+    let buf = render_buffer(&app, 90, 30);
+    let (top_y, bottom_y) = rounded_box_bounds(&buf, "small permission");
+    let right_col = buf.area.width - 1;
+    let footer_row = row_text(&buf, bottom_y);
+
+    assert!(
+        ((top_y + 1)..bottom_y).all(|row| buf[(right_col, row)].symbol() == "│"),
+        "non-overflowing permission modal must not paint scrollbar thumb"
+    );
+    assert!(
+        !footer_row.contains("scroll") && !footer_row.contains('↓') && !footer_row.contains('↑'),
+        "non-overflowing permission modal must omit scroll footer: {footer_row:?}"
+    );
+}
+
+#[test]
+fn permission_overlay_scales_across_terminal_heights_and_scrolls_with_keys_wheel_and_ascii() {
+    let long_args = (1..=45)
+        .map(|n| format!("arg_{n:02}: value_{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let make_overlay = || {
+        Overlay::permission_with_arguments(
+            "Permission Required",
+            "Allow `bash` to run?",
+            Some(long_args.clone()),
+            true,
+            Some("bash: cargo test".into()),
+        )
+    };
+
+    // Viewport height scaling: tall (40) caps at 18, medium (28) scales to 60% of float height,
+    // tiny (13) preserves the MIN_CONFIRM_BODY_LINES floor (6 fixed + 4 body = 10).
+    for (label, term_h, expected_h) in
+        [("tall", 40u16, 18u16), ("medium", 28, 15), ("tiny", 13, 10)]
+    {
+        let mut app = app_with_filled_transcript();
+        app.open_overlay(make_overlay());
+        let buf = render_buffer(&app, 90, term_h);
+        let (top_y, bottom_y) = rounded_box_bounds(&buf, label);
+        assert_eq!(
+            bottom_y - top_y + 1,
+            expected_h,
+            "{label}: unexpected permission modal height on term_h={term_h}"
+        );
+    }
+
+    // Scrolling via j/k, PageDown/PageUp, and mouse wheel updates thumb position and focused footer.
+    let mut app = app_with_filled_transcript();
+    app.open_overlay(make_overlay());
+    let focused_fg = app.theme().chrome.border_focused.fg;
+
+    let buf_top = render_buffer(&app, 90, 40);
+    let (top_y, bottom_y) = rounded_box_bounds(&buf_top, "scroll top");
+    let right_col = buf_top.area.width - 1;
+    let thumb_positions = |buf: &ratatui::buffer::Buffer| -> Vec<u16> {
+        ((top_y + 1)..bottom_y)
+            .filter(|&row| buf[(right_col, row)].symbol() == "┃")
+            .collect()
+    };
+    let top_thumb = thumb_positions(&buf_top);
+    assert_eq!(top_thumb.first().copied(), Some(top_y + 1));
+    assert_eq!(
+        buf_top[(right_col, top_thumb[0])].fg,
+        focused_fg.unwrap_or_default()
+    );
+
+    let footer_top = row_text(&buf_top, bottom_y);
+    assert!(footer_top.contains("↓ 1-12/47"), "{footer_top:?}");
+    let indicator_byte = footer_top.find("↓ 1-12/47").expect("indicator present");
+    let indicator_cell_col = u16::try_from(footer_top[..indicator_byte].chars().count())
+        .expect("indicator column fits in u16");
+    assert_eq!(
+        buf_top[(indicator_cell_col, bottom_y)].fg,
+        focused_fg.unwrap_or_default(),
+        "scroll indicator must use focused border style"
+    );
+
+    // j scrolls down by 1; k scrolls back up by 1.
+    app.handle_key(key('j'));
+    let buf_after_j = render_buffer(&app, 90, 40);
+    assert!(row_text(&buf_after_j, bottom_y).contains("↑↓ 2-13/47"));
+    app.handle_key(key('k'));
+    let buf_after_k = render_buffer(&app, 90, 40);
+    assert!(row_text(&buf_after_k, bottom_y).contains("↓ 1-12/47"));
+
+    // Mouse wheel scrolls down.
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: top_y + 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    let buf_after_wheel = render_buffer(&app, 90, 40);
+    assert!(row_text(&buf_after_wheel, bottom_y).contains("↑↓ 4-15/47"));
+
+    // Repeated PageDown reaches bottom and moves thumb to bottom of track.
+    for _ in 0..6 {
+        app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    }
+    let buf_bottom = render_buffer(&app, 90, 40);
+    let bottom_thumb = thumb_positions(&buf_bottom);
+    assert!(bottom_thumb.last().copied() > top_thumb.last().copied());
+    assert!(row_text(&buf_bottom, bottom_y).contains("↑ 36-47/47"));
+    assert!(
+        ((top_y + 1)..bottom_y).any(|row| row_text(&buf_bottom, row).contains("arg_45: value_45")),
+        "permission arguments must not be truncated when scrolled to bottom"
+    );
+
+    // ASCII mode paints `#` thumb and `v` indicator.
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg =
+        resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new()).expect("ascii config");
+    let mut ascii_app = app_with_filled_transcript().with_tui_config(ascii_cfg);
+    ascii_app.open_overlay(make_overlay());
+    let ascii_buf = render_buffer(&ascii_app, 90, 40);
+    let ascii_top_y = (0..ascii_buf.area.height)
+        .find(|&row| row_text(&ascii_buf, row).starts_with('+'))
+        .expect("ascii border top");
+    let ascii_bottom_y = (ascii_top_y + 1..ascii_buf.area.height)
+        .find(|&row| row_text(&ascii_buf, row).starts_with('+'))
+        .expect("ascii border bottom");
+    let ascii_right_col = ascii_buf.area.width - 1;
+    assert!(
+        ((ascii_top_y + 1)..ascii_bottom_y)
+            .any(|row| ascii_buf[(ascii_right_col, row)].symbol() == "#"),
+        "ASCII permission overlay should paint `#` scrollbar thumb"
+    );
+    assert!(
+        row_text(&ascii_buf, ascii_bottom_y).contains("v 1-12/47"),
+        "ASCII permission overlay should render `v` indicator"
+    );
 }

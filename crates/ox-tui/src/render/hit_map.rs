@@ -182,6 +182,7 @@ impl HitMap {
         self.code_blocks.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.regions.is_empty()
     }

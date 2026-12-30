@@ -3,9 +3,12 @@ use std::time::{Duration, Instant};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::super::{ToolCallView, summarize_args};
-use super::{default_call, render_lines_at};
+use super::super::{
+    ArgField, ArgFieldValue, ArgsBlock, ToolCallView, render_tool_call_full, summarize_args,
+};
+use super::{default_call, line_text, render_lines_at};
 use crate::app::ToolCallStatus;
+use crate::style::theme::Theme;
 
 #[test]
 fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
@@ -26,13 +29,14 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
     assert_eq!(target.as_deref(), Some("echo a echo b"));
     assert_eq!(
         overflow,
-        Some(DisplayBlock::Text {
-            title: Some("script".into()),
-            content: "echo a\necho b".into(),
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: "script".into(),
+            value: ArgFieldValue::Multiline {
+                content: "echo a\necho b".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+        }]))
     );
 
     assert_eq!(
@@ -56,14 +60,7 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
         target.as_deref(),
         Some(r#"b="hello world" a="" c=[2] d={1}"#)
     );
-    assert!(matches!(
-        overflow,
-        Some(DisplayBlock::Code {
-            lang: Some(ref lang),
-            title: Some(ref title),
-            ..
-        }) if lang == "json" && title == "args"
-    ));
+    assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
 
     let (narrow_target, narrow_overflow) = summarize_args(
         r#"{"a":"","b":"hello world","c":[1,2],"d":{"x":1}}"#,
@@ -74,7 +71,7 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
         narrow_target.as_deref(),
         Some(r#"b="hello world" a="" c=[2] +1"#)
     );
-    assert!(matches!(narrow_overflow, Some(DisplayBlock::Code { .. })));
+    assert!(matches!(narrow_overflow, Some(ArgsBlock::Object(_))));
 
     assert_eq!(
         summarize_args("[1, 2, 3]", 80, false),
@@ -86,7 +83,14 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
     let (long_target, long_overflow) = summarize_args(&long_json, 80, false);
     assert!(long_target.is_some());
     assert!(long_target.as_deref().is_some_and(|t| t.width() <= 80));
-    assert!(matches!(long_overflow, Some(DisplayBlock::Code { .. })));
+    assert!(matches!(
+        long_overflow,
+        Some(ArgsBlock::Display(DisplayBlock::Code {
+            lang: Some(ref lang),
+            title: None,
+            ..
+        })) if lang == "json"
+    ));
 
     assert_eq!(
         summarize_args("single line raw", 80, false),
@@ -96,13 +100,13 @@ fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
     assert_eq!(raw_target.as_deref(), Some("raw arg value"));
     assert_eq!(
         raw_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("args".into()),
+        Some(ArgsBlock::Display(DisplayBlock::Text {
+            title: None,
             content: "raw\n  arg\tvalue".into(),
             is_error: false,
             truncated: false,
             omitted_lines: None,
-        })
+        }))
     );
 }
 
@@ -134,33 +138,14 @@ fn summarize_args_github_get_file_contents_prioritizes_identifiers_and_expands_o
 
     let expanded_lines = render_lines_at(call, 80, true, false, Instant::now());
     assert_eq!(
-        expanded_lines[0],
-        "▾ ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_T… +1"
-    );
-    assert_eq!(expanded_lines[1], "  │ args  json");
-    assert!(
-        expanded_lines
-            .iter()
-            .any(|line| line.contains(r#""owner": "acme""#)),
-        "expected owner in expanded args block: {expanded_lines:?}"
-    );
-    assert!(
-        expanded_lines
-            .iter()
-            .any(|line| line.contains(r#""repo": "demo-repo""#)),
-        "expected repo in expanded args block: {expanded_lines:?}"
-    );
-    assert!(
-        expanded_lines
-            .iter()
-            .any(|line| line.contains(r#""path": ".github/ISSUE_TEMPLATE""#)),
-        "expected full path in expanded args block: {expanded_lines:?}"
-    );
-    assert!(
-        expanded_lines
-            .iter()
-            .any(|line| line.contains(r#""fields": ["#)),
-        "expected fields array in expanded args block: {expanded_lines:?}"
+        expanded_lines,
+        vec![
+            "▾ ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_T… +1",
+            "  │ owner : acme",
+            "  │ repo  : demo-repo",
+            "  │ path  : .github/ISSUE_TEMPLATE",
+            r#"  │ fields: ["a","b"]"#,
+        ]
     );
 }
 
@@ -188,7 +173,7 @@ fn summarize_args_identifier_priority_supports_aliases_and_demotes_empty_or_cont
         demoted_target.as_deref(),
         Some(r#"alpha=ok count=3 flag=true owner="" repo="" path=[2] url={1}"#)
     );
-    assert!(matches!(demoted_overflow, Some(DisplayBlock::Code { .. })));
+    assert!(matches!(demoted_overflow, Some(ArgsBlock::Object(_))));
 }
 
 #[test]
@@ -284,7 +269,7 @@ fn summarize_args_truncates_cjk_values_at_odd_and_even_width_boundaries() {
             Some(expected),
             "unquoted CJK boundary width={width} ascii={ascii}"
         );
-        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+        assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
     }
 
     let cjk_quoted = r#"{"query":"日本語 テスト","n":1}"#;
@@ -311,7 +296,7 @@ fn summarize_args_truncates_cjk_values_at_odd_and_even_width_boundaries() {
             Some(expected),
             "quoted CJK boundary width={width} ascii={ascii}"
         );
-        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+        assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
     }
 }
 
@@ -335,7 +320,7 @@ fn summarize_args_overflow_tiers_zero_width_and_lossy_values_fall_back_cleanly()
             Some(expected),
             "first scalar overflow width={width}"
         );
-        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+        assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
     }
 
     let low_signal_args = r#"{"alpha":"","beta":false}"#;
@@ -357,20 +342,24 @@ fn summarize_args_overflow_tiers_zero_width_and_lossy_values_fall_back_cleanly()
             0,
             "unclosed quote for width={width}: {actual:?}"
         );
-        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+        assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
     }
 
     let (zero_target, zero_overflow) = summarize_args(r#"{"owner":"acme","n":1}"#, 0, false);
     assert_eq!(zero_target, None);
-    assert!(matches!(
+    assert_eq!(
         zero_overflow,
-        Some(DisplayBlock::Code {
-            lang: Some(ref lang),
-            title: Some(ref title),
-            ref content,
-            ..
-        }) if lang == "json" && title == "args" && content.contains(r#""owner": "acme""#)
-    ));
+        Some(ArgsBlock::Object(vec![
+            ArgField {
+                key: "owner".into(),
+                value: ArgFieldValue::SingleLine("acme".into()),
+            },
+            ArgField {
+                key: "n".into(),
+                value: ArgFieldValue::SingleLine("1".into()),
+            },
+        ]))
+    );
 
     for (label, args, expected_target) in [
         (
@@ -392,15 +381,8 @@ fn summarize_args_overflow_tiers_zero_width_and_lossy_values_fall_back_cleanly()
         let (target, overflow) = summarize_args(args, 80, false);
         assert_eq!(target.as_deref(), Some(expected_target), "{label}");
         assert!(
-            matches!(
-                overflow,
-                Some(DisplayBlock::Code {
-                    lang: Some(ref lang),
-                    title: Some(ref title),
-                    ..
-                }) if lang == "json" && title == "args"
-            ),
-            "{label}: expected json args overflow block, got {overflow:?}"
+            matches!(overflow, Some(ArgsBlock::Object(_))),
+            "{label}: expected structured object args overflow block, got {overflow:?}"
         );
     }
 }
@@ -433,7 +415,7 @@ fn summarize_args_secondary_identifiers_respect_ellipsis_and_cjk_boundaries() {
     ] {
         let (actual, overflow) = summarize_args(secondary_ascii, width, ascii);
         assert_eq!(actual.as_deref(), Some(expected), "{label}");
-        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+        assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
     }
 
     let secondary_cjk = r#"{"owner":"acme","title":"日本語 テスト","z":1}"#;
@@ -472,7 +454,7 @@ fn summarize_args_secondary_identifiers_respect_ellipsis_and_cjk_boundaries() {
     ] {
         let (actual, overflow) = summarize_args(secondary_cjk, width, ascii);
         assert_eq!(actual.as_deref(), Some(expected), "{label}");
-        assert!(matches!(overflow, Some(DisplayBlock::Code { .. })));
+        assert!(matches!(overflow, Some(ArgsBlock::Object(_))));
     }
 }
 
@@ -495,26 +477,20 @@ fn summarize_args_handles_single_key_long_whitespace_and_empty_strings() {
     );
     assert_eq!(
         narrow_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("path".into()),
-            content: long_value.clone(),
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: "path".into(),
+            value: ArgFieldValue::SingleLine(long_value.clone()),
+        }]))
     );
 
     let (zero_target, zero_overflow) = summarize_args(&long_args, 0, false);
     assert_eq!(zero_target, None);
     assert_eq!(
         zero_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("path".into()),
-            content: long_value,
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: "path".into(),
+            value: ArgFieldValue::SingleLine(long_value),
+        }]))
     );
 
     let ws_args = r#"{"owner":"   "}"#;
@@ -522,26 +498,20 @@ fn summarize_args_handles_single_key_long_whitespace_and_empty_strings() {
     assert_eq!(ws_wide_target.as_deref(), Some(r#"owner="""#));
     assert_eq!(
         ws_wide_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("owner".into()),
-            content: "   ".into(),
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: "owner".into(),
+            value: ArgFieldValue::SingleLine("   ".into()),
+        }]))
     );
 
     let (ws_narrow_target, ws_narrow_overflow) = summarize_args(ws_args, 4, false);
     assert_eq!(ws_narrow_target.as_deref(), Some("own…"));
     assert_eq!(
         ws_narrow_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("owner".into()),
-            content: "   ".into(),
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: "owner".into(),
+            value: ArgFieldValue::SingleLine("   ".into()),
+        }]))
     );
 
     let empty_args = r#"{"owner":""}"#;
@@ -560,13 +530,10 @@ fn summarize_args_handles_single_key_long_whitespace_and_empty_strings() {
         let (target, overflow) = summarize_args(empty_args, width, false);
         assert_eq!(
             overflow,
-            Some(DisplayBlock::Text {
-                title: Some("owner".into()),
-                content: String::new(),
-                is_error: false,
-                truncated: false,
-                omitted_lines: None,
-            }),
+            Some(ArgsBlock::Object(vec![ArgField {
+                key: "owner".into(),
+                value: ArgFieldValue::SingleLine(String::new()),
+            }])),
             "empty single-key string at width={width} must emit overflow"
         );
         if let Some(ref text) = target {
@@ -592,50 +559,47 @@ fn summarize_args_sanitizes_ansi_and_control_keys() {
     let ansi_multi = concat!(r#"{"\u001b[31m"#, r#"key\tname\u001b[0m":"val","n":1}"#);
     let (ansi_target, ansi_overflow) = summarize_args(ansi_multi, 80, false);
     assert_eq!(ansi_target.as_deref(), Some("key name=val n=1"));
-    assert!(matches!(
+    assert_eq!(
         ansi_overflow,
-        Some(DisplayBlock::Code {
-            lang: Some(ref lang),
-            title: Some(ref title),
-            ..
-        }) if lang == "json" && title == "args"
-    ));
+        Some(ArgsBlock::Object(vec![
+            ArgField {
+                key: "key name".into(),
+                value: ArgFieldValue::SingleLine("val".into()),
+            },
+            ArgField {
+                key: "n".into(),
+                value: ArgFieldValue::SingleLine("1".into()),
+            },
+        ]))
+    );
 
     let ctrl_multi = r#"{"\u001b[31m\t":"longvalue","z":1}"#;
     let (ctrl_wide_target, ctrl_wide_overflow) = summarize_args(ctrl_multi, 80, false);
     assert_eq!(ctrl_wide_target.as_deref(), Some("=longvalue z=1"));
-    assert!(matches!(
-        ctrl_wide_overflow,
-        Some(DisplayBlock::Code { .. })
-    ));
+    assert!(matches!(ctrl_wide_overflow, Some(ArgsBlock::Object(_))));
 
     let (ctrl_narrow_target, ctrl_narrow_overflow) = summarize_args(ctrl_multi, 4, false);
     assert_eq!(ctrl_narrow_target.as_deref(), Some("+2"));
-    assert!(matches!(
-        ctrl_narrow_overflow,
-        Some(DisplayBlock::Code { .. })
-    ));
+    assert!(matches!(ctrl_narrow_overflow, Some(ArgsBlock::Object(_))));
 
     let ctrl_empty_multi = r#"{"\u001b[31m\t":"","z":false}"#;
     let (ctrl_empty_narrow, ctrl_empty_overflow) = summarize_args(ctrl_empty_multi, 5, false);
     assert_eq!(ctrl_empty_narrow.as_deref(), Some("+2"));
-    assert!(matches!(
-        ctrl_empty_overflow,
-        Some(DisplayBlock::Code { .. })
-    ));
+    assert!(matches!(ctrl_empty_overflow, Some(ArgsBlock::Object(_))));
 
     let ansi_single = concat!(r#"{"\u001b[31m"#, r#"key\tname\u001b[0m":"line1\nline2"}"#);
     let (ansi_single_target, ansi_single_overflow) = summarize_args(ansi_single, 80, false);
     assert_eq!(ansi_single_target.as_deref(), Some("line1 line2"));
     assert_eq!(
         ansi_single_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("key name".into()),
-            content: "line1\nline2".into(),
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: "key name".into(),
+            value: ArgFieldValue::Multiline {
+                content: "line1\nline2".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+        }]))
     );
 
     let ctrl_single = r#"{"\u001b[31m\t":"line1\nline2"}"#;
@@ -643,13 +607,14 @@ fn summarize_args_sanitizes_ansi_and_control_keys() {
     assert_eq!(ctrl_single_target.as_deref(), Some("line1 line2"));
     assert_eq!(
         ctrl_single_overflow,
-        Some(DisplayBlock::Text {
-            title: Some("args".into()),
-            content: "line1\nline2".into(),
-            is_error: false,
-            truncated: false,
-            omitted_lines: None,
-        })
+        Some(ArgsBlock::Object(vec![ArgField {
+            key: String::new(),
+            value: ArgFieldValue::Multiline {
+                content: "line1\nline2".into(),
+                truncated: false,
+                omitted_lines: None,
+            },
+        }]))
     );
 }
 
@@ -681,15 +646,13 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
 
     let expanded_text_badge = render_lines_at(text_badge_call, 60, true, false, now);
     assert_eq!(
-        expanded_text_badge[0],
-        r#"▾ ✓ search owner=acme query="hello wor…" +1  3 matches  1.4s"#
-    );
-    assert_eq!(expanded_text_badge[1], "  │ args  json");
-    assert!(
-        expanded_text_badge
-            .iter()
-            .any(|line| line.contains(r#""query": "hello world search""#)),
-        "expected expanded args json block: {expanded_text_badge:?}"
+        expanded_text_badge,
+        vec![
+            r#"▾ ✓ search owner=acme query="hello wor…" +1  3 matches  1.4s"#,
+            "  │ owner: acme",
+            "  │ query: hello world search",
+            "  │ limit: 10",
+        ]
     );
 
     let patch_args = r#"{"path":"src/lib.rs","title":"update parser logic","extra":true}"#;
@@ -729,13 +692,9 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
         expanded_diff[0],
         r#"▾ ✓ patch path=src/lib.rs title="update pa…" +1  +4 -2  2.5s"#
     );
-    assert_eq!(expanded_diff[1], "  │ args  json");
-    assert!(
-        expanded_diff
-            .iter()
-            .any(|line| line.contains(r#""title": "update parser logic""#)),
-        "expected expanded args json block: {expanded_diff:?}"
-    );
+    assert_eq!(expanded_diff[1], "  │ path : src/lib.rs");
+    assert_eq!(expanded_diff[2], "  │ title: update parser logic");
+    assert_eq!(expanded_diff[3], "  │ extra: true");
     assert!(
         expanded_diff
             .iter()
@@ -770,14 +729,135 @@ fn render_tool_call_summarizes_running_args_with_elapsed_duration_at_constrained
 
     let expanded_running = render_lines_at(running_call, 49, true, false, running_now);
     assert_eq!(
-        expanded_running[0],
-        r#"▾ ⠋ search owner=acme query="hello wor…" +1  3.2s"#
+        expanded_running,
+        vec![
+            r#"▾ ⠋ search owner=acme query="hello wor…" +1  3.2s"#,
+            "  │ owner: acme",
+            "  │ query: hello world search",
+            "  │ limit: 10",
+        ]
     );
-    assert_eq!(expanded_running[1], "  │ args  json");
+}
+
+#[test]
+fn render_expanded_args_formats_multiline_nested_narrow_ansi_and_ascii() {
+    let now = Instant::now();
+    let status = ToolCallStatus::Ok(String::new());
+    let issue_args = serde_json::json!({
+        "method": "create",
+        "owner": "acme",
+        "repo": "demo-repo",
+        "issue_number": 42,
+        "title": "Fix wheel scroll",
+        "labels": ["bug", "tui"],
+        "body": "## Summary\nLine with \"quotes\"\n\nSecond paragraph",
+        "metadata": {
+            "nested": { "priority": "high" }
+        }
+    })
+    .to_string();
+    let call = default_call("GitHub__issue_write", &issue_args, &status);
+
+    let expanded = render_lines_at(call, 80, true, false, now);
+    assert_eq!(
+        &expanded[1..],
+        &[
+            "  │ owner       : acme",
+            "  │ repo        : demo-repo",
+            "  │ issue_number: 42",
+            "  │ title       : Fix wheel scroll",
+            r#"  │ labels      : ["bug","tui"]"#,
+            "  │ method      : create",
+            "  │ body:",
+            "  │   ## Summary",
+            r#"  │   Line with "quotes""#,
+            "  │ ",
+            "  │   Second paragraph",
+            "  │ metadata:",
+            "  │   {",
+            r#"  │     "nested": {"#,
+            r#"  │       "priority": "high""#,
+            "  │     }",
+            "  │   }",
+        ]
+    );
+
+    // Narrow wrapping preserves 2-space subsequent indent on multiline values.
+    let narrow_args =
+        r#"{"body":"first line that wraps cleanly across narrow terminal columns\nsecond"}"#;
+    let narrow_call = default_call("write_note", narrow_args, &status);
+    let narrow = render_lines_at(narrow_call, 30, true, false, now);
+    assert_eq!(narrow[1], "  │ body:");
     assert!(
-        expanded_running
+        narrow[2..narrow.len() - 1]
             .iter()
-            .any(|line| line.contains(r#""query": "hello world search""#)),
-        "expected expanded args json block: {expanded_running:?}"
+            .all(|line| line.starts_with("  │   ")),
+        "wrapped multiline rows must keep 2-space indent: {narrow:?}"
+    );
+    assert_eq!(narrow.last().map(String::as_str), Some("  │   second"));
+
+    // ANSI sequences in keys and multiline values are stripped.
+    let ansi_args = serde_json::json!({
+        concat!("\u{1b}[31m", "title\u{1b}[0m"): concat!("\u{1b}[32m", "clean\u{1b}[0m"),
+        "body": concat!("\u{1b}[31m", "red line\u{1b}[0m\nplain line")
+    })
+    .to_string();
+    let ansi_call = default_call("ansi_tool", &ansi_args, &status);
+    let ansi_lines = render_lines_at(ansi_call, 60, true, false, now);
+    assert_eq!(
+        &ansi_lines[1..],
+        &[
+            "  │ title: clean",
+            "  │ body:",
+            "  │   red line",
+            "  │   plain line",
+        ]
+    );
+
+    // ASCII mode uses `|` gutter rail and keeps body lines purely ASCII.
+    let ascii_lines = render_lines_at(call, 40, true, true, now);
+    assert!(ascii_lines[1..].iter().all(|l| l.starts_with("  | ")));
+    assert!(ascii_lines[1..].iter().all(|l| l.is_ascii()));
+}
+
+#[test]
+fn render_expanded_args_clamps_huge_multiline_inline_and_shows_full_in_viewer() {
+    let now = Instant::now();
+    let status = ToolCallStatus::Ok(String::new());
+    let huge_body = (1..=450)
+        .map(|i| format!("body line {i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let huge_args = serde_json::json!({
+        "owner": "acme",
+        "body": huge_body
+    })
+    .to_string();
+    let huge_call = default_call("GitHub__issue_write", &huge_args, &status);
+
+    let inline_lines = render_lines_at(huge_call, 80, true, false, now);
+    assert!(
+        inline_lines
+            .iter()
+            .any(|line| line.contains("lines omitted")),
+        "inline expanded huge multiline arg must be bounded: {inline_lines:?}"
+    );
+    assert!(
+        inline_lines.len() <= 24,
+        "inline expanded huge arg should stay compact, got {} lines",
+        inline_lines.len()
+    );
+
+    let theme = Theme::default();
+    let mut viewer = Vec::new();
+    render_tool_call_full(&mut viewer, huge_call, &theme, 80, false, 1000);
+    let viewer_lines: Vec<String> = viewer.iter().map(line_text).collect();
+    assert!(
+        viewer_lines.iter().any(|l| l == "  body line 001"),
+        "viewer should contain first line"
+    );
+    assert!(
+        viewer_lines.iter().any(|l| l == "  body line 450"),
+        "viewer must not pre-clamp multiline args at MAX_DISPLAY_LINES (400)"
     );
 }

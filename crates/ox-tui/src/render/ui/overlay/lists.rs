@@ -530,6 +530,7 @@ fn render_searchable_list_overlay<T>(
         indicator.as_deref(),
         border_budget,
         ctx.theme.chrome.muted,
+        ctx.theme.chrome.muted,
         spec.ascii,
     );
     let inner = block.inner(area);

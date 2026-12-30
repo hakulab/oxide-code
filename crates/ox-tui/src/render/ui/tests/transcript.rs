@@ -2249,7 +2249,7 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
     let expanded_in_normal = render_to_string(&app, 100, 24);
     assert!(
         expanded_in_normal.contains("▾ ⣾ invoke_subagent")
-            && expanded_in_normal.contains(r#""prompt": "inspect workspace crates""#),
+            && expanded_in_normal.contains("prompt : inspect workspace crates"),
         "clicking running tool call in Normal mode must reveal structured args:\n{expanded_in_normal}"
     );
 
@@ -2264,7 +2264,7 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
     let expanded_in_focus = render_to_string(&app, 100, 24);
     assert!(
         expanded_in_focus.contains("▾ ⣾ invoke_subagent")
-            && expanded_in_focus.contains(r#""prompt": "inspect workspace crates""#),
+            && expanded_in_focus.contains("prompt : inspect workspace crates"),
         "clicking running tool call in Focus mode must reveal structured args:\n{expanded_in_focus}"
     );
 
@@ -2272,7 +2272,7 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
     let in_expanded = render_to_string(&app, 100, 24);
     assert!(
         in_expanded.contains("▾ ⣾ invoke_subagent")
-            && in_expanded.contains(r#""prompt": "inspect workspace crates""#),
+            && in_expanded.contains("prompt : inspect workspace crates"),
         "running tool call expands structured args in Expanded mode:\n{in_expanded}"
     );
 }

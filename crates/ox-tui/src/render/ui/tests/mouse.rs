@@ -3392,3 +3392,157 @@ fn left_up(col: u16, row: u16) -> MouseEvent {
         modifiers: KeyModifiers::NONE,
     }
 }
+
+fn app_with_scrollable_transcript() -> App {
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
+    for i in 1..=12 {
+        app.submit_user_message(format!("turn {i}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(format!(
+            "reply {i} line a\nreply {i} line b"
+        )));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
+    app
+}
+
+#[test]
+fn wheel_over_non_scrollable_chrome_scrolls_active_transcript() {
+    let mut app = app_with_scrollable_transcript();
+    app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec!["status-bar-line".to_owned()],
+        regions: Vec::new(),
+    }));
+    app.notices_mut().upsert(
+        Notice::new("chrome.test", NoticeSeverity::Info, "Notice banner")
+            .with_default_action_hint()
+            .queued(),
+    );
+    app.set_input("draft composer text".to_owned());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_activity".into(),
+        name: "scan".into(),
+        arguments: json!({"path": "src/lib.rs"}),
+        summary: Some("src/lib.rs".into()),
+    });
+
+    let buf = render_buffer(&app, 100, 24);
+    let chrome_targets = [
+        ("composer", find_text(&buf, "draft composer text")),
+        ("statusline", find_text(&buf, "status-bar-line")),
+        ("notice", find_text(&buf, "Notice banner")),
+        ("activity", find_text(&buf, "Running scan")),
+    ];
+
+    for (label, (col, row)) in chrome_targets {
+        assert_eq!(app.scroll(), 0, "{label}: starts at bottom");
+
+        assert_eq!(
+            app.handle_mouse(wheel(MouseEventKind::ScrollUp, col, row)),
+            None
+        );
+        assert!(
+            app.scroll() > 0,
+            "{label}: wheel up over non-scrollable chrome must scroll active transcript"
+        );
+
+        assert_eq!(
+            app.handle_mouse(wheel(MouseEventKind::ScrollDown, col, row)),
+            None
+        );
+        assert_eq!(
+            app.scroll(),
+            0,
+            "{label}: wheel down over non-scrollable chrome must scroll transcript back down"
+        );
+    }
+}
+
+#[test]
+fn wheel_over_scrollable_panes_popups_and_overlays_keeps_target_surface() {
+    let mut app = app_with_scrollable_transcript();
+
+    // SideChatPane keeps wheel events targeted to the side chat transcript.
+    app.open_side_chat(Some("s-side".into()), "Side Audit".into(), Vec::new(), 0);
+    for i in 1..=12 {
+        app.apply_side_chat_event(AgentEvent::TextDelta(format!(
+            "side line {i}a\nside line {i}b\n"
+        )));
+    }
+    let side_buf = render_buffer(&app, WIDE_SPLIT_MIN_WIDTH, 24);
+    let (side_col, side_row) = find_text(&side_buf, "side line 12a");
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollUp, side_col, side_row)),
+        None
+    );
+    assert_eq!(
+        app.scroll(),
+        0,
+        "wheel over SideChatPane must not scroll main transcript"
+    );
+    assert!(
+        app.side_chat().expect("side chat open").scroll.offset() > 0,
+        "wheel over SideChatPane must scroll side chat"
+    );
+    app.close_side_chat();
+
+    // DiffPane keeps wheel events targeted to the diff pane.
+    _ = app.open_diff_pane(true);
+    let diff_buf = render_buffer(&app, WIDE_SPLIT_MIN_WIDTH, 24);
+    let (diff_col, diff_row) = find_text(&diff_buf, "←/→ file");
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollUp, diff_col, diff_row - 2)),
+        None
+    );
+    assert_eq!(
+        app.scroll(),
+        0,
+        "wheel over DiffPane must not scroll main transcript"
+    );
+    app.close_diff_pane();
+
+    // CompletionPopup keeps wheel events targeted to candidate selection.
+    app.set_input(String::new());
+    type_text(&mut app, "/");
+    let popup_buf = render_buffer(&app, 100, 24);
+    let (popup_col, popup_row) = find_text(&popup_buf, "/detach");
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollDown, popup_col, popup_row)),
+        None
+    );
+    assert_eq!(
+        app.scroll(),
+        0,
+        "wheel over CompletionPopup must not scroll main transcript"
+    );
+    assert_eq!(
+        app.active_trigger().expect("trigger stays open").selected,
+        1
+    );
+    app.handle_key(key(KeyCode::Esc));
+
+    // Overlay keeps wheel events targeted to the overlay.
+    let long_info = (1..=30)
+        .map(|n| format!("Overlay line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.open_overlay(Overlay::info("Details", long_info, false));
+    let overlay_buf = render_buffer(&app, 100, 24);
+    let (ov_col, ov_row) = find_text(&overlay_buf, "Overlay line 1");
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollDown, ov_col, ov_row)),
+        None
+    );
+    assert_eq!(
+        app.scroll(),
+        0,
+        "wheel over Overlay must not scroll main transcript"
+    );
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Info { scroll, .. }) if scroll.offset() > 0
+    ));
+}
