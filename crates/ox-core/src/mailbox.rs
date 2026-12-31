@@ -278,7 +278,18 @@ impl AgentMailbox {
         to: impl Into<String>,
         body: impl Into<String>,
     ) -> Result<PeerMessage, MailboxError> {
-        self.send_with_notification(from.into(), to.into(), body.into(), None)
+        self.send_with_notification(from.into(), to.into(), body.into(), None, true)
+    }
+
+    /// Delivers `body` from `from` to registered peer `to`'s inbox without injecting into its
+    /// active steering channel.
+    pub fn send_without_steering(
+        &self,
+        from: impl Into<String>,
+        to: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Result<PeerMessage, MailboxError> {
+        self.send_with_notification(from.into(), to.into(), body.into(), None, false)
     }
 
     /// Delivers a background notification with structured display metadata to a registered peer.
@@ -289,7 +300,13 @@ impl AgentMailbox {
         body: impl Into<String>,
         notification: BackgroundNotification,
     ) -> Result<PeerMessage, MailboxError> {
-        self.send_with_notification(from.into(), to.into(), body.into(), Some(notification))
+        self.send_with_notification(
+            from.into(),
+            to.into(),
+            body.into(),
+            Some(notification),
+            true,
+        )
     }
 
     fn send_with_notification(
@@ -298,6 +315,7 @@ impl AgentMailbox {
         to: String,
         body: String,
         notification: Option<BackgroundNotification>,
+        steer: bool,
     ) -> Result<PeerMessage, MailboxError> {
         if body.trim().is_empty() {
             return Err(MailboxError::EmptyBody);
@@ -319,7 +337,7 @@ impl AgentMailbox {
             sender_meta: None,
             notification,
         };
-        deliver_to_slot(slot, &msg);
+        deliver_to_slot(slot, &msg, steer);
         Ok(msg)
     }
 
@@ -353,7 +371,7 @@ impl AgentMailbox {
             sender_meta: Some(sender),
             notification: None,
         };
-        deliver_to_slot(slot, &msg);
+        deliver_to_slot(slot, &msg, true);
         Ok(msg)
     }
 
@@ -384,7 +402,7 @@ impl AgentMailbox {
                 sender_meta: None,
                 notification: None,
             };
-            deliver_to_slot(slot, &msg);
+            deliver_to_slot(slot, &msg, true);
             delivered.push(msg);
         }
         delivered
@@ -456,12 +474,14 @@ impl AgentMailbox {
     }
 }
 
-fn deliver_to_slot(slot: &mut PeerSlot, msg: &PeerMessage) {
+fn deliver_to_slot(slot: &mut PeerSlot, msg: &PeerMessage, steer: bool) {
     slot.inbox.push_back(msg.clone());
-    // Ignore closed steering channels: idle peers read from their inbox once woken by `notify`.
-    _ = slot
-        .steering
-        .send(msg.to_steering_message(), SteeringMode::Queue);
+    if steer {
+        // Ignore closed steering channels: idle peers read from their inbox once woken by `notify`.
+        _ = slot
+            .steering
+            .send(msg.to_steering_message(), SteeringMode::Queue);
+    }
     slot.notify.notify_one();
 }
 

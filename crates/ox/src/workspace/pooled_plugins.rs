@@ -195,6 +195,24 @@ impl PooledWorkspacePlugins {
         })
     }
 
+    /// Canonicalizes `workdir`, resolves workspace plugins for that canonical path, and acquires a
+    /// pooled plugin lease for the session.
+    pub(crate) async fn acquire_session_plugins_for_workdir(
+        &self,
+        ws: &WorkspaceRuntime,
+        workdir: &Path,
+        trust: TrustDecision,
+    ) -> Result<SessionPluginLease> {
+        let canonical_workdir =
+            std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+        let effective_plugins = ws
+            .runtime
+            .extensions
+            .resolve_plugins_for_workdir(&canonical_workdir, trust)?;
+        self.acquire_session_plugins(ws, &canonical_workdir, trust, &effective_plugins)
+            .await
+    }
+
     /// Acquires a pooled plugin lease and combined session handles for `canonical_workdir`.
     pub(crate) async fn acquire_session_plugins(
         &self,
@@ -802,6 +820,49 @@ mod tests {
         let (shared, pooled) = partition_session_plugins(&effective, &base_globals);
         assert_eq!(shared, vec!["global-compaction"]);
         assert_eq!(pooled, vec![overridden_stats, tools]);
+    }
+
+    #[tokio::test]
+    async fn acquire_session_plugins_for_workdir_canonicalizes_symlinked_workdir() {
+        let dir = TempDir::new().expect("tempdir");
+        let real_dir = dir.path().join("real-repo");
+        let link_dir = dir.path().join("link-repo");
+        std::fs::create_dir_all(&real_dir).expect("create real_dir");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create symlink");
+
+        let base_ws = resolve_test_workspace(dir.path(), &real_dir).await;
+        let (lifecycle_tx, _lifecycle_rx) = mpsc::unbounded_channel();
+        let pooled = Arc::new(PooledWorkspacePlugins::new(
+            &base_ws,
+            GlobalPluginMode::Daemon,
+            lifecycle_tx,
+        ));
+        pooled
+            .start_global_plugins(&base_ws)
+            .await
+            .expect("start global plugins");
+
+        let ws_via_link = resolve_test_workspace(dir.path(), &link_dir).await;
+        let lease_via_real = pooled
+            .acquire_session_plugins_for_workdir(&base_ws, &real_dir, TrustDecision::Allowed)
+            .await
+            .expect("acquire for real path");
+        let lease_via_link = pooled
+            .acquire_session_plugins_for_workdir(&ws_via_link, &link_dir, TrustDecision::Allowed)
+            .await
+            .expect("acquire for symlink path");
+
+        assert!(
+            Arc::ptr_eq(
+                &lease_via_real.plugins.host_callback,
+                &lease_via_link.plugins.host_callback,
+            ),
+            "real and symlinked working directories must resolve to the same canonical pooled workspace entry"
+        );
+
+        drop(lease_via_real);
+        drop(lease_via_link);
+        pooled.shutdown().await;
     }
 
     async fn resolve_test_workspace(root: &Path, workdir: &Path) -> WorkspaceRuntime {

@@ -1429,6 +1429,94 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
 }
 
 #[tokio::test]
+async fn failed_attach_to_hydrated_session_preserves_auto_close() {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+
+    let session_id = "hydrated-failed-attach";
+    lock_unpoisoned(&store)
+        .create_session(
+            session_id,
+            "Failed attach session",
+            TEST_MODEL,
+            &workdir.display().to_string(),
+        )
+        .expect("create session");
+
+    let first_entered = Arc::new(Notify::new());
+    let first_release = Arc::new(Notify::new());
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(Arc::clone(&store));
+    let host = SessionHost::new(
+        cfg,
+        enqueue_test_factory(
+            workdir.clone(),
+            Arc::clone(&first_entered),
+            Arc::clone(&first_release),
+        ),
+    );
+
+    let entered_wait = first_entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    assert_eq!(
+        host.enqueue_prompt(
+            session_id,
+            "scheduled wake".to_owned(),
+            Some("schedule:schedule-1".to_owned()),
+            true,
+            true,
+        )
+        .await,
+        EnqueueDelivery::StartedTurn
+    );
+    entered_wait.await;
+    assert_eq!(host.live_session_count(), 1);
+
+    // Drop the receiver so the outbound writer is closed and `attach_client` fails during replay.
+    let (writer, rx, _closed) = OutboundWriter::channel_with_capacity(32);
+    drop(rx);
+    let client_rpc = Arc::new(PendingClientRpcRegistry::new());
+    let attach_err = host
+        .attach_client(AttachClientArgs {
+            client_id: 101,
+            session_id,
+            mode: AttachMode::Interactive,
+            replay: ReplayMode::Snapshot,
+            writer: &writer,
+            caps: AcpClientCapabilities::default(),
+            client_rpc: &client_rpc,
+        })
+        .await
+        .expect_err("attach with closed writer must fail");
+    assert_eq!(attach_err.code, ox_jsonrpc::INTERNAL_ERROR);
+
+    first_release.notify_one();
+
+    // Because attach failed, `auto_close_when_idle_detached` must stay enabled and the session
+    // must auto-close once the turn completes.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if host.live_session_count() == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "hydrated session must auto-close after a failed attach attempt"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
 async fn enqueue_prompt_concurrent_hydration_serializes_into_single_worker() {
     let dir = TempDir::new().expect("tempdir");
     let workdir = dir.path().join("project");

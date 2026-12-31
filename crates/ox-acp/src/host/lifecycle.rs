@@ -463,6 +463,7 @@ impl SessionHost {
             runtime_meta,
             untrusted,
             auto_close_when_idle_detached,
+            attaching_clients: 0,
         };
         let initial_client_id = initial_client.as_ref().map(|c| c.client_id);
         self.install_registered_session(session_id, hosted, initial_client_id, hydration_guard)
@@ -666,6 +667,7 @@ fn make_auto_close_claim_hook(
             let can_auto_close = guard.sessions.get(&claim_session_id).is_some_and(|hosted| {
                 Arc::ptr_eq(&hosted.event_bus, &claim_bus)
                     && hosted.auto_close_when_idle_detached
+                    && hosted.attaching_clients == 0
                     && hosted.client_router.attached_client_count() == 0
             });
             if !can_auto_close {

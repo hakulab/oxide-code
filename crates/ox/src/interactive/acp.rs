@@ -249,14 +249,8 @@ impl StandaloneAcpSessionFactory {
         workdir: &Path,
         trust: TrustDecision,
     ) -> Result<SessionPluginLease> {
-        let canonical_workdir =
-            std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-        let effective_plugins = ws
-            .runtime
-            .extensions
-            .resolve_plugins_for_workdir(&canonical_workdir, trust)?;
         self.pooled_plugins
-            .acquire_session_plugins(ws, &canonical_workdir, trust, &effective_plugins)
+            .acquire_session_plugins_for_workdir(ws, workdir, trust)
             .await
     }
 }

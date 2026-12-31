@@ -215,6 +215,24 @@ struct HostedSession {
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
     untrusted: bool,
     auto_close_when_idle_detached: bool,
+    attaching_clients: usize,
+}
+
+struct AttachInFlightGuard<'a> {
+    host: &'a SessionHost,
+    session_id: String,
+    event_bus: Arc<SessionEventBus>,
+}
+
+impl Drop for AttachInFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = lock_unpoisoned(&self.host.state);
+        if let Some(hosted) = guard.sessions.get_mut(&self.session_id)
+            && Arc::ptr_eq(&hosted.event_bus, &self.event_bus)
+        {
+            hosted.attaching_clients = hosted.attaching_clients.saturating_sub(1);
+        }
+    }
 }
 
 impl HostedSession {
@@ -587,15 +605,20 @@ impl SessionHost {
                     "unknown live session `{session_id}`"
                 )));
             };
-            // Promote hydrated sessions atomically on attach lookup before replay awaits so a
-            // finishing worker cannot self-close while this client is attaching.
-            hosted.auto_close_when_idle_detached = false;
+            // Pin the session against idle auto-close while replay and promotion run; only clear
+            // `auto_close_when_idle_detached` once attach commits in `record_attached_session`.
+            hosted.attaching_clients += 1;
             (
                 Arc::clone(&hosted.event_bus),
                 Arc::clone(&hosted.client_router),
                 Arc::clone(&hosted.capability_router),
                 Arc::clone(&hosted.runtime_meta),
             )
+        };
+        let _attach_guard = AttachInFlightGuard {
+            host: self,
+            session_id: session_id.to_owned(),
+            event_bus: Arc::clone(&event_bus),
         };
 
         // Subscribe atomically before reading snapshot or delta frames.
@@ -767,16 +790,17 @@ impl SessionHost {
         event_bus: &Arc<SessionEventBus>,
     ) -> std::result::Result<(), RpcError> {
         let mut guard = lock_unpoisoned(&self.state);
-        let still_live = guard
+        let Some(hosted) = guard
             .sessions
-            .get(session_id)
-            .is_some_and(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus));
-        if !still_live {
+            .get_mut(session_id)
+            .filter(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus))
+        else {
             event_bus.unsubscribe(client_id);
             return Err(RpcError::invalid_params(format!(
                 "session `{session_id}` closed during attach"
             )));
-        }
+        };
+        hosted.auto_close_when_idle_detached = false;
         guard
             .client_attachments
             .entry(client_id)
