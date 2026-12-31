@@ -1471,6 +1471,205 @@ fn session_and_today_cost_degrades_to_compact_session_label_before_ellipsis() {
     }
 }
 
+#[test]
+fn context_without_window_formats_raw_tokens_across_styles_and_glyphs() {
+    let cases = [
+        (StatusLineStyle::Pill, None, 0, false, false, " ○ 0k "),
+        (
+            StatusLineStyle::Pill,
+            Some(0),
+            12_000,
+            false,
+            false,
+            " ◑ 12k ",
+        ),
+        (
+            StatusLineStyle::Pill,
+            None,
+            1_500,
+            true,
+            false,
+            "\u{e0b6}\u{f0aa1} 1.5k\u{e0b4}",
+        ),
+        (StatusLineStyle::Pill, None, 12_500, false, true, "[12k]"),
+        (StatusLineStyle::Plain, None, 0, false, false, "○ 0k"),
+        (
+            StatusLineStyle::Plain,
+            Some(0),
+            12_000,
+            false,
+            false,
+            "◑ 12k",
+        ),
+        (StatusLineStyle::Plain, None, 0, true, false, "\u{f0130} 0k"),
+        (
+            StatusLineStyle::Plain,
+            None,
+            1_500,
+            true,
+            false,
+            "\u{f0aa1} 1.5k",
+        ),
+        (
+            StatusLineStyle::Plain,
+            None,
+            12_500,
+            false,
+            true,
+            "Ctx: 12k",
+        ),
+        (StatusLineStyle::Powerline, None, 0, false, false, " ○ 0k >"),
+        (
+            StatusLineStyle::Powerline,
+            Some(0),
+            12_000,
+            false,
+            false,
+            " ◑ 12k >",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            None,
+            1_500,
+            true,
+            false,
+            " \u{f0aa1} 1.5k \u{e0b0}",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            None,
+            12_500,
+            false,
+            true,
+            " Ctx: 12k >",
+        ),
+    ];
+
+    for (style, window_size, used_tokens, nerd, ascii, expected) in cases {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::context()], vec![])
+            .with_style(style);
+        let mut input = sample_input();
+        input.context.window_size = window_size;
+        input.context.used_tokens = used_tokens;
+        input.glyphs.nerd = nerd;
+        input.glyphs.ascii = ascii;
+        input.width = 24;
+
+        let plain = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
+        if style == StatusLineStyle::Powerline {
+            assert!(
+                plain.starts_with(expected),
+                "style={style:?} window={window_size:?} tokens={used_tokens} nerd={nerd} ascii={ascii}: plain={plain:?}"
+            );
+        } else {
+            assert_eq!(
+                plain, expected,
+                "style={style:?} window={window_size:?} tokens={used_tokens} nerd={nerd} ascii={ascii}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reasoning_effort_renders_with_hit_region_and_drops_when_narrow_in_plain_and_powerline() {
+    let cases = [
+        (
+            StatusLineStyle::Plain,
+            false,
+            "Test Model high",
+            "Test Model",
+            "high",
+            12_u16,
+            "Test Model",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            false,
+            " Test Model > high >",
+            " Test Model ",
+            " high ",
+            16_u16,
+            " Test Model >",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            true,
+            " Test Model \u{e0b0} high \u{e0b0}",
+            " Test Model ",
+            " high ",
+            16_u16,
+            " Test Model \u{e0b0}",
+        ),
+    ];
+
+    for (
+        style,
+        nerd,
+        expected_prefix,
+        expected_model,
+        expected_effort,
+        narrow_width,
+        expected_narrow_prefix,
+    ) in cases
+    {
+        let cfg =
+            StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]).with_style(style);
+        let mut input = sample_input();
+        input.glyphs.nerd = nerd;
+        input.reasoning_effort = Some("high".to_owned());
+
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        let plain = strip_ansi(&out.lines[0]);
+        assert!(
+            plain.starts_with(expected_prefix),
+            "{style:?} nerd={nerd}: plain={plain:?}"
+        );
+        assert_eq!(out.regions.len(), 2, "{style:?} nerd={nerd}");
+        assert_eq!(
+            out.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/model".to_owned(),
+            }
+        );
+        assert_eq!(
+            slice_display_cols(&plain, out.regions[0].col, out.regions[0].width),
+            expected_model,
+            "{style:?} nerd={nerd} model region"
+        );
+        assert_eq!(
+            out.regions[1].action,
+            HitRegionAction::SlashCommand {
+                command: "/effort".to_owned(),
+            }
+        );
+        assert_eq!(
+            slice_display_cols(&plain, out.regions[1].col, out.regions[1].width),
+            expected_effort,
+            "{style:?} nerd={nerd} effort region"
+        );
+
+        let mut narrow = input;
+        narrow.width = narrow_width;
+        let narrow_out = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let narrow_plain = strip_ansi(&narrow_out.lines[0]);
+        assert!(
+            narrow_plain.starts_with(expected_narrow_prefix),
+            "{style:?} narrow: plain={narrow_plain:?}"
+        );
+        assert!(
+            !narrow_plain.contains("high"),
+            "{style:?} narrow should drop effort"
+        );
+        assert_eq!(narrow_out.regions.len(), 1, "{style:?} narrow");
+        assert_eq!(
+            narrow_out.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/model".to_owned(),
+            }
+        );
+    }
+}
+
 pub(super) fn sample_input() -> StatusLineInput {
     StatusLineInput {
         cwd: String::new(),

@@ -46,7 +46,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "clear-screen",
-        "Redraw screen and hide earlier turns (keeps history)",
+        "Hide earlier turns while keeping history",
         Some("[turns]"),
         CommandExecution::Immediate,
         handle_clear_screen_command,
@@ -152,7 +152,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "resume",
-        "Resume another session (or open searchable session picker)",
+        "Resume a session or open the session picker",
         Some("[id]"),
         CommandExecution::Queued,
         handle_resume_command,

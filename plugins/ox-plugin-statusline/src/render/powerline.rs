@@ -1,12 +1,21 @@
 //! Powerline-style statusline renderer.
 
+use unicode_width::UnicodeWidthStr as _;
+
 use super::{
     BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, Side,
     render_bar, render_label_spans, render_text_segment,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
 use crate::config::{StatusLineConfig, StatusLineRow};
-use crate::protocol::ResolvedTheme;
+use crate::protocol::{HitRegionAction, ResolvedTheme};
+
+struct PowerlinePiece<'a> {
+    spans: Vec<StyledSpan>,
+    pill: Style,
+    action: Option<&'a HitRegionAction>,
+    is_plain: bool,
+}
 
 pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,
@@ -20,11 +29,8 @@ pub(super) fn render_powerline_bar(
         ((">", ">"), ("<", "<"))
     };
     let layout = BarLayout {
-        available: usize::from(ctx.width),
         sep_width: 0,
         min_gap: 1,
-        leading_pad: false,
-        trailing_pad: 0,
         gap_style: theme.status_bar,
         pad_fill: Some(theme.status_bar),
     };
@@ -34,15 +40,26 @@ pub(super) fn render_powerline_bar(
         layout,
         |segment| {
             let (label, compact_label, payload) = render_text_segment(segment, config, ctx, theme)?;
-            let overhead = if payload.is_plain { 1 } else { 3 };
+            let base_overhead = if payload.is_plain { 1 } else { 3 };
+            let secondary_overhead = payload
+                .secondary
+                .as_ref()
+                .map_or(0, |sec| 3 + sec.label.width());
             Some(CollectedSlot {
                 label,
                 compact_label,
-                overhead,
+                overhead: base_overhead + secondary_overhead,
                 payload,
             })
         },
-        |_| false,
+        |slot| {
+            if slot.payload.secondary.take().is_some() {
+                slot.overhead = if slot.payload.is_plain { 1 } else { 3 };
+                true
+            } else {
+                false
+            }
+        },
         |slots, side| {
             let (chevron, thin_chevron) = match side {
                 Side::Left => left_chevrons,
@@ -60,17 +77,50 @@ fn build_powerline_side(
     thin_chevron: &'static str,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
-    let mut bar = RenderedBar::default();
-    for (idx, slot) in slots.iter().enumerate() {
+    let mut pieces = Vec::with_capacity(slots.len() + 1);
+    for slot in slots {
         if slot.payload.is_plain {
             let plain_style = theme.status_bar.patch(slot.payload.style);
-            let content_spans = render_label_spans(
-                &slot.label,
-                &slot.payload.ansi_spans,
-                plain_style,
-                slot.payload.override_style,
-            );
-            bar.push_region(slot.action.as_ref(), |bar| match side {
+            pieces.push(PowerlinePiece {
+                spans: render_label_spans(
+                    &slot.label,
+                    &slot.payload.ansi_spans,
+                    plain_style,
+                    slot.payload.override_style,
+                ),
+                pill: theme.status_bar,
+                action: slot.action.as_ref(),
+                is_plain: true,
+            });
+            continue;
+        }
+        let pill = slot_pill_style(slot, theme);
+        pieces.push(PowerlinePiece {
+            spans: build_powerline_content(slot, pill, theme),
+            pill,
+            action: slot.action.as_ref(),
+            is_plain: false,
+        });
+        if let Some(secondary) = &slot.payload.secondary {
+            let sec_pill = neutral_powerline_pill(theme);
+            let mut sec_style = sec_pill;
+            if let Some(bg) = sec_pill.bg {
+                sec_style = sec_style.fg(contrast_fg_for(bg, theme.status_bar.fg));
+            }
+            pieces.push(PowerlinePiece {
+                spans: vec![StyledSpan::styled(secondary.label.clone(), sec_style)],
+                pill: sec_pill,
+                action: secondary.action.as_ref(),
+                is_plain: false,
+            });
+        }
+    }
+
+    let mut bar = RenderedBar::default();
+    for (idx, piece) in pieces.iter().enumerate() {
+        if piece.is_plain {
+            let content_spans = piece.spans.clone();
+            bar.push_region(piece.action, |bar| match side {
                 Side::Left => {
                     bar.push_span(StyledSpan::styled(" ", theme.status_bar));
                     bar.extend_spans(content_spans);
@@ -82,12 +132,10 @@ fn build_powerline_side(
             });
             continue;
         }
-        let pill = slot_pill_style(slot, theme);
+        let pill = piece.pill;
         let neighbor = match side {
-            Side::Left => slots.get(idx + 1).map(|next| slot_pill_style(next, theme)),
-            Side::Right => idx
-                .checked_sub(1)
-                .map(|prev| slot_pill_style(&slots[prev], theme)),
+            Side::Left => pieces.get(idx + 1).map(|next| next.pill),
+            Side::Right => idx.checked_sub(1).map(|prev| pieces[prev].pill),
         }
         .unwrap_or(theme.status_bar);
         let cap = if pill.bg == neighbor.bg {
@@ -99,9 +147,9 @@ fn build_powerline_side(
         } else {
             StyledSpan::styled(chevron, chevron_style(pill, neighbor))
         };
-        let content_spans = build_powerline_content(slot, pill, theme);
+        let content_spans = piece.spans.clone();
         let push_segment = |bar: &mut RenderedBar| {
-            bar.push_region(slot.action.as_ref(), |bar| {
+            bar.push_region(piece.action, |bar| {
                 bar.push_span(StyledSpan::styled(" ", pill));
                 bar.extend_spans(content_spans);
                 bar.push_span(StyledSpan::styled(" ", pill));
@@ -120,6 +168,14 @@ fn build_powerline_side(
         }
     }
     bar
+}
+
+fn neutral_powerline_pill(theme: &ResolvedTheme) -> Style {
+    let mut pill = theme.status_bar;
+    if let Some(bg) = theme.border.fg {
+        pill = pill.bg(bg);
+    }
+    pill
 }
 
 fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -> Style {

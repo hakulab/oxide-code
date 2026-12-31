@@ -4,7 +4,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    context_usage_icon, format_cost_label, format_dir_label, format_git_parts, format_mode_label,
+    format_context_label, format_cost_label, format_dir_label, format_git_parts, format_mode_label,
     format_view_hint, has_explicit_color, mode_accent_style, render_bar, render_label_spans,
     resolve_command_segment, resolve_context_usage, resolved_segment_override,
     transparent_bar_style,
@@ -39,11 +39,8 @@ pub(super) fn render_pill_bar(
     theme: &ResolvedTheme,
 ) -> RenderedBar {
     let layout = BarLayout {
-        available: usize::from(ctx.width),
         sep_width: 1,
         min_gap: 1,
-        leading_pad: false,
-        trailing_pad: 0,
         gap_style: transparent_bar_style(theme),
         pad_fill: None,
     };
@@ -202,29 +199,13 @@ fn render_pill_context(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> (String, Option<Color>, Style) {
-    match resolve_context_usage(thresholds, ctx, theme) {
-        ContextUsage::Percent { pct, tier_style } => {
-            let label = if ctx.ascii {
-                format!("{pct}%")
-            } else {
-                let icon = context_usage_icon(pct, ctx.nerd);
-                format!("{icon} {pct}%")
-            };
-            let (bg, style) = accent_pill_style(tier_style, false, theme);
-            (label, bg, style)
-        }
-        ContextUsage::Tokens(used) => {
-            let label = if ctx.ascii {
-                used
-            } else {
-                let pct = if ctx.used_tokens == 0 { 0 } else { 50 };
-                let icon = context_usage_icon(pct, ctx.nerd);
-                format!("{icon} {used}")
-            };
-            let (bg, style) = neutral_pill_style(theme);
-            (label, bg, style)
-        }
-    }
+    let usage = resolve_context_usage(thresholds, ctx, theme);
+    let label = format_context_label(&usage, ctx, "");
+    let (bg, style) = match usage {
+        ContextUsage::Percent { tier_style, .. } => accent_pill_style(tier_style, false, theme),
+        ContextUsage::Tokens(_) => neutral_pill_style(theme),
+    };
+    (label, bg, style)
 }
 
 fn render_pill_expanded(

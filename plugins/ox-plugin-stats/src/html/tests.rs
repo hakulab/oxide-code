@@ -38,7 +38,7 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
     );
 
     assert!(html.contains(r#"<span class="range-badge">Last 30 Days</span>"#));
-    assert!(html.contains("Window: Last 30 Days"));
+    assert!(html.contains("<span>Window: Last 30 Days</span>"));
     assert!(html.contains("12 turns recorded"));
     assert!(html.contains("240.0K"));
     assert!(html.contains("$1.2500"));
