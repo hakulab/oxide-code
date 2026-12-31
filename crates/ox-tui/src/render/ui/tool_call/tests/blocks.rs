@@ -1479,3 +1479,77 @@ fn whitespace_subagent_output_and_empty_hunk_diff_stay_consistent_across_states(
         "empty-hunk diff must fall back to raw diff lines: {diff_lines:?}"
     );
 }
+
+#[test]
+fn narrow_code_and_diff_blocks_preserve_cjk_when_body_width_is_prefix_plus_one() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ok_status = ToolCallStatus::Ok(String::new());
+
+    // For a 1-digit line number (`1`), `prefix_w` is 4 (`1 │ ` for code and `1 + ` for diff),
+    // and the inline gutter is 2 columns (`│ `), so `width = 7` gives `body_width = 5 = prefix_w + 1`.
+    let narrow_ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 7,
+            theme: &theme,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 7,
+        ascii: false,
+        now: Instant::now(),
+    };
+
+    let code_display = ToolDisplay::default().with_block(DisplayBlock::Code {
+        title: None,
+        lang: None,
+        content: "你好".into(),
+        start_line: Some(1),
+        truncated: false,
+        omitted_lines: None,
+    });
+    let code_call = ToolCallView {
+        display: Some(&code_display),
+        ..default_call("read", "", &ok_status)
+    };
+    let mut code_out = Vec::new();
+    _ = render_tool_call(&mut code_out, code_call, narrow_ctx);
+    let code_text = code_out
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        code_text.contains('你') && code_text.contains('好'),
+        "narrow code block must not drop 2-column CJK chars:\n{code_text}"
+    );
+
+    let diff_display = ToolDisplay::default().with_block(DisplayBlock::Diff {
+        path: None,
+        lang: None,
+        start_line: Some(1),
+        additions: Some(1),
+        deletions: Some(0),
+        content: "@@ -0,0 +1,1 @@\n+你好".into(),
+        old_text: None,
+        new_text: None,
+        truncated: false,
+        omitted_lines: None,
+    });
+    let diff_call = ToolCallView {
+        display: Some(&diff_display),
+        ..default_call("edit", "", &ok_status)
+    };
+    let mut diff_out = Vec::new();
+    _ = render_tool_call(&mut diff_out, diff_call, narrow_ctx);
+    let diff_text = diff_out
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        diff_text.contains('你') && diff_text.contains('好'),
+        "narrow diff block must not drop 2-column CJK chars:\n{diff_text}"
+    );
+}

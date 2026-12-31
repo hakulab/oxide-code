@@ -67,6 +67,26 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> St
     out
 }
 
+pub(crate) fn truncate_left_to_width(text: &str, max_width: usize, ascii: bool) -> String {
+    let text = crate::sanitize_body_line(text);
+    if text.width() <= max_width {
+        return text.into_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+
+    let ellipsis = ellipsis_for_width(max_width, ascii);
+    let ellipsis_width = ellipsis.width();
+    let target = max_width.saturating_sub(ellipsis_width);
+    if target == 0 {
+        return ellipsis.to_owned();
+    }
+
+    let suffix = fit_grapheme_suffix(text.as_ref(), target);
+    format!("{ellipsis}{suffix}")
+}
+
 pub(crate) fn truncate_spans_to_width(
     spans: Vec<Span<'static>>,
     max_width: usize,
@@ -148,6 +168,35 @@ fn fit_grapheme_prefix(text: &str, max_width: usize) -> String {
         }
     }
     out
+}
+
+fn fit_grapheme_suffix(text: &str, max_width: usize) -> String {
+    let span = Span::raw(text);
+    let graphemes: Vec<&str> = span
+        .styled_graphemes(Style::default())
+        .map(|g| g.symbol)
+        .collect();
+    let mut start = graphemes.len();
+    let mut used = 0usize;
+    let mut ascii_only = true;
+    for idx in (0..graphemes.len()).rev() {
+        let sym = graphemes[idx];
+        if ascii_only && sym.is_ascii() {
+            let sym_w = sym.len();
+            if used + sym_w > max_width {
+                break;
+            }
+            used += sym_w;
+            start = idx;
+        } else {
+            ascii_only = false;
+            if graphemes[idx..].concat().width() > max_width {
+                break;
+            }
+            start = idx;
+        }
+    }
+    graphemes[start..].concat()
 }
 
 pub(crate) const fn ellipsis_str(ascii: bool) -> &'static str {
@@ -550,8 +599,9 @@ mod tests {
 
     use super::{
         WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, spans_width,
-        truncate_spans_to_width, truncate_spans_with_ellipsis, truncate_to_width, wrap_line,
-        wrap_lines, wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
+        truncate_left_to_width, truncate_spans_to_width, truncate_spans_with_ellipsis,
+        truncate_to_width, wrap_line, wrap_lines, wrap_markdown_lines, wrap_owned_line,
+        wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -1288,5 +1338,35 @@ mod tests {
                 Span::styled("…", ellipsis_style),
             ]
         );
+    }
+
+    #[test]
+    fn truncate_left_to_width_preserves_grapheme_clusters_and_vs16_widths() {
+        let nfd = "src/cafe\u{0301}.rs";
+        assert_eq!(truncate_left_to_width(nfd, 8, false), "…cafe\u{0301}.rs");
+        assert_eq!(truncate_left_to_width(nfd, 5, false), "…e\u{0301}.rs");
+        // Width 4 leaves 3 columns after `…`, so `e\u{0301}` must be dropped as a whole grapheme.
+        assert_eq!(truncate_left_to_width(nfd, 4, false), "….rs");
+        assert!(!truncate_left_to_width(nfd, 4, false).contains('\u{0301}'));
+
+        let emoji = "dir/⚠️a.rs";
+        assert_eq!(truncate_left_to_width(emoji, 7, false), "…⚠️a.rs");
+        // Width 6 leaves 5 columns after `…`, so 2-column `⚠️` + 4-column `a.rs` cannot fit.
+        let clipped_emoji = truncate_left_to_width(emoji, 6, false);
+        assert_eq!(clipped_emoji, "…a.rs");
+        assert!(clipped_emoji.width() <= 6);
+
+        for width in 0..=12 {
+            for ascii in [false, true] {
+                assert!(
+                    truncate_left_to_width(nfd, width, ascii).width() <= width,
+                    "nfd width {width} ascii={ascii}"
+                );
+                assert!(
+                    truncate_left_to_width(emoji, width, ascii).width() <= width,
+                    "emoji width {width} ascii={ascii}"
+                );
+            }
+        }
     }
 }

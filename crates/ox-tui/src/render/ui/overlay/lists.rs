@@ -511,30 +511,9 @@ fn render_searchable_list_overlay<T>(
     hits: &mut HitMap,
 ) {
     let total_items = spec.items.len();
-    let max_visible = usize::from(MAX_OVERLAY_ITEMS);
-    let clamped_selected = spec.selected.min(total_items.saturating_sub(1));
-    let range = if total_items == 0 {
-        0..0
-    } else {
-        visible_window(total_items, clamped_selected, max_visible)
-    };
     let content_rows = list_content_rows(total_items, spec.details.len(), spec.filterable);
     let pad_y = list_vertical_padding(content_rows, area.height);
-    let border_budget = usize::from(area.width.saturating_sub(2));
-    let title = format_overlay_title(spec.title, "", border_budget, spec.ascii);
-    let indicator =
-        list_position_indicator(clamped_selected, range.clone(), total_items, spec.ascii);
-    let block = apply_overlay_footer(
-        overlay_block_padded(title, ctx.theme.chrome.border_focused, spec.ascii, pad_y),
-        spec.hint,
-        indicator.as_deref(),
-        border_budget,
-        ctx.theme.chrome.muted,
-        ctx.theme.chrome.muted,
-        spec.ascii,
-    );
-    let inner = block.inner(area);
-    hits.push_selectable(inner);
+    let inner_rows = usize::from(area.height.saturating_sub(2 + pad_y * 2));
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let (mut lines, cursor_col) = if spec.filterable {
         let (bar_lines, col) = search_bar_lines(
@@ -551,12 +530,37 @@ fn render_searchable_list_overlay<T>(
         (Vec::new(), None)
     };
     let header_rows = lines.len();
-    if spec.items.is_empty() {
-        lines.push(Line::from(Span::styled(
-            truncate_to_width(spec.empty_label, inner_width, spec.ascii),
-            ctx.theme.chrome.muted,
-        )));
+    let item_rows = inner_rows.saturating_sub(header_rows);
+    let max_visible = usize::from(MAX_OVERLAY_ITEMS).min(item_rows.max(1));
+    let clamped_selected = spec.selected.min(total_items.saturating_sub(1));
+    let range = if total_items == 0 || item_rows == 0 {
+        0..0
     } else {
+        visible_window(total_items, clamped_selected, max_visible)
+    };
+    let border_budget = usize::from(area.width.saturating_sub(2));
+    let title = format_overlay_title(spec.title, "", border_budget, spec.ascii);
+    let indicator =
+        list_position_indicator(clamped_selected, range.clone(), total_items, spec.ascii);
+    let block = apply_overlay_footer(
+        overlay_block_padded(title, ctx.theme.chrome.border_focused, spec.ascii, pad_y),
+        spec.hint,
+        indicator.as_deref(),
+        border_budget,
+        ctx.theme.chrome.muted,
+        ctx.theme.chrome.muted,
+        spec.ascii,
+    );
+    let inner = block.inner(area);
+    hits.push_selectable(inner);
+    if spec.items.is_empty() {
+        if item_rows > 0 {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(spec.empty_label, inner_width, spec.ascii),
+                ctx.theme.chrome.muted,
+            )));
+        }
+    } else if !range.is_empty() {
         let start = range.start;
         let visible = &spec.items[range];
         let gutter_width = if spec.filterable {

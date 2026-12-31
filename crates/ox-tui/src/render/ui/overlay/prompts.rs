@@ -145,9 +145,12 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     hits.push_selectable(inner);
 
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
-    let footer_rows = rule_rows + 1 + view.button_rows.len();
-    let available_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
+    let footer = prompt_footer_layout(
+        usize::from(inner.height),
+        view.button_rows.len(),
+        view.session_rule.is_some(),
+    );
+    let available_body_rows = usize::from(inner.height).saturating_sub(footer.rows);
     let (pinned_lines, body_lines) = if view.pinned_lines.is_empty()
         || view.pinned_lines.len() + MIN_SCROLLABLE_ARG_ROWS <= available_body_rows
     {
@@ -194,11 +197,17 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
             .skip(usize::from(clamped_scroll))
             .take(visible_body_rows),
     );
-    if let Some(rule) = view.session_rule {
-        lines.push(Line::default());
+    if footer.show_rule
+        && let Some(rule) = view.session_rule
+    {
+        if footer.show_rule_spacer {
+            lines.push(Line::default());
+        }
         lines.push(session_rule_line(rule, content_width, ctx, ascii));
     }
-    lines.push(Line::default());
+    if footer.show_button_spacer {
+        lines.push(Line::default());
+    }
     append_button_rows(
         &mut lines,
         PromptButtons {
@@ -228,6 +237,35 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
                 ascii,
             },
         );
+    }
+}
+
+struct PromptFooterLayout {
+    show_rule: bool,
+    show_rule_spacer: bool,
+    show_button_spacer: bool,
+    rows: usize,
+}
+
+const fn prompt_footer_layout(
+    inner_height: usize,
+    button_rows: usize,
+    has_session_rule: bool,
+) -> PromptFooterLayout {
+    let extra_rows = inner_height.saturating_sub(button_rows);
+    let show_rule = has_session_rule && extra_rows >= 1;
+    let remaining_after_rule = extra_rows.saturating_sub(show_rule as usize);
+    let show_button_spacer = remaining_after_rule >= 1;
+    let show_rule_spacer = show_rule && remaining_after_rule >= 2;
+    let rows = button_rows
+        + (show_rule as usize)
+        + (show_button_spacer as usize)
+        + (show_rule_spacer as usize);
+    PromptFooterLayout {
+        show_rule,
+        show_rule_spacer,
+        show_button_spacer,
+        rows,
     }
 }
 
