@@ -8,16 +8,16 @@ on:
       - '.github/workflows/ci.yml'
       - '.github/workflows/release.yml'
       - 'about.toml'
-      - 'LICENSE'
-      - 'licenses/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
       - 'flake.lock'
+      - 'LICENSE'
+      - 'licenses/**'
       - 'nix/checks/bundled-resources.nu'
+      - 'packages/**'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
-      - 'packages/**'
   workflow_dispatch:
     inputs:
       notes:

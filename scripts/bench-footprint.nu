@@ -155,10 +155,7 @@ def measure-pty-idle-rss [
   wait_sec: int = 2
 ]: nothing -> oneof<float, nothing> {
   let probe = ($SCRIPT_DIR | path join "lib/measure-pty-idle-rss.sh")
-  let result = (
-    ^$probe ($wait_sec | into string) $binary ...$args
-    | complete
-  )
+  let result = (^$probe ($wait_sec | into string) $binary ...$args | complete)
   if $result.exit_code != 0 {
     if ($result.stderr | is-not-empty) {
       print --stderr --no-newline $result.stderr
@@ -494,10 +491,8 @@ def run-capture [
     try {
       if $cwd != null {
         cd $cwd
-        ^$cmd ...$args | complete
-      } else {
-        ^$cmd ...$args | complete
       }
+      ^$cmd ...$args | complete
     } catch {
       return null
     }
@@ -606,7 +601,7 @@ def main [
       }
     }
   } finally {
-    rm --recursive --force $bench_dir
+    rm -rf $bench_dir
   }
 
   if $compare {

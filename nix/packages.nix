@@ -11,6 +11,8 @@
   externalResourcePackages ? { },
 }:
 let
+  inherit (pkgs) lib;
+
   mkPackage =
     {
       pname,
@@ -32,19 +34,18 @@ let
         "-p"
         pname
       ];
-      nativeBuildInputs =
-        pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ] ++ nativeBuildInputs;
+      nativeBuildInputs = lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ] ++ nativeBuildInputs;
       # Tests run in CI via cargo test.
       doCheck = false;
       meta = {
         inherit description;
         homepage = "https://github.com/hakulab/oxide-code";
-        license = pkgs.lib.licenses.mit;
+        license = lib.licenses.mit;
         mainProgram = pname;
       };
     };
 
-  plugins = import ./plugins.nix pkgs.lib;
+  plugins = import ./plugins.nix lib;
 
   extraBuildInputs = {
     ox-plugin-auth-openai = [ pkgs.aws-lc ];
@@ -59,17 +60,17 @@ let
       pkgs.aws-lc
       pkgs.sqlite
     ];
-    nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+    nativeBuildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       pkgs.makeBinaryWrapper
     ];
-    postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      wrapProgram $out/bin/ox --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}
+    postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      wrapProgram $out/bin/ox --suffix PATH : ${lib.makeBinPath [ pkgs.bubblewrap ]}
     '';
   };
 
-  workspacePlugins = pkgs.lib.filterAttrs (_: plugin: !plugin.external) plugins;
+  workspacePlugins = lib.filterAttrs (_: plugin: !plugin.external) plugins;
 
-  workspacePluginPackages = pkgs.lib.mapAttrs (
+  workspacePluginPackages = lib.mapAttrs (
     pname: plugin:
     mkPackage {
       inherit pname;
@@ -82,14 +83,14 @@ let
 
   ox-resources =
     let
-      esc = pkgs.lib.escapeShellArg;
+      esc = lib.escapeShellArg;
       resourcePackages = {
-        default = pkgs.lib.cleanSource ../packages/default;
+        default = lib.cleanSource ../packages/default;
       }
       // externalResourcePackages;
       packageNames = builtins.attrNames resourcePackages;
-      installCommands = pkgs.lib.concatStringsSep "\n" (
-        pkgs.lib.mapAttrsToList (name: path: ''
+      installCommands = lib.concatStringsSep "\n" (
+        lib.mapAttrsToList (name: path: ''
           cp -r ${esc path} "$out/share/ox/packages/"${esc name}
           test -f "$out/share/ox/packages/"${esc name}/package.toml
         '') resourcePackages
@@ -99,12 +100,12 @@ let
       {
         passthru = {
           inherit packageNames;
-          packages = pkgs.lib.genAttrs packageNames (name: "${ox-resources}/share/ox/packages/${name}");
+          packages = lib.genAttrs packageNames (name: "${ox-resources}/share/ox/packages/${name}");
         };
         meta = {
           description = "Bundled official resource packages for oxide-code";
           homepage = "https://github.com/hakulab/oxide-code";
-          license = pkgs.lib.licenses.mit;
+          license = lib.licenses.mit;
         };
       }
       ''

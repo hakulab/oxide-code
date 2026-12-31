@@ -5,6 +5,7 @@
 use std/assert
 use ./bench-footprint.nu [parse-exec-target]
 
+# Run unit tests for `parse-exec-target`.
 def main []: nothing -> nothing {
   let cases = [
     {
