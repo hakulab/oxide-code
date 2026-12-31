@@ -12,7 +12,7 @@ use ox_plugin_stats::{
     render_html_report,
 };
 
-const FIXED_NOW_MS: i64 = 1_766_394_000_000;
+const FIXED_NOW_MS: i64 = 1_797_930_000_000;
 
 fn main() -> ExitCode {
     let out_path = match parse_output_path(env::args_os().skip(1)) {
@@ -99,8 +99,8 @@ fn preview_report() -> StatsReport {
         daily_trends,
         current_streak_days: 15,
         longest_streak_days: 20,
-        peak_day: Some(("2025-12-08".to_owned(), 264_200)),
-        favorite_model: Some(("acme-pro-4".to_owned(), 53.0)),
+        peak_day: Some(("2026-12-08".to_owned(), 264_200)),
+        favorite_model: Some(("claude-opus-5-6".to_owned(), 53.0)),
         tools,
     }
 }
@@ -108,7 +108,7 @@ fn preview_report() -> StatsReport {
 fn preview_models() -> Vec<ModelUsageSummary> {
     vec![
         ModelUsageSummary {
-            model: "acme-pro-4".to_owned(),
+            model: "claude-opus-5-6".to_owned(),
             turns: 112,
             error_turns: 1,
             share_pct: 53.0,
@@ -124,7 +124,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             priced_turns: 112,
         },
         ModelUsageSummary {
-            model: "acme-coder-5".to_owned(),
+            model: "gpt-6.3-astra".to_owned(),
             turns: 68,
             error_turns: 2,
             share_pct: 27.2,
@@ -140,7 +140,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             priced_turns: 68,
         },
         ModelUsageSummary {
-            model: "acme-fast-3".to_owned(),
+            model: "gemini-4-neon".to_owned(),
             turns: 42,
             error_turns: 1,
             share_pct: 15.0,
@@ -156,7 +156,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             priced_turns: 42,
         },
         ModelUsageSummary {
-            model: "local-llama-3.3".to_owned(),
+            model: "local-qwen3-coder".to_owned(),
             turns: 14,
             error_turns: 0,
             share_pct: 4.8,
@@ -177,22 +177,37 @@ fn preview_models() -> Vec<ModelUsageSummary> {
 fn preview_providers() -> Vec<ProviderUsageSummary> {
     vec![
         ProviderUsageSummary {
-            provider: "acme-cloud".to_owned(),
-            turns: 180,
-            error_turns: 3,
-            share_pct: 80.2,
-            input_tokens: 651_000,
-            output_tokens: 200_000,
-            cache_read_tokens: 2_000_000,
-            cache_write_tokens: 239_000,
-            cache_hit_pct: Some(69.2),
-            output_tps: Some(50.3),
-            avg_duration_ms: Some(1_870.0),
-            cost_micros: Some(3_973_600),
-            priced_turns: 180,
+            provider: "anthropic".to_owned(),
+            turns: 112,
+            error_turns: 1,
+            share_pct: 53.0,
+            input_tokens: 430_000,
+            output_tokens: 132_000,
+            cache_read_tokens: 1_320_000,
+            cache_write_tokens: 158_000,
+            cache_hit_pct: Some(69.7),
+            output_tps: Some(52.4),
+            avg_duration_ms: Some(1_980.0),
+            cost_micros: Some(2_550_100),
+            priced_turns: 112,
         },
         ProviderUsageSummary {
-            provider: "synth-ai".to_owned(),
+            provider: "openai".to_owned(),
+            turns: 68,
+            error_turns: 2,
+            share_pct: 27.2,
+            input_tokens: 221_000,
+            output_tokens: 68_000,
+            cache_read_tokens: 680_000,
+            cache_write_tokens: 81_000,
+            cache_hit_pct: Some(68.7),
+            output_tps: Some(46.8),
+            avg_duration_ms: Some(1_690.0),
+            cost_micros: Some(1_423_500),
+            priced_turns: 68,
+        },
+        ProviderUsageSummary {
+            provider: "google".to_owned(),
             turns: 42,
             error_turns: 1,
             share_pct: 15.0,
@@ -207,7 +222,7 @@ fn preview_providers() -> Vec<ProviderUsageSummary> {
             priced_turns: 42,
         },
         ProviderUsageSummary {
-            provider: "local-llama".to_owned(),
+            provider: "local".to_owned(),
             turns: 14,
             error_turns: 0,
             share_pct: 4.8,
@@ -461,31 +476,31 @@ fn preview_tools() -> Vec<ToolUsageSummary> {
 
 fn preview_daily_trends() -> Vec<DailyTrendPoint> {
     const SAMPLES: [(&str, u64, u64, u64, u64, i64, f64); 25] = [
-        ("2025-11-24", 18_200, 5_600, 46_000, 7_200, 98_000, 64.4),
-        ("2025-11-25", 24_500, 7_100, 63_000, 9_400, 134_000, 65.0),
-        ("2025-11-26", 39_000, 12_200, 124_000, 14_800, 248_000, 69.7),
-        ("2025-11-27", 45_200, 14_100, 142_000, 16_500, 292_000, 69.7),
-        ("2025-11-28", 21_000, 6_400, 58_000, 8_100, 126_000, 66.6),
-        ("2025-11-30", 33_400, 10_200, 104_000, 12_200, 214_000, 69.5),
-        ("2025-12-01", 41_800, 12_900, 132_000, 15_100, 268_000, 69.9),
-        ("2025-12-02", 29_600, 8_900, 84_000, 10_800, 179_000, 67.5),
-        ("2025-12-03", 19_400, 6_100, 54_000, 7_600, 118_000, 66.7),
-        ("2025-12-04", 46_100, 14_600, 149_000, 16_900, 304_000, 70.3),
-        ("2025-12-05", 37_500, 11_400, 118_000, 13_600, 238_000, 69.8),
-        ("2025-12-07", 26_200, 8_100, 79_000, 9_800, 162_000, 68.7),
-        ("2025-12-08", 52_400, 16_800, 176_000, 19_000, 342_000, 71.1),
-        ("2025-12-09", 31_800, 9_500, 98_000, 11_400, 198_000, 69.4),
-        ("2025-12-10", 22_400, 6_900, 67_000, 8_500, 141_000, 68.4),
-        ("2025-12-11", 34_900, 10_700, 111_000, 12_800, 224_000, 69.9),
-        ("2025-12-12", 42_100, 13_100, 136_000, 15_400, 276_000, 70.3),
-        ("2025-12-14", 27_600, 8_400, 86_000, 10_200, 174_000, 69.5),
-        ("2025-12-15", 38_400, 11_800, 125_000, 14_100, 252_000, 70.4),
-        ("2025-12-16", 29_100, 9_000, 91_000, 10_900, 186_000, 69.5),
-        ("2025-12-17", 44_600, 13_800, 147_000, 16_200, 294_000, 70.7),
-        ("2025-12-18", 35_200, 10_900, 115_000, 12_900, 228_000, 70.5),
-        ("2025-12-19", 47_800, 15_100, 158_000, 17_400, 316_000, 70.8),
-        ("2025-12-21", 30_400, 9_400, 96_000, 11_200, 194_000, 69.8),
-        ("2025-12-22", 25_800, 7_900, 81_000, 9_600, 164_000, 69.6),
+        ("2026-11-24", 18_200, 5_600, 46_000, 7_200, 98_000, 64.4),
+        ("2026-11-25", 24_500, 7_100, 63_000, 9_400, 134_000, 65.0),
+        ("2026-11-26", 39_000, 12_200, 124_000, 14_800, 248_000, 69.7),
+        ("2026-11-27", 45_200, 14_100, 142_000, 16_500, 292_000, 69.7),
+        ("2026-11-28", 21_000, 6_400, 58_000, 8_100, 126_000, 66.6),
+        ("2026-11-30", 33_400, 10_200, 104_000, 12_200, 214_000, 69.5),
+        ("2026-12-01", 41_800, 12_900, 132_000, 15_100, 268_000, 69.9),
+        ("2026-12-02", 29_600, 8_900, 84_000, 10_800, 179_000, 67.5),
+        ("2026-12-03", 19_400, 6_100, 54_000, 7_600, 118_000, 66.7),
+        ("2026-12-04", 46_100, 14_600, 149_000, 16_900, 304_000, 70.3),
+        ("2026-12-05", 37_500, 11_400, 118_000, 13_600, 238_000, 69.8),
+        ("2026-12-07", 26_200, 8_100, 79_000, 9_800, 162_000, 68.7),
+        ("2026-12-08", 52_400, 16_800, 176_000, 19_000, 342_000, 71.1),
+        ("2026-12-09", 31_800, 9_500, 98_000, 11_400, 198_000, 69.4),
+        ("2026-12-10", 22_400, 6_900, 67_000, 8_500, 141_000, 68.4),
+        ("2026-12-11", 34_900, 10_700, 111_000, 12_800, 224_000, 69.9),
+        ("2026-12-12", 42_100, 13_100, 136_000, 15_400, 276_000, 70.3),
+        ("2026-12-14", 27_600, 8_400, 86_000, 10_200, 174_000, 69.5),
+        ("2026-12-15", 38_400, 11_800, 125_000, 14_100, 252_000, 70.4),
+        ("2026-12-16", 29_100, 9_000, 91_000, 10_900, 186_000, 69.5),
+        ("2026-12-17", 44_600, 13_800, 147_000, 16_200, 294_000, 70.7),
+        ("2026-12-18", 35_200, 10_900, 115_000, 12_900, 228_000, 70.5),
+        ("2026-12-19", 47_800, 15_100, 158_000, 17_400, 316_000, 70.8),
+        ("2026-12-21", 30_400, 9_400, 96_000, 11_200, 194_000, 69.8),
+        ("2026-12-22", 25_800, 7_900, 81_000, 9_600, 164_000, 69.6),
     ];
 
     SAMPLES
@@ -546,9 +561,9 @@ fn format_heatmap_date(day_index: usize) -> String {
     for (month, count) in MONTH_DAYS {
         if rem < count {
             let day = if month == 7 { 8 + rem } else { 1 + rem };
-            return format!("2025-{month:02}-{day:02}");
+            return format!("2026-{month:02}-{day:02}");
         }
         rem -= count;
     }
-    "2025-12-22".to_owned()
+    "2026-12-22".to_owned()
 }

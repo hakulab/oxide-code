@@ -84,31 +84,31 @@ fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
     pill      ascii   plan  : |[Test Model] [Plan] [21%]|
     pill      ascii   manual: |[Test Model] [Manual] [21%]|
     pill      ascii   yolo  : |[Test Model] [! YOLO] [21%]|
-    plain     unicode none  : | Test Model · Ctx: 21%|
-    plain     unicode auto  : | Test Model · Auto · Ctx: 21%|
-    plain     unicode plan  : | Test Model · Plan · Ctx: 21%|
-    plain     unicode manual: | Test Model · Manual · Ctx: 21%|
-    plain     unicode yolo  : | Test Model · ⚠ YOLO · Ctx: 21%|
-    plain     nerd    none  : | Test Model · Ctx: 21%|
-    plain     nerd    auto  : | Test Model · Auto · Ctx: 21%|
-    plain     nerd    plan  : | Test Model · Plan · Ctx: 21%|
-    plain     nerd    manual: | Test Model · Manual · Ctx: 21%|
-    plain     nerd    yolo  : | Test Model · ⚠ YOLO · Ctx: 21%|
-    plain     ascii   none  : | Test Model · Ctx: 21%|
-    plain     ascii   auto  : | Test Model · Auto · Ctx: 21%|
-    plain     ascii   plan  : | Test Model · Plan · Ctx: 21%|
-    plain     ascii   manual: | Test Model · Manual · Ctx: 21%|
-    plain     ascii   yolo  : | Test Model · ! YOLO · Ctx: 21%|
-    powerline unicode none  : | Test Model > Ctx: 21% >                                |
-    powerline unicode auto  : | Test Model > Auto > Ctx: 21% >                         |
-    powerline unicode plan  : | Test Model > Plan > Ctx: 21% >                         |
-    powerline unicode manual: | Test Model > Manual > Ctx: 21% >                       |
-    powerline unicode yolo  : | Test Model > ⚠ YOLO > Ctx: 21% >                       |
-    powerline nerd    none  : | Test Model \u{e0b0} Ctx: 21% \u{e0b0}                                |
-    powerline nerd    auto  : | Test Model \u{e0b0} Auto \u{e0b0} Ctx: 21% \u{e0b0}                         |
-    powerline nerd    plan  : | Test Model \u{e0b1} Plan \u{e0b0} Ctx: 21% \u{e0b0}                         |
-    powerline nerd    manual: | Test Model \u{e0b0} Manual \u{e0b0} Ctx: 21% \u{e0b0}                       |
-    powerline nerd    yolo  : | Test Model \u{e0b0} ⚠ YOLO \u{e0b0} Ctx: 21% \u{e0b0}                       |
+    plain     unicode none  : |Test Model · ◔ 21%|
+    plain     unicode auto  : |Test Model · Auto · ◔ 21%|
+    plain     unicode plan  : |Test Model · Plan · ◔ 21%|
+    plain     unicode manual: |Test Model · Manual · ◔ 21%|
+    plain     unicode yolo  : |Test Model · ⚠ YOLO · ◔ 21%|
+    plain     nerd    none  : |Test Model · \u{f0a9f} 21%|
+    plain     nerd    auto  : |Test Model · Auto · \u{f0a9f} 21%|
+    plain     nerd    plan  : |Test Model · Plan · \u{f0a9f} 21%|
+    plain     nerd    manual: |Test Model · Manual · \u{f0a9f} 21%|
+    plain     nerd    yolo  : |Test Model · ⚠ YOLO · \u{f0a9f} 21%|
+    plain     ascii   none  : |Test Model · Ctx: 21%|
+    plain     ascii   auto  : |Test Model · Auto · Ctx: 21%|
+    plain     ascii   plan  : |Test Model · Plan · Ctx: 21%|
+    plain     ascii   manual: |Test Model · Manual · Ctx: 21%|
+    plain     ascii   yolo  : |Test Model · ! YOLO · Ctx: 21%|
+    powerline unicode none  : | Test Model > ◔ 21% >                                   |
+    powerline unicode auto  : | Test Model > Auto > ◔ 21% >                            |
+    powerline unicode plan  : | Test Model > Plan > ◔ 21% >                            |
+    powerline unicode manual: | Test Model > Manual > ◔ 21% >                          |
+    powerline unicode yolo  : | Test Model > ⚠ YOLO > ◔ 21% >                          |
+    powerline nerd    none  : | Test Model \u{e0b0} \u{f0a9f} 21% \u{e0b0}                                   |
+    powerline nerd    auto  : | Test Model \u{e0b0} Auto \u{e0b0} \u{f0a9f} 21% \u{e0b0}                            |
+    powerline nerd    plan  : | Test Model \u{e0b1} Plan \u{e0b0} \u{f0a9f} 21% \u{e0b0}                            |
+    powerline nerd    manual: | Test Model \u{e0b0} Manual \u{e0b0} \u{f0a9f} 21% \u{e0b0}                          |
+    powerline nerd    yolo  : | Test Model \u{e0b0} ⚠ YOLO \u{e0b0} \u{f0a9f} 21% \u{e0b0}                          |
     powerline ascii   none  : | Test Model > Ctx: 21% >                                |
     powerline ascii   auto  : | Test Model > Auto > Ctx: 21% >                         |
     powerline ascii   plan  : | Test Model > Plan > Ctx: 21% >                         |
@@ -138,7 +138,7 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     let mut input = sample_input();
     input.status = "tool:bash".to_owned();
 
-    let matrix = [47_u16, 46, 36, 29, 18, 10]
+    let matrix = [42_u16, 41, 31, 24, 16, 8]
         .into_iter()
         .map(|width| {
             let mut framed = input.clone();
@@ -153,12 +153,12 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     assert_snapshot!(
         matrix,
         @"
-    47: | Test Model · bash · Ctx: 21% · main  EXPANDED|
-    46: | Test Model · bash · Ctx: 21% · main|
-    36: | Test Model · bash · Ctx: 21%|
-    29: | Test Model · bash|
-    18: | Test Model|
-    10: | Test Mo…|
+    42: |Test Model · bash · ◔ 21% · main  EXPANDED|
+    41: |Test Model · bash · ◔ 21% · main|
+    31: |Test Model · bash · ◔ 21%|
+    24: |Test Model · bash|
+    16: |Test Model|
+     8: |Test Mo…|
     "
     );
 }
@@ -228,13 +228,13 @@ fn narrow_width_preserves_mode_over_context_and_yolo_over_model() {
     assert_snapshot!(
         format!("{plan_matrix}\n{yolo_matrix}\nexplicit 14: |{explicit_plain}|"),
         @"
-    plan 30: | Test Model · Plan · Ctx: 21%|
-    plan 20: | Test Model · Plan|
-    plan 14: | Test Model|
-    yolo 32: | Test Model · ⚠ YOLO · Ctx: 21%|
-    yolo 22: | Test Model · ⚠ YOLO|
-    yolo 14: | ⚠ YOLO|
-    explicit 14: | Test Model|
+    plan 30: |Test Model · Plan · ◔ 21%|
+    plan 20: |Test Model · Plan|
+    plan 14: |Test Model|
+    yolo 32: |Test Model · ⚠ YOLO · ◔ 21%|
+    yolo 22: |Test Model · ⚠ YOLO|
+    yolo 14: |⚠ YOLO|
+    explicit 14: |Test Model|
     "
     );
 }
@@ -257,7 +257,7 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     let mut input = sample_input();
     input.model.display_name = Some("ModelA".to_owned());
 
-    let matrix = [36_u16, 35, 24, 17]
+    let matrix = [31_u16, 30, 22, 15]
         .into_iter()
         .map(|width| {
             let mut framed = input.clone();
@@ -272,10 +272,10 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     assert_snapshot!(
         matrix,
         @"
-    36: | ModelA · Ctx: 21%  feat · EXPANDED|
-    35: | ModelA            feat · EXPANDED|
-    24: | ModelA        EXPANDED|
-    17: |        EXPANDED|
+    31: |ModelA · ◔ 21%  feat · EXPANDED|
+    30: |ModelA         feat · EXPANDED|
+    22: |ModelA        EXPANDED|
+    15: |       EXPANDED|
     "
     );
 }
@@ -305,7 +305,7 @@ fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
     .with_style(StatusLineStyle::Plain);
 
     let input = sample_input();
-    let matrix = [26_u16, 25, 18, 12]
+    let matrix = [24_u16, 23, 16, 10]
         .into_iter()
         .map(|width| {
             let mut framed = input.clone();
@@ -320,10 +320,10 @@ fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
     assert_snapshot!(
         matrix,
         @"
-    26: | AAAA · BBBB  CCCC · DDDD|
-    25: | AAAA · BBBB        CCCC|
-    18: | AAAA · BBBB|
-    12: | AAAA|
+    24: |AAAA · BBBB  CCCC · DDDD|
+    23: |AAAA · BBBB        CCCC|
+    16: |AAAA · BBBB|
+    10: |AAAA|
     "
     );
 }
@@ -461,8 +461,8 @@ fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
 
     for (style, expected) in [
         (StatusLineStyle::Pill, " ◔ 21% "),
-        (StatusLineStyle::Plain, "Ctx: 21%"),
-        (StatusLineStyle::Powerline, " Ctx: 21% "),
+        (StatusLineStyle::Plain, "◔ 21%"),
+        (StatusLineStyle::Powerline, " ◔ 21% "),
     ] {
         let left_cfg = StatusLineConfig::default().with_style(style);
         assert_context_region(
@@ -504,8 +504,8 @@ fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
 fn context_hit_region_aligns_after_preceding_right_segment() {
     for (style, expected_slice) in [
         (StatusLineStyle::Pill, " ◔ 21% "),
-        (StatusLineStyle::Plain, "Ctx: 21%"),
-        (StatusLineStyle::Powerline, " Ctx: 21% "),
+        (StatusLineStyle::Plain, "◔ 21%"),
+        (StatusLineStyle::Powerline, " ◔ 21% "),
     ] {
         let cfg = StatusLineConfig::with_segments(
             vec![StatusSegment::model()],
@@ -523,8 +523,8 @@ fn context_hit_region_aligns_after_double_width_cjk_model_name() {
 
     for (style, expected_col, expected_width, expected_slice) in [
         (StatusLineStyle::Pill, 11, 7, " ◔ 21% "),
-        (StatusLineStyle::Plain, 12, 8, "Ctx: 21%"),
-        (StatusLineStyle::Powerline, 11, 10, " Ctx: 21% "),
+        (StatusLineStyle::Plain, 11, 5, "◔ 21%"),
+        (StatusLineStyle::Powerline, 11, 7, " ◔ 21% "),
     ] {
         let cfg = StatusLineConfig::with_segments(
             vec![
@@ -551,9 +551,9 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
     input.glyphs.status_separator = "\x1b[35m\t|\n\x1b[0m".to_owned();
 
     for (style, expected_col, expected_width, expected_slice) in [
-        (StatusLineStyle::Plain, 22, 8, "Ctx: 21%"),
+        (StatusLineStyle::Plain, 21, 5, "◔ 21%"),
         (StatusLineStyle::Pill, 25, 7, " ◔ 21% "),
-        (StatusLineStyle::Powerline, 23, 10, " Ctx: 21% "),
+        (StatusLineStyle::Powerline, 23, 7, " ◔ 21% "),
     ] {
         let cfg = StatusLineConfig::with_segments(
             vec![
@@ -579,7 +579,7 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
         );
         if style == StatusLineStyle::Plain {
             assert!(
-                plain.starts_with(" Test Model |run cmd |Ctx: 21%"),
+                plain.starts_with("Test Model |run cmd |◔ 21%"),
                 "plain={plain:?}"
             );
         }
@@ -653,11 +653,11 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
     pill      unicode: | oxide-code   main +1 !1 ↑2↓1   Test Model   ◔ 21%   $0.42                         EXPANDED |
     pill      nerd   : |\u{e0b6}\u{f024b} oxide-code\u{e0b4} \u{e0b6}\u{e0a0} main +1 !1 ↑2↓1\u{e0b4} \u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4} \u{e0b6}$0.42\u{e0b4}                   \u{e0b6}EXPANDED\u{e0b4}|
     pill      ascii  : |[oxide-code] [main +1 !1 >2<1] [Test Model] [21%] [$0.42]                         [EXPANDED]|
-    plain     unicode: | oxide-code · main +1 !1 ↑2↓1 · Test Model · Ctx: 21% · $0.42                      EXPANDED|
-    plain     nerd   : | \u{f024b} oxide-code · \u{e0a0} main +1 !1 ↑2↓1 · Test Model · Ctx: 21% · $0.42                  EXPANDED|
-    plain     ascii  : | oxide-code · main +1 !1 >2<1 · Test Model · Ctx: 21% · $0.42                      EXPANDED|
-    powerline unicode: | oxide-code > main +1 !1 ↑2↓1 > Test Model > Ctx: 21% > $0.42 >                  < EXPANDED |
-    powerline nerd   : | \u{f024b} oxide-code \u{e0b1} \u{e0a0} main +1 !1 ↑2↓1 \u{e0b0} Test Model \u{e0b0} Ctx: 21% \u{e0b0} $0.42 \u{e0b0}              \u{e0b2} EXPANDED |
+    plain     unicode: |oxide-code · main +1 !1 ↑2↓1 · Test Model · ◔ 21% · $0.42                           EXPANDED|
+    plain     nerd   : |\u{f024b} oxide-code · \u{e0a0} main +1 !1 ↑2↓1 · Test Model · \u{f0a9f} 21% · $0.42                       EXPANDED|
+    plain     ascii  : |oxide-code · main +1 !1 >2<1 · Test Model · Ctx: 21% · $0.42                        EXPANDED|
+    powerline unicode: | oxide-code > main +1 !1 ↑2↓1 > Test Model > ◔ 21% > $0.42 >                     < EXPANDED |
+    powerline nerd   : | \u{f024b} oxide-code \u{e0b1} \u{e0a0} main +1 !1 ↑2↓1 \u{e0b0} Test Model \u{e0b0} \u{f0a9f} 21% \u{e0b0} $0.42 \u{e0b0}                 \u{e0b2} EXPANDED |
     powerline ascii  : | oxide-code > main +1 !1 >2<1 > Test Model > Ctx: 21% > $0.42 >                  < EXPANDED |
     "
     );
@@ -1021,7 +1021,7 @@ fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
             Some("alpha3"),
             false,
             false,
-            " wt:alpha3",
+            "wt:alpha3",
         ),
         (
             "matching branch tail",
@@ -1029,7 +1029,7 @@ fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
             Some("alpha3"),
             false,
             false,
-            " wt:feat/alpha3",
+            "wt:feat/alpha3",
         ),
         (
             "differing unicode",
@@ -1037,7 +1037,7 @@ fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
             Some("alpha3"),
             false,
             false,
-            " wt:alpha3 · main",
+            "wt:alpha3 · main",
         ),
         (
             "differing nerd",
@@ -1045,7 +1045,7 @@ fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
             Some("alpha3"),
             true,
             false,
-            " \u{f062c} alpha3 · main",
+            "\u{f062c} alpha3 · main",
         ),
         (
             "differing ascii",
@@ -1053,7 +1053,7 @@ fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
             Some("alpha3"),
             false,
             true,
-            " wt:alpha3 | main",
+            "wt:alpha3 | main",
         ),
     ];
 
@@ -1460,13 +1460,212 @@ fn session_and_today_cost_degrades_to_compact_session_label_before_ellipsis() {
             "{style:?} should drop Today cleanly without ellipsis: {plain:?}"
         );
 
-        // Even narrower width (6 cols) falls back to ellipsis truncation on the compact label.
-        narrow.width = 6;
+        // Even narrower width (4 cols) falls back to ellipsis truncation on the compact label.
+        narrow.width = 4;
         let very_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
         let very_narrow_plain = strip_ansi(&very_narrow.lines[0]);
         assert!(
             very_narrow_plain.contains('…'),
             "{style:?} should ellipsis-truncate when compact label also overflows: {very_narrow_plain:?}"
+        );
+    }
+}
+
+#[test]
+fn context_without_window_formats_raw_tokens_across_styles_and_glyphs() {
+    let cases = [
+        (StatusLineStyle::Pill, None, 0, false, false, " ○ 0k "),
+        (
+            StatusLineStyle::Pill,
+            Some(0),
+            12_000,
+            false,
+            false,
+            " ◑ 12k ",
+        ),
+        (
+            StatusLineStyle::Pill,
+            None,
+            1_500,
+            true,
+            false,
+            "\u{e0b6}\u{f0aa1} 1.5k\u{e0b4}",
+        ),
+        (StatusLineStyle::Pill, None, 12_500, false, true, "[12k]"),
+        (StatusLineStyle::Plain, None, 0, false, false, "○ 0k"),
+        (
+            StatusLineStyle::Plain,
+            Some(0),
+            12_000,
+            false,
+            false,
+            "◑ 12k",
+        ),
+        (StatusLineStyle::Plain, None, 0, true, false, "\u{f0130} 0k"),
+        (
+            StatusLineStyle::Plain,
+            None,
+            1_500,
+            true,
+            false,
+            "\u{f0aa1} 1.5k",
+        ),
+        (
+            StatusLineStyle::Plain,
+            None,
+            12_500,
+            false,
+            true,
+            "Ctx: 12k",
+        ),
+        (StatusLineStyle::Powerline, None, 0, false, false, " ○ 0k >"),
+        (
+            StatusLineStyle::Powerline,
+            Some(0),
+            12_000,
+            false,
+            false,
+            " ◑ 12k >",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            None,
+            1_500,
+            true,
+            false,
+            " \u{f0aa1} 1.5k \u{e0b0}",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            None,
+            12_500,
+            false,
+            true,
+            " Ctx: 12k >",
+        ),
+    ];
+
+    for (style, window_size, used_tokens, nerd, ascii, expected) in cases {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::context()], vec![])
+            .with_style(style);
+        let mut input = sample_input();
+        input.context.window_size = window_size;
+        input.context.used_tokens = used_tokens;
+        input.glyphs.nerd = nerd;
+        input.glyphs.ascii = ascii;
+        input.width = 24;
+
+        let plain = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
+        if style == StatusLineStyle::Powerline {
+            assert!(
+                plain.starts_with(expected),
+                "style={style:?} window={window_size:?} tokens={used_tokens} nerd={nerd} ascii={ascii}: plain={plain:?}"
+            );
+        } else {
+            assert_eq!(
+                plain, expected,
+                "style={style:?} window={window_size:?} tokens={used_tokens} nerd={nerd} ascii={ascii}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reasoning_effort_renders_with_hit_region_and_drops_when_narrow_in_plain_and_powerline() {
+    let cases = [
+        (
+            StatusLineStyle::Plain,
+            false,
+            "Test Model high",
+            "Test Model",
+            "high",
+            12_u16,
+            "Test Model",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            false,
+            " Test Model > high >",
+            " Test Model ",
+            " high ",
+            16_u16,
+            " Test Model >",
+        ),
+        (
+            StatusLineStyle::Powerline,
+            true,
+            " Test Model \u{e0b0} high \u{e0b0}",
+            " Test Model ",
+            " high ",
+            16_u16,
+            " Test Model \u{e0b0}",
+        ),
+    ];
+
+    for (
+        style,
+        nerd,
+        expected_prefix,
+        expected_model,
+        expected_effort,
+        narrow_width,
+        expected_narrow_prefix,
+    ) in cases
+    {
+        let cfg =
+            StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]).with_style(style);
+        let mut input = sample_input();
+        input.glyphs.nerd = nerd;
+        input.reasoning_effort = Some("high".to_owned());
+
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        let plain = strip_ansi(&out.lines[0]);
+        assert!(
+            plain.starts_with(expected_prefix),
+            "{style:?} nerd={nerd}: plain={plain:?}"
+        );
+        assert_eq!(out.regions.len(), 2, "{style:?} nerd={nerd}");
+        assert_eq!(
+            out.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/model".to_owned(),
+            }
+        );
+        assert_eq!(
+            slice_display_cols(&plain, out.regions[0].col, out.regions[0].width),
+            expected_model,
+            "{style:?} nerd={nerd} model region"
+        );
+        assert_eq!(
+            out.regions[1].action,
+            HitRegionAction::SlashCommand {
+                command: "/effort".to_owned(),
+            }
+        );
+        assert_eq!(
+            slice_display_cols(&plain, out.regions[1].col, out.regions[1].width),
+            expected_effort,
+            "{style:?} nerd={nerd} effort region"
+        );
+
+        let mut narrow = input;
+        narrow.width = narrow_width;
+        let narrow_out = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let narrow_plain = strip_ansi(&narrow_out.lines[0]);
+        assert!(
+            narrow_plain.starts_with(expected_narrow_prefix),
+            "{style:?} narrow: plain={narrow_plain:?}"
+        );
+        assert!(
+            !narrow_plain.contains("high"),
+            "{style:?} narrow should drop effort"
+        );
+        assert_eq!(narrow_out.regions.len(), 1, "{style:?} narrow");
+        assert_eq!(
+            narrow_out.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/model".to_owned(),
+            }
         );
     }
 }

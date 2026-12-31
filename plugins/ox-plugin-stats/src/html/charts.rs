@@ -184,8 +184,7 @@ fn render_tokens_chart(trends: &[DailyTrendPoint]) -> Html {
         div class="chart-card" {
             h3 class="chart-title" { "Daily token volume" }
             p class="chart-takeaway" {
-                "Peak day " (peak.date) " reached " (format_tokens(peak.total_tokens()))
-                " tokens (axis starts at 0)."
+                "Peak day " (peak.date) ": " (format_tokens(peak.total_tokens())) " tokens."
             }
             div class="chart-legend" {
                 @for series in TOKEN_SERIES {
@@ -317,7 +316,7 @@ fn render_line_chart(config: &LineChartConfig<'_>) -> Html {
         div class="chart-card" {
             h3 class="chart-title" { (config.title) }
             p class="chart-takeaway" {
-                "Latest (" (latest.date) "): " ((config.format_value)(latest.value))
+                "Latest " (latest.date) ": " ((config.format_value)(latest.value))
                 " across " (config.points.len()) " days."
             }
             (render_line_svg(config))

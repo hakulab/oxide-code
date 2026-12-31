@@ -468,13 +468,13 @@ fn command_trigger_candidates() -> Vec<TriggerCandidate> {
         TriggerCandidate {
             label: "clear-screen".to_owned(),
             insert_text: "/clear-screen".to_owned(),
-            description: "Redraw screen and hide earlier turns (keeps history)".to_owned(),
+            description: "Hide earlier turns while keeping history".to_owned(),
             source_tag: "[cmd]",
         },
         TriggerCandidate {
             label: "resume".to_owned(),
             insert_text: "/resume".to_owned(),
-            description: "Resume another session (or open searchable session picker)".to_owned(),
+            description: "Resume a session or open the session picker".to_owned(),
             source_tag: "[cmd]",
         },
     ]

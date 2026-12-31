@@ -317,11 +317,8 @@ enum Side {
 
 #[derive(Clone, Copy)]
 struct BarLayout {
-    available: usize,
     sep_width: usize,
     min_gap: usize,
-    leading_pad: bool,
-    trailing_pad: usize,
     gap_style: Style,
     pad_fill: Option<Style>,
 }
@@ -396,11 +393,17 @@ impl RenderedBar {
     }
 }
 
+struct SecondarySegment {
+    label: String,
+    action: Option<HitRegionAction>,
+}
+
 struct RenderedSegment {
     style: Style,
     semantic_bg: Option<Color>,
     override_style: Option<Style>,
     ansi_spans: Vec<StyledSpan>,
+    secondary: Option<SecondarySegment>,
     is_plain: bool,
 }
 
@@ -420,7 +423,6 @@ struct FitBudget {
 #[derive(Clone, Copy)]
 struct RightAlignOpts {
     width: u16,
-    trailing_pad: usize,
     min_gap: usize,
     gap_style: Style,
 }
@@ -456,7 +458,7 @@ fn render_bar<T>(
         &mut left_slots,
         &mut right_slots,
         FitBudget {
-            available: layout.available,
+            available: usize::from(ctx.width),
             sep_width: layout.sep_width,
             min_gap: layout.min_gap,
             ascii: ctx.ascii,
@@ -476,9 +478,6 @@ fn render_bar<T>(
         layout.min_gap
     };
     let mut bar = RenderedBar::default();
-    if layout.leading_pad {
-        bar.push_span(StyledSpan::styled(" ", layout.gap_style));
-    }
     bar.append(left);
 
     append_right_aligned(
@@ -486,7 +485,6 @@ fn render_bar<T>(
         right,
         RightAlignOpts {
             width: ctx.width,
-            trailing_pad: layout.trailing_pad,
             min_gap,
             gap_style: layout.gap_style,
         },
@@ -644,10 +642,7 @@ fn append_right_aligned(bar: &mut RenderedBar, right: RenderedBar, opts: RightAl
         return;
     }
     let total = usize::from(opts.width);
-    let pad = total
-        .saturating_sub(bar.width)
-        .saturating_sub(right.width)
-        .saturating_sub(opts.trailing_pad);
+    let pad = total.saturating_sub(bar.width).saturating_sub(right.width);
     let gap_len = pad.max(opts.min_gap);
     if gap_len > 0 {
         bar.push_span(StyledSpan::styled(" ".repeat(gap_len), opts.gap_style));
@@ -718,21 +713,13 @@ fn render_text_segment(
         }
 
         StatusSegmentKind::Context => {
-            match resolve_context_usage(config.context_thresholds, ctx, theme) {
-                ContextUsage::Percent { pct, tier_style } => (
-                    format!("Ctx: {pct}%"),
-                    tier_style,
-                    Vec::new(),
-                    tier_style.fg,
-                    false,
-                ),
-                ContextUsage::Tokens(used) => (
-                    format!("Ctx: {used}"),
-                    theme.status_bar,
-                    Vec::new(),
-                    None,
-                    false,
-                ),
+            let usage = resolve_context_usage(config.context_thresholds, ctx, theme);
+            let label = format_context_label(&usage, ctx, "Ctx: ");
+            match usage {
+                ContextUsage::Percent { tier_style, .. } => {
+                    (label, tier_style, Vec::new(), tier_style.fg, false)
+                }
+                ContextUsage::Tokens(_) => (label, theme.status_bar, Vec::new(), None, false),
             }
         }
 
@@ -762,6 +749,15 @@ fn render_text_segment(
         Some(ov) => default_style.patch(ov),
         None => default_style,
     };
+    let secondary = match segment.kind {
+        StatusSegmentKind::Model => ctx.reasoning_effort.map(|effort| SecondarySegment {
+            label: effort.to_owned(),
+            action: Some(HitRegionAction::SlashCommand {
+                command: "/effort".to_owned(),
+            }),
+        }),
+        _ => None,
+    };
     Some((
         label,
         compact_label,
@@ -770,6 +766,7 @@ fn render_text_segment(
             semantic_bg,
             override_style,
             ansi_spans,
+            secondary,
             is_plain,
         },
     ))
@@ -1104,6 +1101,56 @@ const fn context_tier_style(
         theme.tool_running
     } else {
         theme.tool_ok
+    }
+}
+
+fn format_context_label(
+    usage: &ContextUsage,
+    ctx: &RenderContext<'_>,
+    ascii_prefix: &str,
+) -> String {
+    match usage {
+        ContextUsage::Percent { pct, .. } => {
+            if ctx.ascii {
+                format!("{ascii_prefix}{pct}%")
+            } else {
+                let icon = context_usage_icon(*pct, ctx.nerd);
+                format!("{icon} {pct}%")
+            }
+        }
+        ContextUsage::Tokens(used) => {
+            if ctx.ascii {
+                format!("{ascii_prefix}{used}")
+            } else {
+                let pct = if ctx.used_tokens == 0 { 0 } else { 50 };
+                let icon = context_usage_icon(pct, ctx.nerd);
+                format!("{icon} {used}")
+            }
+        }
+    }
+}
+
+const fn context_usage_icon(pct: u64, nerd: bool) -> &'static str {
+    if nerd {
+        match pct {
+            0..6 => "\u{f0130}",
+            6..19 => "\u{f0a9e}",
+            19..31 => "\u{f0a9f}",
+            31..44 => "\u{f0aa0}",
+            44..56 => "\u{f0aa1}",
+            56..69 => "\u{f0aa2}",
+            69..81 => "\u{f0aa3}",
+            81..94 => "\u{f0aa4}",
+            94.. => "\u{f0aa5}",
+        }
+    } else {
+        match pct {
+            0..12 => "○",
+            12..37 => "◔",
+            37..62 => "◑",
+            62..87 => "◕",
+            87.. => "●",
+        }
     }
 }
 

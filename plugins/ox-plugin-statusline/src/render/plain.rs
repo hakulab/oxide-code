@@ -18,11 +18,8 @@ pub(super) fn render_plain_bar(
 ) -> RenderedBar {
     let bar_style = transparent_bar_style(theme);
     let layout = BarLayout {
-        available: usize::from(ctx.width).saturating_sub(2),
         sep_width: ctx.separator.width(),
         min_gap: 2,
-        leading_pad: true,
-        trailing_pad: 1,
         gap_style: bar_style,
         pad_fill: None,
     };
@@ -32,14 +29,25 @@ pub(super) fn render_plain_bar(
         layout,
         |segment| {
             let (label, compact_label, payload) = render_text_segment(segment, config, ctx, theme)?;
+            let overhead = payload
+                .secondary
+                .as_ref()
+                .map_or(0, |sec| 1 + sec.label.width());
             Some(CollectedSlot {
                 label,
                 compact_label,
-                overhead: 0,
+                overhead,
                 payload,
             })
         },
-        |_| false,
+        |slot| {
+            if slot.payload.secondary.take().is_some() {
+                slot.overhead = 0;
+                true
+            } else {
+                false
+            }
+        },
         |slots, _side| build_plain_side(slots, ctx, theme),
     )
 }
@@ -75,6 +83,13 @@ fn build_plain_side(
         bar.push_region(slot.action.as_ref(), |bar| {
             bar.extend_spans(label_spans);
         });
+        if let Some(secondary) = &payload.secondary {
+            let secondary_style = bar_style.patch(theme.muted);
+            bar.push_span(StyledSpan::styled(" ", bar_style));
+            bar.push_region(secondary.action.as_ref(), |bar| {
+                bar.push_span(StyledSpan::styled(secondary.label.clone(), secondary_style));
+            });
+        }
     }
     bar
 }
@@ -108,10 +123,10 @@ mod tests {
 
         let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
         let plain = strip_ansi(&line);
-        assert_eq!(plain.width(), 49);
+        assert_eq!(plain.width(), 50);
         assert_snapshot!(
             plain,
-            @" Test Model · Ctx: 21% · bash            EXPANDED"
+            @"Test Model · ◔ 21% · bash                 EXPANDED"
         );
 
         let spans = parse_ansi_spans(&line);

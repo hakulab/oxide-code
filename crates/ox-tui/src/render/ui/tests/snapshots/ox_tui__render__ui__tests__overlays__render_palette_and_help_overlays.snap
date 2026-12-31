@@ -18,7 +18,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │ ›  /archive       Archive the current session and start a new session                  │
 │    /btw           Ask an ephemeral read-only side question without changing history    │
 │    /clear         Clear the transcript and start a new session                         │
-│    /clear-screen  Redraw screen and hide earlier turns (keeps history)                 │
+│    /clear-screen  Hide earlier turns while keeping history                             │
 │    /compact       Compact conversation history ([focus])                               │
 │    /context       Show current context window token breakdown                          │
 │                                                                                        │

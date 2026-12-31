@@ -67,17 +67,17 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 
 ![Comparison of pill, plain, and powerline statusline styles](../../docs/assets/plugins/statusline-styles.webp)
 
-| Style       | Description                                                                                                                                                           |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pill`      | Default. Badge chips with theme-derived backgrounds and 1-cell Unicode icons (rounded caps with the `nerd` preset, padded chips on plain Unicode, `[` / `]` in ASCII) |
-| `plain`     | Minimal transparent-background segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels                                           |
-| `powerline` | Semantic segment backgrounds joined by chevron transitions with the `nerd` preset (falling back to `>` / `<` on plain Unicode and ASCII)                              |
+| Style       | Description                                                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pill`      | Default. Badge chips with theme-derived backgrounds and 1-cell Unicode icons (rounded caps with the `nerd` preset, padded chips on plain Unicode, `[` / `]` in ASCII)                              |
+| `plain`     | Minimal transparent-background segments aligned flush with the terminal edges, using an accent model label, 1-cell context usage icons (`Ctx: <pct>%` in ASCII), and configured `status_separator` |
+| `powerline` | Semantic segment backgrounds with 1-cell context usage icons (`Ctx: <pct>%` in ASCII), joined by chevron transitions with the `nerd` preset (`>` / `<` on plain Unicode and ASCII)                 |
 
 ### Segments
 
 | Segment    | Default priority        | Description                                                                                                                                                                                                             |
 | ---------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`    | `100`                   | Active model display name or wire model identifier (clickable in the TUI to open `/model`, pairing with an `/effort` secondary chip in `pill` style when reasoning effort is set)                                       |
+| `model`    | `100`                   | Active model display name or wire model identifier (clickable in the TUI to open `/model`, pairing with an `/effort` indicator across `pill`, `plain`, and `powerline` when reasoning effort is set)                    |
 | `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                                                                                                                                         |
 | `dir`      | `80`                    | Working directory formatted per `[statusline.dir]` (clickable in the TUI to open `/resume`)                                                                                                                             |
 | `git`      | `70`                    | Git branch, worktree indicator, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` (clickable in the TUI to open `/diff`)            |
@@ -116,7 +116,7 @@ The `git` segment renders multi-span colors across `pill`, `plain`, and `powerli
 When a row overflows the available width:
 
 - Whole segments drop from lowest to highest `priority`, breaking ties by dropping `right` before `left` (rightmost first).
-- If a single segment still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model`, and a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating.
+- If a single segment still overflows, a composite `model` + `effort` segment drops its secondary `effort` indicator before truncating `model`, and a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating.
 - Any remaining segment truncates with an ellipsis or hides if its chrome does not fit.
 
 ## Shared Daemon Architecture

@@ -86,10 +86,10 @@ fn render_hourly_card(by_hour: &[HourlyActivity], peak_hour: Option<u8>) -> Html
 
     render_rhythm_card(&RhythmCardConfig {
         svg_id: "rhythm-hour-chart",
-        title: "Activity by hour of day (local time, 00-23)",
+        title: "Hourly activity (local time)",
         empty_text: "No hourly activity recorded in this timeframe.",
         peak_prefix: "Peak hour",
-        fallback_takeaway: "Hourly token distribution across local hours 00-23 (axis starts at 0).",
+        fallback_takeaway: "Hourly token distribution across local hours 00-23.",
         desc_prefix: "Bar chart of local hourly activity from 00 to 23.",
         disclosure_caption: "Activity by local hour of day",
         bucket_header: "Hour (local)",
@@ -114,10 +114,10 @@ fn render_weekday_card(by_weekday: &[WeekdayActivity], peak_weekday: Option<u8>)
 
     render_rhythm_card(&RhythmCardConfig {
         svg_id: "rhythm-weekday-chart",
-        title: "Activity by day of week (Mon-Sun)",
+        title: "Activity by weekday",
         empty_text: "No weekday activity recorded in this timeframe.",
         peak_prefix: "Peak day",
-        fallback_takeaway: "Activity distribution from Monday through Sunday (axis starts at 0).",
+        fallback_takeaway: "Activity distribution from Monday through Sunday.",
         desc_prefix: "Bar chart of activity by day of week from Mon to Sun.",
         disclosure_caption: "Activity by day of week",
         bucket_header: "Day",
@@ -140,7 +140,7 @@ fn render_rhythm_card(config: &RhythmCardConfig<'_>) -> Html {
     let peak = config.buckets.iter().find(|b| b.is_peak);
     let takeaway = match peak {
         Some(entry) => format!(
-            "{} {} reached {} tokens across {} (axis starts at 0).",
+            "{} {} reached {} tokens across {}.",
             config.peak_prefix,
             entry.label,
             format_tokens(entry.tokens),
