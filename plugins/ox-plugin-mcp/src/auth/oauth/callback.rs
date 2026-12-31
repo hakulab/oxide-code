@@ -116,10 +116,9 @@ fn handle_callback_request(
         .is_some_and(|received| constant_time_eq(received.as_bytes(), expected_state.as_bytes()));
     if !state_valid {
         respond_html(request, 400, "Invalid state parameter.");
-        if error.is_some() {
-            return Ok(CallbackOutcome::Ignore);
-        }
-        return Err(OAuthError::StateMismatch);
+        // Ignore missing or mismatched state requests so local probes or browser reloads
+        // cannot abort an in-flight login attempt.
+        return Ok(CallbackOutcome::Ignore);
     }
 
     if let Some(err_code) = error {

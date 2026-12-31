@@ -58,9 +58,6 @@ pub(crate) enum OAuthError {
     /// Authorization server returned an error in the callback query string.
     #[error("OAuth authorization denied: {0}")]
     AuthorizationDenied(String),
-    /// Callback `state` parameter did not match the generated CSRF token.
-    #[error("OAuth callback state mismatch (possible CSRF)")]
-    StateMismatch,
     /// Loopback callback timed out waiting for user authorization.
     #[error("OAuth authorization timed out after {timeout_secs}s")]
     Timeout {

@@ -72,6 +72,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let runtime: Arc<Mutex<Option<RunningEngine>>> = Arc::new(Mutex::new(None));
+    let init_lock: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
     let runtime_dispatch = Arc::clone(&runtime);
 
     let result = serve_ndjson_bidirectional(
@@ -86,16 +87,21 @@ where
             let params = req.params.unwrap_or(Value::Null);
 
             match req.method.as_str() {
-                "initialize" => match handle_initialize(
-                    params,
-                    workspace.clone(),
-                    &runtime_dispatch,
-                    &clock,
-                    peer,
-                ) {
-                    Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
-                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
-                },
+                "initialize" => {
+                    let workspace = workspace.clone();
+                    let runtime = Arc::clone(&runtime_dispatch);
+                    let init_lock = Arc::clone(&init_lock);
+                    let clock = Arc::clone(&clock);
+                    let peer = peer.clone();
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        match handle_initialize(params, workspace, runtime, init_lock, clock, peer)
+                            .await
+                        {
+                            Ok(manifest) => Response::ok_serialize(id, &manifest),
+                            Err(err) => Response::err(id, err),
+                        }
+                    }))
+                }
 
                 "command/list" => {
                     let list = CommandListResult {
@@ -104,15 +110,25 @@ where
                     ConcurrentAction::Reply(Response::ok_serialize(id, &list))
                 }
 
-                "command/invoke" => match handle_command_invoke(params, &runtime_dispatch) {
-                    Ok(output) => ConcurrentAction::Reply(Response::ok_serialize(id, &output)),
-                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
-                },
+                "command/invoke" => {
+                    let runtime = Arc::clone(&runtime_dispatch);
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        match handle_command_invoke(params, runtime).await {
+                            Ok(output) => Response::ok_serialize(id, &output),
+                            Err(err) => Response::err(id, err),
+                        }
+                    }))
+                }
 
-                "tool/call" => match handle_tool_call_rpc(params, &runtime_dispatch) {
-                    Ok(output) => ConcurrentAction::Reply(Response::ok_serialize(id, &output)),
-                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
-                },
+                "tool/call" => {
+                    let runtime = Arc::clone(&runtime_dispatch);
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        match handle_tool_call_rpc(params, runtime).await {
+                            Ok(output) => Response::ok_serialize(id, &output),
+                            Err(err) => Response::err(id, err),
+                        }
+                    }))
+                }
 
                 "shutdown" => {
                     if let Some(running) = lock_unpoisoned(&runtime_dispatch).as_ref() {
@@ -145,12 +161,13 @@ fn resolve_engine_workspace(scope_env: Option<&str>, cwd: Option<PathBuf>) -> Op
     cwd.map(|dir| canonicalize_best_effort_string(&dir))
 }
 
-fn handle_initialize(
+async fn handle_initialize(
     params: Value,
     workspace: Option<String>,
-    runtime: &Mutex<Option<RunningEngine>>,
-    clock: &Arc<dyn Clock>,
-    peer: &PeerHandle,
+    runtime: Arc<Mutex<Option<RunningEngine>>>,
+    init_lock: Arc<tokio::sync::Mutex<()>>,
+    clock: Arc<dyn Clock>,
+    peer: PeerHandle,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams<Option<PluginConfig>> =
         parse_optional_params("initialize", params)?;
@@ -158,32 +175,37 @@ fn handle_initialize(
     let store_path = resolve_store_path(cfg.store_path.as_deref())
         .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
 
-    // Cancel any previous timer loop before loading and spawning the replacement so two loops
-    // never race on the store or standing_state notifications.
-    let prior_active_count = {
-        let mut slot = lock_unpoisoned(runtime);
-        if let Some(prev) = slot.take() {
-            let count = prev.engine.last_reported_active_count();
-            prev.cancel.cancel();
-            count
-        } else {
-            0
-        }
+    let _init_guard = init_lock.lock().await;
+
+    // Stop and join any previous timer loop before loading and spawning the replacement so two
+    // loops never race on the store or standing_state notifications.
+    let prior_engine = lock_unpoisoned(&runtime).take();
+    let prior_active_count = if let Some(prev) = prior_engine {
+        let engine = Arc::clone(&prev.engine);
+        _ = prev.stop().await;
+        engine.last_reported_active_count()
+    } else {
+        0
     };
 
-    let engine = ScheduleEngine::load_with_workspace(
-        store_path,
-        workspace,
-        Arc::clone(clock),
-        Arc::new(peer.clone()),
-        prior_active_count,
-    )
+    let peer_for_load = Arc::new(peer);
+    let engine = tokio::task::spawn_blocking(move || {
+        ScheduleEngine::load_with_workspace(
+            store_path,
+            workspace,
+            clock,
+            peer_for_load,
+            prior_active_count,
+        )
+    })
+    .await
+    .map_err(|err| RpcError::internal_error(format!("initialize task failed: {err}")))?
     .map_err(|err| RpcError::internal_error(format!("{err:#}")))?;
 
     let cancel = CancellationToken::new();
     let handle = engine.spawn_loop(cancel.clone());
 
-    _ = lock_unpoisoned(runtime).replace(RunningEngine {
+    _ = lock_unpoisoned(&runtime).replace(RunningEngine {
         engine,
         cancel,
         handle,
@@ -192,9 +214,9 @@ fn handle_initialize(
     Ok(plugin_manifest())
 }
 
-fn handle_command_invoke(
+async fn handle_command_invoke(
     params: Value,
-    runtime: &Mutex<Option<RunningEngine>>,
+    runtime: Arc<Mutex<Option<RunningEngine>>>,
 ) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
     if invoke.name != SCHEDULE_COMMAND_NAME {
@@ -203,17 +225,22 @@ fn handle_command_invoke(
             invoke.name
         )));
     }
-    let engine = active_engine(runtime)?;
-    handle_command(&engine, &invoke).map_err(|err| RpcError::invalid_params(format!("{err:#}")))
+    let engine = active_engine(&runtime)?;
+    tokio::task::spawn_blocking(move || handle_command(&engine, &invoke))
+        .await
+        .map_err(|err| RpcError::internal_error(format!("command task failed: {err}")))?
+        .map_err(|err| RpcError::invalid_params(format!("{err:#}")))
 }
 
-fn handle_tool_call_rpc(
+async fn handle_tool_call_rpc(
     params: Value,
-    runtime: &Mutex<Option<RunningEngine>>,
+    runtime: Arc<Mutex<Option<RunningEngine>>>,
 ) -> std::result::Result<ToolCallResult, RpcError> {
     let call: ToolCallParams = parse_params("tool/call", params)?;
-    let engine = active_engine(runtime)?;
-    Ok(handle_tool_call(&engine, &call))
+    let engine = active_engine(&runtime)?;
+    tokio::task::spawn_blocking(move || handle_tool_call(&engine, &call))
+        .await
+        .map_err(|err| RpcError::internal_error(format!("tool task failed: {err}")))
 }
 
 fn active_engine(
@@ -607,6 +634,101 @@ mod tests {
                 (Some("session-a".to_owned()), "Workspace A check".to_owned()),
                 (Some("session-b".to_owned()), "Workspace B check".to_owned()),
             ]
+        );
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reinitialize_stops_prior_timer_and_commands_do_not_block_dispatch() {
+        let (mut h, _) = TestHarness::start().await;
+
+        let (_, add_notifs) = h
+            .call(
+                "command/invoke",
+                json!({
+                    "name": "schedule",
+                    "args": "add every 10s Ping",
+                    "context": { "session_id": "session-1", "cwd": "/repo" }
+                }),
+            )
+            .await;
+        assert_standing_state(&add_notifs, 1);
+
+        // Hold the store lock so a concurrent `command/invoke` parks in `spawn_blocking`; a
+        // subsequent `command/list` must still reply immediately without waiting on the lock.
+        let store_path = h.dir.path().join("schedules.json");
+        let store_lock =
+            crate::store::acquire_store_lock(&store_path, Duration::from_secs(1)).expect("lock");
+        let blocked_id = h.next_id;
+        h.next_id += 1;
+        write_message(
+            &mut h.writer,
+            &Request::new(
+                blocked_id,
+                "command/invoke",
+                json!({ "name": "schedule", "args": "add every 20s Blocked" }),
+            ),
+        )
+        .await
+        .expect("write blocked command");
+
+        let list_id = h.next_id;
+        h.next_id += 1;
+        write_message(
+            &mut h.writer,
+            &Request::new(list_id, "command/list", json!({})),
+        )
+        .await
+        .expect("write command/list");
+
+        let first_line = h
+            .reader
+            .read_line()
+            .await
+            .expect("read line")
+            .expect("unexpected EOF");
+        let ParsedFrame::Response(list_resp) = parse_frame(&first_line).expect("parse frame")
+        else {
+            panic!("expected command/list response before blocked command");
+        };
+        assert_eq!(list_resp.id, json!(list_id));
+        assert!(list_resp.into_result().is_ok());
+
+        drop(store_lock);
+        let mut saw_blocked = false;
+        while !saw_blocked {
+            let line = h
+                .reader
+                .read_line()
+                .await
+                .expect("read line")
+                .expect("unexpected EOF");
+            if let ParsedFrame::Response(resp) = parse_frame(&line).expect("parse frame") {
+                assert_eq!(resp.id, json!(blocked_id));
+                assert!(resp.into_result().is_ok());
+                saw_blocked = true;
+            }
+        }
+
+        // Re-initialize onto an empty store while schedules are active and verify the prior timer
+        // loop is stopped and never fires after re-initialize completes.
+        let store_b = h.dir.path().join("second_init.json");
+        let (second_init_resp, second_init_notifs) = h
+            .call(
+                "initialize",
+                json!({ "protocol_version": 1, "config": { "store_path": store_b } }),
+            )
+            .await;
+        assert!(second_init_resp.into_result().is_ok());
+        assert_standing_state(&second_init_notifs, 0);
+
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), h.reader.read_line())
+                .await
+                .is_err(),
+            "prior timer loop must not fire after re-initialize"
         );
 
         h.shutdown().await;

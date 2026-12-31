@@ -56,6 +56,7 @@ pub(crate) enum CircuitTrip {
 enum CircuitState {
     Closed {
         consecutive_failures: u32,
+        last_failure_at: Instant,
     },
     Open {
         opened_at: Instant,
@@ -177,11 +178,14 @@ impl RuleCircuitBreaker {
             None => (1, false),
             Some(CircuitState::Closed {
                 consecutive_failures,
+                ..
             }) => (consecutive_failures.saturating_add(1), false),
             Some(CircuitState::HalfOpen { failures, .. } | CircuitState::Open { failures, .. }) => {
                 (failures.saturating_add(1), true)
             }
         };
+
+        self.prune_expired(now);
 
         let (state, trip) = if force_open || failures >= self.failure_threshold {
             (
@@ -199,6 +203,7 @@ impl RuleCircuitBreaker {
             (
                 CircuitState::Closed {
                     consecutive_failures: failures,
+                    last_failure_at: now,
                 },
                 CircuitTrip::Counted { failures },
             )
@@ -206,6 +211,19 @@ impl RuleCircuitBreaker {
 
         _ = self.entries.insert(key.clone(), state);
         trip
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        let cooldown = self.cooldown;
+        self.entries.retain(|_, state| match state {
+            CircuitState::Open { opened_at, .. } => {
+                now.saturating_duration_since(*opened_at) < cooldown
+            }
+            CircuitState::Closed {
+                last_failure_at, ..
+            } => now.saturating_duration_since(*last_failure_at) < cooldown,
+            CircuitState::HalfOpen { .. } => true,
+        });
     }
 }
 
@@ -338,5 +356,32 @@ mod tests {
 
         breaker.release_probe(&key);
         assert_eq!(breaker.check(&key, t_probe), CircuitCheck::Allow);
+    }
+
+    #[test]
+    fn record_failure_prunes_expired_entries_while_keeping_active_ones() {
+        let cooldown = Duration::from_secs(60);
+        let mut breaker = RuleCircuitBreaker::new(2, cooldown);
+        let stale_open = CircuitKey::new(0, Some("stale-open"));
+        let stale_closed = CircuitKey::new(0, Some("stale-closed"));
+        let active_open = CircuitKey::new(0, Some("active-open"));
+        let fresh_key = CircuitKey::new(0, Some("fresh"));
+        let t0 = Instant::now();
+
+        _ = breaker.record_failure(&stale_open, "err 1".into(), t0);
+        _ = breaker.record_failure(&stale_open, "err 2".into(), t0);
+        _ = breaker.record_failure(&stale_closed, "err 1".into(), t0);
+
+        let t_mid = t0 + Duration::from_secs(30);
+        _ = breaker.record_failure(&active_open, "err 1".into(), t_mid);
+        _ = breaker.record_failure(&active_open, "err 2".into(), t_mid);
+
+        let t_after = t0 + cooldown;
+        _ = breaker.record_failure(&fresh_key, "err 1".into(), t_after);
+
+        assert!(!breaker.entries.contains_key(&stale_open));
+        assert!(!breaker.entries.contains_key(&stale_closed));
+        assert!(breaker.entries.contains_key(&active_open));
+        assert!(breaker.entries.contains_key(&fresh_key));
     }
 }

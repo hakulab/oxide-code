@@ -54,9 +54,6 @@ pub(crate) enum OAuthError {
     /// Authorization server returned an error in the callback query string.
     #[error("OAuth authorization denied: {0}")]
     AuthorizationDenied(String),
-    /// Callback `state` parameter did not match the generated CSRF token.
-    #[error("OAuth callback state mismatch (possible CSRF)")]
-    StateMismatch,
     /// Interactive authorization timed out before completion.
     #[error("OAuth authorization timed out after {timeout_secs}s")]
     Timeout {
@@ -633,12 +630,9 @@ fn handle_callback_request(
         .is_some_and(|received| constant_time_eq(received.as_bytes(), expected_state.as_bytes()));
     if !state_valid {
         respond_html(request, 400, "Invalid state parameter.");
-        // Ignore forged error probes with an invalid state so a local probe cannot DoS an
-        // in-flight login attempt.
-        if error.is_some() {
-            return Ok(CallbackOutcome::Ignore);
-        }
-        return Err(OAuthError::StateMismatch);
+        // Ignore missing or mismatched state requests so local probes or browser reloads
+        // cannot abort an in-flight login attempt.
+        return Ok(CallbackOutcome::Ignore);
     }
 
     if let Some(err_code) = error {
@@ -850,22 +844,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_for_callback_rejects_csrf_state_mismatch() {
+    async fn wait_for_callback_ignores_missing_and_mismatched_state_before_valid_code() {
         let (server, port) = bind_test_server();
         let cancel = CancellationToken::new();
 
         let client = reqwest::Client::new();
         let client_task = tokio::spawn(async move {
-            client
+            let missing_state = client
                 .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?code=good-code&state=wrong-state"
+                    "http://127.0.0.1:{port}/auth/callback?code=no-state"
                 ))
                 .send()
                 .await
-                .expect("send callback")
+                .expect("send missing state");
+            assert_eq!(missing_state.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            let wrong_state = client
+                .get(format!(
+                    "http://127.0.0.1:{port}/auth/callback?code=bad-code&state=wrong-state"
+                ))
+                .send()
+                .await
+                .expect("send wrong state");
+            assert_eq!(wrong_state.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            let valid = client
+                .get(format!(
+                    "http://127.0.0.1:{port}/auth/callback?code=good-code&state=expected-state"
+                ))
+                .send()
+                .await
+                .expect("send valid callback");
+            assert_eq!(valid.status(), reqwest::StatusCode::OK);
         });
 
-        let err = wait_for_callback(
+        let code = wait_for_callback(
             server,
             "/auth/callback",
             "expected-state",
@@ -873,11 +886,10 @@ mod tests {
             &cancel,
         )
         .await
-        .expect_err("mismatched state must be rejected");
-        assert!(matches!(err, OAuthError::StateMismatch));
+        .expect("valid callback after invalid state probes must succeed");
+        assert_eq!(code, "good-code");
 
-        let resp = client_task.await.expect("client task");
-        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        client_task.await.expect("client task");
     }
 
     #[tokio::test]
