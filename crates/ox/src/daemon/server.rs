@@ -167,12 +167,7 @@ impl SessionFactory for DaemonSessionFactory {
             lease,
         } = self
             .pooled_plugins
-            .acquire_session_plugins(
-                &ws,
-                &canonical_workdir,
-                ws.trust,
-                &ws.runtime.extensions.plugins,
-            )
+            .acquire_session_plugins_for_workdir(&ws, &canonical_workdir, ws.trust)
             .await?;
         let options = AcpSessionOptions {
             session_store: self.session_store.as_ref(),

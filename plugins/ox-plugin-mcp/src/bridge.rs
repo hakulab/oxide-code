@@ -162,6 +162,7 @@ impl McpBridge {
                     id,
                     req.params.unwrap_or(Value::Null),
                     &mut logs,
+                    &cancel,
                 )
                 .await
             }
@@ -316,13 +317,14 @@ impl McpBridge {
         id: Value,
         raw_params: Value,
         logs: &mut Vec<HostLogParams>,
+        cancel: &CancellationToken,
     ) -> RpcResponse {
         let params: ServiceRestartParams = match parse_params(METHOD_SERVICE_RESTART, raw_params) {
             Ok(parsed) => parsed,
             Err(err) => return RpcResponse::err(id, err),
         };
 
-        match Self::reconnect_server(bridge, &params.name, None, logs, None).await {
+        match Self::reconnect_server(bridge, &params.name, None, logs, Some(cancel)).await {
             Ok((service, manifest)) => {
                 let result = ServiceRestartResult {
                     service,

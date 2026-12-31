@@ -1184,6 +1184,86 @@ async fn non_compacted_run_with_persisted_steering_does_not_duplicate_on_append_
     assert_eq!(reloaded, final_messages);
 }
 
+#[tokio::test]
+async fn steering_persistence_detects_concurrent_session_write_atomically() {
+    let dir = tempdir().expect("create tempdir");
+    let store = SessionSeed::new("session-steer-conflict")
+        .title("SteerConflict")
+        .messages([Message::user("Write note.txt")])
+        .into_shared_store();
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_1",
+            "write",
+            json!({ "path": "note.txt", "content": "hi" }),
+        ),
+        text_turn("Should not run after conflict."),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_session(Arc::clone(&store), "session-steer-conflict");
+
+    let initial_messages = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages("session-steer-conflict")
+        .expect("load initial messages");
+
+    // Simulate a concurrent writer appending a divergent message after this run loaded its
+    // initial prefix.
+    store
+        .lock()
+        .expect("lock store")
+        .append_message("session-steer-conflict", &Message::user("concurrent write"))
+        .expect("append concurrent message");
+
+    let (tx, rx) = steering_channel();
+    tx.send("Follow-up steering.", SteeringMode::Queue)
+        .expect("queue steering");
+
+    let events: Vec<AgentEvent> = agent
+        .run(initial_messages, RunOptions::default().with_steering(rx))
+        .collect()
+        .await;
+
+    let err_msg = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Error(msg) => Some(msg.as_str()),
+            _ => None,
+        })
+        .expect("concurrent write must emit AgentEvent::Error");
+    assert!(
+        err_msg.contains("concurrent") || err_msg.contains("modified"),
+        "expected concurrent write error, got: {err_msg}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::SteeringInjected { .. })),
+        "steering must not be injected after atomic persistence fails"
+    );
+
+    // Store still contains only the initial prompt plus the concurrent writer's message (no
+    // partially persisted tool turn or steering message).
+    let reloaded = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages("session-steer-conflict")
+        .expect("reload active messages");
+    assert_eq!(
+        reloaded,
+        vec![
+            Message::user("Write note.txt"),
+            Message::user("concurrent write"),
+        ]
+    );
+}
+
 async fn interrupting_compactor_plugin(tx: SteeringSender) -> Arc<PluginManager> {
     let compactor = Arc::new(
         ScriptedPlugin::new(PluginManifest {

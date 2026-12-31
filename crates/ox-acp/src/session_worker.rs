@@ -281,6 +281,7 @@ pub(crate) enum SessionCommand {
         id: Option<Value>,
         reply_to: OutboundWriter,
     },
+    CheckAutoClose,
     Shutdown,
 }
 
@@ -524,6 +525,14 @@ impl SessionWorker {
                 }
             };
 
+            if matches!(cmd, SessionCommand::CheckAutoClose) {
+                let before = self.session.agent().session_close_hook_count();
+                if self.maybe_auto_close_idle_detached(before).await {
+                    break;
+                }
+                continue;
+            }
+
             if self.handle_idle_command(cmd).await {
                 break;
             }
@@ -661,6 +670,8 @@ impl SessionWorker {
                 self.handle_close_idle(&reply_to, id).await;
                 true
             }
+
+            SessionCommand::CheckAutoClose => false,
 
             SessionCommand::Shutdown => {
                 self.session_cancel.cancel();
@@ -1269,6 +1280,8 @@ impl SessionWorker {
 
             SessionCommand::Close { id, reply_to } => Some(WorkerControl::Close(id, reply_to)),
 
+            SessionCommand::CheckAutoClose => None,
+
             SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
 
             shared => (self.handle_shared_command(shared).await == WriteStatus::Closed)
@@ -1636,6 +1649,7 @@ impl SessionWorker {
             | SessionCommand::PluginUnavailable { .. }
             | SessionCommand::PublishPluginNotice(_)
             | SessionCommand::CancelRequest { .. }
+            | SessionCommand::CheckAutoClose
             | SessionCommand::Shutdown => {}
 
             SessionCommand::Steer { id, reply_to, .. } => {

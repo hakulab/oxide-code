@@ -448,7 +448,7 @@ async fn interactive_auth_discovers_registers_validates_pkce_and_ignores_favicon
 }
 
 #[tokio::test]
-async fn interactive_auth_rejects_csrf_state_mismatch() {
+async fn interactive_auth_ignores_missing_and_mismatched_state_before_valid_code() {
     let server = MockServer::start().await;
     let uri = server.uri();
 
@@ -458,6 +458,16 @@ async fn interactive_auth_rejects_csrf_state_mismatch() {
             "issuer": uri,
             "authorization_endpoint": format!("{uri}/authorize"),
             "token_endpoint": format!("{uri}/token")
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "valid-after-probe",
+            "token_type": "Bearer",
+            "expires_in": 3600
         })))
         .mount(&server)
         .await;
@@ -481,15 +491,35 @@ async fn interactive_auth_rejects_csrf_state_mismatch() {
             .find(|(k, _)| k == "redirect_uri")
             .map(|(_, v)| v.into_owned())
             .expect("redirect_uri");
-        let resp = callback_client
+        let state = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .expect("state");
+
+        let missing = callback_client
+            .get(format!("{redirect_uri}?code=no-state"))
+            .send()
+            .await
+            .expect("send missing state");
+        assert_eq!(missing.status().as_u16(), 400);
+
+        let wrong = callback_client
             .get(format!("{redirect_uri}?code=abc&state=wrong-csrf-state"))
             .send()
             .await
             .expect("send bad state");
-        assert_eq!(resp.status().as_u16(), 400);
+        assert_eq!(wrong.status().as_u16(), 400);
+
+        let valid = callback_client
+            .get(format!("{redirect_uri}?code=real-code&state={state}"))
+            .send()
+            .await
+            .expect("send valid callback");
+        assert_eq!(valid.status().as_u16(), 200);
     });
 
-    let err = run_interactive_auth_with_options(
+    let token = run_interactive_auth_with_options(
         &format!("{uri}/mcp"),
         &oauth_cfg,
         &client,
@@ -501,9 +531,9 @@ async fn interactive_auth_rejects_csrf_state_mismatch() {
         },
     )
     .await
-    .expect_err("mismatched state must fail");
+    .expect("valid callback after invalid state probes must succeed");
     driver.await.expect("driver");
-    assert!(matches!(err, OAuthError::StateMismatch));
+    assert_eq!(token.access_token, "valid-after-probe");
 }
 
 #[tokio::test]

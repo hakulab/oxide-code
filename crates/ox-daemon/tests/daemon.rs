@@ -944,6 +944,74 @@ async fn run_with_cleanup_unlinks_socket_before_cleanup_and_holds_lock_until_aft
 }
 
 #[tokio::test]
+async fn shutdown_unlinks_socket_before_session_drain_finishes() {
+    let dir = TempDir::new().expect("tempdir");
+    let shutdown_entered = Arc::new(Notify::new());
+    let shutdown_release = Arc::new(Notify::new());
+    let entered_clone = Arc::clone(&shutdown_entered);
+    let release_clone = Arc::clone(&shutdown_release);
+
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, default_dir| {
+            let cwd = req.cwd.unwrap_or(default_dir);
+            let agent = AgentTestBuilder::new(cwd).build();
+            let entered = Arc::clone(&entered_clone);
+            let release = Arc::clone(&release_clone);
+            Ok(AcpSession::new(agent).with_on_shutdown(move || async move {
+                entered.notify_one();
+                release.notified().await;
+            }))
+        },
+    );
+
+    let mut client = connect_ready(&socket_path).await;
+    _ = client.initialize(None).await.expect("init");
+    _ = client
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+
+    client
+        .shutdown(false)
+        .await
+        .expect("request graceful shutdown");
+    drop(client);
+
+    tokio::time::timeout(Duration::from_secs(2), shutdown_entered.notified())
+        .await
+        .expect("session on_shutdown hook entered during shutdown_all_with_force");
+
+    // While `shutdown_all_with_force` is still running, the socket must already be unlinked and
+    // reject new connections while keeping the companion lock held.
+    assert!(
+        !socket_path.exists(),
+        "socket must be unlinked before shutdown_all_with_force finishes"
+    );
+    assert!(
+        DaemonClient::connect(&socket_path).await.is_err(),
+        "new client connects must fail while sessions are shutting down"
+    );
+    let rebind_err = bind_private_unix_listener(&socket_path)
+        .expect_err("companion lock must remain held while sessions shut down");
+    assert_eq!(rebind_err.kind(), ErrorKind::AddrInUse);
+
+    shutdown_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("server should finish after session shutdown completes")
+        .expect("join server")
+        .expect("server ok");
+}
+
+#[tokio::test]
 async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
     let dir = TempDir::new()?;
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));

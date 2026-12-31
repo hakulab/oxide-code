@@ -1,6 +1,7 @@
 //! Lightweight `{{field}}` template interpolation and default evaluator system prompt.
 
 use indoc::indoc;
+use ox_protocol::prompt::neutralize_delimiter_tags;
 use serde_json::Value;
 
 /// Default system prompt instructing the evaluator model to return a strict JSON verdict.
@@ -189,7 +190,7 @@ pub fn render_template(template: &str, hook_input: &Value) -> String {
 fn format_json_field(value: &Value, out: &mut String) {
     match value {
         Value::Null => {}
-        Value::String(s) => neutralize_delimiter_tags(s, out),
+        Value::String(s) => out.push_str(&neutralize_delimiter_tags(s, DELIMITER_TAGS)),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) => out.push_str(&n.to_string()),
         Value::Array(_) | Value::Object(_) => {
@@ -207,28 +208,6 @@ fn format_json_field(value: &Value, out: &mut String) {
 }
 
 const DELIMITER_TAGS: &[&[u8]] = &[b"tool_call", b"user_intent"];
-
-fn neutralize_delimiter_tags(s: &str, out: &mut String) {
-    let mut rest = s;
-    while let Some(lt) = rest.find('<') {
-        out.push_str(&rest[..lt]);
-        let after_lt = &rest[lt + 1..];
-        if starts_with_delimiter_tag(after_lt) {
-            out.push_str(r"\u003c");
-        } else {
-            out.push('<');
-        }
-        rest = after_lt;
-    }
-    out.push_str(rest);
-}
-
-fn starts_with_delimiter_tag(after_lt: &str) -> bool {
-    let body = after_lt.strip_prefix('/').unwrap_or(after_lt);
-    DELIMITER_TAGS.iter().any(|tag| {
-        body.len() >= tag.len() && body.as_bytes()[..tag.len()].eq_ignore_ascii_case(tag)
-    })
-}
 
 #[cfg(test)]
 mod tests {

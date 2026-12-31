@@ -123,7 +123,8 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.
     let startup_lease = match factory
-        .acquire_session_plugins(&factory.base_ws, &startup_workdir, startup_trust)
+        .pooled_plugins
+        .acquire_session_plugins_for_workdir(&factory.base_ws, &startup_workdir, startup_trust)
         .await
     {
         Ok(lease) => lease,
@@ -217,7 +218,8 @@ impl StandaloneAcpSessionFactory {
         let session_ws = resolved_ws.as_ref().unwrap_or(&self.base_ws);
         let trust = resolve_session_trust(&workdir, self.trust_flag, req.untrusted);
         let leased = self
-            .acquire_session_plugins(session_ws, &workdir, trust)
+            .pooled_plugins
+            .acquire_session_plugins_for_workdir(session_ws, &workdir, trust)
             .await?;
         let SessionPluginLease {
             plugins,
@@ -241,23 +243,6 @@ impl StandaloneAcpSessionFactory {
         Ok(session.with_on_shutdown(move || async move {
             drop(lease);
         }))
-    }
-
-    async fn acquire_session_plugins(
-        &self,
-        ws: &WorkspaceRuntime,
-        workdir: &Path,
-        trust: TrustDecision,
-    ) -> Result<SessionPluginLease> {
-        let canonical_workdir =
-            std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-        let effective_plugins = ws
-            .runtime
-            .extensions
-            .resolve_plugins_for_workdir(&canonical_workdir, trust)?;
-        self.pooled_plugins
-            .acquire_session_plugins(ws, &canonical_workdir, trust, &effective_plugins)
-            .await
     }
 }
 

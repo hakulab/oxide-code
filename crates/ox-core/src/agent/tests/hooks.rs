@@ -2007,6 +2007,64 @@ async fn session_end_tags_is_subagent_and_close_reason() {
     assert_eq!(recorded[3].get("reason"), None);
 }
 
+#[tokio::test]
+async fn stop_hook_tags_is_subagent() {
+    let dir = tempdir().expect("tempdir");
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_ref = Arc::clone(&seen);
+    let mut manifest = test_manifest("stop-probe");
+    manifest.hooks.push(PluginHookSubscription {
+        event: HookEvent::Stop,
+        matchers: Vec::new(),
+        on_error: HookErrorPolicy::Allow,
+        stage: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                seen_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let hooks = HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&client)]);
+
+    let root_agent = Agent::new(
+        Arc::new(ScriptedWire::from_turns([text_turn("done")])),
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(hooks.clone());
+    let _: Vec<AgentEvent> = root_agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
+
+    let mut subagent_ctx = ToolContext::new(dir.path());
+    subagent_ctx.agent_id = Some("subagent:1".to_owned());
+    let subagent = Agent::new(
+        Arc::new(ScriptedWire::from_turns([text_turn("sub done")])),
+        Arc::new(ToolRegistry::new()),
+        subagent_ctx,
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(hooks);
+    let _: Vec<AgentEvent> = subagent
+        .run(vec![Message::user("sub")], RunOptions::default())
+        .collect()
+        .await;
+
+    _ = client.shutdown().await;
+
+    let recorded = seen.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0]["is_subagent"], json!(false));
+    assert_eq!(recorded[1]["is_subagent"], json!(true));
+}
+
 struct HugeOutputTool;
 
 #[async_trait]

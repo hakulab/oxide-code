@@ -191,11 +191,11 @@ impl DaemonServer {
             }
         }
 
+        drop(listener);
+        socket_guard.unlink_socket();
         let force = shutdown_force.load(Ordering::Acquire);
         self.host.shutdown_all_with_force(force).await;
         client_tasks.shutdown().await;
-        drop(listener);
-        socket_guard.unlink_socket();
         on_shutdown().await;
         drop(socket_guard);
         accept_err.map_or(Ok(()), Err)

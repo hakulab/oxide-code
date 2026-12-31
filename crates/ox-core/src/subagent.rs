@@ -455,8 +455,7 @@ impl AgentSpawner {
         if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
             agent = agent
                 .with_session_async(Arc::clone(store), id.clone())
-                .await
-                .without_steering_persistence();
+                .await;
         }
         let messages = std::mem::take(&mut spec.context).into_history();
         let prompt = std::mem::take(&mut spec.prompt);
@@ -479,9 +478,7 @@ impl AgentSpawner {
         let mut agent =
             self.build_spawn_agent(spec, &target, config, persisted_session_id.as_deref());
         if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
-            agent = agent
-                .with_session(Arc::clone(store), id.clone())
-                .without_steering_persistence();
+            agent = agent.with_session(Arc::clone(store), id.clone());
         }
         let messages = std::mem::take(&mut spec.context).into_history();
         let prompt = std::mem::take(&mut spec.prompt);
@@ -557,6 +554,7 @@ impl AgentSpawner {
         }
         if persisted_session_id.is_none() {
             agent = agent.with_telemetry_session_id(format!("subagent-{}", generate_session_id()));
+            agent.enable_late_session_binding();
         }
         let parent_cost_session_id = match &spec.persistence {
             SpawnPersistence::PersistNew {
@@ -576,7 +574,7 @@ impl AgentSpawner {
         if let Some(handler) = &self.permission_handler {
             agent = agent.with_permission_handler(Arc::clone(handler));
         }
-        agent
+        agent.without_steering_persistence()
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child

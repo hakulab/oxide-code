@@ -1469,3 +1469,46 @@ async fn crash_restart_stop_hook_resumes_active_goal_and_restores_standing_state
 
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn stop_hook_ignores_subagent_without_verifying_or_mutating_goal() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = GoalStore::new(dir.path().to_path_buf());
+    let mut config = config_with_temp_store(&dir);
+    config.completeness_gate = Some(CompletenessGateConfig {
+        enabled: Some(true),
+        ..CompletenessGateConfig::default()
+    });
+
+    let mut harness = TestHarness::spawn(config);
+    let _: PluginManifest = harness.call("initialize", json!({})).await;
+    _ = harness
+        .invoke_goal("session-parent", "Finish the task")
+        .await;
+
+    let mut on_complete = |_params: HostCompleteParams| -> Result<HostCompleteResult, String> {
+        panic!("subagent Stop hook must not trigger verifier completion");
+    };
+    let hook_res = harness
+        .invoke_stop_with(
+            HookInput::stop("/tmp")
+                .with_session_id(Some("session-parent".to_owned()))
+                .with_is_subagent(true)
+                .with_last_assistant_message(Some("Subagent finished.".to_owned())),
+            Some(&mut on_complete),
+        )
+        .await;
+
+    assert!(!hook_res.block);
+    assert_eq!(hook_res.reason, None);
+    assert_eq!(harness.enqueued, Vec::<HostEnqueuePromptParams>::new());
+
+    let state = store
+        .load("session-parent")
+        .expect("load")
+        .expect("goal state");
+    assert_eq!(state.status, GoalStatus::Active);
+    assert_eq!(state.rounds_started, 0);
+
+    harness.shutdown().await;
+}

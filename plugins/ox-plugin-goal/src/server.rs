@@ -360,6 +360,10 @@ async fn handle_stop(
     peer: &PeerHandle,
     cancel: &CancellationToken,
 ) -> std::result::Result<PluginHookResult, RpcError> {
+    if input.is_subagent == Some(true) {
+        return Ok(PluginHookResult::default());
+    }
+
     let session_id = trim_non_empty(input.session_id.as_deref());
     let (config, initial_state) = {
         let guard = lock_unpoisoned(runtime);

@@ -651,14 +651,19 @@ fn standalone_enqueue_prompt_handler(
                     return Ok(EnqueueDelivery::SessionNotFound);
                 }
 
-                let busy = root_busy.load(Ordering::Acquire);
-                if !busy && !params.wake_if_idle {
+                let steer = root_busy.load(Ordering::Acquire) && params.steer_if_busy;
+                if !steer && !params.wake_if_idle {
                     return Ok(EnqueueDelivery::SessionNotFound);
                 }
 
                 let source = params.source.unwrap_or_else(|| "plugin".to_owned());
-                match mailbox.send(source, ROOT_PEER_ID, params.prompt) {
-                    Ok(_) if busy => Ok(EnqueueDelivery::QueuedSteering),
+                let delivery_result = if steer {
+                    mailbox.send(source, ROOT_PEER_ID, params.prompt)
+                } else {
+                    mailbox.send_without_steering(source, ROOT_PEER_ID, params.prompt)
+                };
+                match delivery_result {
+                    Ok(_) if steer => Ok(EnqueueDelivery::QueuedSteering),
                     Ok(_) => Ok(EnqueueDelivery::StartedTurn),
                     Err(MailboxError::UnknownPeer(_)) => Ok(EnqueueDelivery::SessionNotFound),
                     Err(err) => Err(err.to_string()),
@@ -1332,6 +1337,51 @@ mod tests {
         .expect("foreign call");
         assert_eq!(foreign, EnqueueDelivery::SessionNotFound);
         assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+    }
+
+    #[tokio::test]
+    async fn standalone_enqueue_prompt_honors_steer_if_busy_false_when_busy() {
+        let session_id = Arc::new(RwLock::new(Some("session-root".to_owned())));
+        let (mailbox, _notify) = init_root_mailbox();
+        let (steering_tx, mut steering_rx) = ox_core::agent::steering_channel();
+        mailbox.rebind_and_replay(ROOT_PEER_ID, steering_tx);
+        let root_busy = Arc::new(AtomicBool::new(true));
+        let handler = standalone_enqueue_prompt_handler(
+            Arc::clone(&session_id),
+            Arc::clone(&mailbox),
+            Arc::clone(&root_busy),
+        );
+
+        let rejected = handler(HostEnqueuePromptParams {
+            prompt: "drop when busy".to_owned(),
+            session_id: Some("session-root".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: false,
+            steer_if_busy: false,
+        })
+        .await
+        .expect("busy no-steer no-wake call");
+        assert_eq!(rejected, EnqueueDelivery::SessionNotFound);
+        assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
+        assert!(steering_rx.try_recv().is_none());
+
+        let queued_next_turn = handler(HostEnqueuePromptParams {
+            prompt: "run on next turn".to_owned(),
+            session_id: Some("session-root".to_owned()),
+            source: Some("schedule".to_owned()),
+            wake_if_idle: true,
+            steer_if_busy: false,
+        })
+        .await
+        .expect("busy no-steer wake call");
+        assert_eq!(queued_next_turn, EnqueueDelivery::StartedTurn);
+        assert!(
+            steering_rx.try_recv().is_none(),
+            "steer_if_busy=false must not inject into active turn steering channel"
+        );
+        let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].body, "run on next turn");
     }
 
     fn write_test_skill(root: &Path, name: &str, description: &str) {

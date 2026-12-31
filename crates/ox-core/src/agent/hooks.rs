@@ -204,6 +204,7 @@ pub(super) async fn run_stop_hook(
     let input = HookInput::stop(&ctx.runtime.tool_ctx.cwd)
         .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
+        .with_is_subagent(!ctx.runtime.is_root_agent())
         .with_prompt(last_role_text(messages, Role::User))
         .with_last_assistant_message(last_role_text(messages, Role::Assistant))
         .with_recent_messages(build_stop_hook_recent_messages(messages))
