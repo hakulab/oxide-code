@@ -215,24 +215,7 @@ struct HostedSession {
     runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
     untrusted: bool,
     auto_close_when_idle_detached: bool,
-    attaching_clients: usize,
-}
-
-struct AttachInFlightGuard<'a> {
-    host: &'a SessionHost,
-    session_id: String,
-    event_bus: Arc<SessionEventBus>,
-}
-
-impl Drop for AttachInFlightGuard<'_> {
-    fn drop(&mut self) {
-        let mut guard = lock_unpoisoned(&self.host.state);
-        if let Some(hosted) = guard.sessions.get_mut(&self.session_id)
-            && Arc::ptr_eq(&hosted.event_bus, &self.event_bus)
-        {
-            hosted.attaching_clients = hosted.attaching_clients.saturating_sub(1);
-        }
-    }
+    attach_pin: Arc<()>,
 }
 
 impl HostedSession {
@@ -256,6 +239,35 @@ impl SessionDetachHandles {
         self.event_bus.unsubscribe(client_id);
         self.capability_router.detach_client(client_id);
         self.client_router.detach(client_id);
+    }
+}
+
+struct AttachPin {
+    pin: Option<Arc<()>>,
+    cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<SessionCommand>>,
+}
+
+impl AttachPin {
+    fn new(pin: Arc<()>, cmd_tx: tokio::sync::mpsc::UnboundedSender<SessionCommand>) -> Self {
+        Self {
+            pin: Some(pin),
+            cmd_tx: Some(cmd_tx),
+        }
+    }
+
+    fn defuse(&mut self) {
+        self.cmd_tx = None;
+    }
+}
+
+impl Drop for AttachPin {
+    fn drop(&mut self) {
+        // Release the pin before notifying the worker so `Arc::strong_count` is already back
+        // to 1 when `make_auto_close_claim_hook` runs.
+        self.pin = None;
+        if let Some(cmd_tx) = self.cmd_tx.take() {
+            _ = cmd_tx.send(SessionCommand::CheckAutoClose);
+        }
     }
 }
 
@@ -598,27 +610,24 @@ impl SessionHost {
             caps,
             client_rpc,
         } = args;
-        let (event_bus, client_router, capability_router, runtime_meta) = {
-            let mut guard = lock_unpoisoned(&self.state);
-            let Some(hosted) = guard.sessions.get_mut(session_id) else {
+        let (event_bus, client_router, capability_router, runtime_meta, mut attach_pin) = {
+            let guard = lock_unpoisoned(&self.state);
+            let Some(hosted) = guard.sessions.get(session_id) else {
                 return Err(RpcError::invalid_params(format!(
                     "unknown live session `{session_id}`"
                 )));
             };
             // Pin the session against idle auto-close while replay and promotion run; only clear
             // `auto_close_when_idle_detached` once attach commits in `record_attached_session`.
-            hosted.attaching_clients += 1;
+            let attach_pin =
+                AttachPin::new(Arc::clone(&hosted.attach_pin), hosted.handle.cmd_tx.clone());
             (
                 Arc::clone(&hosted.event_bus),
                 Arc::clone(&hosted.client_router),
                 Arc::clone(&hosted.capability_router),
                 Arc::clone(&hosted.runtime_meta),
+                attach_pin,
             )
-        };
-        let _attach_guard = AttachInFlightGuard {
-            host: self,
-            session_id: session_id.to_owned(),
-            event_bus: Arc::clone(&event_bus),
         };
 
         // Subscribe atomically before reading snapshot or delta frames.
@@ -652,6 +661,7 @@ impl SessionHost {
         }
 
         self.record_attached_session(client_id, session_id, mode, &event_bus)?;
+        attach_pin.defuse();
 
         if mode == AttachMode::Interactive {
             let rpc = ClientRpcHandle::new(

@@ -1430,54 +1430,9 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
 
 #[tokio::test]
 async fn failed_attach_to_hydrated_session_preserves_auto_close() {
-    let dir = TempDir::new().expect("tempdir");
-    let workdir = dir.path().join("project");
-    std::fs::create_dir_all(&workdir).expect("create project dir");
-    let db_path = dir.path().join("sessions.db");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open(&db_path).expect("open session store"),
-    ));
-
     let session_id = "hydrated-failed-attach";
-    lock_unpoisoned(&store)
-        .create_session(
-            session_id,
-            "Failed attach session",
-            TEST_MODEL,
-            &workdir.display().to_string(),
-        )
-        .expect("create session");
-
-    let first_entered = Arc::new(Notify::new());
-    let first_release = Arc::new(Notify::new());
-    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
-    cfg.session_store = Some(Arc::clone(&store));
-    let host = SessionHost::new(
-        cfg,
-        enqueue_test_factory(
-            workdir.clone(),
-            Arc::clone(&first_entered),
-            Arc::clone(&first_release),
-        ),
-    );
-
-    let entered_wait = first_entered.notified();
-    tokio::pin!(entered_wait);
-    entered_wait.as_mut().enable();
-
-    assert_eq!(
-        host.enqueue_prompt(
-            session_id,
-            "scheduled wake".to_owned(),
-            Some("schedule:schedule-1".to_owned()),
-            true,
-            true,
-        )
-        .await,
-        EnqueueDelivery::StartedTurn
-    );
-    entered_wait.await;
-    assert_eq!(host.live_session_count(), 1);
+    let (_dir, host, first_release) =
+        setup_hydrated_session_host(session_id, "Failed attach session").await;
 
     // Drop the receiver so the outbound writer is closed and `attach_client` fails during replay.
     let (writer, rx, _closed) = OutboundWriter::channel_with_capacity(32);
@@ -1501,19 +1456,156 @@ async fn failed_attach_to_hydrated_session_preserves_auto_close() {
 
     // Because attach failed, `auto_close_when_idle_detached` must stay enabled and the session
     // must auto-close once the turn completes.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if host.live_session_count() == 0 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "hydrated session must auto-close after a failed attach attempt"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    wait_until_host(
+        Duration::from_secs(5),
+        "hydrated session must auto-close after a failed attach attempt",
+        || host.live_session_count() == 0,
+    )
+    .await;
 
     host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn hydrated_turn_completing_during_suspended_attach_stays_pinned_then_auto_closes_on_failure()
+{
+    let session_id = "hydrated-suspended-attach";
+    let (_dir, host, first_release) =
+        setup_hydrated_session_host(session_id, "Suspended attach session").await;
+
+    // Pre-fill a capacity-1 outbound writer so `attach_client` acquires `AttachPin` and suspends
+    // mid-replay waiting for buffer space.
+    let (writer, rx, _closed) = OutboundWriter::channel_with_capacity(1);
+    assert_eq!(
+        writer.send_raw_line("{}".to_owned()).await,
+        crate::WriteStatus::Written
+    );
+    let client_rpc = Arc::new(PendingClientRpcRegistry::new());
+    let host_for_attach = Arc::clone(&host);
+    let attach_task = tokio::spawn(async move {
+        host_for_attach
+            .attach_client(AttachClientArgs {
+                client_id: 102,
+                session_id,
+                mode: AttachMode::Interactive,
+                replay: ReplayMode::Snapshot,
+                writer: &writer,
+                caps: AcpClientCapabilities::default(),
+                client_rpc: &client_rpc,
+            })
+            .await
+    });
+
+    // Wait until the attach task holds `attach_pin` (`strong_count > 1`).
+    wait_until_host(
+        Duration::from_secs(2),
+        "attach_client should acquire attach_pin before suspending on replay",
+        || {
+            lock_unpoisoned(&host.state)
+                .sessions
+                .get(session_id)
+                .is_some_and(|hosted| Arc::strong_count(&hosted.attach_pin) > 1)
+        },
+    )
+    .await;
+
+    // Complete the hydrated turn while `attach_client` is suspended mid-replay. The worker must
+    // settle Idle without auto-closing while the attach pin is held.
+    first_release.notify_one();
+    wait_until_host(
+        Duration::from_secs(5),
+        "hydrated session must stay pinned and settle Idle while attach is in flight",
+        || {
+            let live = host.list_live_sessions(None);
+            live.len() == 1
+                && live[0].session_id == session_id
+                && live[0].state == crate::client_router::SessionActivityState::Idle
+        },
+    )
+    .await;
+    assert_eq!(host.live_session_count(), 1);
+
+    // Fail the suspended attach by dropping the client receiver. Dropping `AttachPin` must wake
+    // the idle worker via `CheckAutoClose` so the session auto-closes cleanly.
+    drop(rx);
+    let attach_err = attach_task
+        .await
+        .expect("join attach task")
+        .expect_err("attach with dropped receiver must fail");
+    assert_eq!(attach_err.code, ox_jsonrpc::INTERNAL_ERROR);
+
+    wait_until_host(
+        Duration::from_secs(5),
+        "idle hydrated session must auto-close once failed attach drops its pin",
+        || host.live_session_count() == 0,
+    )
+    .await;
+
+    host.shutdown_all().await;
+}
+
+async fn setup_hydrated_session_host(
+    session_id: &str,
+    title: &str,
+) -> (TempDir, Arc<SessionHost>, Arc<Notify>) {
+    let dir = TempDir::new().expect("tempdir");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    lock_unpoisoned(&store)
+        .create_session(
+            session_id,
+            title,
+            TEST_MODEL,
+            &workdir.display().to_string(),
+        )
+        .expect("create session");
+
+    let first_entered = Arc::new(Notify::new());
+    let first_release = Arc::new(Notify::new());
+    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+    cfg.session_store = Some(store);
+    let host = SessionHost::new(
+        cfg,
+        enqueue_test_factory(
+            workdir,
+            Arc::clone(&first_entered),
+            Arc::clone(&first_release),
+        ),
+    );
+
+    let entered_wait = first_entered.notified();
+    tokio::pin!(entered_wait);
+    entered_wait.as_mut().enable();
+
+    assert_eq!(
+        host.enqueue_prompt(
+            session_id,
+            "scheduled wake".to_owned(),
+            Some("schedule:schedule-1".to_owned()),
+            true,
+            true,
+        )
+        .await,
+        EnqueueDelivery::StartedTurn
+    );
+    entered_wait.await;
+    assert_eq!(host.live_session_count(), 1);
+    (dir, host, first_release)
+}
+
+async fn wait_until_host(timeout: Duration, message: &str, mut predicate: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if predicate() {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{message}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]

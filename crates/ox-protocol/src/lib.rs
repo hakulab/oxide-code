@@ -4,6 +4,7 @@ pub mod budget;
 pub mod display;
 pub mod llm_json;
 pub mod plugin;
+pub mod prompt;
 pub mod sandbox;
 mod serde_util;
 pub mod session;

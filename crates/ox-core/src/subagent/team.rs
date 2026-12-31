@@ -154,7 +154,7 @@ pub struct ForegroundSubagentHandle {
     agents: Arc<AgentRegistry>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     spawner: AgentSpawner,
-    session_binder: SessionBinder,
+    session_binder: Option<SessionBinder>,
     bridge: Arc<Mutex<ForegroundBridge>>,
     result_rx: Option<oneshot::Receiver<Result<SpawnResult, SpawnError>>>,
     promoted: bool,
@@ -294,7 +294,7 @@ impl ForegroundSubagentHandle {
     }
 
     fn commit_bridge_promotion(
-        &self,
+        &mut self,
         session_id: Option<&str>,
         session_lease: Option<Arc<SessionLease>>,
         notify_peer: Option<String>,
@@ -316,12 +316,12 @@ impl ForegroundSubagentHandle {
 
         let replay = std::mem::take(buffered_events);
         let owned_session_id = session_id.map(str::to_owned);
-        if let (Some(store), Some(sid)) = (
+        if let (Some(binder), Some(store), Some(sid)) = (
+            self.session_binder.take(),
             self.spawner.session_store.as_ref(),
             owned_session_id.as_ref(),
         ) {
-            self.session_binder
-                .bind_with_lease(Arc::clone(store), sid.clone(), session_lease);
+            binder.bind_with_lease(Arc::clone(store), sid.clone(), session_lease);
         }
         bridge.mode = BridgeMode::Background {
             session_id: owned_session_id.clone(),
@@ -531,7 +531,7 @@ impl TeamHandle {
         let prompt_for_title = spec.prompt.clone();
         let cwd_for_session = spec.cwd.clone();
 
-        let prepared = self.prepare_spawn(options, spec, true).await?;
+        let mut prepared = self.prepare_spawn(options, spec, true).await?;
         let bridge = Arc::new(Mutex::new(ForegroundBridge {
             mode: BridgeMode::Foreground {
                 buffered_events: VecDeque::new(),
@@ -551,7 +551,7 @@ impl TeamHandle {
             agents: Arc::clone(&self.agents),
             event_tx: self.event_tx.clone(),
             spawner: prepared.spawner.clone(),
-            session_binder: prepared.agent.session_binder(),
+            session_binder: Some(prepared.agent.session_binder()),
             bridge: Arc::clone(&bridge),
             result_rx: Some(result_rx),
             promoted: false,

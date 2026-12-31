@@ -1255,7 +1255,13 @@ async fn steering_persistence_detects_concurrent_session_write_atomically() {
         .expect("lock store")
         .load_active_messages("session-steer-conflict")
         .expect("reload active messages");
-    assert_eq!(reloaded.len(), 2);
+    assert_eq!(
+        reloaded,
+        vec![
+            Message::user("Write note.txt"),
+            Message::user("concurrent write"),
+        ]
+    );
 }
 
 async fn interrupting_compactor_plugin(tx: SteeringSender) -> Arc<PluginManager> {

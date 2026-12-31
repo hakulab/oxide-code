@@ -380,14 +380,13 @@ impl LoopState {
             if self.ctx.runtime.persist_steering_messages
                 && let Some((store, session_id)) = self.ctx.runtime.bound_session()
             {
-                let id = session_id;
                 let persisted_prefix_len = self.persisted_prefix_len;
                 let mut candidate = Vec::with_capacity(self.messages.len() + 1);
                 candidate.extend(self.messages.iter().cloned());
                 candidate.push(message.clone());
                 let new_persisted_len = candidate.len();
                 let result = with_session_store(&store, move |guard| {
-                    guard.append_turn_messages(&id, &candidate, persisted_prefix_len, false)
+                    guard.append_turn_messages(&session_id, &candidate, persisted_prefix_len, false)
                 })
                 .await;
                 match result {

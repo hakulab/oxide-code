@@ -651,17 +651,12 @@ fn standalone_enqueue_prompt_handler(
                     return Ok(EnqueueDelivery::SessionNotFound);
                 }
 
-                let busy = root_busy.load(Ordering::Acquire);
-                if busy {
-                    if !params.steer_if_busy && !params.wake_if_idle {
-                        return Ok(EnqueueDelivery::SessionNotFound);
-                    }
-                } else if !params.wake_if_idle {
+                let steer = root_busy.load(Ordering::Acquire) && params.steer_if_busy;
+                if !steer && !params.wake_if_idle {
                     return Ok(EnqueueDelivery::SessionNotFound);
                 }
 
                 let source = params.source.unwrap_or_else(|| "plugin".to_owned());
-                let steer = busy && params.steer_if_busy;
                 let delivery_result = if steer {
                     mailbox.send(source, ROOT_PEER_ID, params.prompt)
                 } else {

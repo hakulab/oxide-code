@@ -11,7 +11,7 @@ mod turn;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -483,8 +483,7 @@ struct LateBoundSession {
 /// Handle for late-binding a lazily created child session onto an in-flight [`Agent`] runtime.
 #[derive(Clone)]
 pub(crate) struct SessionBinder {
-    late_session: Arc<RwLock<Option<LateBoundSession>>>,
-    shared_session_id: Option<Arc<RwLock<Option<String>>>>,
+    late_session: Arc<OnceLock<LateBoundSession>>,
 }
 
 impl SessionBinder {
@@ -494,10 +493,7 @@ impl SessionBinder {
         session_id: String,
         lease: Option<Arc<SessionLease>>,
     ) {
-        if let Some(shared) = &self.shared_session_id {
-            *write_unpoisoned(shared) = Some(session_id.clone());
-        }
-        *write_unpoisoned(&self.late_session) = Some(LateBoundSession {
+        _ = self.late_session.set(LateBoundSession {
             store,
             session_id,
             _lease: lease,
@@ -520,7 +516,7 @@ pub(super) struct AgentRuntime {
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) attachments_config: Option<AttachmentsConfig>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
-    late_session: Arc<RwLock<Option<LateBoundSession>>>,
+    late_session: Option<Arc<OnceLock<LateBoundSession>>>,
     pub(super) parent_cost_session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) session_lease: Option<Arc<SessionLease>>,
     pub(super) persist_steering_messages: bool,
@@ -547,8 +543,9 @@ impl AgentRuntime {
         if let Some((store, id)) = &self.session {
             return Some((Arc::clone(store), id.clone()));
         }
-        read_unpoisoned(&self.late_session)
-            .as_ref()
+        self.late_session
+            .as_deref()
+            .and_then(OnceLock::get)
             .map(|bound| (Arc::clone(&bound.store), bound.session_id.clone()))
     }
 
@@ -654,7 +651,7 @@ impl Agent {
                 attachment_resolver: None,
                 attachments_config: None,
                 session: None,
-                late_session: Arc::new(RwLock::new(None)),
+                late_session: None,
                 parent_cost_session: None,
                 session_lease: None,
                 persist_steering_messages: true,
@@ -812,7 +809,7 @@ impl Agent {
             *write_unpoisoned(shared) = Some(id.clone());
         }
         self.runtime.session = store.map(|store| (store, id));
-        self.runtime.late_session = Arc::new(RwLock::new(None));
+        self.runtime.late_session = None;
         self.runtime.session_lease = new_lease;
         if session_changed {
             self.reset_session_state();
@@ -829,7 +826,7 @@ impl Agent {
             *write_unpoisoned(shared) = None;
         }
         self.runtime.session = None;
-        self.runtime.late_session = Arc::new(RwLock::new(None));
+        self.runtime.late_session = None;
         self.runtime.session_lease = None;
         self.reset_session_state();
     }
@@ -866,10 +863,20 @@ impl Agent {
             .map(|(store, id)| (store, id.as_str()))
     }
 
-    pub(crate) fn session_binder(&self) -> SessionBinder {
+    pub(crate) fn enable_late_session_binding(&mut self) {
+        _ = self
+            .runtime
+            .late_session
+            .get_or_insert_with(|| Arc::new(OnceLock::new()));
+    }
+
+    pub(crate) fn session_binder(&mut self) -> SessionBinder {
+        let late_session = self
+            .runtime
+            .late_session
+            .get_or_insert_with(|| Arc::new(OnceLock::new()));
         SessionBinder {
-            late_session: Arc::clone(&self.runtime.late_session),
-            shared_session_id: self.runtime.shared_session_id.clone(),
+            late_session: Arc::clone(late_session),
         }
     }
 

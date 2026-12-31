@@ -139,7 +139,8 @@ impl SseParser for GoogleSseParser {
             let header = if parts.is_empty() {
                 "Gemini stream error".to_owned()
             } else {
-                format!("Gemini stream error ({})", parts.join(", "))
+                let details = parts.join(", ");
+                format!("Gemini stream error ({details})")
             };
             let detail = match error.message.as_deref().filter(|s| !s.is_empty()) {
                 Some(msg) => format!("{header}: {msg}"),

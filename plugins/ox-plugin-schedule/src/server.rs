@@ -639,21 +639,9 @@ mod tests {
         h.shutdown().await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reinitialize_stops_prior_timer_and_commands_do_not_block_dispatch() {
+    #[tokio::test]
+    async fn command_invoke_under_store_lock_does_not_block_dispatch() {
         let (mut h, _) = TestHarness::start().await;
-
-        let (_, add_notifs) = h
-            .call(
-                "command/invoke",
-                json!({
-                    "name": "schedule",
-                    "args": "add every 10s Ping",
-                    "context": { "session_id": "session-1", "cwd": "/repo" }
-                }),
-            )
-            .await;
-        assert_standing_state(&add_notifs, 1);
 
         // Hold the store lock so a concurrent `command/invoke` parks in `spawn_blocking`; a
         // subsequent `command/list` must still reply immediately without waiting on the lock.
@@ -667,7 +655,7 @@ mod tests {
             &Request::new(
                 blocked_id,
                 "command/invoke",
-                json!({ "name": "schedule", "args": "add every 20s Blocked" }),
+                json!({ "name": "schedule", "args": "add every 60s Blocked" }),
             ),
         )
         .await
@@ -710,6 +698,25 @@ mod tests {
                 saw_blocked = true;
             }
         }
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reinitialize_stops_prior_timer_loop() {
+        let (mut h, _) = TestHarness::start().await;
+
+        let (_, add_notifs) = h
+            .call(
+                "command/invoke",
+                json!({
+                    "name": "schedule",
+                    "args": "add every 10s Ping",
+                    "context": { "session_id": "session-1", "cwd": "/repo" }
+                }),
+            )
+            .await;
+        assert_standing_state(&add_notifs, 1);
 
         // Re-initialize onto an empty store while schedules are active and verify the prior timer
         // loop is stopped and never fires after re-initialize completes.

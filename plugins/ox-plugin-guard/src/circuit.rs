@@ -214,14 +214,16 @@ impl RuleCircuitBreaker {
     }
 
     fn prune_expired(&mut self, now: Instant) {
-        let cooldown = self.cooldown;
+        // Retain entries past `cooldown` so `Open -> HalfOpen` probes at `opened_at + cooldown`
+        // are not wiped before they can run.
+        let stale_ttl = self.cooldown.saturating_mul(2);
         self.entries.retain(|_, state| match state {
-            CircuitState::Open { opened_at, .. } => {
-                now.saturating_duration_since(*opened_at) < cooldown
-            }
             CircuitState::Closed {
                 last_failure_at, ..
-            } => now.saturating_duration_since(*last_failure_at) < cooldown,
+            } => now.saturating_duration_since(*last_failure_at) < stale_ttl,
+            CircuitState::Open { opened_at, .. } => {
+                now.saturating_duration_since(*opened_at) < stale_ttl
+            }
             CircuitState::HalfOpen { .. } => true,
         });
     }
@@ -364,6 +366,7 @@ mod tests {
         let mut breaker = RuleCircuitBreaker::new(2, cooldown);
         let stale_open = CircuitKey::new(0, Some("stale-open"));
         let stale_closed = CircuitKey::new(0, Some("stale-closed"));
+        let half_open = CircuitKey::new(0, Some("half-open"));
         let active_open = CircuitKey::new(0, Some("active-open"));
         let fresh_key = CircuitKey::new(0, Some("fresh"));
         let t0 = Instant::now();
@@ -371,16 +374,24 @@ mod tests {
         _ = breaker.record_failure(&stale_open, "err 1".into(), t0);
         _ = breaker.record_failure(&stale_open, "err 2".into(), t0);
         _ = breaker.record_failure(&stale_closed, "err 1".into(), t0);
+        _ = breaker.record_failure(&half_open, "err 1".into(), t0);
+        _ = breaker.record_failure(&half_open, "err 2".into(), t0);
 
-        let t_mid = t0 + Duration::from_secs(30);
-        _ = breaker.record_failure(&active_open, "err 1".into(), t_mid);
-        _ = breaker.record_failure(&active_open, "err 2".into(), t_mid);
+        // At `t0 + cooldown`, `Open` entries must survive so they can transition to `HalfOpen`.
+        let t_cooldown = t0 + cooldown;
+        _ = breaker.record_failure(&active_open, "err 1".into(), t_cooldown);
+        _ = breaker.record_failure(&active_open, "err 2".into(), t_cooldown);
+        assert!(breaker.entries.contains_key(&stale_open));
+        assert_eq!(breaker.check(&half_open, t_cooldown), CircuitCheck::Allow);
 
-        let t_after = t0 + cooldown;
-        _ = breaker.record_failure(&fresh_key, "err 1".into(), t_after);
+        // Past the 2x cooldown stale TTL, stale entries are pruned while active and HalfOpen
+        // entries remain.
+        let t_stale = t0 + cooldown.saturating_mul(2);
+        _ = breaker.record_failure(&fresh_key, "err 1".into(), t_stale);
 
         assert!(!breaker.entries.contains_key(&stale_open));
         assert!(!breaker.entries.contains_key(&stale_closed));
+        assert!(breaker.entries.contains_key(&half_open));
         assert!(breaker.entries.contains_key(&active_open));
         assert!(breaker.entries.contains_key(&fresh_key));
     }

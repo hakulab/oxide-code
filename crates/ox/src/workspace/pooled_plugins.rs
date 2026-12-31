@@ -214,7 +214,7 @@ impl PooledWorkspacePlugins {
     }
 
     /// Acquires a pooled plugin lease and combined session handles for `canonical_workdir`.
-    pub(crate) async fn acquire_session_plugins(
+    async fn acquire_session_plugins(
         &self,
         ws: &WorkspaceRuntime,
         canonical_workdir: &Path,
@@ -829,8 +829,25 @@ mod tests {
         let link_dir = dir.path().join("link-repo");
         std::fs::create_dir_all(&real_dir).expect("create real_dir");
         std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create symlink");
+        let pwd_log = dir.path().join("tools-pwd.log");
+        let tools_plugin = PluginConfig {
+            name: "tools".to_owned(),
+            command: mock_plugin_command("pwd", &[&pwd_log]),
+            enabled: Some(true),
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
 
-        let base_ws = resolve_test_workspace(dir.path(), &real_dir).await;
+        let mut base_ws = resolve_test_workspace(dir.path(), &real_dir).await;
+        base_ws.runtime.extensions.configured_plugins = vec![tools_plugin.clone()];
+        base_ws.runtime.extensions.plugins = base_ws
+            .runtime
+            .extensions
+            .resolve_plugins_for_workdir(&real_dir, TrustDecision::Allowed)
+            .expect("resolve real plugins");
+
         let (lifecycle_tx, _lifecycle_rx) = mpsc::unbounded_channel();
         let pooled = Arc::new(PooledWorkspacePlugins::new(
             &base_ws,
@@ -842,7 +859,17 @@ mod tests {
             .await
             .expect("start global plugins");
 
-        let ws_via_link = resolve_test_workspace(dir.path(), &link_dir).await;
+        let mut ws_via_link = resolve_test_workspace(dir.path(), &link_dir).await;
+        ws_via_link.runtime.extensions.configured_plugins = vec![tools_plugin];
+        // Pre-populate `ws_via_link.runtime.extensions.plugins` against the non-canonical symlink
+        // path so bypassing `resolve_plugins_for_workdir(&canonical_workdir, ..)` produces a
+        // mismatched sandbox config and a distinct pooled workspace entry.
+        ws_via_link.runtime.extensions.plugins = ws_via_link
+            .runtime
+            .extensions
+            .resolve_plugins_for_workdir(&link_dir, TrustDecision::Allowed)
+            .expect("resolve link plugins");
+
         let lease_via_real = pooled
             .acquire_session_plugins_for_workdir(&base_ws, &real_dir, TrustDecision::Allowed)
             .await
@@ -859,6 +886,8 @@ mod tests {
             ),
             "real and symlinked working directories must resolve to the same canonical pooled workspace entry"
         );
+        assert_eq!(lease_via_real.plugins.clients.len(), 1);
+        assert_eq!(lease_via_link.plugins.clients.len(), 1);
 
         drop(lease_via_real);
         drop(lease_via_link);
