@@ -81,8 +81,8 @@ let
   benchFootprintSrc = lib.fileset.toSource {
     root = ../../scripts;
     fileset = lib.fileset.unions [
-      ../../scripts/bench-footprint.test.nu
       ../../scripts/bench-footprint.nu
+      ../../scripts/bench-footprint.test.nu
       ../../scripts/lib/nix-tools.nu
     ];
   };

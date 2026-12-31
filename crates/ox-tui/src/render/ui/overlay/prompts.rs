@@ -145,10 +145,12 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     hits.push_selectable(inner);
 
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+    let has_body = !view.pinned_lines.is_empty() || !view.message_lines.is_empty();
     let footer = prompt_footer_layout(
         usize::from(inner.height),
         view.button_rows.len(),
         view.session_rule.is_some(),
+        has_body,
     );
     let available_body_rows = usize::from(inner.height).saturating_sub(footer.rows);
     let (pinned_lines, body_lines) = if view.pinned_lines.is_empty()
@@ -197,17 +199,14 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
             .skip(usize::from(clamped_scroll))
             .take(visible_body_rows),
     );
-    if footer.show_rule
-        && let Some(rule) = view.session_rule
-    {
-        if footer.show_rule_spacer {
-            lines.push(Line::default());
-        }
-        lines.push(session_rule_line(rule, content_width, ctx, ascii));
-    }
-    if footer.show_button_spacer {
-        lines.push(Line::default());
-    }
+    append_prompt_footer_chrome(
+        &mut lines,
+        footer,
+        view.session_rule,
+        content_width,
+        ctx,
+        ascii,
+    );
     append_button_rows(
         &mut lines,
         PromptButtons {
@@ -240,6 +239,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     }
 }
 
+#[derive(Clone, Copy)]
 struct PromptFooterLayout {
     show_rule: bool,
     show_rule_spacer: bool,
@@ -247,16 +247,40 @@ struct PromptFooterLayout {
     rows: usize,
 }
 
+fn append_prompt_footer_chrome(
+    lines: &mut Vec<Line<'static>>,
+    footer: PromptFooterLayout,
+    session_rule: Option<&str>,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) {
+    if footer.show_rule
+        && let Some(rule) = session_rule
+    {
+        if footer.show_rule_spacer {
+            lines.push(Line::default());
+        }
+        lines.push(session_rule_line(rule, content_width, ctx, ascii));
+    }
+    if footer.show_button_spacer {
+        lines.push(Line::default());
+    }
+}
+
 const fn prompt_footer_layout(
     inner_height: usize,
     button_rows: usize,
     has_session_rule: bool,
+    has_body: bool,
 ) -> PromptFooterLayout {
     let extra_rows = inner_height.saturating_sub(button_rows);
     let show_rule = has_session_rule && extra_rows >= 1;
     let remaining_after_rule = extra_rows.saturating_sub(show_rule as usize);
-    let show_button_spacer = remaining_after_rule >= 1;
-    let show_rule_spacer = show_rule && remaining_after_rule >= 2;
+    let has_visible_body = has_body && remaining_after_rule >= 1;
+    let spacer_budget = remaining_after_rule.saturating_sub(has_visible_body as usize);
+    let show_button_spacer = (show_rule || has_visible_body) && spacer_budget >= 1;
+    let show_rule_spacer = show_rule && has_visible_body && spacer_budget >= 2;
     let rows = button_rows
         + (show_rule as usize)
         + (show_button_spacer as usize)

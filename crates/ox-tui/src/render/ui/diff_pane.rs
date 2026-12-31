@@ -276,8 +276,7 @@ fn format_file_row(
 
     let lead_w = prefix.width() + status.width();
     let path_budget = width.saturating_sub(lead_w + stats_w);
-    let clean_path = crate::sanitize_body_line(&file.path);
-    let display_path = truncate_left_to_width(&clean_path, path_budget, ascii);
+    let display_path = truncate_left_to_width(&file.path, path_budget, ascii);
     let used_w = lead_w + display_path.width() + stats_w;
     let pad = width.saturating_sub(used_w);
 

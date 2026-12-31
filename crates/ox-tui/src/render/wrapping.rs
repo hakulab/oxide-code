@@ -721,6 +721,36 @@ mod tests {
     }
 
     #[test]
+    fn truncate_left_to_width_preserves_grapheme_clusters_and_vs16_widths() {
+        let nfd = "src/cafe\u{0301}.rs";
+        assert_eq!(truncate_left_to_width(nfd, 8, false), "…cafe\u{0301}.rs");
+        assert_eq!(truncate_left_to_width(nfd, 5, false), "…e\u{0301}.rs");
+        // Width 4 leaves 3 columns after `…`, so `e\u{0301}` must be dropped as a whole grapheme.
+        assert_eq!(truncate_left_to_width(nfd, 4, false), "….rs");
+        assert!(!truncate_left_to_width(nfd, 4, false).contains('\u{0301}'));
+
+        let emoji = "dir/⚠️a.rs";
+        assert_eq!(truncate_left_to_width(emoji, 7, false), "…⚠️a.rs");
+        // Width 6 leaves 5 columns after `…`, so 2-column `⚠️` + 4-column `a.rs` cannot fit.
+        let clipped_emoji = truncate_left_to_width(emoji, 6, false);
+        assert_eq!(clipped_emoji, "…a.rs");
+        assert!(clipped_emoji.width() <= 6);
+
+        for width in 0..=12 {
+            for ascii in [false, true] {
+                assert!(
+                    truncate_left_to_width(nfd, width, ascii).width() <= width,
+                    "nfd width {width} ascii={ascii}"
+                );
+                assert!(
+                    truncate_left_to_width(emoji, width, ascii).width() <= width,
+                    "emoji width {width} ascii={ascii}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn truncate_spans_to_width_preserves_styles_and_handles_ellipsis_and_cjk() {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let accent = Style::default().fg(Color::Cyan);
@@ -1338,35 +1368,5 @@ mod tests {
                 Span::styled("…", ellipsis_style),
             ]
         );
-    }
-
-    #[test]
-    fn truncate_left_to_width_preserves_grapheme_clusters_and_vs16_widths() {
-        let nfd = "src/cafe\u{0301}.rs";
-        assert_eq!(truncate_left_to_width(nfd, 8, false), "…cafe\u{0301}.rs");
-        assert_eq!(truncate_left_to_width(nfd, 5, false), "…e\u{0301}.rs");
-        // Width 4 leaves 3 columns after `…`, so `e\u{0301}` must be dropped as a whole grapheme.
-        assert_eq!(truncate_left_to_width(nfd, 4, false), "….rs");
-        assert!(!truncate_left_to_width(nfd, 4, false).contains('\u{0301}'));
-
-        let emoji = "dir/⚠️a.rs";
-        assert_eq!(truncate_left_to_width(emoji, 7, false), "…⚠️a.rs");
-        // Width 6 leaves 5 columns after `…`, so 2-column `⚠️` + 4-column `a.rs` cannot fit.
-        let clipped_emoji = truncate_left_to_width(emoji, 6, false);
-        assert_eq!(clipped_emoji, "…a.rs");
-        assert!(clipped_emoji.width() <= 6);
-
-        for width in 0..=12 {
-            for ascii in [false, true] {
-                assert!(
-                    truncate_left_to_width(nfd, width, ascii).width() <= width,
-                    "nfd width {width} ascii={ascii}"
-                );
-                assert!(
-                    truncate_left_to_width(emoji, width, ascii).width() <= width,
-                    "emoji width {width} ascii={ascii}"
-                );
-            }
-        }
     }
 }

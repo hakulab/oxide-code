@@ -936,6 +936,16 @@ fn short_viewport_confirm_and_permission_prompts_keep_buttons_and_hit_targets_vi
         Some(HitTarget::ConfirmButton(true))
     );
 
+    // At height 4 (inner height 2), body text wins over the decorative spacer so the first inner
+    // row renders the body without a leading blank line.
+    let (confirm_body_text, _) = draw_overlay(&app, &confirm, ctx, 60, 4);
+    let confirm_body_lines: Vec<&str> = confirm_body_text.lines().collect();
+    assert!(
+        confirm_body_lines[1].contains("Proceed with action?")
+            && confirm_body_lines[2].contains("[Yes]"),
+        "confirm at height 4 must show body on first inner row without leading blank:\n{confirm_body_text}"
+    );
+
     // Permission overlay with `allow_session = true` wraps its 4 buttons onto 2 rows at width 60.
     // At height 4 (inner height 2 == button_rows.len()), spacers and session rule drop so both
     // button rows remain visible and clickable.
@@ -971,7 +981,7 @@ fn short_viewport_confirm_and_permission_prompts_keep_buttons_and_hit_targets_vi
         Some(HitTarget::PermissionButton(PermissionChoice::DenyOnce))
     );
 
-    // At height 5 (inner height 3), spacers drop first while the session rule and both button rows fit.
+    // At height 5 (inner height 3), spacers drop so the session rule and both button rows fit.
     let (perm_compact_text, _) = draw_overlay(&app, &permission, ctx, 60, 5);
     assert!(
         perm_compact_text.contains("cargo test")
@@ -979,6 +989,20 @@ fn short_viewport_confirm_and_permission_prompts_keep_buttons_and_hit_targets_vi
             && perm_compact_text.contains("[n] Deny"),
         "compact permission prompt must keep session rule and buttons when all fit:\n{perm_compact_text}"
     );
+
+    // At heights 6 and 7, body text wins over decorative spacers so the first inner row shows the
+    // body without a leading blank line.
+    for height in [6, 7] {
+        let (perm_body_text, _) = draw_overlay(&app, &permission, ctx, 60, height);
+        let lines: Vec<&str> = perm_body_text.lines().collect();
+        assert!(
+            lines[1].contains("Allow bash?")
+                && perm_body_text.contains("cargo test")
+                && perm_body_text.contains("[y] Allow once")
+                && perm_body_text.contains("[n] Deny"),
+            "permission at height {height} must show body on first inner row without leading blank:\n{perm_body_text}"
+        );
+    }
 }
 
 fn overlay_height(

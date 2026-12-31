@@ -1486,8 +1486,8 @@ fn narrow_code_and_diff_blocks_preserve_cjk_when_body_width_is_prefix_plus_one()
     let glyphs = TuiGlyphsConfig::default();
     let ok_status = ToolCallStatus::Ok(String::new());
 
-    // For a 1-digit line number (`1`), `prefix_w` is 4 (`1 │ ` for code and `1 + ` for diff),
-    // and the inline gutter is 2 columns (`│ `), so `width = 7` gives `body_width = 5 = prefix_w + 1`.
+    // For a 1-digit line number (`1`), `prefix_w` is 4 (`1 │ ` for code and `1 + ` for diff), and
+    // the inline gutter is 2 columns (`│ `), so `width = 7` gives `body_width = 5 = prefix_w + 1`.
     let narrow_ctx = ToolCallCtx {
         render: RenderCtx {
             width: 7,
