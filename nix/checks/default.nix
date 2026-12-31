@@ -77,9 +77,28 @@ let
     ];
     name = "ox-wrapped-layout-test";
   };
+
+  benchFootprintSrc = lib.fileset.toSource {
+    root = ../../scripts;
+    fileset = lib.fileset.unions [
+      ../../scripts/bench-footprint.nu
+      ../../scripts/bench-footprint.test.nu
+      ../../scripts/lib/nix-tools.nu
+    ];
+  };
 in
 {
   package = selfPkgs.default;
+
+  bench-footprint-tests =
+    pkgs.runCommand "ox-bench-footprint-tests-check"
+      {
+        nativeBuildInputs = [ pkgs.nushell ];
+      }
+      ''
+        nu ${benchFootprintSrc}/bench-footprint.test.nu
+        touch "$out"
+      '';
 
   bundled-resources =
     pkgs.runCommand "ox-bundled-resources-check"

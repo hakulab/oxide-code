@@ -349,7 +349,8 @@ fn render_code_block(
         let prefix_w = num_w + 1 + sep.width();
         let pad = " ".repeat(num_w);
         let cont_prefix = Span::styled(format!("{pad} {sep}"), gutter_ctx.theme.chrome.muted);
-        let fits_gutter_and_num = gutter_ctx.body_width > prefix_w;
+        // Require at least 2 remaining columns so 2-column CJK characters are never dropped.
+        let fits_gutter_and_num = gutter_ctx.body_width >= prefix_w + 2;
 
         for (pos, (idx, raw_line)) in line_pairs.into_iter().enumerate() {
             if let Some(limit) = max_lines
@@ -649,7 +650,8 @@ fn diff_gutter_metrics(hunks: &[DiffHunk<'_>], gutter_ctx: &GutterCtx<'_>) -> (u
         .unwrap_or(1);
     let num_w = digit_width(max_line_no);
     let prefix_w = num_w + 3;
-    let fits_line_numbers = gutter_ctx.body_width > prefix_w;
+    // Require at least 2 remaining columns so 2-column CJK characters are never dropped.
+    let fits_line_numbers = gutter_ctx.body_width >= prefix_w + 2;
     (num_w, prefix_w, fits_line_numbers)
 }
 

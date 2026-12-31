@@ -18,11 +18,7 @@ def main []: nothing -> nothing {
       cache: ($tmp_dir | path join "cache")
       work: ($tmp_dir | path join "work")
     }
-    (
-      $dirs
-      | values
-      | each {|dir| mkdir $dir }
-    )
+    mkdir ...($dirs | values)
 
     hide-env --ignore-errors OX_CONFIG XDG_DATA_DIRS
     cd $dirs.work

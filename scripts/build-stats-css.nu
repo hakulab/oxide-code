@@ -53,7 +53,7 @@ def main [
         exit 1
       }
     } finally {
-      rm --recursive --force $tmp_root
+      rm -rf $tmp_root
     }
   } else {
     with-env {PATH: $tool_path} {

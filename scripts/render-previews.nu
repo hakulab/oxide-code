@@ -57,10 +57,7 @@ def render-animated-one [
   mkdir $png_dir
   mkdir ($webp | path dirname)
 
-  let svg_files = (
-    glob ($svg_dir | path join "frame_*.svg")
-    | sort
-  )
+  let svg_files = (glob ($svg_dir | path join "frame_*.svg") | sort)
   (
     $svg_files
     | par-each {|svg|
@@ -101,10 +98,7 @@ def render-with-tools [
     font_dir: path
   >
 ]: nothing -> nothing {
-  let static_svg_files = (
-    glob ($paths.static_svg_dir | path join "**/*.svg")
-    | sort
-  )
+  let static_svg_files = (glob ($paths.static_svg_dir | path join "**/*.svg") | sort)
   (
     $static_svg_files
     | par-each {|svg|
@@ -159,10 +153,7 @@ def merge-sha256-manifest [
   }
 
   let incoming_paths = ($incoming | get path)
-  let kept = (
-    parse-sha256-lines $target
-    | where { $in.path not-in $incoming_paths }
-  )
+  let kept = (parse-sha256-lines $target | where { $in.path not-in $incoming_paths })
   let merged = (
     $kept
     | append $incoming
@@ -228,7 +219,7 @@ def main [
       ^cp $generated_animated_sha $animated_sha
     }
   } finally {
-    rm --recursive --force $tmp_root
+    rm -rf $tmp_root
   }
 
   (

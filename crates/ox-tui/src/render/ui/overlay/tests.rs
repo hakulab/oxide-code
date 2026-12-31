@@ -869,6 +869,142 @@ fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
     );
 }
 
+#[test]
+fn short_viewport_searchable_list_keeps_selected_item_visible_and_omits_rows_when_no_room() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 50,
+        theme: &theme,
+        expanded: false,
+    };
+    let items: Vec<String> = (0..10).map(|i| format!("choice-{i:02}")).collect();
+    let overlay = Overlay::select_with_selected("Pick", items, 8);
+
+    // Height 6: 2 border rows + 2 search header rows + 2 item rows.
+    let (short_text, short_hits) = draw_overlay(&app, &overlay, ctx, 50, 6);
+    assert!(
+        short_text.contains("choice-08"),
+        "selected item must stay visible on a short viewport:\n{short_text}"
+    );
+    let selected_row = short_text
+        .lines()
+        .position(|line| line.contains("choice-08"))
+        .expect("selected item row");
+    assert_eq!(
+        short_hits.hit_test(4, u16::try_from(selected_row).expect("row fits in u16")),
+        Some(HitTarget::OverlayListRow(8))
+    );
+
+    // Height 4: 2 border rows + 2 search header rows -> 0 item rows available.
+    let (tiny_text, tiny_hits) = draw_overlay(&app, &overlay, ctx, 50, 4);
+    assert!(
+        !tiny_text.contains("choice-"),
+        "tiny viewport with no item rows must omit list items:\n{tiny_text}"
+    );
+    for y in 0..4u16 {
+        assert!(
+            !matches!(tiny_hits.hit_test(4, y), Some(HitTarget::OverlayListRow(_))),
+            "tiny viewport must not register item hit targets on row {y}"
+        );
+    }
+}
+
+#[test]
+fn short_viewport_confirm_and_permission_prompts_keep_buttons_and_hit_targets_visible() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+
+    // Confirm overlay with height 3 -> inner height 1, matching its single button row.
+    let confirm = Overlay::confirm("Confirm", "Proceed with action?");
+    let (confirm_text, confirm_hits) = draw_overlay(&app, &confirm, ctx, 60, 3);
+    assert!(
+        confirm_text.contains("[Yes]") && confirm_text.contains("[No]"),
+        "confirm buttons must stay visible at inner height 1:\n{confirm_text}"
+    );
+    let confirm_row = confirm_text
+        .lines()
+        .position(|line| line.contains("[Yes]"))
+        .expect("confirm button row");
+    assert_eq!(
+        confirm_hits.hit_test(3, u16::try_from(confirm_row).expect("row fits in u16")),
+        Some(HitTarget::ConfirmButton(true))
+    );
+
+    // At height 4 (inner height 2), body text wins over the decorative spacer so the first inner
+    // row renders the body without a leading blank line.
+    let (confirm_body_text, _) = draw_overlay(&app, &confirm, ctx, 60, 4);
+    let confirm_body_lines: Vec<&str> = confirm_body_text.lines().collect();
+    assert!(
+        confirm_body_lines[1].contains("Proceed with action?")
+            && confirm_body_lines[2].contains("[Yes]"),
+        "confirm at height 4 must show body on first inner row without leading blank:\n{confirm_body_text}"
+    );
+
+    // Permission overlay with `allow_session = true` wraps its 4 buttons onto 2 rows at width 60.
+    // At height 4 (inner height 2 == button_rows.len()), spacers and session rule drop so both
+    // button rows remain visible and clickable.
+    let permission = Overlay::permission(
+        "Permission Required",
+        "Allow `bash`?",
+        true,
+        Some("bash: cargo test".into()),
+    );
+    let (perm_tiny_text, perm_tiny_hits) = draw_overlay(&app, &permission, ctx, 60, 4);
+    assert!(
+        perm_tiny_text.contains("[y] Allow once") && perm_tiny_text.contains("[n] Deny"),
+        "permission buttons must stay visible at inner height == button_rows:\n{perm_tiny_text}"
+    );
+    assert!(
+        !perm_tiny_text.contains("cargo test"),
+        "session rule must drop when inner height equals button rows:\n{perm_tiny_text}"
+    );
+    let allow_row = perm_tiny_text
+        .lines()
+        .position(|line| line.contains("[y] Allow once"))
+        .expect("allow button row");
+    let deny_row = perm_tiny_text
+        .lines()
+        .position(|line| line.contains("[n] Deny"))
+        .expect("deny button row");
+    assert_eq!(
+        perm_tiny_hits.hit_test(3, u16::try_from(allow_row).expect("row fits in u16")),
+        Some(HitTarget::PermissionButton(PermissionChoice::AllowOnce))
+    );
+    assert_eq!(
+        perm_tiny_hits.hit_test(3, u16::try_from(deny_row).expect("row fits in u16")),
+        Some(HitTarget::PermissionButton(PermissionChoice::DenyOnce))
+    );
+
+    // At height 5 (inner height 3), spacers drop so the session rule and both button rows fit.
+    let (perm_compact_text, _) = draw_overlay(&app, &permission, ctx, 60, 5);
+    assert!(
+        perm_compact_text.contains("cargo test")
+            && perm_compact_text.contains("[y] Allow once")
+            && perm_compact_text.contains("[n] Deny"),
+        "compact permission prompt must keep session rule and buttons when all fit:\n{perm_compact_text}"
+    );
+
+    // At heights 6 and 7, body text wins over decorative spacers so the first inner row shows the
+    // body without a leading blank line.
+    for height in [6, 7] {
+        let (perm_body_text, _) = draw_overlay(&app, &permission, ctx, 60, height);
+        let lines: Vec<&str> = perm_body_text.lines().collect();
+        assert!(
+            lines[1].contains("Allow bash?")
+                && perm_body_text.contains("cargo test")
+                && perm_body_text.contains("[y] Allow once")
+                && perm_body_text.contains("[n] Deny"),
+            "permission at height {height} must show body on first inner row without leading blank:\n{perm_body_text}"
+        );
+    }
+}
+
 fn overlay_height(
     app: &App,
     overlay: &Overlay,

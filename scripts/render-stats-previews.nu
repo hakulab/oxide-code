@@ -116,6 +116,6 @@ def main []: nothing -> nothing {
       encode-webp $dark_png $DARK_WEBP
     }
   } finally {
-    rm --recursive --force $tmp_root
+    rm -rf $tmp_root
   }
 }

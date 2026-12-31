@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar, nav_horizontal_key};
 use super::primitives::{list_item_prefix, render_divider, render_scrolled_lines};
@@ -14,7 +14,7 @@ use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{
-    WrapOptions, ellipsis_str, truncate_to_width, wrap_lines, wrap_owned_line,
+    WrapOptions, truncate_left_to_width, truncate_to_width, wrap_lines, wrap_owned_line,
 };
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme, fg_only};
@@ -276,8 +276,7 @@ fn format_file_row(
 
     let lead_w = prefix.width() + status.width();
     let path_budget = width.saturating_sub(lead_w + stats_w);
-    let clean_path = crate::sanitize_body_line(&file.path);
-    let display_path = truncate_path_left(&clean_path, path_budget, ascii);
+    let display_path = truncate_left_to_width(&file.path, path_budget, ascii);
     let used_w = lead_w + display_path.width() + stats_w;
     let pad = width.saturating_sub(used_w);
 
@@ -457,31 +456,4 @@ fn window_start(selected: usize, total: usize, visible: usize) -> usize {
     }
     let half = visible / 2;
     selected.saturating_sub(half).min(total - visible)
-}
-
-fn truncate_path_left(path: &str, max_width: usize, ascii: bool) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    if path.width() <= max_width {
-        return path.to_owned();
-    }
-    let ellipsis = ellipsis_str(ascii);
-    let ellipsis_w = ellipsis.width();
-    if max_width <= ellipsis_w {
-        return truncate_to_width(path, max_width, ascii);
-    }
-    let budget = max_width - ellipsis_w;
-    let mut kept_rev = Vec::new();
-    let mut used = 0usize;
-    for ch in path.chars().rev() {
-        let w = ch.width().unwrap_or(0);
-        if used + w > budget {
-            break;
-        }
-        kept_rev.push(ch);
-        used += w;
-    }
-    let suffix: String = kept_rev.into_iter().rev().collect();
-    format!("{ellipsis}{suffix}")
 }
