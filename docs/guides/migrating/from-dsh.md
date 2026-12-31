@@ -40,7 +40,7 @@ Each DeepSeek Harness surface projects onto `ox`'s orthogonal primitives or out-
 
 | DeepSeek Harness (DSH)   | `oxide-code` (`ox`)                                                                         | Notes                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| DeepSeek / OpenAI relays | `[providers.<name>]` (`wire = "openai"`) ([Configuration], [Models])                        | Configure `base_url`, `api_key_file`, `auth_command`, `extra_headers`, and `extra_ca_certs` |
+| DeepSeek / OpenAI relays | `[providers.<name>]` with `wire = "openai"` ([Configuration], [Models])                     | Configure `base_url`, `api_key_file`, `auth_command`, `extra_headers`, and `extra_ca_certs` |
 | Workspace instructions   | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`               |
 | Skills                   | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Progressive disclosure via `load_skill`, `/<name>`, and `on-files` / `on-tools`             |
 | Lifecycle hooks          | `[[hooks]]` ([Command Hooks]) and [`ox-plugin-guard`][Guard Plugin]                         | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                    |

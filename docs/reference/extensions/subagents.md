@@ -99,7 +99,11 @@ The root agent starts at depth `0`. An agent at `max_depth` (default `3`) can ru
 
 ## `invoke_subagent` Tool
 
-Use `invoke_subagent` to delegate a task to a child agent. `invoke_subagent` is registered only when at least one agent profile is configured. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description. When configured `[models.<name>]` entries are present, it also appends a bounded `Available model keys:` summary showing each key and its provider alias. Contiguous foreground read-only `invoke_subagent` calls run concurrently in the same assistant turn, while mutating, background, and persistent calls run serially.
+Use `invoke_subagent` to delegate a task to a child agent.
+
+- **Registration**: `invoke_subagent` is registered only when at least one agent profile is configured.
+- **Dynamic descriptions**: Configured profiles with a `description` append an `Available profiles:` summary to the tool description, and configured `[models.<name>]` entries append a bounded `Available model keys:` summary showing each key and its provider alias.
+- **Concurrency**: Contiguous foreground read-only `invoke_subagent` calls run concurrently in the same assistant turn, while mutating, background, and persistent calls run serially.
 
 | Argument             | Type              | Default                                                                           | Description                                                                                                                                                                       |
 | -------------------- | ----------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

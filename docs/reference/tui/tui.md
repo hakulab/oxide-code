@@ -213,11 +213,11 @@ max_visible = 5
 | `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Metadata segments shown in each task row                                                                    |
 | `max_visible` | `integer`  | `5`                               | Maximum strip rows shown at once before scrolling with `↑ N more` / `↓ N more` overflow hints (minimum `1`) |
 
-| Segment   | Description                                                                                               |
-| --------- | --------------------------------------------------------------------------------------------------------- |
-| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)     |
-| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state |
-| `summary` | Live activity or latest non-empty output line filling the remaining row width                             |
+| Segment   | Description                                                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)                                                                      |
+| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state                                                                  |
+| `summary` | Structured subagent status (task description, phase, active tool detail, and turn count) or latest non-empty output line for plugin tasks, filling the remaining row width |
 
 ### `[tui.recap]`
 
@@ -250,7 +250,11 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Notices and Startup
 
-A permanent 1-row system status row sits above the input box, holding the left-aligned activity indicator and a unified right-aligned status message slot so transcript layout never shifts. Right-aligned messages resolve strictly in priority order: notices, then contextual action hints (such as `Esc send now` while steering messages are queued), then contextual tips (when `"hints"` is omitted from `layout.slots`). On narrow viewports where the activity indicator and right-aligned message cannot share one row, notices stack into a second row above the activity indicator while action hints and tips yield to the activity indicator. In `"normal"` density, a 1-row breathing gap sits above the system status row whenever the transcript is non-empty.
+A permanent 1-row system status row sits above the input box, holding the left-aligned activity indicator and a unified right-aligned status message slot so transcript layout never shifts.
+
+- **Priority order**: Right-aligned messages resolve strictly in order: notices first, then contextual action hints (such as `Esc send now` while steering messages are queued), then contextual tips when `"hints"` is omitted from `layout.slots`.
+- **Narrow viewports**: When the activity indicator and right-aligned message cannot share one row, notices stack into a second row above the activity indicator while action hints and tips yield to it.
+- **Density spacing**: In `"normal"` density, a 1-row breathing gap sits above the system status row whenever the transcript is non-empty.
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
@@ -264,7 +268,9 @@ Interactive TUI sessions open immediately while configured plugins load in the b
 
 ## Inline Overlays
 
-Confirmations, pickers, the command palette, the `/help` overlay, scrollable info overlays, completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them. List overlays such as pickers and slash-command selectors in [Commands] share top titles, vertical padding when viewport height allows, and bottom-border keybinding hints with a right-aligned position counter.
+Confirmations, pickers, the command palette, completion popups, `/help`, scrollable info views, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them.
+
+List overlays such as pickers and slash-command selectors in [Commands] share top titles, vertical padding when viewport height allows, and bottom-border keybinding hints with a right-aligned position counter.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

@@ -173,7 +173,7 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 | `auth_account`        | `string`              | None     | Optional account selector forwarded to `auth_plugin` requests                                                                               |
 | `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object                                                                  |
 | `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted, and higher-priority credentials suppress conflicting static auth headers) |
-| `wire_hints`          | `table`               | `{}`     | Optional [`ProviderWireHints`][ProviderWireHints] wire-shaping booleans merged with dynamic `auth_plugin` hints                             |
+| `wire_hints`          | `table`               | `{}`     | Optional wire-shaping booleans merged with dynamic `auth_plugin` hints                                                                      |
 | `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
 | `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
 | `timeout_ms`          | `integer`             | None     | Per-request total HTTP timeout in milliseconds (streaming reads also enforce a 180s per-chunk idle timeout by default)                      |
@@ -260,7 +260,10 @@ An optional table mapping user-defined profile names to either a model string sh
 | `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)  |
 | `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                |
 
-With configuration loaded, the CLI resolves a profile's `model` as a `[models]` key (falling back to a raw model ID on the `google` wire without configuration), while `--model` overrides the profile and subagents also accept raw model IDs on the session's wire. [Persistent teammates][teammate-tools] retain `send_message` and `list_peers` even when `tools` omits them or `read_only` is `true`. See [Models] and [Subagents] for catalog, discovery, and delegation rules.
+- **Model resolution**: With configuration loaded, the CLI resolves a profile's `model` as a `[models]` key (falling back to a raw model ID on the `google` wire without configuration). Passing `--model` overrides the profile, and subagents also accept raw model IDs on the session's wire.
+- **Teammate messaging**: [Persistent teammates][teammate-tools] retain `send_message` and `list_peers` even when `tools` omits them or `read_only` is `true`.
+
+See [Models] and [Subagents] for catalog, discovery, and delegation rules.
 
 ## Agent Behavior
 
@@ -414,7 +417,6 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [Plugin Protocol]: ../plugins/protocol.md#configuration
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
-[ProviderWireHints]: ../../../crates/ox-protocol/src/plugin/auth.rs
 [reasoning effort]: models.md#reasoning-effort-clamping
 [Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
 [Sessions]: sessions.md

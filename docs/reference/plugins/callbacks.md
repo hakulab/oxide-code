@@ -303,7 +303,11 @@ Notification:
 
 ## `host/notice`
 
-Updates or clears a keyed plugin status notice. May be sent as a notification (without `id`) or as a request (replying `{}`). Omitting `message` or setting it to `null` clears the notice identified by `key`. When `session_id` is set in a multi-session host, the notice (and its disconnect clear) is routed only to that session, subject to workspace isolation for workspace-scoped plugins. Hosts without an attached notice sink ignore `host/notice` cleanly.
+Updates or clears a keyed plugin status notice, sent either as a notification (without `id`) or as a request (replying `{}`).
+
+- **Clearing**: Omitting `message` or setting it to `null` clears the notice identified by `key`.
+- **Session routing**: When `session_id` is set in a multi-session host, the notice and its disconnect clear route only to that session, subject to workspace isolation for workspace-scoped plugins.
+- **Headless hosts**: Hosts without an attached notice sink ignore `host/notice` cleanly.
 
 Notification:
 
@@ -324,7 +328,13 @@ Notification:
 
 ## `host/enqueue_prompt`
 
-Enqueues a prompt onto a session. When the target session is live and idle with `wake_if_idle` set to `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active and `steer_if_busy` is `true` (default), the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When `steer_if_busy` is `false`, the host queues the prompt to start a fresh turn after the active turn completes (`delivery: "started_turn"`), while standalone `--no-daemon` TUI always routes busy enqueues through the root mailbox (which runs as the next turn when sent during `Stop`). On `ox daemon` with a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists, then automatically close the worker once idle and detached unless a client attaches before it exits. Workspace-scoped plugins may only target live sessions registered in their own workspace. When no matching session or enqueue handler is available (or the session is idle or stopped with `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`. Blank `prompt` values return `-32602` (`invalid params`). When `session_id` or `source` is omitted, the host defaults `session_id` to the active session when available and `source` to the calling plugin's name.
+Enqueues a prompt onto a live or persisted session.
+
+- **Live idle**: When the target session is live and idle with `wake_if_idle: true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`).
+- **Busy session**: When a turn is already active and `steer_if_busy: true` (default), the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When `steer_if_busy: false`, daemon sessions queue a fresh turn after the active turn completes (`delivery: "started_turn"`). Standalone `--no-daemon` TUI also honors `steer_if_busy: false` when busy, rejecting the request when `wake_if_idle: false` and queuing it for the next turn via the root mailbox without injecting it into steering when `wake_if_idle: true`.
+- **Stopped persisted sessions on `ox daemon`**: With a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists. The daemon closes the worker once it becomes idle and detached unless a client attaches before it exits.
+- **Workspace isolation**: Workspace-scoped plugins may target only live sessions registered in their own workspace.
+- **Defaults and errors**: Omitting `session_id` defaults to the active session when available, and omitting `source` defaults to the calling plugin's name. Blank `prompt` values return `-32602` (`invalid params`). When no matching session or enqueue handler is available (or the session is idle or stopped with `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`.
 
 Request:
 
