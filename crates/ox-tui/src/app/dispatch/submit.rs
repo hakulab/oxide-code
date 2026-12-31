@@ -13,6 +13,11 @@ use crate::style::config::TuiTriggerConfig;
 const READ_ONLY_SESSION_NOTICE_KEY: &str = "session.read_only";
 const SUBAGENT_ATTACHMENT_NOTICE_KEY: &str = "subagent.attachments";
 
+pub(super) enum PromoteSteeringOutcome {
+    NotQueued,
+    Promoted(Option<AppAction>),
+}
+
 impl App {
     pub(super) fn handle_submit(&mut self) -> Option<AppAction> {
         self.active_session_mut().composer.clear_trigger();
@@ -169,20 +174,10 @@ impl App {
             .trim()
             .is_empty()
         {
-            let session = self.active_session_mut();
-            if session
-                .activity
-                .active_steering()
-                .is_some_and(SteeringSender::promote_user_interrupt)
-            {
-                session.activity.clear_typing();
-                return None;
-            }
-            if session.activity.has_daemon_pending_steering() {
-                session.activity.clear_typing();
-                return Some(AppAction::PromotePendingSteering);
-            }
-            return None;
+            return match self.try_promote_pending_steering() {
+                PromoteSteeringOutcome::Promoted(action) => action,
+                PromoteSteeringOutcome::NotQueued => None,
+            };
         }
         let submission = self.take_composer_submission();
         if submission.content.is_empty() {
@@ -192,6 +187,23 @@ impl App {
             message: submission.into_steering_message(),
             mode: SteeringMode::Interrupt,
         })
+    }
+
+    pub(super) fn try_promote_pending_steering(&mut self) -> PromoteSteeringOutcome {
+        let session = self.active_session_mut();
+        if session
+            .activity
+            .active_steering()
+            .is_some_and(SteeringSender::promote_user_interrupt)
+        {
+            session.activity.clear_typing();
+            return PromoteSteeringOutcome::Promoted(None);
+        }
+        if session.activity.has_daemon_pending_steering() {
+            session.activity.clear_typing();
+            return PromoteSteeringOutcome::Promoted(Some(AppAction::PromotePendingSteering));
+        }
+        PromoteSteeringOutcome::NotQueued
     }
 
     fn handle_subagent_submit(&mut self, name: String) -> Option<AppAction> {

@@ -349,12 +349,12 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-To invert `Enter` for multiline drafting and submit with `Ctrl+Enter` or `Alt+Enter`:
+To invert `Enter` for multiline drafting and submit with `Ctrl+Enter` or `Alt+Enter` (rebind `steer-interrupt` as well to keep interrupt steering on another shortcut):
 
 ```toml title="config.toml"
 [keybindings]
-insert-newline = "enter"
-submit = ["ctrl+enter", "alt+enter"]
+insert-newline = "Enter"
+submit = ["Ctrl+Enter", "Alt+Enter"]
 ```
 
 Chord syntax and surface scope:

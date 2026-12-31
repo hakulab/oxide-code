@@ -293,17 +293,6 @@ impl ActivityState {
         matches!(self.pending_steering, PendingSteeringSource::Daemon(_))
     }
 
-    pub(super) fn has_pending_user_steering(&self) -> bool {
-        match &self.pending_steering {
-            PendingSteeringSource::None => false,
-            PendingSteeringSource::Local(sender) => sender
-                .snapshot()
-                .iter()
-                .any(|msg| msg.origin == SteeringOrigin::User),
-            PendingSteeringSource::Daemon(items) => !items.is_empty(),
-        }
-    }
-
     pub(super) fn pending_steering(&self) -> Vec<SteeringMessage> {
         match &self.pending_steering {
             PendingSteeringSource::None => Vec::new(),

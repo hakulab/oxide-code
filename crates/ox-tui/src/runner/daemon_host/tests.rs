@@ -1835,8 +1835,25 @@ fn daemon_pending_steering_observer_and_reset_paths() {
         None
     );
     assert_eq!(
+        observer.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(
         observer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
         None
+    );
+    assert_eq!(
+        observer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+        None
+    );
+    let mut observer_terminal = Terminal::new(TestBackend::new(80, 14)).expect("terminal");
+    observer_terminal
+        .draw(|frame| crate::render::ui::render(&observer, frame))
+        .expect("render observer");
+    let observer_screen = crate::test_support::buffer_text(observer_terminal.backend().buffer());
+    assert!(
+        !observer_screen.contains("send now"),
+        "read-only observer must hide send-now hint:\n{observer_screen}"
     );
     _ = apply_daemon_host_event(
         DaemonHostEvent::SteeringRecalled {

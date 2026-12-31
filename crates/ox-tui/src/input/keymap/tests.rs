@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::config::KeyBindingValue;
 use super::{CommandId, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap, KeymapError};
@@ -274,17 +274,11 @@ fn steer_interrupt_and_insert_newline_default_bindings() {
     let keymap = Keymap::default();
 
     assert_eq!(
-        keymap.resolve(&crossterm::event::KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::CONTROL,
-        )),
+        keymap.resolve(&KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
         Some(CommandId::SteerInterrupt)
     );
     assert_eq!(
-        keymap.resolve(&crossterm::event::KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::ALT,
-        )),
+        keymap.resolve(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
         Some(CommandId::SteerInterrupt)
     );
     assert_eq!(keymap.resolve(&ctrl('s')), None);
@@ -297,10 +291,7 @@ fn steer_interrupt_and_insert_newline_default_bindings() {
     assert_eq!(steer_sequences, ["Ctrl+Enter", "Alt+Enter"]);
 
     assert_eq!(
-        keymap.resolve(&crossterm::event::KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::SHIFT,
-        )),
+        keymap.resolve(&KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
         Some(CommandId::InsertNewline)
     );
     assert_eq!(keymap.resolve(&ctrl('j')), Some(CommandId::InsertNewline));

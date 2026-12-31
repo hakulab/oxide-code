@@ -3297,6 +3297,25 @@ fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt(
         "default hint should show Esc send now: {default_row:?}"
     );
 
+    // Drafting switches the hint to the steer-interrupt binding so it advertises draft submission.
+    type_text(&mut default_app, "draft");
+    let drafting_buf = render_buffer(&default_app, 80, 14);
+    let (_, drafting_y) = find_text(&drafting_buf, "Thinking...");
+    let drafting_row = row_text(&drafting_buf, drafting_y);
+    assert!(
+        drafting_row.trim_end().ends_with("Ctrl+Enter send now"),
+        "non-empty composer should advertise steer-interrupt binding: {drafting_row:?}"
+    );
+
+    // Read-only sessions hide the send-now hint.
+    let mut read_only_app = test_app().with_read_only(true);
+    setup(&mut read_only_app);
+    let read_only_screen = render_to_string(&read_only_app, 80, 14);
+    assert!(
+        !read_only_screen.contains("send now"),
+        "read-only session must hide send-now hint:\n{read_only_screen}"
+    );
+
     let custom_cases = [
         (
             toml::toml! { "dismiss-overlay" = "f5" },
@@ -3401,6 +3420,24 @@ fn esc_promotes_queued_steering_only_when_busy_empty_without_overlay() {
     );
     assert_eq!(app.input(), "restore me");
     assert_eq!(cancel_rx.try_recv(), None);
+
+    // Peer-mail-only queue leaves peer mail untouched and still arms Esc pending_chord.
+    let mut peer_app = test_app();
+    peer_app.submit_user_message("initial".into(), Vec::new());
+    let (peer_tx, mut peer_rx) = steering_channel();
+    peer_tx
+        .send(SteeringMessage::peer_mail("from peer"), SteeringMode::Queue)
+        .expect("queue peer mail");
+    peer_app.set_active_steering(Some(peer_tx));
+    assert_eq!(peer_app.handle_key(key(KeyCode::Esc)), None);
+    assert!(
+        peer_app.has_pending_chord(),
+        "Esc with only peer mail queued should arm Esc Esc"
+    );
+    assert_eq!(
+        peer_rx.try_recv(),
+        Some((SteeringMessage::peer_mail("from peer"), SteeringMode::Queue))
+    );
 }
 
 #[test]
