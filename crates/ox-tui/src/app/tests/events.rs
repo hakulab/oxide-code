@@ -297,7 +297,7 @@ fn team_events_enforce_preview_bounds() {
     );
     assert_eq!(
         app.background_tasks()[0].live_summary().as_deref(),
-        Some("streaming update")
+        Some("audit crate (Writing response...)")
     );
 
     app.apply_plugin_task_event(plugin_task_started("runner", "p1", "shell", "build", None));

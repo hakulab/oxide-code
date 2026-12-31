@@ -8,7 +8,7 @@ use std::time::Instant;
 use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{TeammateSnapshot, TeammateState};
 
-use super::BackgroundTaskRecord;
+use super::{BackgroundTaskRecord, SubagentActivity};
 use crate::app::{TaskId, TaskState};
 use crate::render::markdown::MarkdownCache;
 use crate::render::transcript_cache::TranscriptRenderCache;
@@ -283,7 +283,8 @@ impl BackgroundTaskStripState {
     pub(super) fn sync_subagent_activity(
         &mut self,
         name: &str,
-        running_tool: Option<&str>,
+        activity: SubagentActivity,
+        turn_completed: bool,
         done_turns: Option<usize>,
     ) {
         if let Some(record) = self
@@ -291,17 +292,7 @@ impl BackgroundTaskStripState {
             .iter_mut()
             .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
         {
-            record.sync_subagent_activity(running_tool, done_turns);
-        }
-    }
-
-    pub(super) fn set_subagent_latest_assistant_line(&mut self, name: &str, line: Option<String>) {
-        if let Some(record) = self
-            .records
-            .iter_mut()
-            .find(|r| matches!(&r.id, TaskId::Subagent(n) if n == name))
-        {
-            record.set_latest_assistant_line(line);
+            record.sync_subagent_activity(activity, turn_completed, done_turns);
         }
     }
 
