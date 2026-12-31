@@ -9,7 +9,7 @@ use ratatui::text::Span;
 use ratatui::widgets::Borders;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::chrome::{build_status_message_parts, render_status_message};
+use super::chrome::{build_notice_parts, render_status_message};
 use super::diff_pane::{DiffPaneRenderCtx, render_diff_pane};
 use super::primitives::{WIDE_SPLIT_MIN_WIDTH, bordered_block};
 use super::render_main_layout;
@@ -225,8 +225,7 @@ fn render_narrow_fullscreen(
     hits: &mut HitMap,
 ) {
     let ascii = ctx.config.glyphs.is_ascii();
-    let notice_parts =
-        build_status_message_parts(ctx.app, ctx.render, ctx.config, false, false, ascii);
+    let notice_parts = build_notice_parts(ctx.app, ctx.render, ctx.config);
     let sl_h = if ctx.config.layout.slots.contains(&LayoutSlot::Statusline) {
         statusline_height(ctx.app)
     } else {

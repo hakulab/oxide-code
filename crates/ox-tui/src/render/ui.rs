@@ -305,7 +305,6 @@ fn render_main_layout(
         config,
         !pending_steering.is_empty(),
         !has_explicit_hints_slot,
-        ascii,
     );
     let status_row_width = inset_left(root_area, CHROME_LEFT_RAIL).width;
     let system_status = resolve_system_status_layout(
@@ -368,6 +367,149 @@ fn render_main_layout(
         },
         frame,
         hits,
+    );
+}
+
+fn plan_main_layout(
+    app: &App,
+    config: &TuiConfig,
+    root_area: Rect,
+    hint_height: u16,
+    system_status: SystemStatusLayout<'_>,
+    pending_steering_len: usize,
+) -> (
+    Vec<ResolvedSlot>,
+    Vec<Constraint>,
+    Option<PendingSteeringPlan>,
+    Option<TaskStripPlan>,
+) {
+    let show_root_perm_banner = *app.focused_target() == SessionTarget::Root
+        && !config.layout.slots.contains(&LayoutSlot::Header)
+        && app.unfocused_pending_permission_count() > 0;
+    let mut layout_inputs = LayoutPlanInputs {
+        config,
+        session_breadcrumb: *app.focused_target() != SessionTarget::Root || show_root_perm_banner,
+        hint_height,
+        system_status_gap: false,
+        system_status_height: system_status.height(),
+        pending_steering_rows: 0,
+        input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
+        task_strip_height: 0,
+        statusline_gap: false,
+        statusline_height: statusline_height(app),
+    };
+    let steering_budget = root_area
+        .height
+        .saturating_sub(layout_inputs.reserved_rows());
+    let pending_steering_plan = plan_pending_steering(pending_steering_len, steering_budget);
+    layout_inputs.pending_steering_rows =
+        pending_steering_plan.map_or(0, PendingSteeringPlan::height);
+    let task_strip_budget = root_area
+        .height
+        .saturating_sub(layout_inputs.reserved_rows());
+    let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
+    layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
+    layout_inputs.system_status_gap = config.chrome.density == Density::Normal
+        && config.layout.slots.contains(&LayoutSlot::Transcript)
+        && !app.entries().is_empty()
+        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
+    layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
+        && layout_inputs.statusline_height > 0
+        && layout_inputs.task_strip_height > 0
+        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
+    let (slots, constraints) = build_layout_plan(&layout_inputs);
+    (slots, constraints, pending_steering_plan, task_strip_plan)
+}
+
+fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
+    let config = inputs.config;
+    let above_input = [
+        (inputs.system_status_gap, ResolvedSlot::SystemStatusGap),
+        (true, ResolvedSlot::SystemStatusRow),
+        (
+            inputs.pending_steering_rows > 0,
+            ResolvedSlot::PendingSteering,
+        ),
+    ];
+    let below_input = [(
+        inputs.task_strip_height > 0,
+        ResolvedSlot::BackgroundTaskStrip,
+    )];
+    let extra = above_input.iter().filter(|&&(active, _)| active).count()
+        + below_input.iter().filter(|&&(active, _)| active).count()
+        + usize::from(inputs.session_breadcrumb)
+        + usize::from(inputs.statusline_gap);
+    let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
+    let mut breadcrumb_inserted = !inputs.session_breadcrumb;
+    let mut above_input_inserted = false;
+    let mut below_input_inserted = false;
+
+    for &slot in &config.layout.slots {
+        if slot == LayoutSlot::Hints && inputs.hint_height == 0 {
+            continue;
+        }
+        if slot == LayoutSlot::Input && !above_input_inserted {
+            extend_active_slots(&mut slots, &above_input);
+            above_input_inserted = true;
+        }
+        if slot == LayoutSlot::Statusline
+            && inputs.statusline_gap
+            && slots.last() == Some(&ResolvedSlot::BackgroundTaskStrip)
+        {
+            slots.push(ResolvedSlot::StatuslineGap);
+        }
+        slots.push(ResolvedSlot::Configured(slot));
+        if slot == LayoutSlot::Header && !breadcrumb_inserted {
+            slots.push(ResolvedSlot::SessionBreadcrumb);
+            breadcrumb_inserted = true;
+        }
+        if slot == LayoutSlot::Input && !below_input_inserted {
+            extend_active_slots(&mut slots, &below_input);
+            below_input_inserted = true;
+        }
+    }
+
+    if !breadcrumb_inserted {
+        slots.insert(0, ResolvedSlot::SessionBreadcrumb);
+    }
+
+    if !above_input_inserted {
+        extend_active_slots(&mut slots, &above_input);
+    }
+    if !below_input_inserted {
+        extend_active_slots(&mut slots, &below_input);
+    }
+
+    let constraints = slots
+        .iter()
+        .map(|slot| match slot {
+            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
+                Constraint::Min(MIN_TRANSCRIPT_ROWS)
+            }
+            ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(inputs.input_height),
+            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
+                Constraint::Length(inputs.statusline_height)
+            }
+            ResolvedSlot::Configured(LayoutSlot::Header)
+            | ResolvedSlot::SessionBreadcrumb
+            | ResolvedSlot::SystemStatusGap
+            | ResolvedSlot::StatuslineGap => Constraint::Length(1),
+            ResolvedSlot::Configured(LayoutSlot::Hints) => Constraint::Length(inputs.hint_height),
+            ResolvedSlot::SystemStatusRow => Constraint::Length(inputs.system_status_height),
+            ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),
+            ResolvedSlot::BackgroundTaskStrip => Constraint::Length(inputs.task_strip_height),
+        })
+        .collect();
+
+    (slots, constraints)
+}
+
+fn extend_active_slots(slots: &mut Vec<ResolvedSlot>, entries: &[(bool, ResolvedSlot)]) {
+    slots.extend(
+        entries
+            .iter()
+            .filter(|&&(active, _)| active)
+            .map(|&(_, slot)| slot),
     );
 }
 
@@ -514,149 +656,6 @@ fn render_main_jump_pill(
             hits,
         );
     }
-}
-
-fn plan_main_layout(
-    app: &App,
-    config: &TuiConfig,
-    root_area: Rect,
-    hint_height: u16,
-    system_status: SystemStatusLayout<'_>,
-    pending_steering_len: usize,
-) -> (
-    Vec<ResolvedSlot>,
-    Vec<Constraint>,
-    Option<PendingSteeringPlan>,
-    Option<TaskStripPlan>,
-) {
-    let show_root_perm_banner = *app.focused_target() == SessionTarget::Root
-        && !config.layout.slots.contains(&LayoutSlot::Header)
-        && app.unfocused_pending_permission_count() > 0;
-    let mut layout_inputs = LayoutPlanInputs {
-        config,
-        session_breadcrumb: *app.focused_target() != SessionTarget::Root || show_root_perm_banner,
-        hint_height,
-        system_status_gap: false,
-        system_status_height: system_status.height(),
-        pending_steering_rows: 0,
-        input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
-        task_strip_height: 0,
-        statusline_gap: false,
-        statusline_height: statusline_height(app),
-    };
-    let steering_budget = root_area
-        .height
-        .saturating_sub(layout_inputs.reserved_rows());
-    let pending_steering_plan = plan_pending_steering(pending_steering_len, steering_budget);
-    layout_inputs.pending_steering_rows =
-        pending_steering_plan.map_or(0, PendingSteeringPlan::height);
-    let task_strip_budget = root_area
-        .height
-        .saturating_sub(layout_inputs.reserved_rows());
-    let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
-    layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
-    layout_inputs.system_status_gap = config.chrome.density == Density::Normal
-        && config.layout.slots.contains(&LayoutSlot::Transcript)
-        && !app.entries().is_empty()
-        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
-    layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
-        && layout_inputs.statusline_height > 0
-        && layout_inputs.task_strip_height > 0
-        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
-    let (slots, constraints) = build_layout_plan(&layout_inputs);
-    (slots, constraints, pending_steering_plan, task_strip_plan)
-}
-
-fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
-    let config = inputs.config;
-    let above_input = [
-        (inputs.system_status_gap, ResolvedSlot::SystemStatusGap),
-        (true, ResolvedSlot::SystemStatusRow),
-        (
-            inputs.pending_steering_rows > 0,
-            ResolvedSlot::PendingSteering,
-        ),
-    ];
-    let below_input = [(
-        inputs.task_strip_height > 0,
-        ResolvedSlot::BackgroundTaskStrip,
-    )];
-    let extra = above_input.iter().filter(|&&(active, _)| active).count()
-        + below_input.iter().filter(|&&(active, _)| active).count()
-        + usize::from(inputs.session_breadcrumb)
-        + usize::from(inputs.statusline_gap);
-    let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
-    let mut breadcrumb_inserted = !inputs.session_breadcrumb;
-    let mut above_input_inserted = false;
-    let mut below_input_inserted = false;
-
-    for &slot in &config.layout.slots {
-        if slot == LayoutSlot::Hints && inputs.hint_height == 0 {
-            continue;
-        }
-        if slot == LayoutSlot::Input && !above_input_inserted {
-            extend_active_slots(&mut slots, &above_input);
-            above_input_inserted = true;
-        }
-        if slot == LayoutSlot::Statusline
-            && inputs.statusline_gap
-            && slots.last() == Some(&ResolvedSlot::BackgroundTaskStrip)
-        {
-            slots.push(ResolvedSlot::StatuslineGap);
-        }
-        slots.push(ResolvedSlot::Configured(slot));
-        if slot == LayoutSlot::Header && !breadcrumb_inserted {
-            slots.push(ResolvedSlot::SessionBreadcrumb);
-            breadcrumb_inserted = true;
-        }
-        if slot == LayoutSlot::Input && !below_input_inserted {
-            extend_active_slots(&mut slots, &below_input);
-            below_input_inserted = true;
-        }
-    }
-
-    if !breadcrumb_inserted {
-        slots.insert(0, ResolvedSlot::SessionBreadcrumb);
-    }
-
-    if !above_input_inserted {
-        extend_active_slots(&mut slots, &above_input);
-    }
-    if !below_input_inserted {
-        extend_active_slots(&mut slots, &below_input);
-    }
-
-    let constraints = slots
-        .iter()
-        .map(|slot| match slot {
-            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
-                Constraint::Min(MIN_TRANSCRIPT_ROWS)
-            }
-            ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(inputs.input_height),
-            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                Constraint::Length(inputs.statusline_height)
-            }
-            ResolvedSlot::Configured(LayoutSlot::Header)
-            | ResolvedSlot::SessionBreadcrumb
-            | ResolvedSlot::SystemStatusGap
-            | ResolvedSlot::StatuslineGap => Constraint::Length(1),
-            ResolvedSlot::Configured(LayoutSlot::Hints) => Constraint::Length(inputs.hint_height),
-            ResolvedSlot::SystemStatusRow => Constraint::Length(inputs.system_status_height),
-            ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),
-            ResolvedSlot::BackgroundTaskStrip => Constraint::Length(inputs.task_strip_height),
-        })
-        .collect();
-
-    (slots, constraints)
-}
-
-fn extend_active_slots(slots: &mut Vec<ResolvedSlot>, entries: &[(bool, ResolvedSlot)]) {
-    slots.extend(
-        entries
-            .iter()
-            .filter(|&&(active, _)| active)
-            .map(|&(_, slot)| slot),
-    );
 }
 
 #[derive(Clone, Copy)]

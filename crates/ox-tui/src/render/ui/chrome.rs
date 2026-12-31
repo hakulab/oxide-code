@@ -38,20 +38,20 @@ const MIN_STATUS_MESSAGE_COLS: usize = 12;
 const MIN_NARROW_STATUS_MESSAGE_COLS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StatusMessageKind {
-    Notice(NoticeSeverity),
+enum StatusMessageKind {
+    Notice,
     ActionHint,
     Tip,
 }
 
 impl StatusMessageKind {
     const fn can_stack(self) -> bool {
-        matches!(self, Self::Notice(_))
+        matches!(self, Self::Notice)
     }
 
     const fn hit_target(self) -> Option<HitTarget> {
         match self {
-            Self::Notice(_) => Some(HitTarget::NoticeBar),
+            Self::Notice => Some(HitTarget::NoticeBar),
             Self::ActionHint | Self::Tip => None,
         }
     }
@@ -413,26 +413,6 @@ fn push_unfocused_permission_badge(
     );
 }
 
-struct TipParts<'a> {
-    badge: Span<'static>,
-    message: Cow<'a, str>,
-    message_style: Style,
-}
-
-fn build_tip_parts<'a>(
-    app: &'a App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    ascii: bool,
-) -> Option<TipParts<'a>> {
-    let hint = app.active_hint()?;
-    Some(TipParts {
-        badge: contextual_hint_badge(ctx, &config.glyphs.tip, ascii),
-        message: crate::sanitize_body_line(&hint.text),
-        message_style: ctx.theme.overlay.item,
-    })
-}
-
 pub(super) fn prepare_contextual_hint(
     app: &App,
     ctx: RenderCtx<'_>,
@@ -496,6 +476,26 @@ pub(super) fn render_hints(prepared_hint: Option<&[Line<'static>]>, frame: &mut 
         return;
     }
     frame.render_widget(Paragraph::new(wrapped.to_vec()), area);
+}
+
+struct TipParts<'a> {
+    badge: Span<'static>,
+    message: Cow<'a, str>,
+    message_style: Style,
+}
+
+fn build_tip_parts<'a>(
+    app: &'a App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+) -> Option<TipParts<'a>> {
+    let hint = app.active_hint()?;
+    Some(TipParts {
+        badge: contextual_hint_badge(ctx, &config.glyphs.tip, ascii),
+        message: crate::sanitize_body_line(&hint.text),
+        message_style: ctx.theme.overlay.item,
+    })
 }
 
 fn contextual_hint_badge(ctx: RenderCtx<'_>, tip_glyph: &str, ascii: bool) -> Span<'static> {
@@ -1025,42 +1025,51 @@ impl StatusMessageParts<'_> {
     }
 }
 
+pub(super) fn build_notice_parts<'a>(
+    app: &'a App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+) -> Option<StatusMessageParts<'a>> {
+    let primary = app.notices().primary()?;
+    let ascii = config.glyphs.is_ascii();
+    let (indicator, indicator_style, message_style) =
+        notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
+    let elapsed_text = primary.started_at.map(|start| {
+        format!(
+            " ({})",
+            format_elapsed_compact(app.task_clock_now().saturating_duration_since(start))
+        )
+    });
+    let sep = &config.glyphs.status_separator;
+    let hint_text = primary
+        .action_hint
+        .as_deref()
+        .map(|hint| format!("{sep}{}", crate::sanitize_body_line(hint)));
+    let extra = app.notices().len().saturating_sub(1);
+    let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
+    let prefix = format!("{indicator} ");
+    let prefix_width = prefix.width();
+    Some(StatusMessageParts {
+        kind: StatusMessageKind::Notice,
+        prefix_spans: vec![Span::styled(prefix, indicator_style)],
+        prefix_width,
+        message: crate::sanitize_body_line(&primary.message),
+        message_style,
+        elapsed_text,
+        hint_text,
+        extra_text,
+    })
+}
+
 pub(super) fn build_status_message_parts<'a>(
     app: &'a App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     has_pending_steering: bool,
     include_tip: bool,
-    ascii: bool,
 ) -> Option<StatusMessageParts<'a>> {
-    if let Some(primary) = app.notices().primary() {
-        let (indicator, indicator_style, message_style) =
-            notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
-        let elapsed_text = primary.started_at.map(|start| {
-            format!(
-                " ({})",
-                format_elapsed_compact(app.task_clock_now().saturating_duration_since(start))
-            )
-        });
-        let sep = &config.glyphs.status_separator;
-        let hint_text = primary
-            .action_hint
-            .as_deref()
-            .map(|hint| format!("{sep}{}", crate::sanitize_body_line(hint)));
-        let extra = app.notices().len().saturating_sub(1);
-        let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
-        let prefix = format!("{indicator} ");
-        let prefix_width = prefix.width();
-        return Some(StatusMessageParts {
-            kind: StatusMessageKind::Notice(primary.severity),
-            prefix_spans: vec![Span::styled(prefix, indicator_style)],
-            prefix_width,
-            message: crate::sanitize_body_line(&primary.message),
-            message_style,
-            elapsed_text,
-            hint_text,
-            extra_text,
-        });
+    if let Some(notice) = build_notice_parts(app, ctx, config) {
+        return Some(notice);
     }
 
     if has_pending_steering && let Some(hint) = steer_interrupt_hint(app) {
@@ -1076,6 +1085,7 @@ pub(super) fn build_status_message_parts<'a>(
         });
     }
 
+    let ascii = config.glyphs.is_ascii();
     if include_tip && let Some(tip) = build_tip_parts(app, ctx, config, ascii) {
         let prefix_spans = vec![tip.badge, Span::raw(" ")];
         let prefix_width = prefix_spans.iter().map(Span::width).sum();
