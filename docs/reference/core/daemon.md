@@ -19,8 +19,8 @@ Automatic routing is controlled by `[daemon].enabled` in [`config.toml`][configu
 
 Additional routing rules:
 
-- **CI fallback**: Under `"auto"`, `ox` stays standalone whenever any environment variable in [`CI_ENV_VARS`][ci-env-vars] is enabled.
-- **Opting out**: Pass `--no-daemon` or set `OX_NO_DAEMON=1` (any non-empty value except explicit falsy values in [`env.rs`][ci-env-vars]) to run standalone under `"auto"` or `true`.
+- **CI fallback**: Under `"auto"`, `ox` stays standalone whenever a standard CI environment variable (such as `CI` or `GITHUB_ACTIONS`) is enabled.
+- **Opting out**: Pass `--no-daemon` or set `OX_NO_DAEMON=1` (any non-empty value except `0`, `false`, `no`, or `off`) to run standalone under `"auto"` or `true`.
 - **Forcing daemon mode**: Passing `--daemon` overrides `[daemon].enabled = false` and `OX_NO_DAEMON`. Passing `ox run --detach` also forces daemon mode unless `OX_NO_DAEMON` is enabled without `--daemon`, in which case it returns an error.
 - **Inherited config**: `OX_CONFIG` is allowed in daemon client mode to load `[daemon]`, `[attachments]`, and TUI settings and is inherited when auto-starting the daemon. When a daemon is already running with a different effective config path, `"auto"` mode warns on stderr and falls back to standalone, while forced daemon mode (`--daemon`, `--detach`, or `[daemon].enabled = true`) returns an error directing you to `ox daemon restart --config <path>` or `--no-daemon`.
 
@@ -73,7 +73,13 @@ Auto-started daemons exit automatically after `[daemon].idle_timeout_secs` (defa
 connected_clients == 0 && live_sessions == 0 && active_standing_hooks == 0
 ```
 
-Plugins with active standing hooks, such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals in live sessions, report active work to the daemon so an auto-started daemon stays alive while background work is armed. When a scheduled prompt targets a stopped persisted session, the daemon hydrates that session on demand, runs and persists the turn, and automatically closes the worker once idle and detached so the daemon can still idle-exit afterward. If a client attaches before the worker exits, the daemon promotes it to a persistent live session. Archived sessions and sessions whose working directory no longer exists are skipped. `ox-plugin-goal` pauses active goals on session close and starts with zero standing state on restart so stale goal files never block idle shutdown. Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
+Background plugin work and explicit startup affect how long a daemon stays running:
+
+- **Standing hooks**: Plugins with active standing hooks, such as [`ox-plugin-schedule`][Schedule Plugin] with armed timers or [`ox-plugin-goal`][Goal Plugin] with active goals in live sessions, report active work so an auto-started daemon stays alive while background work is armed. `ox-plugin-goal` pauses active goals on session close and starts with zero standing state on restart so stale goal files never block idle shutdown.
+- **On-demand hydration**: When a scheduled prompt targets a stopped persisted session, the daemon hydrates that session on demand, runs and persists the turn, and closes the worker once it is idle and detached so the daemon can still idle-exit afterward.
+- **Client promotion**: If a client attaches before a hydrated worker exits, the daemon promotes it to a persistent live session.
+- **Skipped sessions**: Archived sessions and sessions whose working directory no longer exists are skipped.
+- **Explicit daemons**: Explicitly started daemons (`ox daemon start` or supervised foreground instances) do not idle-exit.
 
 ## Detached Permission Policy
 
@@ -95,7 +101,11 @@ The daemon splits out-of-process plugins into two hosting tiers:
 
 ## Client-Side `/login`
 
-In daemon-attached TUI sessions, `/login` runs client-side in the local terminal process (like [`ox auth`][cli-auth]) so OAuth loopback callbacks, browser launches, and login challenge notices stay bound to the user's desktop session. Credentials write atomically to the shared token store (such as `$XDG_STATE_HOME/ox/openai-auth.json` for [`ox-plugin-auth-openai`][OpenAI Auth Plugin]), so client-side `/login` and `ox auth logout` take effect on the next provider request for all sessions sharing that provider / account key without restarting the daemon. Local logout clears stored credentials immediately without remote OAuth revocation.
+In daemon-attached TUI sessions, `/login` runs client-side in the local terminal process (like [`ox auth`][cli-auth]) so OAuth loopback callbacks, browser launches, and login challenge notices stay bound to the user's desktop session.
+
+- **Shared token store**: Credentials write atomically to the shared token store (such as `$XDG_STATE_HOME/ox/openai-auth.json` for [`ox-plugin-auth-openai`][OpenAI Auth Plugin]).
+- **Immediate propagation**: Client-side `/login` and `ox auth logout` take effect on the next provider request for all sessions sharing that provider / account key without restarting the daemon.
+- **Local logout**: Logging out clears stored credentials immediately without remote OAuth revocation.
 
 ## Workspace Trust
 
@@ -110,7 +120,6 @@ For persistent background supervision using `ox daemon start --foreground`, copy
 - **Linux (`systemd --user`)**: [`contrib/daemon/ox-daemon.service`][daemon-systemd]
 - **macOS (`launchd`)**: [`contrib/daemon/com.oxide-code.ox-daemon.plist`][daemon-launchd]
 
-[ci-env-vars]: ../../../crates/ox-sys/src/env.rs
 [cli-attach]: cli.md#ox-attach
 [cli-auth]: cli.md#ox-auth
 [cli-daemon]: cli.md#ox-daemon

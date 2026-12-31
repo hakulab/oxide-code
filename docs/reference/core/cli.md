@@ -155,30 +155,35 @@ Runs offline, read-only diagnostics and exits with a non-zero status when any ch
 
 Manages persisted SQLite conversation sessions (see [Sessions] for schema, [compaction][Compaction] epochs, and pruning semantics). Accepts `--session-db <path>` globally.
 
-- `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default, or pass `--archived` for archived-only or `--all` for both.
+| Subcommand                               | Description                                                                                                                                                                                                              |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ox sessions list [--archived \| --all]` | List persisted sessions as a parent-child tree ordered by subtree recency, indenting children and annotating `[N compacted]` and `[archived]` (active only by default, `--archived` for archived-only, `--all` for both) |
+| `ox sessions live [--json]`              | List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`                                                                                 |
+| `ox sessions show <id>`                  | Print messages for a persisted session (displays active post-compaction history by default, see flags below)                                                                                                             |
+| `ox sessions archive <id>`               | Archive a persisted session to hide it and its descendants from default listings without deleting history                                                                                                                |
+| `ox sessions unarchive <id>`             | Restore a previously archived session to active listings (fails while an ancestor session remains archived)                                                                                                              |
+| `ox sessions delete <id>`                | Delete a persisted session and its messages                                                                                                                                                                              |
+| `ox sessions prune`                      | Transactionally prune persisted sessions and unreferenced attachment blobs while excluding live sessions across CLI, TUI, and ACP via advisory leases beside `sessions.db` (see flags below)                             |
+| `ox sessions vacuum`                     | Compact `sessions.db`, truncate its `-wal` sidecar, and print before / after sizes and reclaimed bytes                                                                                                                   |
 
-- `ox sessions live [--json]`: List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`.
+#### `ox sessions show <id>` Flags
 
-- `ox sessions show <id>`: Print messages for a persisted session (displays the active post-compaction history by default):
+| Flag               | Description                                                       |
+| ------------------ | ----------------------------------------------------------------- |
+| `--full`           | Print all raw messages across every compaction epoch              |
+| `--epoch <n>`      | Print raw messages for a 1-based compaction epoch                 |
+| `--grep <pattern>` | Filter displayed messages with a case-insensitive substring match |
 
-  - `--full`: Print all raw messages across every compaction epoch.
-  - `--epoch <n>`: Print raw messages for a 1-based compaction epoch.
-  - `--grep <pattern>`: Filter displayed messages with a case-insensitive substring match.
+#### `ox sessions prune` Flags
 
-- `ox sessions archive <id>`: Archive a persisted session to hide it and its descendants from default listings without deleting history.
+Aborts if liveness cannot be verified, and requires at least one selection filter:
 
-- `ox sessions unarchive <id>`: Restore a previously archived session to active listings (fails while an ancestor session remains archived).
-
-- `ox sessions delete <id>`: Delete a persisted session and its messages.
-
-- `ox sessions prune`: Transactionally prune persisted sessions and unreferenced attachment blobs while excluding live sessions across CLI, TUI, and ACP via advisory leases beside `sessions.db` (aborting if liveness cannot be verified). Requires at least one selection filter:
-
-  - `--older-than <duration>`: Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`).
-  - `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
-  - `--archived-only`: Restrict pruning to effectively archived sessions (directly archived or descended from an archived ancestor).
-  - `--dry-run`: Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data.
-
-- `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before / after sizes and reclaimed bytes.
+| Flag                      | Description                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--older-than <duration>` | Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`)        |
+| `--keep-latest <n>`       | Retain at least the `N` most recently updated sessions within the candidate scope                                  |
+| `--archived-only`         | Restrict pruning to effectively archived sessions (directly archived or descended from an archived ancestor)       |
+| `--dry-run`               | Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data |
 
 ### `ox mcp`
 

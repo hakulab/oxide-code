@@ -62,7 +62,7 @@ api_key_file = "/path/to/gemini.key"
 
 [models.gemini]
 provider = "google"
-model = "gemini-helium"
+model = "gemini-4-neon"
 ```
 
 ### Anthropic
@@ -76,7 +76,7 @@ api_key_file = "/path/to/anthropic.key"
 
 [models.claude]
 provider = "anthropic"
-model = "claude-sonnet-5-5"
+model = "claude-opus-5-5"
 ```
 
 ### OpenAI

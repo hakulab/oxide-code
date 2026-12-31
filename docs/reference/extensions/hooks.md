@@ -96,61 +96,71 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 
 Optional and event-specific fields are omitted when absent:
 
-- **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust]).
-- **`session_id`**: Active session identifier when available. Ephemeral subagents use a distinct ID for `TurnEnd` so their token usage stays separate. Tool hooks and `SubagentStop` retain the parent session ID.
-- **`session_mode`**: Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`) when set.
-- **`prompt`**: User prompt text on `UserPromptSubmit`, the latest user text prompt on `Stop`, and the latest user-authored prompt text on `PermissionRequest` (capped at 2 KiB with a `[truncated]` suffix, captured before `UserPromptSubmit` hook injection, and omitted when unavailable such as peer-mail runs).
-- **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
-- **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
-- **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
-- **`reason`**: Optional reason string on `PermissionRequest`, `PromptWait` (`"permission_confirm"`), and `SessionEnd` (`"close"` on explicit session closure).
-- **`permission_stage`**: Active evaluation stage (`"policy"` or `"classifier"`) on `PermissionRequest`.
-- **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
-- **`turn`**: 1-based turn counter on `TurnEnd`.
-- **`model`** and **`provider`**: Active wire model identifier and optional provider name on `TurnEnd`.
-- **`usage`**: Token counts and optional estimated cost on `TurnEnd` for completed turns with provider-reported usage (see the [hook payload schema]).
-- **`duration_ms`**: Elapsed wall-clock duration in milliseconds on `TurnEnd` and `PostToolUse`.
-- **`ttft_ms`**: Elapsed time to first streamed text or reasoning token in milliseconds on `TurnEnd`.
-- **`is_error`**: Whether the model turn ended in an error on `TurnEnd`.
-- **`is_subagent`**: Whether the event fired inside a spawned subagent or teammate on `TurnEnd` and `SessionEnd`.
-- **`agent_profile`**: Optional active agent profile name on `TurnEnd` (omitted when unset).
-- **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
-- **`recent_messages`**: Bounded window of up to 6 recent conversation messages on `Stop` (attachments mapped to omitted metadata placeholders, replay signatures stripped, and large tool outputs or tool arguments truncated within an 8 KiB budget).
-- **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
-- **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).
+| Field                            | Events                                                                                  | Description                                                                                                                                                                    |
+| -------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `trusted`                        | All events                                                                              | Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust])                                           |
+| `session_id`                     | All events (when available)                                                             | Active session identifier (ephemeral subagents use a distinct ID on `TurnEnd` so token usage stays separate, while tool hooks and `SubagentStop` retain the parent session ID) |
+| `session_mode`                   | All events (when set)                                                                   | Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`)                                                                                                |
+| `prompt`                         | `UserPromptSubmit`, `PermissionRequest`, `Stop`                                         | User prompt text on `UserPromptSubmit`, latest user text prompt on `Stop`, or latest user-authored prompt text on `PermissionRequest`                                          |
+| `tool_name`, `tool_input`        | `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PromptWait` (`"permission_confirm"`) | Tool name and JSON arguments                                                                                                                                                   |
+| `tool_read_only`                 | `PreToolUse`, `PermissionRequest`, `PostToolUse`                                        | Whether the invoked tool is declared read-only (`true` or `false`)                                                                                                             |
+| `tool_output`, `tool_is_error`   | `PostToolUse`                                                                           | Tool output string and error flag                                                                                                                                              |
+| `reason`                         | `PermissionRequest`, `PromptWait` (`"permission_confirm"`), `SessionEnd`                | Optional reason string (`"close"` on explicit session closure)                                                                                                                 |
+| `permission_stage`               | `PermissionRequest`                                                                     | Active evaluation stage (`"policy"` or `"classifier"`)                                                                                                                         |
+| `trigger`, `custom_instructions` | `PreCompact`                                                                            | Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions                                                                                                    |
+| `turn`                           | `TurnEnd`                                                                               | 1-based turn counter                                                                                                                                                           |
+| `model`, `provider`              | `TurnEnd`                                                                               | Active wire model identifier and optional provider name                                                                                                                        |
+| `usage`                          | `TurnEnd`                                                                               | Token counts and optional estimated cost for completed turns with provider-reported usage (see the [hook payload schema])                                                      |
+| `duration_ms`                    | `TurnEnd`, `PostToolUse`                                                                | Elapsed wall-clock duration in milliseconds                                                                                                                                    |
+| `ttft_ms`                        | `TurnEnd`                                                                               | Elapsed time to first streamed text or reasoning token in milliseconds                                                                                                         |
+| `is_error`                       | `TurnEnd`                                                                               | Whether the model turn ended in an error                                                                                                                                       |
+| `is_subagent`                    | `TurnEnd`, `Stop`, `SessionEnd`                                                         | Whether the event fired inside a spawned subagent or teammate                                                                                                                  |
+| `agent_profile`                  | `TurnEnd`                                                                               | Optional active agent profile name (omitted when unset)                                                                                                                        |
+| `last_assistant_message`         | `PostToolUse`, `Stop`, `SubagentStop`                                                   | Latest assistant text blocks joined with `"\n"` (omitted when empty)                                                                                                           |
+| `recent_messages`                | `Stop`                                                                                  | Bounded window of up to 6 recent conversation messages                                                                                                                         |
+| `stop_block_count`               | `Stop`                                                                                  | Number of prior `Stop` hook blocks in the current run (starting at `0`)                                                                                                        |
+| `wait_kind`                      | `PromptWait`                                                                            | Interactive wait kind (`"idle_prompt"` or `"permission_confirm"`)                                                                                                              |
+
+`prompt` is captured before `UserPromptSubmit` hook injection, capped at 2 KiB with a `[truncated]` suffix, and omitted when unavailable (such as peer-mail runs). `recent_messages` maps attachments to omitted metadata placeholders, strips replay signatures, and truncates large tool outputs or tool arguments within an 8 KiB budget.
 
 ## Exit Codes and Stdout
 
-- **Exit `0` (allow)**: Execution proceeds. If stdout is a valid JSON object, `ox` reads `systemMessage` and `hookSpecificOutput`:
+### Exit 0 (Allow)
 
-  ```jsonc
-  {
-    // Optional
-    "systemMessage": "Remind the model to run tests.",
-    "hookSpecificOutput": {
-      // Optional (event-specific)
-      "updatedInput": { "command": "echo safe" }, // PreToolUse only
-      "additionalContext": "Repository policy requires clean diffs.",
-      // PermissionRequest only: "allow", "deny", or "ask"
-      "permissionDecision": "allow",
-      // PermissionRequest only
-      "permissionDecisionReason": "Approved by local policy.",
-    },
-  }
-  ```
+Execution proceeds. If stdout is a valid JSON object, `ox` reads `systemMessage` and `hookSpecificOutput`:
 
-  - `updatedInput` replaces the tool input JSON on `PreToolUse` and chains into subsequent matching hooks.
-  - `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the unified permission gate (see [Permissions]).
-  - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
-  - Plain text or empty stdout on exit `0` is ignored.
+```jsonc
+{
+  // Optional
+  "systemMessage": "Remind the model to run tests.",
+  "hookSpecificOutput": {
+    // Optional (event-specific)
+    "updatedInput": { "command": "echo safe" }, // PreToolUse only
+    "additionalContext": "Repository policy requires clean diffs.",
+    // PermissionRequest only: "allow", "deny", or "ask"
+    "permissionDecision": "allow",
+    // PermissionRequest only
+    "permissionDecisionReason": "Approved by local policy.",
+  },
+}
+```
 
-- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
+- `updatedInput` replaces the tool input JSON on `PreToolUse` and chains into subsequent matching hooks.
+- `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the unified permission gate (see [Permissions]).
+- `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
+- Plain text or empty stdout on exit `0` is ignored.
 
-  - Trimmed stderr (falling back to stdout) is returned as the block reason.
-  - On `UserPromptSubmit`, blocking an initial prompt emits `PromptRejected` and ends the run without retaining or persisting the prompt. Blocking a user-originated mid-turn steering message emits a non-terminal `SteeringRejected` event without injecting or persisting that steering message. Peer-mail turns (mid-turn steering and idle wake-ups) and background-notification wake-ups bypass `UserPromptSubmit`.
-  - On `Stop`, when `stop_block_count < max_stop_blocks` (configured in [Configuration]) and turns remain under `max_turns` when set, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
+### Exit 2 (Block)
 
-- **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.
+Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
+
+- Trimmed stderr (falling back to stdout) is returned as the block reason.
+- On `UserPromptSubmit`, blocking an initial prompt emits a prompt-rejected event and ends the run without retaining or persisting the prompt. Blocking a user-originated mid-turn steering message emits a non-terminal steering-rejected event without injecting or persisting that steering message. Peer-mail turns (mid-turn steering and idle wake-ups) and background-notification wake-ups bypass `UserPromptSubmit`.
+- On `Stop`, when `stop_block_count < max_stop_blocks` (configured in [Configuration]) and turns remain under `max_turns` when set, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
+
+### Other Exit Codes, Spawn Failures, and Timeouts
+
+Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.
 
 ## Matcher Globs
 

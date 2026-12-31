@@ -62,7 +62,7 @@ Advertise supported MIME types or wildcard patterns in the manifest's `attachmen
 
 ### Contextual TUI Hints
 
-Surface lightweight, contextual tips in the TUI hint bar either statically through the manifest's `hints` array or dynamically during a request with the `host/emit_hint` callback. To keep the interface uncluttered, `ox` enforces anti-abuse guardrails on plugin hints:
+Surface lightweight, contextual tips in the TUI status row (or optional `"hints"` slot) either statically through the manifest's `hints` array or dynamically during a request with the `host/emit_hint` callback. To keep the interface uncluttered, `ox` enforces anti-abuse guardrails on plugin hints:
 
 - **Namespacing**: Hint IDs are namespaced as `<plugin_name>:<id>` so plugins cannot collide with built-in or third-party hints.
 - **Sanitization**: Hint text is sanitized before display.
@@ -79,7 +79,7 @@ While handling an in-flight request or asynchronously after `initialize`, a plug
 | `host/ask_permission` | Prompt the user through the [host permission gate][Permissions] before sensitive work                |
 | `host/invoke_tool`    | Call another registered tool through the host                                                        |
 | `host/complete`       | Request a one-shot LLM completion from the configured provider                                       |
-| `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                                                   |
+| `host/emit_hint`      | Emit a dynamic contextual hint to the TUI status row (or optional `"hints"` slot)                    |
 | `host/send_message`   | Deliver a direct or broadcast message through the active [agent mailbox][Subagents]                  |
 | `host/list_peers`     | List registered peer identifiers and live cross-process `ox` sessions                                |
 | `host/standing_state` | Report active standing hook count to keep daemons and workspaces alive                               |
