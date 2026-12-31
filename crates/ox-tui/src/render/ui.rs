@@ -26,10 +26,10 @@ use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use self::chrome::{
-    ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
-    pending_steering_height, place_system_status_jump_pill, prepare_contextual_hint,
+    PendingSteeringPlan, SystemStatusLayout, build_activity_parts, build_status_message_parts,
+    place_system_status_jump_pill, plan_pending_steering, prepare_contextual_hint,
     prepared_hint_height, render_header, render_hints, render_pending_steering,
-    render_session_breadcrumb, render_system_status_row, resolve_activity_notice_layout,
+    render_session_breadcrumb, render_system_status_row, resolve_system_status_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
@@ -55,7 +55,6 @@ const MIN_TRANSCRIPT_ROWS: u16 = 3;
 enum ResolvedSlot {
     Configured(LayoutSlot),
     SessionBreadcrumb,
-    ContextualHint,
     SystemStatusGap,
     SystemStatusRow,
     PendingSteering,
@@ -77,10 +76,6 @@ struct LayoutPlanInputs<'a> {
 }
 
 impl LayoutPlanInputs<'_> {
-    fn has_transient_contextual_hint(&self) -> bool {
-        self.hint_height > 0 && !self.config.layout.slots.contains(&LayoutSlot::Hints)
-    }
-
     fn configured_slot_min_height(&self, slot: LayoutSlot) -> u16 {
         match slot {
             LayoutSlot::Header => 1,
@@ -95,9 +90,6 @@ impl LayoutPlanInputs<'_> {
         let mut rows = 0u16;
         for &slot in &self.config.layout.slots {
             rows = rows.saturating_add(self.configured_slot_min_height(slot));
-        }
-        if self.has_transient_contextual_hint() {
-            rows = rows.saturating_add(self.hint_height);
         }
         rows.saturating_add(u16::from(self.session_breadcrumb))
             .saturating_add(u16::from(self.system_status_gap))
@@ -303,82 +295,60 @@ fn render_main_layout(
     };
     let ascii = config.glyphs.is_ascii();
     let pending_steering = app.pending_steering();
+    let has_explicit_hints_slot = config.layout.slots.contains(&LayoutSlot::Hints);
     let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
         .then(|| build_activity_parts(app, config))
         .flatten();
-    let notice_parts = build_notice_bar_parts(app, ctx, config, ascii);
+    let status_message = build_status_message_parts(
+        app,
+        ctx,
+        config,
+        !pending_steering.is_empty(),
+        !has_explicit_hints_slot,
+        ascii,
+    );
     let status_row_width = inset_left(root_area, CHROME_LEFT_RAIL).width;
-    let activity_notice = resolve_activity_notice_layout(
+    let system_status = resolve_system_status_layout(
         activity_parts.as_ref(),
-        notice_parts.as_ref(),
+        status_message.as_ref(),
         status_row_width,
     );
 
-    let hint = prepare_contextual_hint(app, ctx, config);
-    let (slots, constraints, task_strip_plan, hint_padding) = plan_main_layout(
+    let hint = has_explicit_hints_slot
+        .then(|| prepare_contextual_hint(app, ctx, config))
+        .flatten();
+    let (slots, constraints, pending_steering_plan, task_strip_plan) = plan_main_layout(
         app,
         config,
         root_area,
         prepared_hint_height(hint.as_deref()),
-        activity_notice,
-        pending_steering_height(&pending_steering),
+        system_status,
+        pending_steering.len(),
     );
     let areas = Layout::vertical(constraints).split(root_area);
-
-    let mut slots_out = MainSlotAreas::default();
-    let mut show_jump_pill = false;
-
-    for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
-        match slot {
-            ResolvedSlot::Configured(LayoutSlot::Header) => {
-                slots_out.header = Some(area);
-                render_header(app, ctx, config, show_side_badge, frame, area, hits);
-            }
-            ResolvedSlot::SessionBreadcrumb => {
-                render_session_breadcrumb(app, ctx, config, frame, area, hits);
-            }
-            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
-                slots_out.transcript = Some(area);
-                show_jump_pill = transcript::render_transcript(app, ctx, config, frame, area, hits);
-            }
-            ResolvedSlot::Configured(LayoutSlot::Input) => {
-                slots_out.input = Some(area);
-                input::render_input(app, ctx, config, frame, area, hits);
-            }
-            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                render_statusline_with_hits(app, frame, area, hits);
-            }
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(hint.as_deref(), hint_padding, frame, area);
-            }
-            ResolvedSlot::SystemStatusRow => {
-                slots_out.system_status = Some(area);
-                render_system_status_row(activity_notice, ctx, ascii, frame, area, hits);
-            }
-            ResolvedSlot::PendingSteering => {
-                let steer_hint = steer_interrupt_hint(app);
-                render_pending_steering(
-                    &pending_steering,
-                    steer_hint.as_deref(),
-                    ctx,
-                    &config.glyphs,
-                    frame,
-                    area,
-                );
-            }
-            ResolvedSlot::BackgroundTaskStrip => {
-                if let Some(plan) = &task_strip_plan {
-                    render_background_task_strip(app, ctx, config, plan, frame, area, hits);
-                }
-            }
-            ResolvedSlot::SystemStatusGap | ResolvedSlot::StatuslineGap => {}
-        }
-    }
+    let (slots_out, show_jump_pill) = render_main_slots(
+        MainSlotsCtx {
+            app,
+            ctx,
+            config,
+            show_side_badge,
+            ascii,
+            hint: hint.as_deref(),
+            system_status,
+            pending_steering: &pending_steering,
+            pending_steering_plan,
+            task_strip_plan: task_strip_plan.as_ref(),
+        },
+        &slots,
+        &areas,
+        frame,
+        hits,
+    );
 
     if show_jump_pill {
         render_main_jump_pill(
             app,
-            activity_notice,
+            system_status,
             (slots_out.system_status, slots_out.transcript),
             ctx,
             ascii,
@@ -401,6 +371,111 @@ fn render_main_layout(
     );
 }
 
+#[derive(Clone, Copy)]
+struct MainSlotsCtx<'a> {
+    app: &'a App,
+    ctx: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    show_side_badge: bool,
+    ascii: bool,
+    hint: Option<&'a [Line<'static>]>,
+    system_status: SystemStatusLayout<'a>,
+    pending_steering: &'a [ox_core::agent::SteeringMessage],
+    pending_steering_plan: Option<PendingSteeringPlan>,
+    task_strip_plan: Option<&'a TaskStripPlan>,
+}
+
+fn render_main_slots(
+    render: MainSlotsCtx<'_>,
+    slots: &[ResolvedSlot],
+    areas: &[Rect],
+    frame: &mut Frame,
+    hits: &mut HitMap,
+) -> (MainSlotAreas, bool) {
+    let mut slots_out = MainSlotAreas::default();
+    let mut show_jump_pill = false;
+
+    for (&slot, &area) in slots.iter().zip(areas) {
+        match slot {
+            ResolvedSlot::Configured(LayoutSlot::Header) => {
+                slots_out.header = Some(area);
+                render_header(
+                    render.app,
+                    render.ctx,
+                    render.config,
+                    render.show_side_badge,
+                    frame,
+                    area,
+                    hits,
+                );
+            }
+            ResolvedSlot::SessionBreadcrumb => {
+                render_session_breadcrumb(render.app, render.ctx, render.config, frame, area, hits);
+            }
+            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
+                slots_out.transcript = Some(area);
+                show_jump_pill = transcript::render_transcript(
+                    render.app,
+                    render.ctx,
+                    render.config,
+                    frame,
+                    area,
+                    hits,
+                );
+            }
+            ResolvedSlot::Configured(LayoutSlot::Input) => {
+                slots_out.input = Some(area);
+                input::render_input(render.app, render.ctx, render.config, frame, area, hits);
+            }
+            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
+                render_statusline_with_hits(render.app, frame, area, hits);
+            }
+            ResolvedSlot::Configured(LayoutSlot::Hints) => {
+                render_hints(render.hint, frame, area);
+            }
+            ResolvedSlot::SystemStatusRow => {
+                slots_out.system_status = Some(area);
+                render_system_status_row(
+                    render.system_status,
+                    render.ctx,
+                    render.ascii,
+                    frame,
+                    area,
+                    hits,
+                );
+            }
+            ResolvedSlot::PendingSteering => {
+                if let Some(plan) = render.pending_steering_plan {
+                    render_pending_steering(
+                        render.pending_steering,
+                        plan,
+                        render.ctx,
+                        &render.config.glyphs,
+                        frame,
+                        area,
+                    );
+                }
+            }
+            ResolvedSlot::BackgroundTaskStrip => {
+                if let Some(plan) = render.task_strip_plan {
+                    render_background_task_strip(
+                        render.app,
+                        render.ctx,
+                        render.config,
+                        plan,
+                        frame,
+                        area,
+                        hits,
+                    );
+                }
+            }
+            ResolvedSlot::SystemStatusGap | ResolvedSlot::StatuslineGap => {}
+        }
+    }
+
+    (slots_out, show_jump_pill)
+}
+
 #[derive(Clone, Copy, Default)]
 struct MainSlotAreas {
     header: Option<Rect>,
@@ -409,17 +484,9 @@ struct MainSlotAreas {
     input: Option<Rect>,
 }
 
-fn steer_interrupt_hint(app: &App) -> Option<String> {
-    app.keymap()
-        .sequences_for(CommandId::SteerInterrupt)
-        .into_iter()
-        .next()
-        .map(|seq| format!("{seq} send now"))
-}
-
 fn render_main_jump_pill(
     app: &App,
-    activity_notice: ActivityNoticeLayout<'_>,
+    system_status: SystemStatusLayout<'_>,
     (system_status_area, transcript_area): (Option<Rect>, Option<Rect>),
     ctx: RenderCtx<'_>,
     ascii: bool,
@@ -429,7 +496,7 @@ fn render_main_jump_pill(
     let (label, style) = transcript::build_jump_to_bottom_pill(app.scroll_state(), ctx, ascii);
     if let Some(status_area) = system_status_area
         && let Some(pill_rect) =
-            place_system_status_jump_pill(activity_notice, status_area, label.width())
+            place_system_status_jump_pill(system_status, status_area, label.width())
     {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(label, style))),
@@ -454,13 +521,13 @@ fn plan_main_layout(
     config: &TuiConfig,
     root_area: Rect,
     hint_height: u16,
-    activity_notice: ActivityNoticeLayout<'_>,
-    pending_steering_rows: u16,
+    system_status: SystemStatusLayout<'_>,
+    pending_steering_len: usize,
 ) -> (
     Vec<ResolvedSlot>,
     Vec<Constraint>,
+    Option<PendingSteeringPlan>,
     Option<TaskStripPlan>,
-    HintPadding,
 ) {
     let show_root_perm_banner = *app.focused_target() == SessionTarget::Root
         && !config.layout.slots.contains(&LayoutSlot::Header)
@@ -470,66 +537,39 @@ fn plan_main_layout(
         session_breadcrumb: *app.focused_target() != SessionTarget::Root || show_root_perm_banner,
         hint_height,
         system_status_gap: false,
-        system_status_height: activity_notice.height(),
-        pending_steering_rows,
+        system_status_height: system_status.height(),
+        pending_steering_rows: 0,
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
         task_strip_height: 0,
         statusline_gap: false,
         statusline_height: statusline_height(app),
     };
+    let steering_budget = root_area
+        .height
+        .saturating_sub(layout_inputs.reserved_rows());
+    let pending_steering_plan = plan_pending_steering(pending_steering_len, steering_budget);
+    layout_inputs.pending_steering_rows =
+        pending_steering_plan.map_or(0, PendingSteeringPlan::height);
     let task_strip_budget = root_area
         .height
         .saturating_sub(layout_inputs.reserved_rows());
     let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
     layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
-    let hint_padding = apply_optional_hint_padding(
-        app,
-        root_area.height,
-        !matches!(activity_notice, ActivityNoticeLayout::None),
-        &mut layout_inputs,
-    );
     layout_inputs.system_status_gap = config.chrome.density == Density::Normal
         && config.layout.slots.contains(&LayoutSlot::Transcript)
         && !app.entries().is_empty()
-        && !layout_inputs.has_transient_contextual_hint()
         && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
     layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
         && layout_inputs.statusline_height > 0
         && layout_inputs.task_strip_height > 0
         && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
     let (slots, constraints) = build_layout_plan(&layout_inputs);
-    (slots, constraints, task_strip_plan, hint_padding)
-}
-
-fn apply_optional_hint_padding(
-    app: &App,
-    viewport_height: u16,
-    has_active_status: bool,
-    inputs: &mut LayoutPlanInputs<'_>,
-) -> HintPadding {
-    if !inputs.has_transient_contextual_hint() {
-        return HintPadding::default();
-    }
-    let mut min_rows = inputs.reserved_rows();
-    let top = !app.entries().is_empty() && min_rows.saturating_add(1) <= viewport_height;
-    if top {
-        inputs.hint_height = inputs.hint_height.saturating_add(1);
-        min_rows = min_rows.saturating_add(1);
-    }
-    let bottom = has_active_status && min_rows.saturating_add(1) <= viewport_height;
-    if bottom {
-        inputs.hint_height = inputs.hint_height.saturating_add(1);
-    }
-    HintPadding { top, bottom }
+    (slots, constraints, pending_steering_plan, task_strip_plan)
 }
 
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
     let config = inputs.config;
     let above_input = [
-        (
-            inputs.has_transient_contextual_hint(),
-            ResolvedSlot::ContextualHint,
-        ),
         (inputs.system_status_gap, ResolvedSlot::SystemStatusGap),
         (true, ResolvedSlot::SystemStatusRow),
         (
@@ -600,9 +640,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             | ResolvedSlot::SessionBreadcrumb
             | ResolvedSlot::SystemStatusGap
             | ResolvedSlot::StatuslineGap => Constraint::Length(1),
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                Constraint::Length(inputs.hint_height)
-            }
+            ResolvedSlot::Configured(LayoutSlot::Hints) => Constraint::Length(inputs.hint_height),
             ResolvedSlot::SystemStatusRow => Constraint::Length(inputs.system_status_height),
             ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),
             ResolvedSlot::BackgroundTaskStrip => Constraint::Length(inputs.task_strip_height),

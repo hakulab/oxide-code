@@ -184,7 +184,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the `hints` slot (taking 0 rows when inactive) or a transient row above the input box when `hints` is omitted from `layout.slots`, including dynamic plugin tips via [`host/emit_hint`][Plugin Callbacks]:
+Controls contextual, rate-limited tips, including dynamic plugin tips via [`host/emit_hint`][Plugin Callbacks]. By default, tips render right-aligned in the permanent above-input system status row whenever no notice or contextual action hint holds higher priority and space permits. Including `"hints"` in `layout.slots` moves tips into a dedicated slot that collapses to 0 rows when inactive and omits tips from the system status row:
 
 - **Dismissal**: Press `Esc` when no higher-priority overlay, popup, focused pane, or pending cancellation handles it (including while the agent is busy) to dismiss the current tip permanently.
 - **Auto-retirement and state**: Built-in tips retire automatically once you use the underlying feature. Display counts, dismissals, and retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
@@ -250,14 +250,15 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Notices and Startup
 
-A permanent 1-row system status row sits above the input box, holding the activity indicator and right-aligned notice bar on wide terminals (stacking into 2 rows when narrow) and rendering blank when idle so transcript layout never shifts. In `"normal"` density, a 1-row breathing gap sits above it when the transcript is non-empty and no transient hint is active.
+A permanent 1-row system status row sits above the input box, holding the left-aligned activity indicator and a unified right-aligned status message slot so transcript layout never shifts. Right-aligned messages resolve strictly in priority order: notices, then contextual action hints (such as `Ctrl+Enter send now` while steering messages are queued), then contextual tips (when `"hints"` is omitted from `layout.slots`). On narrow viewports where the activity indicator and right-aligned message cannot share one row, notices stack into a second row above the activity indicator while action hints and tips yield to the activity indicator. In `"normal"` density, a 1-row breathing gap sits above the system status row whenever the transcript is non-empty.
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
 - **Priority notices**: Urgent prompts such as double-press quit confirmation and in-flight spinner notices for plugin startup, reload, and automatic restarts take display priority while active.
 - **Persistent plugin notices**: Keyed [`host/notice`][host-notice] updates from plugins support `accent` severity and an optional live elapsed timer, staying visible until updated, cleared, or dismissed.
 - **Toast queue**: Other notices for unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors play sequentially for a few seconds each, counting down the `(+N)` badge before clearing.
-- **Click actions**: Clicking a plugin or MCP health notice opens the `/plugin` inspector overlay. Clicking any other notice, including a persistent keyed plugin notice, dismisses it and advances to the next queued toast.
+- **Click actions**: Clicking a plugin or MCP health notice opens the `/plugin` inspector overlay. Clicking any other notice, including a persistent keyed plugin notice, dismisses it and advances to the next queued toast. Action hints and tips in the status row are non-clickable.
+- **Pending steering strip**: Queued steering messages render directly between the system status row and the input box, scaling up to 8 rows on tall viewports and shrinking to preserve the minimum transcript height on short viewports. When more messages are queued than fit the available rows, the final row displays a `+N more queued` overflow count.
 
 Interactive TUI sessions open immediately while configured plugins load in the background with a `Loading plugins...` spinner notice. Prompts submitted before startup finishes queue and dispatch once ready. Pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft to an empty composer.
 

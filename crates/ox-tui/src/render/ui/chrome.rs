@@ -31,39 +31,88 @@ use crate::style::config::{
 use crate::style::theme::RenderCtx;
 
 const MAX_HINT_ROWS: usize = 2;
-const MAX_PENDING_STEERING_ROWS: usize = 3;
-const ACTIVITY_NOTICE_GAP: usize = 2;
+const MAX_PENDING_STEERING_ROWS: usize = 8;
+const ACTIVITY_MESSAGE_GAP: usize = 2;
 const JUMP_PILL_GAP: usize = 2;
-const MIN_NOTICE_MESSAGE_COLS: usize = 12;
-const MIN_NARROW_NOTICE_MESSAGE_COLS: usize = 4;
+const MIN_STATUS_MESSAGE_COLS: usize = 12;
+const MIN_NARROW_STATUS_MESSAGE_COLS: usize = 4;
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct HintPadding {
-    pub(super) top: bool,
-    pub(super) bottom: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusMessageKind {
+    Notice(NoticeSeverity),
+    ActionHint,
+    Tip,
+}
+
+impl StatusMessageKind {
+    const fn can_stack(self) -> bool {
+        matches!(self, Self::Notice(_))
+    }
+
+    const fn hit_target(self) -> Option<HitTarget> {
+        match self {
+            Self::Notice(_) => Some(HitTarget::NoticeBar),
+            Self::ActionHint | Self::Tip => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ActivityNoticeLayout<'a> {
+pub(super) enum SystemStatusLayout<'a> {
     None,
-    NoticeOnly(&'a NoticeBarParts<'a>),
+    MessageOnly(&'a StatusMessageParts<'a>),
     ActivityOnly(&'a ActivityParts<'a>),
     CoLocated {
         activity: &'a ActivityParts<'a>,
-        notice: &'a NoticeBarParts<'a>,
+        message: &'a StatusMessageParts<'a>,
     },
     Stacked {
         activity: &'a ActivityParts<'a>,
-        notice: &'a NoticeBarParts<'a>,
+        message: &'a StatusMessageParts<'a>,
     },
 }
 
-impl ActivityNoticeLayout<'_> {
+impl SystemStatusLayout<'_> {
     pub(super) const fn height(&self) -> u16 {
         match self {
             Self::Stacked { .. } => 2,
-            Self::None | Self::NoticeOnly(_) | Self::ActivityOnly(_) | Self::CoLocated { .. } => 1,
+            Self::None | Self::MessageOnly(_) | Self::ActivityOnly(_) | Self::CoLocated { .. } => 1,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PendingSteeringPlan {
+    pub(super) visible_items: usize,
+    pub(super) overflow_count: usize,
+}
+
+impl PendingSteeringPlan {
+    pub(super) fn height(self) -> u16 {
+        let rows = self.visible_items + usize::from(self.overflow_count > 0);
+        u16::try_from(rows).unwrap_or(u16::MAX)
+    }
+}
+
+pub(super) fn plan_pending_steering(
+    queued_len: usize,
+    max_height: u16,
+) -> Option<PendingSteeringPlan> {
+    let cap = MAX_PENDING_STEERING_ROWS.min(usize::from(max_height));
+    if queued_len == 0 || cap == 0 {
+        return None;
+    }
+    if queued_len <= cap {
+        Some(PendingSteeringPlan {
+            visible_items: queued_len,
+            overflow_count: 0,
+        })
+    } else {
+        let visible_items = cap - 1;
+        Some(PendingSteeringPlan {
+            visible_items,
+            overflow_count: queued_len - visible_items,
+        })
     }
 }
 
@@ -364,25 +413,42 @@ fn push_unfocused_permission_badge(
     );
 }
 
+struct TipParts<'a> {
+    badge: Span<'static>,
+    message: Cow<'a, str>,
+    message_style: Style,
+}
+
+fn build_tip_parts<'a>(
+    app: &'a App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+) -> Option<TipParts<'a>> {
+    let hint = app.active_hint()?;
+    Some(TipParts {
+        badge: contextual_hint_badge(ctx, &config.glyphs.tip, ascii),
+        message: crate::sanitize_body_line(&hint.text),
+        message_style: ctx.theme.overlay.item,
+    })
+}
+
 pub(super) fn prepare_contextual_hint(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
 ) -> Option<Vec<Line<'static>>> {
-    let hint = app.active_hint()?;
+    let ascii = config.glyphs.is_ascii();
+    let tip = build_tip_parts(app, ctx, config, ascii)?;
     let width = usize::from(ctx.width);
     if width == 0 {
         return Some(Vec::new());
     }
 
-    let ascii = config.glyphs.is_ascii();
-    let badge = contextual_hint_badge(ctx, &config.glyphs.tip, ascii);
+    let badge = tip.badge;
     let badge_w = badge.width();
     let body_spans = vec![
-        Span::styled(
-            crate::sanitize_body_line(&hint.text).into_owned(),
-            ctx.theme.overlay.item,
-        ),
+        Span::styled(tip.message.into_owned(), tip.message_style),
         Span::styled(hint_separator(ascii), ctx.theme.chrome.border),
         Span::styled("Esc dismiss", ctx.theme.chrome.muted),
     ];
@@ -422,28 +488,14 @@ pub(super) fn prepared_hint_height(lines: Option<&[Line<'static>]>) -> u16 {
     lines.map_or(0, |rows| u16::try_from(rows.len()).unwrap_or(1).max(1))
 }
 
-pub(super) fn render_hints(
-    prepared_hint: Option<&[Line<'static>]>,
-    padding: HintPadding,
-    frame: &mut Frame,
-    area: Rect,
-) {
+pub(super) fn render_hints(prepared_hint: Option<&[Line<'static>]>, frame: &mut Frame, area: Rect) {
     let Some(wrapped) = prepared_hint else {
         return;
     };
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let mut lines =
-        Vec::with_capacity(wrapped.len() + usize::from(padding.top) + usize::from(padding.bottom));
-    if padding.top {
-        lines.push(Line::default());
-    }
-    lines.extend(wrapped.iter().cloned());
-    if padding.bottom {
-        lines.push(Line::default());
-    }
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(wrapped.to_vec()), area);
 }
 
 fn contextual_hint_badge(ctx: RenderCtx<'_>, tip_glyph: &str, ascii: bool) -> Span<'static> {
@@ -661,29 +713,31 @@ fn running_tool_label(name: &str) -> String {
     format!("Running {name}...")
 }
 
-pub(super) fn resolve_activity_notice_layout<'a>(
+pub(super) fn resolve_system_status_layout<'a>(
     activity: Option<&'a ActivityParts<'a>>,
-    notice: Option<&'a NoticeBarParts<'a>>,
+    message: Option<&'a StatusMessageParts<'a>>,
     width: u16,
-) -> ActivityNoticeLayout<'a> {
-    match (activity, notice) {
-        (None, None) => ActivityNoticeLayout::None,
-        (None, Some(notice)) => ActivityNoticeLayout::NoticeOnly(notice),
-        (Some(activity), None) => ActivityNoticeLayout::ActivityOnly(activity),
-        (Some(activity), Some(notice)) => {
-            if activity.natural_width() + ACTIVITY_NOTICE_GAP + notice.natural_width()
+) -> SystemStatusLayout<'a> {
+    match (activity, message) {
+        (None, None) => SystemStatusLayout::None,
+        (None, Some(message)) => SystemStatusLayout::MessageOnly(message),
+        (Some(activity), None) => SystemStatusLayout::ActivityOnly(activity),
+        (Some(activity), Some(message)) => {
+            if activity.natural_width() + ACTIVITY_MESSAGE_GAP + message.natural_width()
                 <= usize::from(width)
             {
-                ActivityNoticeLayout::CoLocated { activity, notice }
+                SystemStatusLayout::CoLocated { activity, message }
+            } else if message.kind.can_stack() {
+                SystemStatusLayout::Stacked { activity, message }
             } else {
-                ActivityNoticeLayout::Stacked { activity, notice }
+                SystemStatusLayout::ActivityOnly(activity)
             }
         }
     }
 }
 
 pub(super) fn place_system_status_jump_pill(
-    layout: ActivityNoticeLayout<'_>,
+    layout: SystemStatusLayout<'_>,
     area: Rect,
     pill_width: usize,
 ) -> Option<Rect> {
@@ -697,14 +751,14 @@ pub(super) fn place_system_status_jump_pill(
     let rail_w = usize::from(rail_area.width);
     let right_bound = area_w.saturating_sub(usize::from(area_w > 1));
 
-    let (row_y, activity, notice) = match layout {
-        ActivityNoticeLayout::None => (area.y, None, None),
-        ActivityNoticeLayout::ActivityOnly(activity) => (area.y, Some(activity), None),
-        ActivityNoticeLayout::NoticeOnly(notice) => (area.y, None, Some(notice)),
-        ActivityNoticeLayout::CoLocated { activity, notice } => {
-            (area.y, Some(activity), Some(notice))
+    let (row_y, activity, message) = match layout {
+        SystemStatusLayout::None => (area.y, None, None),
+        SystemStatusLayout::ActivityOnly(activity) => (area.y, Some(activity), None),
+        SystemStatusLayout::MessageOnly(message) => (area.y, None, Some(message)),
+        SystemStatusLayout::CoLocated { activity, message } => {
+            (area.y, Some(activity), Some(message))
         }
-        ActivityNoticeLayout::Stacked { activity, .. } => {
+        SystemStatusLayout::Stacked { activity, .. } => {
             let y = if area.height >= 2 {
                 area.y.saturating_add(1)
             } else {
@@ -717,8 +771,8 @@ pub(super) fn place_system_status_jump_pill(
     let min_x = activity.map_or(left_inset, |activity| {
         left_inset + activity.rendered_width(rail_w) + JUMP_PILL_GAP
     });
-    let max_end = notice.map_or(right_bound, |notice| {
-        area_w.saturating_sub(notice.natural_width().min(rail_w) + JUMP_PILL_GAP)
+    let max_end = message.map_or(right_bound, |message| {
+        area_w.saturating_sub(message.natural_width().min(rail_w) + JUMP_PILL_GAP)
     });
 
     if min_x.saturating_add(pill_width) > max_end {
@@ -733,7 +787,7 @@ pub(super) fn place_system_status_jump_pill(
 }
 
 pub(super) fn render_system_status_row(
-    layout: ActivityNoticeLayout<'_>,
+    layout: SystemStatusLayout<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
@@ -745,26 +799,26 @@ pub(super) fn render_system_status_row(
     }
     let rail_area = inset_left(area, CHROME_LEFT_RAIL);
     match layout {
-        ActivityNoticeLayout::None => {}
-        ActivityNoticeLayout::NoticeOnly(notice) => {
-            render_notice_bar(notice, ctx, ascii, frame, rail_area, hits);
+        SystemStatusLayout::None => {}
+        SystemStatusLayout::MessageOnly(message) => {
+            render_status_message(message, ctx, ascii, frame, rail_area, hits);
         }
-        ActivityNoticeLayout::ActivityOnly(activity) => {
+        SystemStatusLayout::ActivityOnly(activity) => {
             render_activity_indicator(activity, ctx, ascii, frame, rail_area);
         }
-        ActivityNoticeLayout::CoLocated { activity, notice } => {
-            render_activity_and_notice_row(activity, notice, ctx, ascii, frame, rail_area, hits);
+        SystemStatusLayout::CoLocated { activity, message } => {
+            render_activity_and_message_row(activity, message, ctx, ascii, frame, rail_area, hits);
         }
-        ActivityNoticeLayout::Stacked { activity, notice } => {
+        SystemStatusLayout::Stacked { activity, message } => {
             if area.height >= 2 {
-                let notice_row = Rect::new(rail_area.x, rail_area.y, rail_area.width, 1);
+                let message_row = Rect::new(rail_area.x, rail_area.y, rail_area.width, 1);
                 let activity_row = Rect::new(
                     rail_area.x,
                     rail_area.y.saturating_add(1),
                     rail_area.width,
                     1,
                 );
-                render_notice_bar(notice, ctx, ascii, frame, notice_row, hits);
+                render_status_message(message, ctx, ascii, frame, message_row, hits);
                 render_activity_indicator(activity, ctx, ascii, frame, activity_row);
             } else {
                 render_activity_indicator(activity, ctx, ascii, frame, rail_area);
@@ -773,9 +827,9 @@ pub(super) fn render_system_status_row(
     }
 }
 
-fn render_activity_and_notice_row(
+fn render_activity_and_message_row(
     activity: &ActivityParts<'_>,
-    notice: &NoticeBarParts<'_>,
+    message: &StatusMessageParts<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
@@ -788,15 +842,15 @@ fn render_activity_and_notice_row(
     let activity_area = Rect::new(area.x, area.y, activity_w, area.height);
     render_activity_indicator(activity, ctx, ascii, frame, activity_area);
 
-    let gap = u16::try_from(ACTIVITY_NOTICE_GAP).unwrap_or(0);
-    let notice_offset = activity_w.saturating_add(gap).min(area.width);
-    let notice_area = Rect::new(
-        area.x.saturating_add(notice_offset),
+    let gap = u16::try_from(ACTIVITY_MESSAGE_GAP).unwrap_or(0);
+    let message_offset = activity_w.saturating_add(gap).min(area.width);
+    let message_area = Rect::new(
+        area.x.saturating_add(message_offset),
         area.y,
-        area.width.saturating_sub(notice_offset),
+        area.width.saturating_sub(message_offset),
         area.height,
     );
-    render_notice_bar(notice, ctx, ascii, frame, notice_area, hits);
+    render_status_message(message, ctx, ascii, frame, message_area, hits);
 }
 
 pub(super) fn render_activity_indicator(
@@ -862,13 +916,9 @@ pub(super) fn render_activity_indicator(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-pub(super) fn pending_steering_height(queued: &[SteeringMessage]) -> u16 {
-    u16::try_from(queued.len().min(MAX_PENDING_STEERING_ROWS)).unwrap_or(u16::MAX)
-}
-
 pub(super) fn render_pending_steering(
     queued: &[SteeringMessage],
-    steer_hint: Option<&str>,
+    plan: PendingSteeringPlan,
     ctx: RenderCtx<'_>,
     glyphs: &TuiGlyphsConfig,
     frame: &mut Frame,
@@ -876,41 +926,24 @@ pub(super) fn render_pending_steering(
 ) {
     let area = inset_left(area, CHROME_LEFT_RAIL);
     let width = usize::from(area.width);
-    if queued.is_empty() || width == 0 {
+    if queued.is_empty() || width == 0 || area.height == 0 {
         return;
     }
 
     let ascii = glyphs.is_ascii();
     let style = ctx.theme.chrome.muted;
-    let visible_items = if queued.len() > MAX_PENDING_STEERING_ROWS {
-        MAX_PENDING_STEERING_ROWS - 1
-    } else {
-        queued.len()
-    };
+    let visible_items = plan.visible_items.min(queued.len());
 
-    let mut lines = Vec::with_capacity(queued.len().min(MAX_PENDING_STEERING_ROWS));
-    for (idx, item) in queued[..visible_items].iter().enumerate() {
-        let mut row_spans = build_pending_steering_row(item, ctx, glyphs);
-        let row_w: usize = row_spans.iter().map(Span::width).sum();
-        if idx == 0
-            && let Some(hint) = steer_hint
-            && !hint.is_empty()
-            && row_w + 2 + hint.width() <= width
-        {
-            let gap = width - row_w - hint.width();
-            row_spans.push(Span::raw(" ".repeat(gap)));
-            row_spans.push(Span::styled(hint.to_owned(), style));
-            lines.push(Line::from(row_spans));
-        } else {
-            let fitted = truncate_spans_to_width(row_spans, width, ascii, style);
-            lines.push(Line::from(fitted));
-        }
+    let mut lines = Vec::with_capacity(visible_items + usize::from(plan.overflow_count > 0));
+    for item in &queued[..visible_items] {
+        let row_spans = build_pending_steering_row(item, ctx, glyphs);
+        let fitted = truncate_spans_to_width(row_spans, width, ascii, style);
+        lines.push(Line::from(fitted));
     }
 
-    if queued.len() > MAX_PENDING_STEERING_ROWS {
-        let extra = queued.len() - visible_items;
+    if plan.overflow_count > 0 {
         let ellipsis = ellipsis_str(ascii);
-        let overflow = format!("  {ellipsis} +{extra} more queued");
+        let overflow = format!("  {ellipsis} +{} more queued", plan.overflow_count);
         let fitted = truncate_to_width(&overflow, width, ascii);
         lines.push(Line::from(Span::styled(fitted, style)));
     }
@@ -970,19 +1003,20 @@ fn build_pending_steering_row(
     }
 }
 
-pub(super) struct NoticeBarParts<'a> {
-    prefix: String,
+pub(super) struct StatusMessageParts<'a> {
+    kind: StatusMessageKind,
+    prefix_spans: Vec<Span<'static>>,
+    prefix_width: usize,
     message: Cow<'a, str>,
+    message_style: Style,
     elapsed_text: Option<String>,
     hint_text: Option<String>,
     extra_text: Option<String>,
-    indicator_style: Style,
-    message_style: Style,
 }
 
-impl NoticeBarParts<'_> {
+impl StatusMessageParts<'_> {
     fn natural_width(&self) -> usize {
-        self.prefix.width()
+        self.prefix_width
             + self.message.width()
             + self.elapsed_text.as_deref().map_or(0, str::width)
             + self.hint_text.as_deref().map_or(0, str::width)
@@ -991,48 +1025,92 @@ impl NoticeBarParts<'_> {
     }
 }
 
-pub(super) fn build_notice_bar_parts<'a>(
+pub(super) fn build_status_message_parts<'a>(
     app: &'a App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
+    has_pending_steering: bool,
+    include_tip: bool,
     ascii: bool,
-) -> Option<NoticeBarParts<'a>> {
-    let primary = app.notices().primary()?;
-    let (indicator, indicator_style, message_style) =
-        notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
-    let elapsed_text = primary.started_at.map(|start| {
-        format!(
-            " ({})",
-            format_elapsed_compact(app.task_clock_now().saturating_duration_since(start))
-        )
-    });
-    let sep = &config.glyphs.status_separator;
-    let hint_text = primary
-        .action_hint
-        .as_deref()
-        .map(|hint| format!("{sep}{}", crate::sanitize_body_line(hint)));
-    let extra = app.notices().len().saturating_sub(1);
-    let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
-    Some(NoticeBarParts {
-        prefix: format!("{indicator} "),
-        message: crate::sanitize_body_line(&primary.message),
-        elapsed_text,
-        hint_text,
-        extra_text,
-        indicator_style,
-        message_style,
-    })
+) -> Option<StatusMessageParts<'a>> {
+    if let Some(primary) = app.notices().primary() {
+        let (indicator, indicator_style, message_style) =
+            notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
+        let elapsed_text = primary.started_at.map(|start| {
+            format!(
+                " ({})",
+                format_elapsed_compact(app.task_clock_now().saturating_duration_since(start))
+            )
+        });
+        let sep = &config.glyphs.status_separator;
+        let hint_text = primary
+            .action_hint
+            .as_deref()
+            .map(|hint| format!("{sep}{}", crate::sanitize_body_line(hint)));
+        let extra = app.notices().len().saturating_sub(1);
+        let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
+        let prefix = format!("{indicator} ");
+        let prefix_width = prefix.width();
+        return Some(StatusMessageParts {
+            kind: StatusMessageKind::Notice(primary.severity),
+            prefix_spans: vec![Span::styled(prefix, indicator_style)],
+            prefix_width,
+            message: crate::sanitize_body_line(&primary.message),
+            message_style,
+            elapsed_text,
+            hint_text,
+            extra_text,
+        });
+    }
+
+    if has_pending_steering && let Some(hint) = steer_interrupt_hint(app) {
+        return Some(StatusMessageParts {
+            kind: StatusMessageKind::ActionHint,
+            prefix_spans: Vec::new(),
+            prefix_width: 0,
+            message: Cow::Owned(hint),
+            message_style: ctx.theme.chrome.muted,
+            elapsed_text: None,
+            hint_text: None,
+            extra_text: None,
+        });
+    }
+
+    if include_tip && let Some(tip) = build_tip_parts(app, ctx, config, ascii) {
+        let prefix_spans = vec![tip.badge, Span::raw(" ")];
+        let prefix_width = prefix_spans.iter().map(Span::width).sum();
+        return Some(StatusMessageParts {
+            kind: StatusMessageKind::Tip,
+            prefix_spans,
+            prefix_width,
+            message: tip.message,
+            message_style: tip.message_style,
+            elapsed_text: None,
+            hint_text: Some(format!("{}Esc dismiss", hint_separator(ascii))),
+            extra_text: None,
+        });
+    }
+
+    None
+}
+
+fn steer_interrupt_hint(app: &App) -> Option<String> {
+    app.keymap()
+        .sequences_for(CommandId::SteerInterrupt)
+        .into_iter()
+        .next()
+        .map(|seq| format!("{seq} send now"))
 }
 
 #[derive(Clone, Copy)]
-struct NoticeSuffixFlags {
+struct MessageSuffixFlags {
     elapsed: bool,
     hint: bool,
     extra: bool,
 }
 
-pub(super) fn render_notice_bar(
-    parts: &NoticeBarParts<'_>,
+pub(super) fn render_status_message(
+    parts: &StatusMessageParts<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
@@ -1044,11 +1122,11 @@ pub(super) fn render_notice_bar(
         return;
     }
 
-    // Reserve 1 trailing column when space allows so wide glyphs in `prefix` never clip the last
-    // character off the right edge.
+    // Reserve 1 trailing column when space allows so wide glyphs in `prefix_spans` never clip the
+    // last character off the right edge.
     let right_margin = usize::from(area_width > 1);
     let width = area_width - right_margin;
-    let spans = fit_notice_spans(parts, width, ascii, ctx.theme.chrome.muted);
+    let spans = fit_status_message_spans(parts, width, ascii, ctx.theme.chrome.muted);
 
     let content_w: usize = spans.iter().map(Span::width).sum();
     let max_pill_w = area.width.saturating_sub(u16::from(area.width > 1));
@@ -1057,22 +1135,26 @@ pub(super) fn render_notice_bar(
         .min(max_pill_w);
     let pill_x = area.x.saturating_add(max_pill_w.saturating_sub(pill_w));
     let pill_area = Rect::new(pill_x, area.y, pill_w, 1);
-    hits.push(pill_area, HitTarget::NoticeBar);
+    if let Some(target) = parts.kind.hit_target() {
+        hits.push(pill_area, target);
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);
 }
 
-fn fit_notice_spans(
-    parts: &NoticeBarParts<'_>,
+fn fit_status_message_spans(
+    parts: &StatusMessageParts<'_>,
     width: usize,
     ascii: bool,
     muted: Style,
 ) -> Vec<Span<'static>> {
-    let prefix_w = parts.prefix.width();
+    let prefix_w = parts.prefix_width;
     if prefix_w >= width {
-        return vec![Span::styled(
-            truncate_to_width(&format!("{}{}", parts.prefix, parts.message), width, ascii),
-            parts.indicator_style,
-        )];
+        let mut spans = parts.prefix_spans.clone();
+        spans.push(Span::styled(
+            parts.message.as_ref().to_owned(),
+            parts.message_style,
+        ));
+        return truncate_spans_to_width(spans, width, ascii, parts.message_style);
     }
 
     let msg_w = parts.message.width();
@@ -1082,41 +1164,46 @@ fn fit_notice_spans(
 
     let tiers = [
         (
-            NoticeSuffixFlags {
+            MessageSuffixFlags {
                 elapsed: true,
                 hint: true,
                 extra: true,
             },
             elapsed_w + hint_w + extra_w,
-            MIN_NOTICE_MESSAGE_COLS,
+            MIN_STATUS_MESSAGE_COLS,
         ),
         (
-            NoticeSuffixFlags {
+            MessageSuffixFlags {
                 elapsed: true,
                 hint: false,
                 extra: true,
             },
             elapsed_w + extra_w,
-            MIN_NARROW_NOTICE_MESSAGE_COLS,
+            MIN_NARROW_STATUS_MESSAGE_COLS,
         ),
         (
-            NoticeSuffixFlags {
+            MessageSuffixFlags {
                 elapsed: false,
                 hint: false,
                 extra: true,
             },
             extra_w,
-            MIN_NARROW_NOTICE_MESSAGE_COLS,
+            MIN_NARROW_STATUS_MESSAGE_COLS,
         ),
     ];
 
     for (flags, suffix_w, min_msg) in tiers {
         if prefix_w + msg_w + suffix_w <= width {
-            return build_notice_spans(parts, parts.message.as_ref().to_owned(), flags, muted);
+            return build_status_message_spans(
+                parts,
+                parts.message.as_ref().to_owned(),
+                flags,
+                muted,
+            );
         }
         if prefix_w + min_msg + suffix_w <= width {
             let msg_budget = width - prefix_w - suffix_w;
-            return build_notice_spans(
+            return build_status_message_spans(
                 parts,
                 truncate_to_width(&parts.message, msg_budget, ascii),
                 flags,
@@ -1126,10 +1213,10 @@ fn fit_notice_spans(
     }
 
     let msg_budget = width - prefix_w;
-    build_notice_spans(
+    build_status_message_spans(
         parts,
         truncate_to_width(&parts.message, msg_budget, ascii),
-        NoticeSuffixFlags {
+        MessageSuffixFlags {
             elapsed: false,
             hint: false,
             extra: false,
@@ -1177,16 +1264,15 @@ fn notice_indicator_and_styles<'a>(
     (glyph, message_style, message_style)
 }
 
-fn build_notice_spans(
-    parts: &NoticeBarParts<'_>,
+fn build_status_message_spans(
+    parts: &StatusMessageParts<'_>,
     message: String,
-    flags: NoticeSuffixFlags,
+    flags: MessageSuffixFlags,
     muted_style: Style,
 ) -> Vec<Span<'static>> {
-    let mut spans = vec![
-        Span::styled(parts.prefix.clone(), parts.indicator_style),
-        Span::styled(message, parts.message_style),
-    ];
+    let mut spans = Vec::with_capacity(parts.prefix_spans.len() + 4);
+    spans.extend(parts.prefix_spans.iter().cloned());
+    spans.push(Span::styled(message, parts.message_style));
     if flags.elapsed
         && let Some(elapsed) = &parts.elapsed_text
     {

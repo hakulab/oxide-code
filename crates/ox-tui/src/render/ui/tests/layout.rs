@@ -1506,24 +1506,25 @@ fn render_pending_steering_strip_above_input() {
     assert_eq!(queued_row_1 + 1, queued_row_2);
     assert!(queued_row_2 < input_row);
 
-    tx.send("third item", SteeringMode::Queue)
-        .expect("queue item 3");
-    tx.send("fourth item", SteeringMode::Queue)
-        .expect("queue item 4");
-    let overflow_screen = render_to_string(&app, 80, 14);
+    for i in 3..=9 {
+        tx.send(format!("queued item {i}"), SteeringMode::Queue)
+            .expect("queue item");
+    }
+    let overflow_screen = render_to_string(&app, 80, 20);
     assert!(overflow_screen.contains(row1));
     assert!(overflow_screen.contains(row2));
+    assert!(overflow_screen.contains("↳ Queued: queued item 7"));
     assert!(overflow_screen.contains("… +2 more queued"));
-    assert!(!overflow_screen.contains("third item"));
+    assert!(!overflow_screen.contains("queued item 8"));
 
-    let narrow = render_to_string(&app, 20, 14);
+    let narrow = render_to_string(&app, 20, 20);
     assert!(narrow.contains("↳ Queued:"));
 
     let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
     ascii_app.submit_user_message("initial".into(), Vec::new());
     ascii_app.set_turn_started_at(None);
     ascii_app.set_active_steering(Some(tx.clone()));
-    let ascii_screen = render_to_string(&ascii_app, 80, 14);
+    let ascii_screen = render_to_string(&ascii_app, 80, 20);
     assert!(ascii_screen.contains("> Queued: line one line two [Image #1: shot.png]"));
     assert!(ascii_screen.contains("... +2 more queued"));
     assert!(ascii_screen.is_ascii());
@@ -1618,30 +1619,122 @@ fn render_hints_slot_shows_active_tip_and_collapses_when_empty() {
 }
 
 #[test]
-fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
-    // Empty transcript + idle: no padding (SystemStatusRow provides the blank row).
-    let mut empty_app = test_app();
-    activate_dynamic_hint(&mut empty_app, "test.pad.empty", "Empty transcript tip");
-    let empty_screen = render_to_string(&empty_app, 80, 12);
+fn system_status_row_priority_colocation_and_narrow_suppression() {
+    // Priority: Notice > ActionHint (Ctrl+Enter send now) > Tip, and hit targets only on Notice.
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(SteeringMessage::text("queued work"), SteeringMode::Queue)
+        .expect("queue steering");
+    app.set_active_steering(Some(tx.clone()));
+    activate_dynamic_hint(&mut app, "test.priority", "Try /stats");
+    app.notices_mut().upsert(Notice::new(
+        "test.notice",
+        NoticeSeverity::Warn,
+        "Plugin restarting",
+    ));
+
+    let with_notice = render_buffer(&app, 100, 14);
+    let with_notice_text = buffer_text(&with_notice);
+    let (nx, ny) = find_text(&with_notice, "⚠ Plugin restarting");
+    assert!(!with_notice_text.contains("Ctrl+Enter send now"));
+    assert!(!with_notice_text.contains("Try /stats"));
     assert_eq!(
-        find_row(&empty_screen, "Empty transcript tip") + 2,
-        find_row(&empty_screen, "MANUAL"),
-        "empty transcript + idle should place tip directly above blank SystemStatusRow:\n{empty_screen}"
+        app.hit_map().borrow().hit_test(nx, ny),
+        Some(HitTarget::NoticeBar)
     );
 
-    let assert_top_padding = |screen: &str, tip_y: usize, label: &str| {
-        let rows: Vec<&str> = screen.lines().collect();
-        assert!(
-            !rows[tip_y - 2].trim().is_empty(),
-            "{label}: transcript must fill row above top padding:\n{screen}"
-        );
-        assert!(
-            rows[tip_y - 1].trim().is_empty(),
-            "{label}: expected blank top padding row above tip:\n{screen}"
-        );
-    };
+    // Clearing the notice reveals ActionHint co-located with activity, with no NoticeBar hit.
+    app.notices_mut().remove("test.notice");
+    let with_action_hint = render_buffer(&app, 100, 14);
+    let with_action_hint_text = buffer_text(&with_action_hint);
+    let (ax, ay) = find_text(&with_action_hint, "Ctrl+Enter send now");
+    let (_, act_y) = find_text(&with_action_hint, "Thinking...");
+    assert_eq!(ay, act_y, "activity and action hint should co-locate");
+    assert!(!with_action_hint_text.contains("Try /stats"));
+    assert_ne!(
+        app.hit_map().borrow().hit_test(ax, ay),
+        Some(HitTarget::NoticeBar)
+    );
 
-    // Non-empty transcript + idle: top padding only.
+    // Clearing steering reveals Tip co-located with activity, with no NoticeBar hit.
+    while tx.pop_last().is_some() {}
+    let with_tip = render_buffer(&app, 100, 14);
+    let (tx_col, ty) = find_text(&with_tip, "Try /stats");
+    let (_, tip_act_y) = find_text(&with_tip, "Thinking...");
+    assert_eq!(ty, tip_act_y, "activity and tip should co-locate");
+    assert_ne!(
+        app.hit_map().borrow().hit_test(tx_col, ty),
+        Some(HitTarget::NoticeBar)
+    );
+
+    // Narrow width: Notice stacks into 2 rows, while ActionHint and Tip suppress without stacking.
+    let narrow_tip = render_to_string(&app, 36, 14);
+    assert!(narrow_tip.contains("Thinking..."));
+    assert!(
+        !narrow_tip.contains("Try /stats"),
+        "narrow busy viewport must suppress Tip instead of stacking:\n{narrow_tip}"
+    );
+    assert_eq!(
+        find_row(&narrow_tip, "Thinking...") + 1,
+        find_row(&narrow_tip, "MANUAL"),
+        "suppressed Tip must keep SystemStatusRow at 1 row:\n{narrow_tip}"
+    );
+
+    tx.send(SteeringMessage::text("queued narrow"), SteeringMode::Queue)
+        .expect("queue narrow");
+    let narrow_action = render_to_string(&app, 28, 14);
+    assert!(narrow_action.contains("Thinking..."));
+    assert!(
+        !narrow_action.contains("Ctrl+Enter send now"),
+        "narrow busy viewport must suppress ActionHint instead of stacking:\n{narrow_action}"
+    );
+
+    app.notices_mut().upsert(Notice::new(
+        "test.stack",
+        NoticeSeverity::Warn,
+        "Stacking notice message",
+    ));
+    let narrow_notice = render_to_string(&app, 32, 14);
+    assert_eq!(
+        find_row(&narrow_notice, "Stacking notice") + 1,
+        find_row(&narrow_notice, "Thinking..."),
+        "Notice must stack above activity when narrow:\n{narrow_notice}"
+    );
+    app.notices_mut().remove("test.stack");
+    while tx.pop_last().is_some() {}
+
+    // Narrow idle Tip drops `· Esc dismiss` before truncating the tip body.
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    let narrow_idle_tip = render_to_string(&app, 26, 14);
+    assert!(
+        narrow_idle_tip.contains("Try /stats"),
+        "narrow idle Tip should keep message body:\n{narrow_idle_tip}"
+    );
+    assert!(
+        !narrow_idle_tip.contains("Esc dismiss"),
+        "narrow idle Tip should drop Esc dismiss first:\n{narrow_idle_tip}"
+    );
+}
+
+#[test]
+fn system_status_row_spacing_explicit_hints_and_jump_pill() {
+    // Zero stray blank rows: empty transcript + idle Tip sits directly above input,
+    // and non-empty transcript + Tip has one SystemStatusGap row above SystemStatusRow.
+    let mut empty_app = test_app();
+    activate_dynamic_hint(&mut empty_app, "test.empty", "Empty transcript tip");
+    let empty_screen = render_to_string(&empty_app, 80, 12);
+    assert_eq!(
+        find_row(&empty_screen, "Empty transcript tip") + 1,
+        find_row(&empty_screen, "MANUAL"),
+        "empty transcript + Tip must sit directly above input without stray blank rows:\n{empty_screen}"
+    );
+
     let filled_prompt = indoc! {"
         l1
         l2
@@ -1652,82 +1745,136 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
         l7
         l8"
     };
-    let mut idle_app = test_app();
-    idle_app.submit_user_message(filled_prompt.into(), Vec::new());
-    idle_app.apply_agent_event(AgentEvent::Done {
+    let mut filled_app = test_app();
+    filled_app.submit_user_message(filled_prompt.into(), Vec::new());
+    filled_app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
         messages: Vec::new(),
     });
-    activate_dynamic_hint(&mut idle_app, "test.pad.idle", "Idle transcript tip");
-    let idle_screen = render_to_string(&idle_app, 80, 12);
-    let idle_tip_y = find_row(&idle_screen, "Idle transcript tip");
-    assert_top_padding(&idle_screen, idle_tip_y, "idle");
-    assert_eq!(
-        idle_tip_y + 2,
-        find_row(&idle_screen, "MANUAL"),
-        "idle transcript should keep only blank SystemStatusRow below tip:\n{idle_screen}"
-    );
-
-    // Non-empty transcript + active status: both top and bottom padding.
-    let mut busy_app = test_app();
-    busy_app.submit_user_message(filled_prompt.into(), Vec::new());
-    activate_dynamic_hint(&mut busy_app, "test.pad.busy", "Busy transcript tip");
-    let busy_screen = render_to_string(&busy_app, 80, 12);
-    let busy_tip_y = find_row(&busy_screen, "Busy transcript tip");
-    assert_top_padding(&busy_screen, busy_tip_y, "busy");
-    assert_eq!(
-        busy_tip_y + 2,
-        find_row(&busy_screen, "Thinking..."),
-        "active status should have 1-row bottom padding between tip and SystemStatusRow:\n{busy_screen}"
-    );
-
-    // Tight viewports: reserved_rows = transcript(3) + hint(1) + status(1) + input(3) = 8.
-    let one_spare = render_to_string(&busy_app, 80, 9);
-    let one_spare_tip_y = find_row(&one_spare, "Busy transcript tip");
-    assert_top_padding(&one_spare, one_spare_tip_y, "one_spare");
-    assert_eq!(
-        one_spare_tip_y + 1,
-        find_row(&one_spare, "Thinking..."),
-        "1 spare row should drop bottom padding:\n{one_spare}"
-    );
-
-    let zero_spare = render_to_string(&busy_app, 80, 8);
-    let zero_spare_tip_y = find_row(&zero_spare, "Busy transcript tip");
+    activate_dynamic_hint(&mut filled_app, "test.filled", "Filled transcript tip");
+    let filled_screen = render_to_string(&filled_app, 80, 12);
+    let tip_y = find_row(&filled_screen, "Filled transcript tip");
+    let rows: Vec<&str> = filled_screen.lines().collect();
     assert!(
-        !zero_spare
-            .lines()
-            .nth(zero_spare_tip_y - 1)
-            .expect("row above tip")
-            .trim()
-            .is_empty(),
-        "0 spare rows should drop top padding so transcript sits directly above tip:\n{zero_spare}"
+        !rows[tip_y - 2].trim().is_empty(),
+        "transcript should end directly above the 1-row SystemStatusGap:\n{filled_screen}"
+    );
+    assert!(
+        rows[tip_y - 1].trim().is_empty(),
+        "expected 1-row SystemStatusGap above SystemStatusRow:\n{filled_screen}"
     );
     assert_eq!(
-        zero_spare_tip_y + 1,
-        find_row(&zero_spare, "Thinking..."),
-        "0 spare rows should drop bottom padding:\n{zero_spare}"
+        tip_y + 1,
+        find_row(&filled_screen, "MANUAL"),
+        "SystemStatusRow must sit directly above input with zero stray blank rows:\n{filled_screen}"
     );
 
-    // Inactive status + queued steering: top padding only (no duplicate blank row).
-    let mut steer_cfg = TuiConfig::default();
-    steer_cfg.chrome.activity_indicator = false;
-    let mut steer_app = test_app().with_tui_config(steer_cfg);
-    steer_app.submit_user_message("hello".into(), Vec::new());
-    let (tx, _rx) = steering_channel();
-    tx.send(
-        SteeringMessage::new("queued follow-up", Vec::new()),
-        SteeringMode::Queue,
-    )
-    .expect("queue steering");
-    steer_app.set_active_steering(Some(tx));
-    activate_dynamic_hint(&mut steer_app, "test.pad.steer", "Steering tip");
-    let steer_screen = render_to_string(&steer_app, 80, 12);
+    // Explicit LayoutSlot::Hints renders Tip only in the Hints slot, never in SystemStatusRow.
+    let mut explicit_cfg = TuiConfig::default();
+    explicit_cfg.layout.slots.push(LayoutSlot::Hints);
+    let mut explicit_app = test_app().with_tui_config(explicit_cfg);
+    activate_dynamic_hint(&mut explicit_app, "test.explicit", "Explicit slot only");
+    let explicit_screen = render_to_string(&explicit_app, 80, 14);
     assert_eq!(
-        find_row(&steer_screen, "Steering tip") + 2,
-        find_row(&steer_screen, "Queued: queued follow-up"),
-        "inactive status + queued steering must have 1 blank row between tip and steering:\n{steer_screen}"
+        explicit_screen.matches("Explicit slot only").count(),
+        1,
+        "explicit LayoutSlot::Hints must not duplicate Tip onto SystemStatusRow:\n{explicit_screen}"
     );
+    assert!(
+        find_row(&explicit_screen, "Explicit slot only") > find_row(&explicit_screen, "MANUAL"),
+        "explicit LayoutSlot::Hints should render below input:\n{explicit_screen}"
+    );
+
+    // Jump-to-bottom pill respects right-aligned Tip on SystemStatusRow.
+    let mut scroll_app = app_with_scrollable_history();
+    _ = render_buffer(&scroll_app, 100, 14);
+    scroll_app.handle_key(key(KeyCode::PageUp));
+    assert!(scroll_app.scroll() > 0);
+    activate_dynamic_hint(&mut scroll_app, "test.jump", "Try /diff");
+    let wide_jump = render_buffer(&scroll_app, 100, 14);
+    let (_, tip_row) = find_text(&wide_jump, "Try /diff");
+    let (pill_x, pill_y) = find_text(&wide_jump, JUMP_PILL);
+    assert_eq!(
+        pill_y, tip_row,
+        "wide viewport should co-locate jump pill with Tip on SystemStatusRow"
+    );
+    assert_eq!(
+        scroll_app.hit_map().borrow().hit_test(pill_x + 1, pill_y),
+        Some(HitTarget::JumpToBottom)
+    );
+}
+
+#[test]
+fn pending_steering_plan_scales_to_eight_rows_and_respects_short_viewports() {
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    for i in 1..=8 {
+        tx.send(format!("steer item {i}"), SteeringMode::Queue)
+            .expect("queue steering");
+    }
+    app.set_active_steering(Some(tx.clone()));
+
+    // Tall viewport: all 8 queued items fit with no overflow row.
+    let eight_screen = render_to_string(&app, 80, 20);
+    for i in 1..=8 {
+        assert!(
+            eight_screen.contains(&format!("↳ Queued: steer item {i}")),
+            "expected all 8 queued items on tall viewport (missing item {i}):\n{eight_screen}"
+        );
+    }
+    assert!(
+        !eight_screen.contains("more queued"),
+        "8 items must not show overflow row:\n{eight_screen}"
+    );
+
+    // 9th item triggers 7 visible + `+2 more queued` (never `+1 more queued`).
+    tx.send("steer item 9", SteeringMode::Queue)
+        .expect("queue 9th item");
+    let nine_screen = render_to_string(&app, 80, 20);
+    assert!(nine_screen.contains("↳ Queued: steer item 7"));
+    assert!(!nine_screen.contains("↳ Queued: steer item 8"));
+    assert!(nine_screen.contains("… +2 more queued"));
+    assert!(!nine_screen.contains("+1 more queued"));
+
+    // Short viewport (height 10): reserved_rows = transcript(3) + status(1) + input(3) = 7,
+    // leaving steering_budget = 3 -> 2 visible items + `+7 more queued`, preserving transcript.
+    let short_screen = render_to_string(&app, 80, 10);
+    assert!(short_screen.contains("↳ Queued: steer item 1"));
+    assert!(short_screen.contains("↳ Queued: steer item 2"));
+    assert!(!short_screen.contains("↳ Queued: steer item 3"));
+    assert!(short_screen.contains("… +7 more queued"));
+    assert!(short_screen.contains("❯ initial"));
+
+    // Ultra-short viewport (height 8): steering_budget = 1 -> overflow-only row (`+9 more queued`).
+    let single_row_screen = render_to_string(&app, 80, 8);
+    assert!(!single_row_screen.contains("↳ Queued:"));
+    assert!(single_row_screen.contains("… +9 more queued"));
+
+    // Zero steering budget (height 7): strip collapses to preserve MIN_TRANSCRIPT_ROWS.
+    let zero_budget_screen = render_to_string(&app, 80, 7);
+    assert!(!zero_budget_screen.contains("Queued:"));
+    assert!(!zero_budget_screen.contains("more queued"));
+
+    // Verify plan_pending_steering never produces overflow_count == 1 across all capacities.
+    for max_height in 0..=12u16 {
+        for queued_len in 0..=15usize {
+            let plan = super::super::chrome::plan_pending_steering(queued_len, max_height);
+            if queued_len == 0 || max_height == 0 {
+                assert_eq!(plan, None);
+            } else {
+                let plan = plan.expect("non-empty queue with positive height");
+                assert_ne!(
+                    plan.overflow_count, 1,
+                    "queued_len={queued_len}, max_height={max_height} must never produce +1 more"
+                );
+                assert_eq!(plan.visible_items + plan.overflow_count, queued_len);
+                assert!(plan.height() <= max_height.min(8));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1817,7 +1964,7 @@ fn contextual_hint_badge_fallbacks_handle_reset_bg_and_empty_glyph() {
             .find(|line| line.contains("Try /diff"))
             .unwrap_or_else(|| panic!("{label}: missing tip row in:\n{screen}"));
         assert!(
-            tip_row.starts_with(expected_prefix),
+            tip_row.trim_start().starts_with(expected_prefix),
             "{label}: expected prefix {expected_prefix:?}, got {tip_row:?}"
         );
     }
@@ -2429,6 +2576,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
     cfg.layout
         .slots
         .insert(0, crate::style::config::LayoutSlot::Header);
+    cfg.layout.slots.push(LayoutSlot::Hints);
     let mut app = test_app()
         .with_tui_config(cfg)
         .with_cwd(concat!("/work/\x1b[31m", "proj\x1b[0m\tdir"));
@@ -3100,16 +3248,22 @@ fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_qu
     app.set_active_steering(Some(tx));
 
     let buf = render_buffer(&app, 80, 14);
-    let (_, row_y) = find_text(&buf, "↳ Queued: follow up");
-    let queued_row = row_text(&buf, row_y);
+    let (_, status_y) = find_text(&buf, "Thinking...");
+    let (_, queued_y) = find_text(&buf, "↳ Queued: follow up");
+    let status_row = row_text(&buf, status_y);
+    let queued_row = row_text(&buf, queued_y);
     assert!(
-        queued_row.ends_with("Ctrl+Enter send now"),
-        "expected right-aligned hint at end of queued row: {queued_row:?}"
+        status_row.trim_end().ends_with("Ctrl+Enter send now"),
+        "expected right-aligned interrupt hint on SystemStatusRow: {status_row:?}"
+    );
+    assert!(
+        !queued_row.contains("Ctrl+Enter send now"),
+        "queued row should not duplicate interrupt hint: {queued_row:?}"
     );
     assert_eq!(
-        queued_row.width(),
-        usize::from(buf.area.width),
-        "hint must end at the right edge of the viewport: {queued_row:?}"
+        queued_y,
+        status_y + 1,
+        "queued steering row should sit directly below SystemStatusRow"
     );
 
     assert_eq!(
@@ -3396,15 +3550,26 @@ fn assert_quit_notice_case(case: &QuitHintCase) {
         case.name
     );
     if let Some(tip) = case.contextual_tip {
-        assert!(
-            after.contains(tip),
-            "{}: quit notice should not hijack contextual hint in:\n{after}",
-            case.name
-        );
         if case.include_hints_slot {
+            assert!(
+                after.contains(tip),
+                "{}: hints slot tip should remain visible during quit notice in:\n{after}",
+                case.name
+            );
             assert!(
                 find_row(&after, tip) > input_y,
                 "{}: hints slot tip should stay below input in:\n{after}",
+                case.name
+            );
+        } else {
+            assert!(
+                !after.contains(tip),
+                "{}: quit notice should supersede SystemStatusRow tip in:\n{after}",
+                case.name
+            );
+            assert!(
+                app.active_hint().is_some(),
+                "{}: active tip should remain retained while superseded by quit notice",
                 case.name
             );
         }
