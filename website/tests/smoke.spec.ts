@@ -191,31 +191,32 @@ test.describe('oxide-code docs smoke tests', () => {
       });
 
     const tablePages = ['/reference/core/performance/', '/reference/core/cli/'] as const;
+    const viewports = [
+      {
+        width: 1440,
+        height: 900,
+        expectScrollable: false,
+      },
+      {
+        width: 390,
+        height: 844,
+        expectScrollable: true,
+      },
+    ] as const;
 
-    await page.setViewportSize({
-      width: 1440,
-      height: 900,
-    });
-    for (const path of tablePages) {
-      await page.goto(path);
-      const layout = await inspectTables();
-      expect(layout.hasPageOverflow).toBe(false);
-      expect(layout.tableCount).toBeGreaterThan(0);
-      expect(layout.wrapperCount).toBe(layout.tableCount);
-      expect(layout.hasScrollableWrapper).toBe(false);
-    }
-
-    await page.setViewportSize({
-      width: 390,
-      height: 844,
-    });
-    for (const path of tablePages) {
-      await page.goto(path);
-      const layout = await inspectTables();
-      expect(layout.hasPageOverflow).toBe(false);
-      expect(layout.tableCount).toBeGreaterThan(0);
-      expect(layout.wrapperCount).toBe(layout.tableCount);
-      expect(layout.hasScrollableWrapper).toBe(true);
+    for (const { width, height, expectScrollable } of viewports) {
+      await page.setViewportSize({
+        width,
+        height,
+      });
+      for (const path of tablePages) {
+        await page.goto(path);
+        const layout = await inspectTables();
+        expect(layout.hasPageOverflow).toBe(false);
+        expect(layout.tableCount).toBeGreaterThan(0);
+        expect(layout.wrapperCount).toBe(layout.tableCount);
+        expect(layout.hasScrollableWrapper).toBe(expectScrollable);
+      }
     }
   });
 });

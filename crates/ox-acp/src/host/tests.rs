@@ -1373,7 +1373,18 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
         .await,
         EnqueueDelivery::StartedTurn
     );
-    wait_for_persisted_message_count(&store, session_id, 4).await;
+    wait_until_host(
+        Duration::from_secs(5),
+        "timed out waiting for persisted message count >= 4",
+        || {
+            lock_unpoisoned(&store)
+                .load_hydrated_active_messages(session_id)
+                .expect("load messages")
+                .len()
+                >= 4
+        },
+    )
+    .await;
     assert_eq!(host.live_session_count(), 1);
 
     host.shutdown_all().await;
@@ -1852,27 +1863,6 @@ async fn enqueue_prompt_refuses_archived_missing_workdir_wake_false_and_stdio_mo
         EnqueueDelivery::SessionNotFound
     );
     assert_eq!(stdio_host.live_session_count(), 0);
-}
-
-async fn wait_for_persisted_message_count(
-    store: &Mutex<SessionStore>,
-    session_id: &str,
-    expected: usize,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let messages = lock_unpoisoned(store)
-            .load_hydrated_active_messages(session_id)
-            .expect("load messages");
-        if messages.len() >= expected {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for persisted message count >= {expected}"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
 }
 
 struct ConcurrentHydrationFactory {

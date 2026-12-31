@@ -430,10 +430,6 @@ async fn read_hook_result<R: AsyncBufRead + Unpin>(host_in: &mut R) -> PluginHoo
     serde_json::from_value(resp.into_result().expect("hook ok")).expect("hook result")
 }
 
-async fn read_request<R: AsyncBufRead + Unpin>(host_in: &mut R) -> Request {
-    serde_json::from_value(read_json(host_in).await).expect("plugin callback request")
-}
-
 #[tokio::test]
 async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_error() {
     let config = GuardConfig::from_toml_str(indoc! {r#"
@@ -458,8 +454,20 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
     assert_eq!(manifest.hooks[0].event, HookEvent::PermissionRequest);
 
     let user_prompt = "Run the local test suite.";
-    let perm_req = |id, tool, args: Value, read_only| {
-        auto_permission_request(id, user_prompt, tool, &args, read_only)
+    let perm_req = |id: u64, tool: &str, args: Value, read_only: bool| {
+        Request::new(
+            id,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "cwd": "/home/u/src/app",
+                "session_mode": "auto",
+                "prompt": user_prompt,
+                "tool_name": tool,
+                "tool_input": args,
+                "tool_read_only": read_only,
+            }),
+        )
     };
 
     let req = perm_req(2, "read", json!({ "path": "Cargo.toml" }), true);
@@ -531,26 +539,8 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
     server.await.expect("join").expect("clean shutdown");
 }
 
-fn auto_permission_request(
-    id: u64,
-    prompt: &str,
-    tool: &str,
-    args: &Value,
-    read_only: bool,
-) -> Request {
-    Request::new(
-        id,
-        "hook/invoke",
-        json!({
-            "event": "PermissionRequest",
-            "cwd": "/home/u/src/app",
-            "session_mode": "auto",
-            "prompt": prompt,
-            "tool_name": tool,
-            "tool_input": args,
-            "tool_read_only": read_only,
-        }),
-    )
+async fn read_request<R: AsyncBufRead + Unpin>(host_in: &mut R) -> Request {
+    serde_json::from_value(read_json(host_in).await).expect("plugin callback request")
 }
 
 #[tokio::test]
