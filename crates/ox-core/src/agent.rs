@@ -474,6 +474,37 @@ struct SessionStartState {
     pinned_skills: Option<CachedPinnedSkills>,
 }
 
+struct LateBoundSession {
+    store: Arc<Mutex<SessionStore>>,
+    session_id: String,
+    _lease: Option<Arc<SessionLease>>,
+}
+
+/// Handle for late-binding a lazily created child session onto an in-flight [`Agent`] runtime.
+#[derive(Clone)]
+pub(crate) struct SessionBinder {
+    late_session: Arc<RwLock<Option<LateBoundSession>>>,
+    shared_session_id: Option<Arc<RwLock<Option<String>>>>,
+}
+
+impl SessionBinder {
+    pub(crate) fn bind_with_lease(
+        &self,
+        store: Arc<Mutex<SessionStore>>,
+        session_id: String,
+        lease: Option<Arc<SessionLease>>,
+    ) {
+        if let Some(shared) = &self.shared_session_id {
+            *write_unpoisoned(shared) = Some(session_id.clone());
+        }
+        *write_unpoisoned(&self.late_session) = Some(LateBoundSession {
+            store,
+            session_id,
+            _lease: lease,
+        });
+    }
+}
+
 /// Shared runtime dependencies cloned once per [`Agent`] run.
 #[derive(Clone)]
 pub(super) struct AgentRuntime {
@@ -489,6 +520,7 @@ pub(super) struct AgentRuntime {
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) attachments_config: Option<AttachmentsConfig>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
+    late_session: Arc<RwLock<Option<LateBoundSession>>>,
     pub(super) parent_cost_session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) session_lease: Option<Arc<SessionLease>>,
     pub(super) persist_steering_messages: bool,
@@ -511,10 +543,18 @@ struct ActiveToolSpecs {
 }
 
 impl AgentRuntime {
-    pub(super) fn session_id(&self) -> Option<String> {
-        self.session
+    pub(super) fn bound_session(&self) -> Option<(Arc<Mutex<SessionStore>>, String)> {
+        if let Some((store, id)) = &self.session {
+            return Some((Arc::clone(store), id.clone()));
+        }
+        read_unpoisoned(&self.late_session)
             .as_ref()
-            .map(|(_, id)| id.clone())
+            .map(|bound| (Arc::clone(&bound.store), bound.session_id.clone()))
+    }
+
+    pub(super) fn session_id(&self) -> Option<String> {
+        self.bound_session()
+            .map(|(_, id)| id)
             .or_else(|| self.tool_ctx.session_id.clone())
     }
 
@@ -614,6 +654,7 @@ impl Agent {
                 attachment_resolver: None,
                 attachments_config: None,
                 session: None,
+                late_session: Arc::new(RwLock::new(None)),
                 parent_cost_session: None,
                 session_lease: None,
                 persist_steering_messages: true,
@@ -771,6 +812,7 @@ impl Agent {
             *write_unpoisoned(shared) = Some(id.clone());
         }
         self.runtime.session = store.map(|store| (store, id));
+        self.runtime.late_session = Arc::new(RwLock::new(None));
         self.runtime.session_lease = new_lease;
         if session_changed {
             self.reset_session_state();
@@ -787,6 +829,7 @@ impl Agent {
             *write_unpoisoned(shared) = None;
         }
         self.runtime.session = None;
+        self.runtime.late_session = Arc::new(RwLock::new(None));
         self.runtime.session_lease = None;
         self.reset_session_state();
     }
@@ -821,6 +864,13 @@ impl Agent {
             .session
             .as_ref()
             .map(|(store, id)| (store, id.as_str()))
+    }
+
+    pub(crate) fn session_binder(&self) -> SessionBinder {
+        SessionBinder {
+            late_session: Arc::clone(&self.runtime.late_session),
+            shared_session_id: self.runtime.shared_session_id.clone(),
+        }
     }
 
     pub(crate) fn wire_model(&self) -> &str {
@@ -1155,12 +1205,11 @@ impl LoopState {
             return;
         }
 
-        if let Some((store, session_id)) = &self.ctx.runtime.session {
-            let id = session_id.clone();
+        if let Some((store, session_id)) = self.ctx.runtime.bound_session() {
             let message_count = self.messages.len();
-            self.persisted_prefix_len = with_session_store(store, move |guard| {
+            self.persisted_prefix_len = with_session_store(&store, move |guard| {
                 guard
-                    .load_active_messages(&id)
+                    .load_active_messages(&session_id)
                     .ok()
                     .map_or(0, |active| active.len().min(message_count))
             })
@@ -1386,16 +1435,12 @@ impl LoopState {
     }
 
     async fn persist_turn_cost_micros(&self, cost_micros: i64) {
-        if let Some((store, session_id)) = &self.ctx.runtime.session {
+        let bound = self.ctx.runtime.bound_session();
+        if let Some((store, session_id)) = &bound {
             persist_session_cost(store, session_id, cost_micros).await;
         }
         if let Some((store, parent_id)) = &self.ctx.runtime.parent_cost_session
-            && self
-                .ctx
-                .runtime
-                .session
-                .as_ref()
-                .is_none_or(|(_, id)| id != parent_id)
+            && bound.as_ref().is_none_or(|(_, id)| id != parent_id)
         {
             persist_session_cost(store, parent_id, cost_micros).await;
         }
@@ -1555,11 +1600,11 @@ pub(crate) const MAX_PERMISSION_USER_PROMPT_BYTES: usize = 2 * 1024;
 const USER_PROMPT_TRUNCATED_SUFFIX: &str = " [truncated]";
 
 async fn discard_stale_unlinked_snapshots(ctx: &RunContext) {
-    let Some((store, session_id)) = &ctx.runtime.session else {
+    let Some((store, session_id)) = ctx.runtime.bound_session() else {
         return;
     };
     let id = session_id.clone();
-    if let Err(err) = with_session_store(store, move |guard| {
+    if let Err(err) = with_session_store(&store, move |guard| {
         guard.discard_unlinked_file_snapshots(&id)
     })
     .await
@@ -1649,7 +1694,7 @@ pub(crate) fn append_system_context(system: &mut Option<String>, ctx: &str) {
     }
 }
 
-async fn acquire_agent_lease(
+pub(crate) async fn acquire_agent_lease(
     store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
 ) -> Option<Arc<SessionLease>> {

@@ -21,7 +21,8 @@ use super::{
     SpawnSessionGuard, SpawnSpec, SpawnStreamOutcome, drive_spawn_stream,
 };
 use crate::agent::{
-    Agent, AgentEvent, AgentStopReason, RunOptions, SteeringOrigin, steering_channel,
+    Agent, AgentEvent, AgentStopReason, RunOptions, SessionBinder, SteeringOrigin,
+    acquire_agent_lease, steering_channel,
 };
 use crate::client::{ReasoningEffort, Usage};
 use crate::mailbox::{
@@ -31,7 +32,7 @@ use crate::mailbox::{
 use crate::message::{
     BackgroundNotification, Message, SubagentNotification, SubagentNotificationStatus,
 };
-use crate::session::SessionStore;
+use crate::session::{SessionLease, SessionStore};
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
@@ -153,6 +154,7 @@ pub struct ForegroundSubagentHandle {
     agents: Arc<AgentRegistry>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     spawner: AgentSpawner,
+    session_binder: SessionBinder,
     bridge: Arc<Mutex<ForegroundBridge>>,
     result_rx: Option<oneshot::Receiver<Result<SpawnResult, SpawnError>>>,
     promoted: bool,
@@ -226,7 +228,12 @@ impl ForegroundSubagentHandle {
             None => None,
         };
 
-        match self.commit_bridge_promotion(session_id.as_deref(), notify_peer) {
+        let session_lease = match (self.spawner.session_store.as_ref(), session_id.as_deref()) {
+            (Some(store), Some(sid)) => acquire_agent_lease(store, sid).await,
+            _ => None,
+        };
+
+        match self.commit_bridge_promotion(session_id.as_deref(), session_lease, notify_peer) {
             PromoteStep::AlreadyFinished => {
                 session_guard.cleanup_now().await;
                 return PromoteOutcome::AlreadyFinished;
@@ -289,6 +296,7 @@ impl ForegroundSubagentHandle {
     fn commit_bridge_promotion(
         &self,
         session_id: Option<&str>,
+        session_lease: Option<Arc<SessionLease>>,
         notify_peer: Option<String>,
     ) -> PromoteStep {
         let mut bridge = lock_unpoisoned(&self.bridge);
@@ -308,6 +316,13 @@ impl ForegroundSubagentHandle {
 
         let replay = std::mem::take(buffered_events);
         let owned_session_id = session_id.map(str::to_owned);
+        if let (Some(store), Some(sid)) = (
+            self.spawner.session_store.as_ref(),
+            owned_session_id.as_ref(),
+        ) {
+            self.session_binder
+                .bind_with_lease(Arc::clone(store), sid.clone(), session_lease);
+        }
         bridge.mode = BridgeMode::Background {
             session_id: owned_session_id.clone(),
             notify_peer,
@@ -536,6 +551,7 @@ impl TeamHandle {
             agents: Arc::clone(&self.agents),
             event_tx: self.event_tx.clone(),
             spawner: prepared.spawner.clone(),
+            session_binder: prepared.agent.session_binder(),
             bridge: Arc::clone(&bridge),
             result_rx: Some(result_rx),
             promoted: false,

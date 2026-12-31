@@ -127,6 +127,44 @@ impl SseParser for GoogleSseParser {
         chunk: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
+        if let Some(error) = chunk.error {
+            self.saw_terminal = true;
+            let mut parts = Vec::new();
+            if let Some(status) = error.status.as_deref().filter(|s| !s.is_empty()) {
+                parts.push(status.to_owned());
+            }
+            if let Some(code) = error.code {
+                parts.push(format!("code {code}"));
+            }
+            let header = if parts.is_empty() {
+                "Gemini stream error".to_owned()
+            } else {
+                format!("Gemini stream error ({})", parts.join(", "))
+            };
+            let detail = match error.message.as_deref().filter(|s| !s.is_empty()) {
+                Some(msg) => format!("{header}: {msg}"),
+                None => header,
+            };
+            pending.push_back(Err(ClientError::StreamParse(detail)));
+            return;
+        }
+
+        if let Some(feedback) = chunk.prompt_feedback
+            && let Some(reason) = feedback.block_reason.as_deref().filter(|s| !s.is_empty())
+        {
+            self.saw_terminal = true;
+            let detail = match feedback
+                .block_reason_message
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            {
+                Some(msg) => format!("Gemini prompt blocked ({reason}): {msg}"),
+                None => format!("Gemini prompt blocked ({reason})"),
+            };
+            pending.push_back(Err(ClientError::StreamParse(detail)));
+            return;
+        }
+
         let mut finish_reasons = Vec::new();
 
         for candidate in chunk.candidates.unwrap_or_default() {
@@ -539,6 +577,22 @@ struct GeminiThinkingConfig {
 struct GeminiChunk {
     candidates: Option<Vec<GeminiCandidate>>,
     usage_metadata: Option<GeminiUsageMetadata>,
+    error: Option<GeminiError>,
+    prompt_feedback: Option<GeminiPromptFeedback>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiError {
+    code: Option<i64>,
+    status: Option<String>,
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiPromptFeedback {
+    block_reason: Option<String>,
+    block_reason_message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -1054,10 +1054,7 @@ async fn ingest_and_cleanup_file_snapshots(
     let ingest_session = if out.is_error {
         None
     } else {
-        ctx.runtime
-            .session
-            .as_ref()
-            .map(|(store, id)| (Arc::clone(store), id.clone()))
+        ctx.runtime.bound_session()
     };
     let call_id = tool_call_id.to_owned();
     _ = tokio::task::spawn_blocking(move || {

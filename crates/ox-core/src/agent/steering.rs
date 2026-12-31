@@ -378,26 +378,21 @@ impl LoopState {
                 }
             }
             if self.ctx.runtime.persist_steering_messages
-                && let Some((store, session_id)) = &self.ctx.runtime.session
+                && let Some((store, session_id)) = self.ctx.runtime.bound_session()
             {
-                let id = session_id.clone();
-                let mut batch: Vec<Message> = self.messages[self.persisted_prefix_len..].to_vec();
-                batch.push(message.clone());
-                let result = with_session_store(store, move |guard| {
-                    let mut appended = 0usize;
-                    for msg in &batch {
-                        if let Err(err) = guard.append_message(&id, msg) {
-                            return Err((appended, err));
-                        }
-                        appended += 1;
-                    }
-                    Ok(appended)
+                let id = session_id;
+                let persisted_prefix_len = self.persisted_prefix_len;
+                let mut candidate = Vec::with_capacity(self.messages.len() + 1);
+                candidate.extend(self.messages.iter().cloned());
+                candidate.push(message.clone());
+                let new_persisted_len = candidate.len();
+                let result = with_session_store(&store, move |guard| {
+                    guard.append_turn_messages(&id, &candidate, persisted_prefix_len, false)
                 })
                 .await;
                 match result {
-                    Ok(appended) => self.persisted_prefix_len += appended,
-                    Err((appended, err)) => {
-                        self.persisted_prefix_len += appended;
+                    Ok(()) => self.persisted_prefix_len = new_persisted_len,
+                    Err(err) => {
                         _ = self.ctx.tx.send(AgentEvent::Error(err.to_string()));
                         return Err(());
                     }

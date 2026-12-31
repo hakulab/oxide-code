@@ -182,11 +182,11 @@ impl Agent {
     ) -> Result<CompactionOutcome, CompactionError> {
         self.ensure_compaction_matches_history(&prepared, messages)?;
         let mut output = prepared.output;
-        if let Some((store, session_id)) = &self.runtime.session {
-            let guard = lock_unpoisoned(store);
+        if let Some((store, session_id)) = self.runtime.bound_session() {
+            let guard = lock_unpoisoned(&store);
             persist_compaction_in_store(
                 &guard,
-                session_id,
+                &session_id,
                 messages.as_slice(),
                 None,
                 &mut output,
@@ -233,8 +233,8 @@ impl Agent {
         output: CompactOutput,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        let output = if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(store, session_id, messages.as_slice(), None, output).await?
+        let output = if let Some((store, session_id)) = self.runtime.bound_session() {
+            persist_compaction(&store, &session_id, messages.as_slice(), None, output).await?
         } else {
             output
         };
@@ -372,10 +372,10 @@ impl LoopState {
     }
 
     async fn apply_auto_compaction(&mut self, output: CompactOutput, attempt: u32) {
-        let output = if let Some((store, session_id)) = &self.ctx.runtime.session {
+        let output = if let Some((store, session_id)) = self.ctx.runtime.bound_session() {
             match persist_compaction(
-                store,
-                session_id,
+                &store,
+                &session_id,
                 &self.messages,
                 Some(self.persisted_prefix_len),
                 output,

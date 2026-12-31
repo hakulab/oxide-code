@@ -2005,3 +2005,131 @@ async fn cancelling_prepare_spawn_rolls_back_slot_mailbox_and_session() {
     assert!(!team.has_active_oneshot());
     _ = team.shutdown_all().await;
 }
+
+struct PromoteGatedUsageWire {
+    started: Arc<tokio::sync::Notify>,
+    gate: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Wire for PromoteGatedUsageWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        let started = Arc::clone(&self.started);
+        let gate = Arc::clone(&self.gate);
+        let s = stream::unfold(0u8, move |step| {
+            let started = Arc::clone(&started);
+            let gate = Arc::clone(&gate);
+            async move {
+                match step {
+                    0 => {
+                        started.notify_one();
+                        Some((Ok(ResponseEvent::TextDelta("working...".into())), 1))
+                    }
+                    1 => {
+                        gate.notified().await;
+                        Some((Ok(ResponseEvent::TextDelta(" done!".into())), 2))
+                    }
+                    2 => Some((
+                        Ok(ResponseEvent::Usage(Usage {
+                            input_tokens: 1_000,
+                            output_tokens: 500,
+                            ..Usage::default()
+                        })),
+                        3,
+                    )),
+                    3 => Some((Ok(ResponseEvent::Done(StopReason::EndTurn)), 4)),
+                    _ => None,
+                }
+            }
+        });
+        Ok(Box::pin(s))
+    }
+}
+
+#[tokio::test]
+async fn promote_to_background_binds_child_session_for_cost_roll_up() {
+    struct PricedResolver {
+        wire: Arc<dyn Wire>,
+        pricing: crate::catalog::ModelPricing,
+    }
+
+    impl crate::subagent::ModelResolver for PricedResolver {
+        fn resolve(
+            &self,
+            _profile: Option<&str>,
+            _model: Option<&str>,
+            _reasoning_effort: Option<crate::client::ReasoningEffort>,
+        ) -> Result<crate::subagent::ResolvedModelTarget, SpawnError> {
+            let mut target =
+                test_target(&self.wire, TEST_MODEL, "openai", ModelResolution::Inherited);
+            target.pricing = Some(self.pricing);
+            Ok(target)
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let started = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let wire: Arc<dyn Wire> = Arc::new(PromoteGatedUsageWire {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+
+    let pricing = crate::catalog::ModelPricing {
+        input: 10.0,
+        output: 20.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+    let wire_for_resolver = Arc::clone(&wire);
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store))
+        .with_model_resolver(Arc::new(PricedResolver {
+            wire: wire_for_resolver,
+            pricing,
+        }));
+    let team = TeamHandle::new(spawner);
+
+    let mut handle = team
+        .spawn_foreground(
+            TeamSpawnOptions {
+                name: Some("costed-worker".into()),
+                description: Some("Promote cost check".into()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("work and report cost", dir.path()),
+            None,
+        )
+        .await
+        .expect("spawn foreground");
+    started.notified().await;
+
+    let child_session_id = match handle.promote_to_background(None).await {
+        PromoteOutcome::Promoted {
+            session_id: Some(sid),
+            ..
+        } => sid,
+        other => panic!("expected promotion with child session id, got {other:?}"),
+    };
+
+    gate.notify_one();
+    _ = wait_for_snapshot(&team, "costed-worker", |s| {
+        s.state == TeammateState::Completed
+    })
+    .await;
+
+    let session = lock_unpoisoned(&store)
+        .get_session(&child_session_id)
+        .expect("get child session")
+        .expect("child session exists");
+    assert_eq!(
+        session.cost_micros,
+        Some(20_000),
+        "promoted foreground subagent must bind child session so turn costs roll up"
+    );
+
+    _ = team.shutdown_all().await;
+}

@@ -875,6 +875,56 @@ async fn premature_eof_without_finish_reason_emits_stream_parse_error() {
     ));
 }
 
+#[tokio::test]
+async fn mid_stream_error_frame_emits_terminal_stream_parse_error() {
+    let chunk = indoc! {r#"
+        data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}
+
+        data: {"error":{"code":503,"status":"UNAVAILABLE","message":"The model is overloaded."}}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await;
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].as_ref().unwrap(),
+        &ResponseEvent::TextDelta("partial".into())
+    );
+    assert!(matches!(
+        events[1],
+        Err(ClientError::StreamParse(ref msg))
+            if msg.contains("UNAVAILABLE")
+                && msg.contains("503")
+                && msg.contains("The model is overloaded.")
+    ));
+}
+
+#[tokio::test]
+async fn prompt_feedback_block_reason_emits_terminal_stream_parse_error() {
+    let chunk = indoc! {r#"
+        data: {"promptFeedback":{"blockReason":"SAFETY","blockReasonMessage":"Blocked by policy"}}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        GoogleSseParser::default(),
+    )
+    .await;
+
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0],
+        Err(ClientError::StreamParse(ref msg))
+            if msg.contains("SAFETY") && msg.contains("Blocked by policy")
+    ));
+}
+
 #[test]
 fn endpoint_validates_model_identifier_and_rejects_url_injection() {
     let wire = GoogleWire::new(ProviderConfig {
