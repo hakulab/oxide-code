@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use super::submit::PromoteSteeringOutcome;
 use crate::app::types::DETACH_CONFIRM_WINDOW;
 use crate::app::{
     App, AppAction, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, OverlayKind,
@@ -651,6 +652,13 @@ impl App {
         {
             self.active_session_mut().composer.clear_all();
             return DismissOutcome::Consumed(None);
+        }
+        if self.is_busy()
+            && !self.active_session().is_read_only()
+            && self.active_session().composer.is_empty()
+            && let PromoteSteeringOutcome::Promoted(action) = self.try_promote_pending_steering()
+        {
+            return DismissOutcome::Consumed(action);
         }
         _ = self.dismiss_active_hint();
         DismissOutcome::ContinueChord

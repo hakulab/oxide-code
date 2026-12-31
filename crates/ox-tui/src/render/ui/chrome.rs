@@ -1107,11 +1107,26 @@ pub(super) fn build_status_message_parts<'a>(
 }
 
 fn steer_interrupt_hint(app: &App) -> Option<String> {
-    app.keymap()
-        .sequences_for(CommandId::SteerInterrupt)
-        .into_iter()
-        .next()
-        .map(|seq| format!("{seq} send now"))
+    if app.active_session().is_read_only() {
+        return None;
+    }
+    let keymap = app.keymap();
+    let label = if app.input().is_empty() {
+        keymap.compact_label(CommandId::DismissOverlay).or_else(|| {
+            keymap
+                .sequences_for(CommandId::SteerInterrupt)
+                .into_iter()
+                .next()
+                .map(|seq| seq.to_string())
+        })
+    } else {
+        keymap
+            .sequences_for(CommandId::SteerInterrupt)
+            .into_iter()
+            .next()
+            .map(|seq| seq.to_string())
+    };
+    label.map(|label| format!("{label} send now"))
 }
 
 #[derive(Clone, Copy)]

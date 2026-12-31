@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures_util::StreamExt as _;
@@ -38,6 +38,7 @@ use super::super::{
     DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions, EffortUpdate,
 };
 use crate::app::{App, AppAction};
+use crate::notices::{DEFAULT_TOAST_DURATION, NoticeSeverity};
 use crate::runner::events::apply_daemon_host_event;
 use crate::runner::host::{CompactPrepared, DaemonPluginCommandRequest, RunnerHost};
 use crate::runner::state::{BackgroundEvent, LoopState};
@@ -2878,6 +2879,76 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
     <DaemonRunnerHost as RunnerHost<TestBackend>>::promote_daemon_steering(&mut obs_res.host);
     _ = obs_res.host.finish().await;
     assert_eq!(seen.lock().expect("lock").len(), count_before);
+
+    _ = res.host.finish().await;
+}
+
+#[tokio::test]
+async fn pump_emits_warn_notice_when_steering_promote_rpc_fails() {
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            if req.method == SESSION_STEERING_METHOD
+                && req.params.as_ref().and_then(|p| p["action"].as_str()) == Some("promote")
+            {
+                send_err(w, &req, "no active turn").await;
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    });
+    let client = DaemonClient::connect(&daemon.socket_path)
+        .await
+        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("handshake");
+    let mut daemon_rx =
+        <DaemonRunnerHost as RunnerHost<TestBackend>>::take_daemon_event_rx(&mut res.host)
+            .expect("daemon_rx");
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    _ = handle_app_action(&mut ctx, AppAction::PromotePendingSteering)
+        .await
+        .expect("promote action");
+
+    let event = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+        .await
+        .expect("notice event")
+        .expect("some");
+    assert!(matches!(
+        &event,
+        DaemonHostEvent::Notice {
+            key: None,
+            level,
+            message: Some(msg),
+            started_at_ms: None,
+        } if level == "warn" && msg == "Could not send queued steering: no active turn"
+    ));
+
+    _ = apply_daemon_host_event(event, &mut app);
+    let notice = app.notices().primary().expect("promote error toast");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert_eq!(
+        notice.message,
+        "Could not send queued steering: no active turn"
+    );
+    assert!(
+        app.prune_expired_notices(Instant::now() + DEFAULT_TOAST_DURATION + Duration::from_secs(1))
+    );
+    assert!(app.notices().primary().is_none());
 
     _ = res.host.finish().await;
 }

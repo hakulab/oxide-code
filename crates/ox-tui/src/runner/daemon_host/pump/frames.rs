@@ -321,6 +321,9 @@ impl DaemonPump {
             PendingRpcKind::RecallSteering { session_id } => {
                 self.resp_recall_steering(&session_id, &resp);
             }
+            PendingRpcKind::PromoteSteering { session_id } => {
+                self.resp_promote_steering(&session_id, &resp);
+            }
             PendingRpcKind::FireAndForget => {}
         }
 
@@ -512,6 +515,26 @@ impl DaemonPump {
                     .daemon_tx
                     .send(DaemonHostEvent::SteeringRecalled { message });
             }
+        }
+    }
+
+    fn resp_promote_steering(&self, session_id: &str, resp: &RpcResponse) {
+        if !self.is_primary_session(session_id) {
+            return;
+        }
+        if let Some(err) = &resp.error {
+            let error = &err.message;
+            tracing::warn!(
+                session_id = %session_id,
+                error = %error,
+                "daemon steering promote failed"
+            );
+            _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+                key: None,
+                level: "warn".to_owned(),
+                message: Some(format!("Could not send queued steering: {error}")),
+                started_at_ms: None,
+            });
         }
     }
 

@@ -96,6 +96,9 @@ enum PendingRpcKind {
     RecallSteering {
         session_id: String,
     },
+    PromoteSteering {
+        session_id: String,
+    },
     FireAndForget,
 }
 

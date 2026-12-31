@@ -578,11 +578,8 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::HistoryNext, &["down", "ctrl+n"]),
     (CommandId::ReverseSearch, &["ctrl+r"]),
     (CommandId::Submit, &["enter"]),
-    (CommandId::SteerInterrupt, &["ctrl+enter"]),
-    (
-        CommandId::InsertNewline,
-        &["shift+enter", "ctrl+j", "alt+enter"],
-    ),
+    (CommandId::SteerInterrupt, &["ctrl+enter", "alt+enter"]),
+    (CommandId::InsertNewline, &["shift+enter", "ctrl+j"]),
     (CommandId::ScrollUp, &["shift+up"]),
     (CommandId::ScrollDown, &["shift+down"]),
     (CommandId::PageUp, &["pageup"]),

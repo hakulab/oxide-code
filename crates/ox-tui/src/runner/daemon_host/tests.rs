@@ -1787,9 +1787,25 @@ fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
     );
     assert_eq!(app.input(), "");
 
-    // Empty Ctrl+Enter promotes queued daemon steering.
+    // Empty Esc, Ctrl+Enter, and Alt+Enter promote queued daemon steering, unlike empty Enter.
+    let esc_promote_action = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(esc_promote_action, Some(AppAction::PromotePendingSteering));
+    assert!(!app.has_pending_chord());
     let promote_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
     assert_eq!(promote_action, Some(AppAction::PromotePendingSteering));
+    let alt_promote_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+    assert_eq!(alt_promote_action, Some(AppAction::PromotePendingSteering));
+    let empty_enter_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(empty_enter_action, None);
+
+    // Non-empty Esc does not promote queued daemon steering or submit the draft.
+    app.set_input("draft".to_owned());
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(app.input(), "draft");
+    app.set_input(String::new());
 
     // Read-write turn Done restores unconsumed daemon pending steering into composer and clears it.
     app.apply_agent_event(AgentEvent::Done {
@@ -1820,8 +1836,25 @@ fn daemon_pending_steering_observer_and_reset_paths() {
         None
     );
     assert_eq!(
+        observer.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(
         observer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
         None
+    );
+    assert_eq!(
+        observer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+        None
+    );
+    let mut observer_terminal = Terminal::new(TestBackend::new(80, 14)).expect("terminal");
+    observer_terminal
+        .draw(|frame| crate::render::ui::render(&observer, frame))
+        .expect("render observer");
+    let observer_screen = crate::test_support::buffer_text(observer_terminal.backend().buffer());
+    assert!(
+        !observer_screen.contains("send now"),
+        "read-only observer must hide send-now hint:\n{observer_screen}"
     );
     _ = apply_daemon_host_event(
         DaemonHostEvent::SteeringRecalled {

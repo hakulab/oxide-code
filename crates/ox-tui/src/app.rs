@@ -1679,6 +1679,12 @@ impl App {
             .is_some_and(|pending| pending.is_detach_confirm)
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn has_pending_chord(&self) -> bool {
+        self.pending_chord.is_some()
+    }
+
     #[must_use]
     pub fn pending_steering(&self) -> Vec<SteeringMessage> {
         self.active_session().activity.pending_steering()

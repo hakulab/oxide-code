@@ -158,7 +158,7 @@ impl DaemonPump {
                 self.send_rpc_or_disconnect(
                     SESSION_STEERING_METHOD,
                     json!({ "sessionId": session_id, "action": "promote" }),
-                    PendingRpcKind::FireAndForget,
+                    PendingRpcKind::PromoteSteering { session_id },
                 )
                 .await
             }
