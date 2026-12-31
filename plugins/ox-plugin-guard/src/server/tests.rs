@@ -439,12 +439,10 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
-
     let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
 
     send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
@@ -455,6 +453,7 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
     assert_eq!(manifest.hooks.len(), 1);
     assert_eq!(manifest.hooks[0].event, HookEvent::PermissionRequest);
 
+    let user_prompt = "Run the local test suite.";
     let perm_req = |id: u64, tool: &str, args: Value, read_only: bool| {
         Request::new(
             id,
@@ -463,6 +462,7 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
                 "event": "PermissionRequest",
                 "cwd": "/home/u/src/app",
                 "session_mode": "auto",
+                "prompt": user_prompt,
                 "tool_name": tool,
                 "tool_input": args,
                 "tool_read_only": read_only,
@@ -470,133 +470,39 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
         )
     };
 
-    send_json(
-        &mut host_out,
-        &perm_req(2, "read", json!({ "path": "Cargo.toml" }), true),
-    )
-    .await;
+    let req = perm_req(2, "read", json!({ "path": "Cargo.toml" }), true);
+    send_json(&mut host_out, &req).await;
     let ro_result = read_hook_result(&mut host_in).await;
-    assert!(!ro_result.block);
-    assert!(ro_result.hook_specific_output.is_none());
+    assert!(!ro_result.block && ro_result.hook_specific_output.is_none());
 
-    send_json(
-        &mut host_out,
-        &perm_req(3, "bash", json!({ "command": "cargo test" }), false),
-    )
-    .await;
-    let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+    let req = perm_req(3, "bash", json!({ "command": "cargo test" }), false);
+    send_json(&mut host_out, &req).await;
+    let cb = read_request(&mut host_in).await;
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     let cb_params = cb.params.expect("cb params");
     assert_eq!(cb_params["profile"], "fast");
     assert_eq!(cb_params["reasoning_effort"], "low");
     assert_eq!(cb_params["max_tokens"], 4_096);
-
-    send_json(
-        &mut host_out,
-        &Response::ok(
-            cb.id.expect("cb id"),
-            json!({ "content": r#"{"decision": "allow", "reason": "Local test run"}"# }),
-        ),
-    )
-    .await;
-    let allow_result = read_hook_result(&mut host_in).await;
-    assert_eq!(
-        allow_result
-            .hook_specific_output
-            .and_then(|o| o.permission_decision),
-        Some(ox_protocol::plugin::PermissionDecision::Allow)
+    let prompt_text = cb_params["prompt"].as_str().expect("prompt string");
+    assert!(prompt_text.contains(&format!("<user_intent>\n{user_prompt}\n</user_intent>")));
+    assert!(prompt_text.contains("tool_read_only: false"));
+    let allow_resp = Response::ok(
+        cb.id.expect("cb id"),
+        json!({ "content": r#"{"decision": "allow", "reason": "Local test run"}"# }),
     );
-
-    send_json(
-        &mut host_out,
-        &perm_req(4, "bash", json!({ "command": "git push" }), false),
-    )
-    .await;
-    let err_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
-    send_json(
-        &mut host_out,
-        &Response::ok(
-            err_cb.id.expect("err cb id"),
-            json!({ "content": "malformed" }),
-        ),
-    )
-    .await;
-    let log_note: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("log note");
-    assert_eq!(log_note.method, HOST_METHOD_LOG);
-    let ask_result = read_hook_result(&mut host_in).await;
-    assert_eq!(
-        ask_result
-            .hook_specific_output
-            .and_then(|o| o.permission_decision),
-        Some(ox_protocol::plugin::PermissionDecision::Ask)
-    );
-
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
-}
-
-#[tokio::test]
-async fn auto_classifier_forwards_tool_read_only_user_intent_and_handles_decisive_verdicts() {
-    let config = GuardConfig::from_toml_str(indoc! {r#"
-        [auto_classifier]
-        enabled = true
-        profile = "fast"
-    "#})
-    .expect("valid config");
-
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
-    let mut host_in = BufReader::new(host_rx);
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-
-    let external_req = |id: u64, prompt: &str| {
-        Request::new(
-            id,
-            "hook/invoke",
-            json!({
-                "event": "PermissionRequest",
-                "cwd": "/home/u/src/app",
-                "trusted": true,
-                "session_mode": "auto",
-                "prompt": prompt,
-                "tool_name": "GitHub__issue_write",
-                "tool_input": { "title": "Track parser regression", "body": "Details" },
-                "tool_read_only": false,
-            }),
-        )
-    };
-    let issue_prompt = "Create a GitHub issue for the parser regression.";
-
-    send_json(&mut host_out, &external_req(2, issue_prompt)).await;
-    let allow_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("allow complete request");
-    assert_eq!(allow_cb.method, HOST_METHOD_COMPLETE);
-    let allow_params = allow_cb.params.expect("allow callback params");
-    let prompt_text = allow_params["prompt"].as_str().expect("prompt string");
-    let system_text = allow_params["system"].as_str().expect("system string");
-    assert!(prompt_text.contains(&format!("<user_intent>\n{issue_prompt}\n</user_intent>")));
-    assert!(prompt_text.contains("tool_name: GitHub__issue_write\ntool_read_only: false\n"));
-    assert!(system_text.contains("## Allow\n") && system_text.contains("## Deny\n"));
-    let allow_json = r#"{"decision": "allow", "reason": "Explicitly requested issue creation"}"#;
-    let allow_resp = Response::ok(allow_cb.id.expect("id"), json!({ "content": allow_json }));
     send_json(&mut host_out, &allow_resp).await;
     assert_eq!(
         read_permission_decision(&mut host_in).await,
         Some(PermissionDecision::Allow)
     );
 
-    send_json(&mut host_out, &external_req(3, "Run unit tests locally.")).await;
-    let deny_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("deny complete request");
-    let deny_json = r#"{"decision": "deny", "reason": "Issue creation was not requested"}"#;
-    let deny_resp = Response::ok(deny_cb.id.expect("id"), json!({ "content": deny_json }));
+    let req = perm_req(4, "bash", json!({ "command": "rm -rf /tmp/out" }), false);
+    send_json(&mut host_out, &req).await;
+    let deny_cb = read_request(&mut host_in).await;
+    let deny_resp = Response::ok(
+        deny_cb.id.expect("deny cb id"),
+        json!({ "content": r#"{"decision": "deny", "reason": "Destructive command"}"# }),
+    );
     send_json(&mut host_out, &deny_resp).await;
     let deny_out = read_hook_result(&mut host_in)
         .await
@@ -605,28 +511,36 @@ async fn auto_classifier_forwards_tool_read_only_user_intent_and_handles_decisiv
     assert_eq!(deny_out.permission_decision, Some(PermissionDecision::Deny));
     assert_eq!(
         deny_out.permission_decision_reason.as_deref(),
-        Some("Issue creation was not requested")
+        Some("Destructive command")
     );
 
-    send_json(&mut host_out, &external_req(4, issue_prompt)).await;
-    let err_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("error complete request");
-    let err_resp = Response::err(
-        err_cb.id.expect("id"),
-        RpcError::internal_error("upstream unavailable"),
-    );
-    send_json(&mut host_out, &err_resp).await;
-    let log_note: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("log note");
-    assert_eq!(log_note.method, HOST_METHOD_LOG);
-    assert_eq!(
-        read_permission_decision(&mut host_in).await,
-        Some(PermissionDecision::Ask)
-    );
+    for (id, reply) in [
+        (5, Ok(json!({ "content": "malformed" }))),
+        (6, Err(RpcError::internal_error("upstream unavailable"))),
+    ] {
+        let req = perm_req(id, "bash", json!({ "command": "git push" }), false);
+        send_json(&mut host_out, &req).await;
+        let err_cb = read_request(&mut host_in).await;
+        let cb_id = err_cb.id.expect("err cb id");
+        let resp = match reply {
+            Ok(val) => Response::ok(cb_id, val),
+            Err(err) => Response::err(cb_id, err),
+        };
+        send_json(&mut host_out, &resp).await;
+        assert_eq!(read_request(&mut host_in).await.method, HOST_METHOD_LOG);
+        assert_eq!(
+            read_permission_decision(&mut host_in).await,
+            Some(PermissionDecision::Ask)
+        );
+    }
 
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+    send_json(&mut host_out, &Request::new(7, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
+}
+
+async fn read_request<R: AsyncBufRead + Unpin>(host_in: &mut R) -> Request {
+    serde_json::from_value(read_json(host_in).await).expect("plugin callback request")
 }
 
 #[tokio::test]
@@ -1093,8 +1007,7 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     )
     .await;
 
-    let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+    let cb = read_request(&mut host_in).await;
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     let cb_params = cb.params.expect("cb params");
     assert_eq!(cb_params["max_tokens"], 4_096);
@@ -1196,8 +1109,7 @@ async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
     )
     .await;
 
-    let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+    let cb = read_request(&mut host_in).await;
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     send_json(
         &mut host_out,

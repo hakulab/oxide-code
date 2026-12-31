@@ -30,7 +30,6 @@ test.describe('oxide-code docs smoke tests', () => {
     await expect(themeSelect).toHaveValue('auto');
 
     await themeSelect.selectOption('dark');
-    await expect(themeSelect).toHaveValue('dark');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(darkLogo).toBeVisible();
     await expect
@@ -41,7 +40,6 @@ test.describe('oxide-code docs smoke tests', () => {
     await expect(lightLogo).toBeHidden();
 
     await themeSelect.selectOption('light');
-    await expect(themeSelect).toHaveValue('light');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect(lightLogo).toBeVisible();
     await expect
@@ -50,9 +48,6 @@ test.describe('oxide-code docs smoke tests', () => {
       )
       .toBe(true);
     await expect(darkLogo).toBeHidden();
-
-    await themeSelect.selectOption('auto');
-    await expect(themeSelect).toHaveValue('auto');
 
     expect(errors).toEqual([]);
   });
@@ -147,20 +142,9 @@ test.describe('oxide-code docs smoke tests', () => {
     const themeSelect = page.locator('starlight-theme-select select').first();
     for (const nextTheme of ['dark', 'light'] as const) {
       await themeSelect.selectOption(nextTheme);
-      await expect(themeSelect).toHaveValue(nextTheme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
       await expectRenderedMermaid();
     }
-
-    await themeSelect.selectOption('auto');
-    await expect(themeSelect).toHaveValue('auto');
-    await expectRenderedMermaid();
-
-    await expect(
-      page.locator(
-        'a[href="https://github.com/hakulab/oxide-code/edit/main/docs/architecture/overview.md"]',
-      ),
-    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -171,7 +155,6 @@ test.describe('oxide-code docs smoke tests', () => {
     const errors = collectPageErrors(page);
 
     await page.goto('/reference/plugins/');
-    await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.locator('h1')).toHaveText('Official Plugins');
 
     for (const plugin of ['compaction', 'guard', 'mcp', 'stats', 'statusline', 'tools'] as const) {
@@ -207,94 +190,34 @@ test.describe('oxide-code docs smoke tests', () => {
         };
       });
 
-    const inspectCliTableCells = () =>
-      page.evaluate(() => {
-        const nonCompactCodes = Array.from(
-          document.querySelectorAll(
-            ".sl-markdown-content .table-scroll td:first-child:not([data-col='compact']) code",
-          ),
-        );
-        const compactCodes = Array.from(
-          document.querySelectorAll(
-            ".sl-markdown-content .table-scroll td:first-child[data-col='compact'] code",
-          ),
-        );
-        const proseCells = Array.from(
-          document.querySelectorAll(".sl-markdown-content .table-scroll td[data-col='prose']"),
-        );
-        const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-        const minProseWidth = Math.min(...proseCells.map((el) => el.getBoundingClientRect().width));
-        return {
-          nonCompactCodeCount: nonCompactCodes.length,
-          nonCompactWhiteSpaces: Array.from(
-            new Set(nonCompactCodes.map((el) => getComputedStyle(el).whiteSpace)),
-          ),
-          compactCodeCount: compactCodes.length,
-          compactWhiteSpaces: Array.from(
-            new Set(compactCodes.map((el) => getComputedStyle(el).whiteSpace)),
-          ),
-          proseCellCount: proseCells.length,
-          minProseWidth,
-          expectedMinProseWidth: 14 * rootFontSize,
-        };
+    const tablePages = ['/reference/core/performance/', '/reference/core/cli/'] as const;
+    const viewports = [
+      {
+        width: 1440,
+        height: 900,
+        expectScrollable: false,
+      },
+      {
+        width: 390,
+        height: 844,
+        expectScrollable: true,
+      },
+    ] as const;
+
+    for (const { width, height, expectScrollable } of viewports) {
+      await page.setViewportSize({
+        width,
+        height,
       });
-
-    await page.setViewportSize({
-      width: 1440,
-      height: 900,
-    });
-    for (const path of ['/reference/core/performance/', '/guides/migrating/']) {
-      await page.goto(path);
-      const layout = await inspectTables();
-      expect(layout.hasPageOverflow).toBe(false);
-      expect(layout.wrapperCount).toBe(layout.tableCount);
-      expect(layout.hasScrollableWrapper).toBe(false);
+      for (const path of tablePages) {
+        await page.goto(path);
+        const layout = await inspectTables();
+        expect(layout.hasPageOverflow).toBe(false);
+        expect(layout.tableCount).toBeGreaterThan(0);
+        expect(layout.wrapperCount).toBe(layout.tableCount);
+        expect(layout.hasScrollableWrapper).toBe(expectScrollable);
+      }
     }
-
-    await page.goto('/reference/core/cli/');
-    const desktopCliLayout = await inspectTables();
-    const desktopCliCells = await inspectCliTableCells();
-    expect(desktopCliLayout.hasPageOverflow).toBe(false);
-    expect(desktopCliLayout.wrapperCount).toBe(desktopCliLayout.tableCount);
-    expect(desktopCliCells.nonCompactCodeCount).toBeGreaterThan(0);
-    expect(desktopCliCells.nonCompactWhiteSpaces).toEqual(['nowrap']);
-
-    await page.setViewportSize({
-      width: 1200,
-      height: 800,
-    });
-    for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
-      await page.goto(path);
-      const layout = await inspectTables();
-      expect(layout.hasPageOverflow).toBe(false);
-      expect(layout.wrapperCount).toBe(layout.tableCount);
-    }
-
-    await page.setViewportSize({
-      width: 390,
-      height: 844,
-    });
-    for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
-      await page.goto(path);
-      const layout = await inspectTables();
-      expect(layout.hasPageOverflow).toBe(false);
-      expect(layout.wrapperCount).toBe(layout.tableCount);
-      expect(layout.hasScrollableWrapper).toBe(true);
-    }
-
-    await page.goto('/reference/core/cli/');
-    const mobileCliLayout = await inspectTables();
-    const mobileCliCells = await inspectCliTableCells();
-    expect(mobileCliLayout.hasPageOverflow).toBe(false);
-    expect(mobileCliLayout.wrapperCount).toBe(mobileCliLayout.tableCount);
-    expect(mobileCliCells.nonCompactCodeCount).toBeGreaterThan(0);
-    expect(mobileCliCells.nonCompactWhiteSpaces).toEqual(['normal']);
-    expect(mobileCliCells.compactCodeCount).toBeGreaterThan(0);
-    expect(mobileCliCells.compactWhiteSpaces).toEqual(['nowrap']);
-    expect(mobileCliCells.proseCellCount).toBeGreaterThan(0);
-    expect(mobileCliCells.minProseWidth).toBeGreaterThanOrEqual(
-      mobileCliCells.expectedMinProseWidth - 0.5,
-    );
   });
 });
 

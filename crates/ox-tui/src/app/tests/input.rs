@@ -602,132 +602,102 @@ fn up_arrow_recalls_queued_steering_atomically_when_composer_empty() {
 
 #[test]
 fn attachment_numbering_preserves_parity_across_steering_recall_and_restore() {
-    let dir = tempfile::TempDir::new().expect("create temp dir");
-    let png_a = dir.path().join("a.png");
-    let png_b = dir.path().join("b.png");
-    let png_c = dir.path().join("c.png");
-    std::fs::write(&png_a, b"\x89PNG\r\n\x1a\nfake").expect("write a.png");
-    std::fs::write(&png_b, b"\x89PNG\r\n\x1a\nfake").expect("write b.png");
-    std::fs::write(&png_c, b"\x89PNG\r\n\x1a\nfake").expect("write c.png");
+    let png = b"\x89PNG\r\n\x1a\nfake";
+    for leave_deleted_chip_in_undo in [false, true] {
+        let mut app = test_app().with_attachment_max_bytes(1024);
+        app.attach_bytes(png, "image/png", Some("a.png".into()));
+        assert_eq!(
+            app.input(),
+            "[◫ Image #1: a.png]",
+            "leave_deleted_chip_in_undo={leave_deleted_chip_in_undo}"
+        );
+        let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("expected Submit action");
+        };
+        app.submit_user_blocks(content);
 
-    let mut app = test_app().with_attachment_max_bytes(1024);
-    app.handle_paste(png_a.display().to_string());
-    assert_eq!(app.input(), "[◫ Image #1: a.png]");
-    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
-        panic!("expected Submit action");
-    };
-    app.submit_user_blocks(content);
+        let (tx, _rx) = steering_channel();
+        app.set_active_steering(Some(tx.clone()));
 
-    let (tx, _rx) = steering_channel();
-    app.set_active_steering(Some(tx.clone()));
+        app.attach_bytes(png, "image/png", Some("b.png".into()));
+        assert_eq!(
+            app.input(),
+            "[◫ Image #2: b.png]",
+            "leave_deleted_chip_in_undo={leave_deleted_chip_in_undo}"
+        );
+        let Some(AppAction::Steer {
+            message: msg_b,
+            mode: mode_b,
+        }) = app.handle_key(key(KeyCode::Enter))
+        else {
+            panic!("expected Steer action for b.png");
+        };
+        tx.send(msg_b.clone(), mode_b).expect("enqueue b.png");
 
-    app.handle_paste(png_b.display().to_string());
-    assert_eq!(app.input(), "[◫ Image #2: b.png]");
-    let Some(AppAction::Steer {
-        message: msg_b,
-        mode: mode_b,
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Steer action for b.png");
-    };
-    tx.send(msg_b.clone(), mode_b).expect("enqueue b.png");
+        app.attach_bytes(png, "image/png", Some("c.png".into()));
+        assert_eq!(
+            app.input(),
+            "[◫ Image #3: c.png]",
+            "leave_deleted_chip_in_undo={leave_deleted_chip_in_undo}"
+        );
+        let Some(AppAction::Steer {
+            message: msg_c,
+            mode: mode_c,
+        }) = app.handle_key(key(KeyCode::Enter))
+        else {
+            panic!("expected Steer action for c.png");
+        };
+        tx.send(msg_c, mode_c).expect("enqueue c.png");
 
-    app.handle_paste(png_c.display().to_string());
-    assert_eq!(app.input(), "[◫ Image #3: c.png]");
-    let Some(AppAction::Steer {
-        message: msg_c,
-        mode: mode_c,
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Steer action for c.png");
-    };
-    tx.send(msg_c, mode_c).expect("enqueue c.png");
+        if leave_deleted_chip_in_undo {
+            app.attach_bytes(png, "image/png", Some("tmp.png".into()));
+            assert_eq!(app.input(), "[◫ Image #4: tmp.png]");
+            assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+            assert_eq!(app.input(), "");
+        }
 
-    // Recalling pops c.png while b.png stays queued, so c.png keeps #3.
-    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.input(), "[◫ Image #3: c.png]");
-    assert_eq!(app.pending_steering().len(), 1);
+        // Recalling pops c.png while b.png stays queued, so c.png keeps #3.
+        assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+        assert_eq!(
+            app.input(),
+            "[◫ Image #3: c.png]",
+            "leave_deleted_chip_in_undo={leave_deleted_chip_in_undo}"
+        );
+        assert_eq!(app.pending_steering().len(), 1);
 
-    // Clearing the composer and finishing the turn restores b.png as #2.
-    app.set_input(String::new());
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: app.messages().to_vec(),
-    });
-    assert_eq!(app.input(), "[◫ Image #2: b.png]");
+        // Clearing the composer (or deleting the chip via Backspace) and finishing the turn
+        // restores b.png as #2.
+        if leave_deleted_chip_in_undo {
+            assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+            assert_eq!(app.input(), "");
+        } else {
+            app.set_input(String::new());
+        }
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: app.messages().to_vec(),
+        });
+        assert_eq!(
+            app.input(),
+            "[◫ Image #2: b.png]",
+            "leave_deleted_chip_in_undo={leave_deleted_chip_in_undo}"
+        );
 
-    // Daemon recall (`load_recalled_steering`) also reseeds against committed transcript.
-    app.set_input(String::new());
-    app.load_recalled_steering(msg_b);
-    assert_eq!(app.input(), "[◫ Image #2: b.png]");
-}
-
-#[test]
-fn backspace_deleted_chip_in_undo_stack_does_not_inflate_recall_or_restore_indices() {
-    let dir = tempfile::TempDir::new().expect("create temp dir");
-    let png_a = dir.path().join("a.png");
-    let png_b = dir.path().join("b.png");
-    let png_c = dir.path().join("c.png");
-    let png_tmp = dir.path().join("tmp.png");
-    std::fs::write(&png_a, b"\x89PNG\r\n\x1a\nfake").expect("write a.png");
-    std::fs::write(&png_b, b"\x89PNG\r\n\x1a\nfake").expect("write b.png");
-    std::fs::write(&png_c, b"\x89PNG\r\n\x1a\nfake").expect("write c.png");
-    std::fs::write(&png_tmp, b"\x89PNG\r\n\x1a\nfake").expect("write tmp.png");
-
-    let mut app = test_app().with_attachment_max_bytes(1024);
-    app.handle_paste(png_a.display().to_string());
-    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
-        panic!("expected Submit action");
-    };
-    app.submit_user_blocks(content);
-
-    let (tx, _rx) = steering_channel();
-    app.set_active_steering(Some(tx.clone()));
-
-    app.handle_paste(png_b.display().to_string());
-    let Some(AppAction::Steer {
-        message: msg_b,
-        mode: mode_b,
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Steer action for b.png");
-    };
-    tx.send(msg_b.clone(), mode_b).expect("enqueue b.png");
-
-    app.handle_paste(png_c.display().to_string());
-    let Some(AppAction::Steer {
-        message: msg_c,
-        mode: mode_c,
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
-        panic!("expected Steer action for c.png");
-    };
-    tx.send(msg_c, mode_c).expect("enqueue c.png");
-
-    // Insert a draft chip and delete it with Backspace so it stays in `undo_stack`, then recall.
-    app.handle_paste(png_tmp.display().to_string());
-    assert_eq!(app.input(), "[◫ Image #4: tmp.png]");
-    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
-    assert_eq!(app.input(), "");
-    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.input(), "[◫ Image #3: c.png]");
-
-    // Delete the recalled chip with Backspace so it stays in `undo_stack`, then finish the turn.
-    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
-    assert_eq!(app.input(), "");
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: app.messages().to_vec(),
-    });
-    assert_eq!(app.input(), "[◫ Image #2: b.png]");
-
-    // Delete the restored chip with Backspace so it stays in `undo_stack`, then run daemon recall.
-    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
-    assert_eq!(app.input(), "");
-    app.load_recalled_steering(msg_b);
-    assert_eq!(app.input(), "[◫ Image #2: b.png]");
+        // Daemon recall (`load_recalled_steering`) also reseeds against committed transcript.
+        if leave_deleted_chip_in_undo {
+            assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+            assert_eq!(app.input(), "");
+        } else {
+            app.set_input(String::new());
+        }
+        app.load_recalled_steering(msg_b);
+        assert_eq!(
+            app.input(),
+            "[◫ Image #2: b.png]",
+            "leave_deleted_chip_in_undo={leave_deleted_chip_in_undo}"
+        );
+    }
 }
 
 #[test]
