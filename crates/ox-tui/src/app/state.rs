@@ -15,6 +15,7 @@ use ox_core::agent::{SteeringMessage, SteeringOrigin, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::context::AgentContextMetadata;
+use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginClient, PluginHint, PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent,
@@ -303,6 +304,14 @@ impl ActivityState {
                 .collect(),
             PendingSteeringSource::Daemon(items) => items.clone(),
         }
+    }
+
+    pub(super) fn pending_steering_attachment_count(&self) -> usize {
+        self.pending_steering()
+            .iter()
+            .flat_map(|msg| msg.display_content().iter())
+            .filter(|block| matches!(block, ContentBlock::Attachment { .. }))
+            .count()
     }
 
     pub(super) fn take_pending_steering(&mut self) -> Vec<SteeringMessage> {

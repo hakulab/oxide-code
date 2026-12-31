@@ -1311,17 +1311,17 @@ fn resume_preview_renders_attachment_chips_across_presets() {
         (
             "default",
             "[◫ Image #1: shot.png]",
-            "[◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]",
+            "[◫ Image #2: shot.png] [◫ PDF #3: spec.pdf]",
         ),
         (
             "nerd",
             "[\u{f03e} Image #1: shot.png]",
-            "[\u{f03e} Image #1: shot.png] [\u{f1c1} PDF #2: spec.pdf]",
+            "[\u{f03e} Image #2: shot.png] [\u{f1c1} PDF #3: spec.pdf]",
         ),
         (
             "ascii",
             "[Image #1: shot.png]",
-            "[Image #1: shot.png] [PDF #2: spec.pdf]",
+            "[Image #2: shot.png] [PDF #3: spec.pdf]",
         ),
     ] {
         let preset_table = load_builtin_tui_preset(preset).expect("load preset");

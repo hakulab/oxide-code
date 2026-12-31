@@ -381,6 +381,7 @@ impl App {
                         );
                         session.live_turn_start_entry_idx = final_len;
                     }
+                    session.reseed_composer_attachment_counter();
                 }
                 session.hydrated_from_store = true;
             }

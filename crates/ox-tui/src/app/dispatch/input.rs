@@ -152,9 +152,7 @@ impl App {
             let Some((msg, _mode)) = sender.pop_last_user() else {
                 return SteeringRecall::None;
             };
-            session
-                .composer
-                .load_blocks(msg.into_display_content(), &self.tui_config.glyphs);
+            session.load_composer_blocks(msg.into_display_content(), &self.tui_config.glyphs);
             return SteeringRecall::Recalled;
         }
         if session.activity.has_daemon_pending_steering() {

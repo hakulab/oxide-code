@@ -179,7 +179,6 @@ pub(in crate::render::ui) fn build_user_message_lines(
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
-    let mut att_idx = 0usize;
 
     for part in message.parts() {
         match part {
@@ -195,12 +194,12 @@ pub(in crate::render::ui) fn build_user_message_lines(
                 }
             }
             UserMessagePart::Attachment {
+                index,
                 media_type,
                 filename,
             } => {
-                att_idx += 1;
                 let chip =
-                    format_attachment_chip(media_type, filename.as_deref(), att_idx, Some(glyphs));
+                    format_attachment_chip(media_type, filename.as_deref(), *index, Some(glyphs));
                 current.push(Span::styled(chip, chip_style));
             }
         }

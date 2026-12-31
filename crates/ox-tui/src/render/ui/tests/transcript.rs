@@ -2298,17 +2298,17 @@ fn user_attachment_chips_render_with_preset_glyphs_indexing_styling_and_wrapping
         (
             "default",
             "[◫ Image #1: shot.png]",
-            "[◫ Image #1: shot.png] [◫ File #2: notes 1.bin]",
+            "[◫ Image #2: shot.png] [◫ File #3: notes 1.bin]",
         ),
         (
             "nerd",
             "[\u{f03e} Image #1: shot.png]",
-            "[\u{f03e} Image #1: shot.png] [\u{f0c6} File #2: notes 1.bin]",
+            "[\u{f03e} Image #2: shot.png] [\u{f0c6} File #3: notes 1.bin]",
         ),
         (
             "ascii",
             "[Image #1: shot.png]",
-            "[Image #1: shot.png] [File #2: notes 1.bin]",
+            "[Image #2: shot.png] [File #3: notes 1.bin]",
         ),
     ] {
         let preset_table = load_builtin_tui_preset(preset).expect("load preset");

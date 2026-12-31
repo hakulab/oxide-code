@@ -81,6 +81,7 @@ pub enum ToolCallStatus {
 pub enum UserMessagePart {
     Text(String),
     Attachment {
+        index: usize,
         media_type: String,
         filename: Option<String>,
     },
@@ -93,6 +94,7 @@ impl UserMessagePart {
             Self::Attachment {
                 media_type,
                 filename,
+                ..
             } => media_type.len() + filename.as_deref().map_or(0, str::len),
         }
     }
@@ -117,7 +119,13 @@ impl UserMessage {
 
     #[must_use]
     pub fn from_blocks(blocks: &[ContentBlock]) -> Self {
+        Self::from_blocks_starting_at(blocks, 1)
+    }
+
+    #[must_use]
+    pub(crate) fn from_blocks_starting_at(blocks: &[ContentBlock], start_index: usize) -> Self {
         let mut parts: Vec<UserMessagePart> = Vec::new();
+        let mut next_index = start_index;
         for_each_spaced_block(blocks, |item| match item {
             SpacedBlock::Text(text) => match parts.last_mut() {
                 Some(UserMessagePart::Text(prev)) => prev.push_str(text),
@@ -128,7 +136,10 @@ impl UserMessage {
                 filename,
                 ..
             }) => {
+                let index = next_index;
+                next_index += 1;
                 parts.push(UserMessagePart::Attachment {
+                    index,
                     media_type: media_type.clone(),
                     filename: filename.clone(),
                 });
@@ -136,6 +147,14 @@ impl UserMessage {
             SpacedBlock::Attachment(_) => {}
         });
         Self { parts }
+    }
+
+    #[must_use]
+    pub(crate) fn attachment_count(&self) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| matches!(part, UserMessagePart::Attachment { .. }))
+            .count()
     }
 
     #[must_use]
@@ -151,17 +170,16 @@ impl UserMessage {
     #[must_use]
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
-        let mut att_idx = 0usize;
         for part in &self.parts {
             match part {
                 UserMessagePart::Text(text) => out.push_str(text),
                 UserMessagePart::Attachment {
+                    index,
                     media_type,
                     filename,
                 } => {
-                    att_idx += 1;
                     let chip =
-                        format_attachment_chip(media_type, filename.as_deref(), att_idx, None);
+                        format_attachment_chip(media_type, filename.as_deref(), *index, None);
                     out.push_str(&chip);
                 }
             }

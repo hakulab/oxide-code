@@ -471,6 +471,20 @@ impl TranscriptState {
         self.hidden_turns
     }
 
+    pub(in crate::app) fn attachment_count(&self) -> usize {
+        self.attachment_count_before(self.entries.len())
+    }
+
+    pub(in crate::app) fn attachment_count_before(&self, end_idx: usize) -> usize {
+        self.entries[..end_idx.min(self.entries.len())]
+            .iter()
+            .map(|entry| match entry {
+                TranscriptEntry::User(msg) => msg.attachment_count(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     pub(in crate::app) fn page_scroll_step(&self) -> u16 {
         self.scroll.page_scroll_step()
     }

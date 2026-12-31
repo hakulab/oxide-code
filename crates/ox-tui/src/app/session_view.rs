@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use ox_core::agent::DetachHandle;
 use ox_core::client::Usage;
+use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionPermissionCache;
 
 use super::state::{ActivityState, ComposerState, SessionMeta, TranscriptState, UsageState};
 use super::types::{AppStatus, PendingCompact, PendingSubmit, TranscriptEntry};
+use crate::style::config::TuiGlyphsConfig;
 
 /// Identifies a session view managed by [`super::App`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -105,6 +107,34 @@ impl SessionViewState {
     #[must_use]
     pub const fn is_busy(&self) -> bool {
         self.activity.is_busy()
+    }
+
+    pub(super) fn committed_attachment_count(&self) -> usize {
+        self.transcript.attachment_count() + self.activity.pending_steering_attachment_count()
+    }
+
+    pub(super) fn sync_min_composer_attachment_counter(&mut self) {
+        let committed = self.committed_attachment_count();
+        self.composer.attachment_store.sync_min(committed);
+    }
+
+    pub(super) fn reseed_composer_attachment_counter(&mut self) {
+        let committed = self.committed_attachment_count();
+        self.composer.attachment_store.reseed(committed);
+    }
+
+    pub(super) fn reset_composer_attachment_counters(&mut self) {
+        let committed = self.committed_attachment_count();
+        self.composer.attachment_store.reset_for_session(committed);
+    }
+
+    pub(super) fn load_composer_blocks(
+        &mut self,
+        blocks: Vec<ContentBlock>,
+        glyphs: &TuiGlyphsConfig,
+    ) {
+        let base = self.committed_attachment_count();
+        self.composer.load_blocks(blocks, base, glyphs);
     }
 }
 

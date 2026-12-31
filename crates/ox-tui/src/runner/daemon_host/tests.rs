@@ -1678,6 +1678,7 @@ fn replayed_user_chunks_coalesce_attachments_and_background_notifications() {
         user_msg.parts(),
         &[
             crate::app::UserMessagePart::Attachment {
+                index: 1,
                 media_type: "image/png".to_owned(),
                 filename: None,
             },

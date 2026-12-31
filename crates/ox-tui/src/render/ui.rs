@@ -590,6 +590,7 @@ fn render_main_slots(
                 if let Some(plan) = render.pending_steering_plan {
                     render_pending_steering(
                         render.pending_steering,
+                        render.app.transcript_attachment_count(),
                         plan,
                         render.ctx,
                         &render.config.glyphs,
