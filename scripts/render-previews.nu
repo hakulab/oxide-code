@@ -173,13 +173,21 @@ def render-animated-one [
     let poster_line = (
       $manifest_lines
       | where { $in | str starts-with "# poster:" }
-      | first
+      | get --optional 0
     )
     if $poster_line == null {
       error make {msg: $"missing `# poster:` entry in ($svg_dir)/manifest.txt"}
     }
-    let poster_base = ($poster_line | str replace "# poster:" "" | str trim | path parse | get stem)
-    encode-lossless-webp ($png_2x_dir | path join $"($poster_base).png") ("docs/assets" | path join $"($entry.rel_stem)-poster.webp")
+    let poster_base = (
+      $poster_line
+      | str replace "# poster:" ""
+      | str trim
+      | path parse
+      | get stem
+    )
+    let poster_png = ($png_2x_dir | path join $"($poster_base).png")
+    let poster_webp = ("docs/assets" | path join $"($entry.rel_stem)-poster.webp")
+    encode-lossless-webp $poster_png $poster_webp
   } else {
     encode-animated-webp $frames $png_dir $webp
   }

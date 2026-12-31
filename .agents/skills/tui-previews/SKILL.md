@@ -23,7 +23,7 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
 
 ## Workflow
 
-1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews), `crates/ox-tui-previews/src/animated.rs` (animated TUI feature previews), or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
+1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews), `crates/ox-tui-previews/src/animated.rs` (animated TUI feature previews), or `crates/ox-tui-previews/src/demo_frames.rs` (animated hero demo). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
 
 2. **Regenerate WebP previews, 4K hero MP4 with poster, and SHA-256 checksums**:
 
