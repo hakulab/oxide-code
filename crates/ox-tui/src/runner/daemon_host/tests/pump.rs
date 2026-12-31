@@ -2883,6 +2883,71 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
 }
 
 #[tokio::test]
+async fn pump_emits_warn_notice_when_steering_promote_rpc_fails() {
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            if req.method == SESSION_STEERING_METHOD
+                && req.params.as_ref().and_then(|p| p["action"].as_str()) == Some("promote")
+            {
+                send_err(w, &req, "no active turn").await;
+                return true;
+            }
+            standard_handler(req, w).await
+        })
+    });
+    let client = DaemonClient::connect(&daemon.socket_path)
+        .await
+        .expect("connect");
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("handshake");
+    let mut daemon_rx =
+        <DaemonRunnerHost as RunnerHost<TestBackend>>::take_daemon_event_rx(&mut res.host)
+            .expect("daemon_rx");
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut state = LoopState::new::<TestBackend, _>((80, 24), &mut app, &res.host);
+
+    let mut ctx = LoopContext {
+        terminal: &mut terminal,
+        app: &mut app,
+        state: &mut state,
+        host: &mut res.host,
+    };
+    _ = handle_app_action(&mut ctx, AppAction::PromotePendingSteering)
+        .await
+        .expect("promote action");
+
+    let event = tokio::time::timeout(Duration::from_secs(2), daemon_rx.recv())
+        .await
+        .expect("notice event")
+        .expect("some");
+    let DaemonHostEvent::Notice {
+        key,
+        level,
+        message,
+        started_at_ms,
+    } = event
+    else {
+        panic!("expected Notice, got {event:?}");
+    };
+    assert_eq!(key.as_deref(), Some("steering.promote"));
+    assert_eq!(level, "warn");
+    assert_eq!(
+        message.as_deref(),
+        Some("Could not send queued steering: no active turn")
+    );
+    assert_eq!(started_at_ms, None);
+
+    _ = res.host.finish().await;
+}
+
+#[tokio::test]
 async fn pump_emits_turn_complete_for_out_of_band_primary_turn_and_clears_busy() {
     let daemon = MockDaemon::spawn(|req, w| {
         Box::pin(async move {

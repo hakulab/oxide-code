@@ -1786,9 +1786,18 @@ fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
     );
     assert_eq!(app.input(), "");
 
-    // Empty Ctrl+Enter promotes queued daemon steering.
+    // Empty Ctrl+Enter and fallback Ctrl+S promote queued daemon steering, while empty Enter does
+    // not.
     let promote_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
     assert_eq!(promote_action, Some(AppAction::PromotePendingSteering));
+    let fallback_promote_action =
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    assert_eq!(
+        fallback_promote_action,
+        Some(AppAction::PromotePendingSteering)
+    );
+    let empty_enter_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(empty_enter_action, None);
 
     // Read-write turn Done restores unconsumed daemon pending steering into composer and clears it.
     app.apply_agent_event(AgentEvent::Done {

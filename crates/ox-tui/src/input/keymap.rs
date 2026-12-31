@@ -77,6 +77,25 @@ impl KeyChord {
     pub const fn with_super(self) -> Self {
         self.with_modifier(KeyModifiers::SUPER)
     }
+
+    #[must_use]
+    pub(crate) const fn requires_keyboard_enhancement(&self) -> bool {
+        if self.modifiers.contains(KeyModifiers::SUPER) {
+            return true;
+        }
+        match self.code {
+            KeyCode::Enter => self
+                .modifiers
+                .intersects(KeyModifiers::CONTROL.union(KeyModifiers::SHIFT)),
+            KeyCode::Tab => self
+                .modifiers
+                .intersects(KeyModifiers::CONTROL.union(KeyModifiers::ALT)),
+            KeyCode::Char(_) => self
+                .modifiers
+                .contains(KeyModifiers::CONTROL.union(KeyModifiers::SHIFT)),
+            _ => false,
+        }
+    }
 }
 
 impl From<&KeyEvent> for KeyChord {
@@ -250,6 +269,11 @@ impl KeySequence {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    #[must_use]
+    pub(crate) fn requires_keyboard_enhancement(&self) -> bool {
+        self.0.iter().any(KeyChord::requires_keyboard_enhancement)
     }
 }
 
@@ -578,7 +602,7 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::HistoryNext, &["down", "ctrl+n"]),
     (CommandId::ReverseSearch, &["ctrl+r"]),
     (CommandId::Submit, &["enter"]),
-    (CommandId::SteerInterrupt, &["ctrl+enter"]),
+    (CommandId::SteerInterrupt, &["ctrl+enter", "ctrl+s"]),
     (
         CommandId::InsertNewline,
         &["shift+enter", "ctrl+j", "alt+enter"],

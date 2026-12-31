@@ -3277,6 +3277,67 @@ fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_qu
 }
 
 #[test]
+fn pending_steering_hint_adapts_to_keyboard_enhancement_and_custom_overrides() {
+    let setup = |app: &mut App| {
+        app.submit_user_message("initial".into(), Vec::new());
+        app.set_turn_started_at(None);
+        let (tx, _rx) = steering_channel();
+        tx.send(SteeringMessage::text("follow up"), SteeringMode::Queue)
+            .expect("queue steering");
+        app.set_active_steering(Some(tx));
+    };
+
+    let mut enhanced_app = test_app().with_keyboard_enhancement(true);
+    setup(&mut enhanced_app);
+    let enhanced_buf = render_buffer(&enhanced_app, 80, 14);
+    let (_, enhanced_y) = find_text(&enhanced_buf, "Thinking...");
+    assert!(
+        row_text(&enhanced_buf, enhanced_y)
+            .trim_end()
+            .ends_with("Ctrl+Enter send now"),
+        "enhanced terminal should show Ctrl+Enter hint: {:?}",
+        row_text(&enhanced_buf, enhanced_y)
+    );
+
+    let mut legacy_app = test_app().with_keyboard_enhancement(false);
+    setup(&mut legacy_app);
+    let legacy_buf = render_buffer(&legacy_app, 80, 14);
+    let (_, legacy_y) = find_text(&legacy_buf, "Thinking...");
+    assert!(
+        row_text(&legacy_buf, legacy_y)
+            .trim_end()
+            .ends_with("Ctrl+S send now"),
+        "legacy terminal without keyboard enhancement should show Ctrl+S hint: {:?}",
+        row_text(&legacy_buf, legacy_y)
+    );
+
+    let custom_cases = [("f5", "F5 send now"), ("ctrl+enter", "Ctrl+Enter send now")];
+    for (binding, expected_hint) in custom_cases {
+        let mut cfg = crate::input::keymap::KeybindingsConfig::new();
+        cfg.insert(
+            "steer-interrupt".to_owned(),
+            toml::Value::String(binding.to_owned())
+                .try_into()
+                .expect("valid keybinding value"),
+        );
+        let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+        for enhanced in [true, false] {
+            let mut custom_app = test_app()
+                .with_keymap(keymap.clone())
+                .with_keyboard_enhancement(enhanced);
+            setup(&mut custom_app);
+            let buf = render_buffer(&custom_app, 80, 14);
+            let (_, y) = find_text(&buf, "Thinking...");
+            let row = row_text(&buf, y);
+            assert!(
+                row.trim_end().ends_with(expected_hint),
+                "binding={binding} enhanced={enhanced} expected `{expected_hint}` in {row:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn danger_notice_renders_bold_error_fg_without_reversed_or_special_key() {
     let mut app = test_app();
     app.notices_mut().upsert(Notice::new(

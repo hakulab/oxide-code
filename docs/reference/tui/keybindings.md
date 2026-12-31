@@ -75,7 +75,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 | `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
 | `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
 | `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
-| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
+| `Ctrl+Enter`, `Ctrl+S`               | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
 | `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |
 
 ## Overlays and Completion

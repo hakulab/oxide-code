@@ -30,7 +30,7 @@ flowchart TD
 Each queued steering entry pairs ordered text and attachment content blocks with a delivery mode (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
 
 - **Queue mode**: Drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (when no tool calls remain and turns remain under `max_turns`, if set). In the TUI, `Enter` while busy queues a steering message with its [inline attachments][TUI].
-- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, [`Ctrl+Enter`][Keybindings] (`steer-interrupt`) interrupts the active turn with the composer input, or promotes queued `SteeringOrigin::User` messages in place to `Interrupt` when the composer is empty, preserving FIFO order and leaving peer mail untouched.
+- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, [`Ctrl+Enter` / `Ctrl+S`][Keybindings] (`steer-interrupt`) interrupts the active turn with the composer input, or promotes queued `SteeringOrigin::User` messages in place to `Interrupt` when the composer is empty, preserving FIFO order and leaving peer mail untouched.
 
 ## Inspection and Atomic Recall
 

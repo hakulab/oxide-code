@@ -268,3 +268,48 @@ fn from_config_supports_multi_key_sequences() {
         KeyMatch::Exact(CommandId::OpenRewind)
     );
 }
+
+#[test]
+fn steer_interrupt_default_includes_ctrl_s_and_classifies_keyboard_enhancement() {
+    let keymap = Keymap::default();
+
+    assert_eq!(keymap.resolve(&ctrl('s')), Some(CommandId::SteerInterrupt));
+    let steer_sequences: Vec<String> = keymap
+        .sequences_for(CommandId::SteerInterrupt)
+        .into_iter()
+        .map(|seq| seq.to_string())
+        .collect();
+    assert_eq!(steer_sequences, ["Ctrl+Enter", "Ctrl+S"]);
+
+    let cases = [
+        ("ctrl+enter", true),
+        ("shift+enter", true),
+        ("ctrl+shift+o", true),
+        ("super+z", true),
+        ("ctrl+tab", true),
+        ("alt+tab", true),
+        ("ctrl+s", false),
+        ("alt+enter", false),
+        ("shift+tab", false),
+    ];
+
+    for (raw, expected) in cases {
+        let chord: KeyChord = raw.parse().unwrap_or_else(|e| panic!("parse {raw}: {e}"));
+        assert_eq!(
+            chord.requires_keyboard_enhancement(),
+            expected,
+            "chord: {raw}"
+        );
+        let seq: KeySequence = raw
+            .parse()
+            .unwrap_or_else(|e| panic!("parse sequence {raw}: {e}"));
+        assert_eq!(
+            seq.requires_keyboard_enhancement(),
+            expected,
+            "sequence: {raw}"
+        );
+    }
+
+    let mixed: KeySequence = "ctrl+x ctrl+enter".parse().expect("parse mixed sequence");
+    assert!(mixed.requires_keyboard_enhancement());
+}

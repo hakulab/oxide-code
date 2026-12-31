@@ -759,6 +759,77 @@ fn promote_user_interrupt_upgrades_user_entries_in_fifo_order_and_skips_peer_mai
     assert!(!token.is_cancelled());
 }
 
+#[tokio::test]
+async fn promote_user_interrupt_cancels_in_flight_stream_and_runs_follow_up_turn() {
+    let dir = tempdir().expect("create tempdir");
+    let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
+    let wire = Arc::new(GatedStreamWire::new(
+        vec![
+            vec![ResponseEvent::ReasoningDelta {
+                text: "Thinking...".into(),
+                signature: None,
+            }],
+            vec![
+                ResponseEvent::TextDelta("Promoted follow-up reply.".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+        ],
+        true,
+        Arc::clone(&first_chunk_sent),
+    ));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build();
+
+    let (tx, rx) = steering_channel();
+    let tx_clone = tx.clone();
+    let notify_clone = Arc::clone(&first_chunk_sent);
+    tokio::spawn(async move {
+        notify_clone.notified().await;
+        tx_clone
+            .send("Flush queued steering now.", SteeringMode::Queue)
+            .expect("queue steering");
+        assert!(tx_clone.promote_user_interrupt());
+    });
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("Original prompt")],
+            RunOptions::default().with_steering(rx),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected {
+            message,
+            mode: SteeringMode::Interrupt,
+            ..
+        } if message == &Message::user("Flush queued steering now.")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::TextDelta(text) if text == "Promoted follow-up reply."
+    )));
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 2,
+            ..
+        })
+    ));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].messages.last(),
+        Some(&Message::user("Flush queued steering now."))
+    );
+}
+
 #[test]
 fn steering_message_preserves_display_metadata_into_message() {
     let raw = vec![ContentBlock::Text {

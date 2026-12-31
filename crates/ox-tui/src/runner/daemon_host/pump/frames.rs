@@ -27,6 +27,8 @@ use crate::runner::actions::parse_plugin_view;
 use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
 use crate::runner::state::{BackgroundEvent, PluginCommandOutcome};
 
+const STEERING_PROMOTE_NOTICE_KEY: &str = "steering.promote";
+
 impl DaemonPump {
     pub(super) async fn handle_frame(&mut self, frame: DaemonFrame) -> bool {
         match frame {
@@ -321,6 +323,9 @@ impl DaemonPump {
             PendingRpcKind::RecallSteering { session_id } => {
                 self.resp_recall_steering(&session_id, &resp);
             }
+            PendingRpcKind::PromoteSteering { session_id } => {
+                self.resp_promote_steering(&session_id, &resp);
+            }
             PendingRpcKind::FireAndForget => {}
         }
 
@@ -512,6 +517,25 @@ impl DaemonPump {
                     .daemon_tx
                     .send(DaemonHostEvent::SteeringRecalled { message });
             }
+        }
+    }
+
+    fn resp_promote_steering(&self, session_id: &str, resp: &RpcResponse) {
+        if !self.is_primary_session(session_id) {
+            return;
+        }
+        if let Some(err) = &resp.error {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err.message,
+                "daemon steering promote failed"
+            );
+            _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+                key: Some(STEERING_PROMOTE_NOTICE_KEY.to_owned()),
+                level: "warn".to_owned(),
+                message: Some(format!("Could not send queued steering: {}", err.message)),
+                started_at_ms: None,
+            });
         }
     }
 
