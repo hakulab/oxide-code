@@ -371,6 +371,39 @@ fn apply_rewind_with_prefill_reseeds_attachment_numbering_to_remaining_history()
         app.input(),
         "turn two [◫ Image #2: b.png] [◫ Image #3: c.png][◫ Image #4: d.png]"
     );
+
+    // A Backspace-deleted draft chip in `undo_stack` must not inflate rewind or fork prefill.
+    let mut undo_rewind_app = test_app().with_messages(vec![
+        Message::user_blocks(vec![img("a.png")]),
+        Message::assistant("ok"),
+        Message::user_blocks(vec![img("b.png")]),
+        Message::assistant("done"),
+    ]);
+    undo_rewind_app.attach_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        "image/png",
+        Some("tmp.png".into()),
+    );
+    assert_eq!(undo_rewind_app.input(), "[◫ Image #3: tmp.png]");
+    assert_eq!(undo_rewind_app.handle_key(key(KeyCode::Backspace)), None);
+    assert_eq!(undo_rewind_app.input(), "");
+    assert!(undo_rewind_app.apply_rewind(1, true).is_some());
+    assert_eq!(undo_rewind_app.input(), "[◫ Image #2: b.png]");
+
+    undo_rewind_app.attach_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        "image/png",
+        Some("tmp2.png".into()),
+    );
+    assert_eq!(
+        undo_rewind_app.input(),
+        "[◫ Image #2: b.png][◫ Image #3: tmp2.png]"
+    );
+    assert_eq!(undo_rewind_app.handle_key(key(KeyCode::Backspace)), None);
+    assert_eq!(undo_rewind_app.handle_key(key(KeyCode::Backspace)), None);
+    assert_eq!(undo_rewind_app.input(), "");
+    undo_rewind_app.load_composer_blocks(vec![img("b.png")]);
+    assert_eq!(undo_rewind_app.input(), "[◫ Image #2: b.png]");
 }
 
 #[test]

@@ -196,7 +196,7 @@ impl App {
         let session = self.sessions.root_mut();
         if session.composer.is_empty() {
             let blocks = queued.display_content.unwrap_or(queued.content);
-            session.load_composer_blocks_reseeded(blocks, &self.tui_config.glyphs);
+            session.load_composer_blocks(blocks, &self.tui_config.glyphs);
         }
         self.sync_plugin_loading_notice();
         true

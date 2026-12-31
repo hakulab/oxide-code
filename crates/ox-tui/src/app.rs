@@ -300,6 +300,7 @@ impl App {
         let session = self.sessions.root_mut();
         session.transcript.clear();
         session.activity.clear_daemon_pending_steering();
+        session.reset_composer_attachment_counters();
     }
 
     /// Appends a replayed or peer-submitted user content chunk to the root session transcript
@@ -322,13 +323,13 @@ impl App {
                 .last()
                 .is_some_and(|msg| msg.role == Role::User);
         if can_coalesce {
-            let mut next_att_idx = session
+            let start_att_idx = session
                 .transcript
                 .attachment_count_before(session.transcript.entries.len().saturating_sub(1))
                 + 1;
             if let Some(last_msg) = session.transcript.messages.last_mut() {
                 last_msg.content.push(block);
-                let entry = user_message_to_transcript_entry(last_msg, &mut next_att_idx);
+                let entry = user_message_to_transcript_entry(last_msg, start_att_idx);
                 _ = session.transcript.entries.mutate_last_if(|last_entry| {
                     *last_entry = entry.clone();
                     true
@@ -341,8 +342,8 @@ impl App {
         if let Some(display) = display {
             message = message.with_display(display);
         }
-        let mut next_att_idx = session.transcript.attachment_count() + 1;
-        let entry = user_message_to_transcript_entry(&message, &mut next_att_idx);
+        let start_att_idx = session.transcript.attachment_count() + 1;
+        let entry = user_message_to_transcript_entry(&message, start_att_idx);
         session.transcript.messages.push(message);
         session.transcript.entries.push(entry);
         session.sync_min_composer_attachment_counter();
@@ -1247,6 +1248,11 @@ impl App {
         self.active_session().transcript.hidden_turns()
     }
 
+    #[must_use]
+    pub(crate) fn transcript_attachment_count(&self) -> usize {
+        self.active_session().transcript.attachment_count()
+    }
+
     pub fn clear_keep_turns(&self) -> usize {
         self.active_session().transcript.clear_keep_turns
     }
@@ -1544,8 +1550,12 @@ impl App {
     pub(crate) fn load_composer_blocks(&mut self, blocks: Vec<ContentBlock>) {
         self.sessions
             .active_mut()
-            .composer
-            .load_blocks(blocks, &self.tui_config.glyphs);
+            .load_composer_blocks(blocks, &self.tui_config.glyphs);
+    }
+
+    pub(crate) fn reset_composer_attachment_counters(&mut self) {
+        self.active_session_mut()
+            .reset_composer_attachment_counters();
     }
 
     pub(crate) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
@@ -1632,20 +1642,15 @@ impl App {
         if session.is_read_only() {
             return;
         }
-        session.reseed_composer_attachment_counter();
-        session
-            .composer
-            .prepend_blocks(message.into_display_content(), &self.tui_config.glyphs);
-    }
-
-    pub(crate) fn reset_composer_attachment_counters(&mut self) {
-        self.active_session_mut()
-            .reset_composer_attachment_counters();
-    }
-
-    #[must_use]
-    pub(crate) fn transcript_attachment_count(&self) -> usize {
-        self.active_session().transcript.attachment_count()
+        let blocks = message.into_display_content();
+        if session.composer.is_empty() {
+            session.load_composer_blocks(blocks, &self.tui_config.glyphs);
+        } else {
+            session.reseed_composer_attachment_counter();
+            session
+                .composer
+                .prepend_blocks(blocks, &self.tui_config.glyphs);
+        }
     }
 
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {

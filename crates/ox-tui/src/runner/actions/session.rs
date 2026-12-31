@@ -679,6 +679,7 @@ async fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
             if replace_messages {
                 app.reset_usage_context();
                 app.replace_transcript_from_messages_with_compaction(messages, has_summary);
+                app.reset_composer_attachment_counters();
             } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
                 app.refresh_leading_compaction_summary(parent_id, &new_id);
             }

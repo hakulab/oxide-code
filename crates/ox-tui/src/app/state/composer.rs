@@ -121,11 +121,13 @@ impl ComposerState {
     pub(in crate::app) fn load_blocks(
         &mut self,
         blocks: Vec<ContentBlock>,
+        base_attachment_id: usize,
         glyphs: &TuiGlyphsConfig,
     ) {
         self.input.set_text(String::new());
         self.reset_history_browsing();
         self.prune_unreferenced_tokens();
+        self.attachment_store.reseed(base_attachment_id);
         let rendered = self.render_blocks_to_inline_text(blocks, glyphs);
         self.set_input(rendered);
     }

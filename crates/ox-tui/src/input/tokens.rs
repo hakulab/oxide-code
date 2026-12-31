@@ -281,18 +281,15 @@ mod tests {
         let eleventh = store.insert(sample_attachment("image/png", Some("e.png")), &glyphs);
         assert_eq!(eleventh, "[Image #11: e.png]");
 
-        // `reseed` does not lower `next_id` while entries remain live.
         store.reseed(2);
         let twelfth = store.insert(sample_attachment("image/png", Some("f.png")), &glyphs);
         assert_eq!(twelfth, "[Image #12: f.png]");
 
-        // Once empty, `reseed` lowers `next_id` to the session baseline.
         store.retain_referenced(|_| false);
         store.reseed(2);
         let reseeded = store.insert(sample_attachment("image/png", Some("g.png")), &glyphs);
         assert_eq!(reseeded, "[Image #3: g.png]");
 
-        // `reset_for_session` resets both `next_id` and `next_pasted_text_id` when empty.
         let pasted = store
             .insert_pasted_text("hello", 1024, &glyphs)
             .expect("insert pasted text");

@@ -249,7 +249,6 @@ impl App {
         }
         self.restore_pending_steering_for(target);
         if let Some(session) = self.sessions.get_mut(target) {
-            session.reseed_composer_attachment_counter();
             session.activity.clear_busy();
             session
                 .transcript
@@ -280,8 +279,8 @@ impl App {
         let Some(session) = self.sessions.get_mut(target) else {
             return;
         };
-        let mut next_att_idx = session.transcript.attachment_count() + 1;
-        let entry = user_message_to_transcript_entry(&message, &mut next_att_idx);
+        let start_att_idx = session.transcript.attachment_count() + 1;
+        let entry = user_message_to_transcript_entry(&message, start_att_idx);
         session.transcript.entries.push(entry);
         session.transcript.messages.push(message);
         session.sync_min_composer_attachment_counter();
@@ -501,8 +500,8 @@ impl App {
             return;
         };
         let pending = session.activity.take_pending_steering();
-        session.reseed_composer_attachment_counter();
         if session.is_read_only() {
+            session.reseed_composer_attachment_counter();
             return;
         }
         let mut blocks = Vec::new();
@@ -517,7 +516,12 @@ impl App {
             }
             blocks.extend(msg.into_display_content());
         }
-        if !blocks.is_empty() {
+        if blocks.is_empty() {
+            session.reseed_composer_attachment_counter();
+        } else if session.composer.is_empty() {
+            session.load_composer_blocks(blocks, &self.tui_config.glyphs);
+        } else {
+            session.reseed_composer_attachment_counter();
             session
                 .composer
                 .prepend_blocks(blocks, &self.tui_config.glyphs);
@@ -662,10 +666,7 @@ impl App {
             self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         }
         if prefill && let Some(session) = self.sessions.get_mut(target) {
-            session.load_composer_blocks_reseeded(
-                removed.into_display_content(),
-                &self.tui_config.glyphs,
-            );
+            session.load_composer_blocks(removed.into_display_content(), &self.tui_config.glyphs);
         }
         if let Some(session) = self.sessions.get_mut(target) {
             session
@@ -1027,7 +1028,7 @@ pub(super) fn compaction_summary_entry(message: &Message) -> TranscriptEntry {
 
 pub(super) fn user_message_to_transcript_entry(
     message: &Message,
-    next_attachment_index: &mut usize,
+    start_attachment_index: usize,
 ) -> TranscriptEntry {
     if let Some(MessageDisplay::BackgroundNotifications { notifications }) =
         message.display_metadata()
@@ -1037,18 +1038,25 @@ pub(super) fn user_message_to_transcript_entry(
             notifications: notifications.clone(),
         };
     }
-    let msg =
-        UserMessage::from_blocks_starting_at(message.display_content(), *next_attachment_index);
-    *next_attachment_index += msg.attachment_count();
-    TranscriptEntry::User(msg)
+    TranscriptEntry::User(UserMessage::from_blocks_starting_at(
+        message.display_content(),
+        start_attachment_index,
+    ))
 }
 
 pub(super) fn non_empty_user_message_to_transcript_entry(
     message: &Message,
     next_attachment_index: &mut usize,
 ) -> Option<TranscriptEntry> {
-    let entry = user_message_to_transcript_entry(message, next_attachment_index);
-    (!matches!(&entry, TranscriptEntry::User(msg) if msg.is_empty())).then_some(entry)
+    let entry = user_message_to_transcript_entry(message, *next_attachment_index);
+    match &entry {
+        TranscriptEntry::User(msg) if msg.is_empty() => None,
+        TranscriptEntry::User(msg) => {
+            *next_attachment_index += msg.attachment_count();
+            Some(entry)
+        }
+        _ => Some(entry),
+    }
 }
 
 pub(super) fn messages_to_transcript_entries(

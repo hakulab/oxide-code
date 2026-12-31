@@ -2351,3 +2351,25 @@ fn append_replayed_user_chunk_coalescing_preserves_monotonic_attachment_indices(
     app.attach_bytes(b"\x89PNG\r\n\x1a\nfake", "image/png", Some("e.png".into()));
     assert_eq!(app.input(), "[◫ Image #5: e.png]");
 }
+
+#[test]
+fn reset_transcript_for_snapshot_reseeds_attachment_counter_when_replay_shrinks_history() {
+    let img = |name: &str| ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some(name.into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+
+    let mut app = test_app();
+    app.append_replayed_user_chunk(img("a.png"), None, false);
+    app.append_replayed_user_chunk(img("b.png"), None, false);
+    app.append_replayed_user_chunk(img("c.png"), None, false);
+
+    app.reset_transcript_for_snapshot();
+    app.append_replayed_user_chunk(img("a.png"), None, false);
+
+    app.attach_bytes(b"\x89PNG\r\n\x1a\nfake", "image/png", Some("d.png".into()));
+    assert_eq!(app.input(), "[◫ Image #2: d.png]");
+}

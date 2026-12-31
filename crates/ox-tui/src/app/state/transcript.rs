@@ -463,6 +463,14 @@ impl TranscriptState {
         self.visible_start.min(self.entries.len())
     }
 
+    pub(in crate::app) fn visible_entries(&self) -> &[TranscriptEntry] {
+        &self.entries[self.visible_start()..]
+    }
+
+    pub(in crate::app) const fn hidden_turns(&self) -> usize {
+        self.hidden_turns
+    }
+
     pub(in crate::app) fn attachment_count(&self) -> usize {
         self.attachment_count_before(self.entries.len())
     }
@@ -475,14 +483,6 @@ impl TranscriptState {
                 _ => 0,
             })
             .sum()
-    }
-
-    pub(in crate::app) fn visible_entries(&self) -> &[TranscriptEntry] {
-        &self.entries[self.visible_start()..]
-    }
-
-    pub(in crate::app) const fn hidden_turns(&self) -> usize {
-        self.hidden_turns
     }
 
     pub(in crate::app) fn page_scroll_step(&self) -> u16 {

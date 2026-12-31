@@ -128,14 +128,13 @@ impl SessionViewState {
         self.composer.attachment_store.reset_for_session(committed);
     }
 
-    pub(super) fn load_composer_blocks_reseeded(
+    pub(super) fn load_composer_blocks(
         &mut self,
         blocks: Vec<ContentBlock>,
         glyphs: &TuiGlyphsConfig,
     ) {
-        self.composer.set_input(String::new());
-        self.reseed_composer_attachment_counter();
-        self.composer.load_blocks(blocks, glyphs);
+        let base = self.committed_attachment_count();
+        self.composer.load_blocks(blocks, base, glyphs);
     }
 }
 
