@@ -281,6 +281,10 @@
     @apply mt-4 min-h-8 rounded-md bg-subtle px-3 py-2 text-[0.8125rem] tabular-nums text-ink;
   }
 
+  .heatmap-detail:empty {
+    @apply hidden;
+  }
+
   .charts-grid {
     @apply grid grid-cols-1 gap-4 lg:grid-cols-3;
   }
@@ -327,10 +331,6 @@
 
   .data-disclosure summary {
     @apply inline-flex min-h-6 cursor-pointer items-center py-1 font-semibold text-accent;
-  }
-
-  .table-hint {
-    @apply mb-2 max-w-[90ch] text-xs text-muted text-pretty;
   }
 
   .table-scroll {

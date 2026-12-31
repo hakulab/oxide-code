@@ -4,9 +4,10 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    format_cost_label, format_dir_label, format_git_parts, format_mode_label, format_view_hint,
-    has_explicit_color, mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
-    resolve_context_usage, resolved_segment_override, transparent_bar_style,
+    context_usage_icon, format_cost_label, format_dir_label, format_git_parts, format_mode_label,
+    format_view_hint, has_explicit_color, mode_accent_style, render_bar, render_label_spans,
+    resolve_command_segment, resolve_context_usage, resolved_segment_override,
+    transparent_bar_style,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{
@@ -222,30 +223,6 @@ fn render_pill_context(
             };
             let (bg, style) = neutral_pill_style(theme);
             (label, bg, style)
-        }
-    }
-}
-
-const fn context_usage_icon(pct: u64, nerd: bool) -> &'static str {
-    if nerd {
-        match pct {
-            0..6 => "\u{f0130}",
-            6..19 => "\u{f0a9e}",
-            19..31 => "\u{f0a9f}",
-            31..44 => "\u{f0aa0}",
-            44..56 => "\u{f0aa1}",
-            56..69 => "\u{f0aa2}",
-            69..81 => "\u{f0aa3}",
-            81..94 => "\u{f0aa4}",
-            94.. => "\u{f0aa5}",
-        }
-    } else {
-        match pct {
-            0..12 => "○",
-            12..37 => "◔",
-            37..62 => "◑",
-            62..87 => "◕",
-            87.. => "●",
         }
     }
 }

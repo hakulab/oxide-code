@@ -515,7 +515,9 @@ fn build_statusline_styles_svg() -> String {
             for (label, style, y) in rows {
                 let mut cfg = StatusLineConfig::default();
                 cfg.options.insert("style".to_owned(), json!(style));
-                let mut app = base_app(theme.clone(), false).with_statusline(cfg);
+                let mut app = base_app(theme.clone(), false)
+                    .with_reasoning_effort(ReasoningEffort::Medium)
+                    .with_statusline(cfg);
                 app.set_expanded(true);
                 _ = app.submit_user_message("inspect statusline".to_owned(), Vec::new());
                 app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -1088,7 +1090,7 @@ pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
     tui_config.hints.enabled = hints_enabled;
     let google = showcase_model(SHOWCASE_MODEL_GOOGLE);
     let mut app = App::new(&google.id)
-        .with_app_version("0.3.0")
+        .with_app_version(env!("CARGO_PKG_VERSION"))
         .with_model_display_name(google.display_name())
         .with_theme(theme)
         .with_tui_config(tui_config)

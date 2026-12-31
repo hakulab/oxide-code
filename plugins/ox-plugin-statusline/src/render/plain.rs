@@ -18,11 +18,11 @@ pub(super) fn render_plain_bar(
 ) -> RenderedBar {
     let bar_style = transparent_bar_style(theme);
     let layout = BarLayout {
-        available: usize::from(ctx.width).saturating_sub(2),
+        available: usize::from(ctx.width),
         sep_width: ctx.separator.width(),
         min_gap: 2,
-        leading_pad: true,
-        trailing_pad: 1,
+        leading_pad: false,
+        trailing_pad: 0,
         gap_style: bar_style,
         pad_fill: None,
     };
@@ -108,10 +108,10 @@ mod tests {
 
         let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
         let plain = strip_ansi(&line);
-        assert_eq!(plain.width(), 49);
+        assert_eq!(plain.width(), 50);
         assert_snapshot!(
             plain,
-            @" Test Model · Ctx: 21% · bash            EXPANDED"
+            @"Test Model · ◔ 21% · bash                 EXPANDED"
         );
 
         let spans = parse_ansi_spans(&line);

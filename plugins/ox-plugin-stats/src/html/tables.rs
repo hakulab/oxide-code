@@ -662,7 +662,6 @@ fn render_sortable_table_content(table: &SortableTable<'_>) -> Html {
         @if table.rows.is_empty() {
             div class="empty-state" { (table.empty_text) }
         } @else {
-            p class="table-hint" { (table.caption) }
             div class="table-scroll"
                 tabindex="0"
                 role="region"

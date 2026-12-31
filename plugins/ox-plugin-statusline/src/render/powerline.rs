@@ -233,8 +233,8 @@ mod tests {
                 ascii:   |{ascii_plain}|"
             },
             @"
-        unicode: | Test Model > Ctx: 21% >               < EXPANDED |
-        nerd:    | Test Model \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} EXPANDED |
+        unicode: | Test Model > ◔ 21% >                  < EXPANDED |
+        nerd:    | Test Model \u{e0b0} \u{f0a9f} 21% \u{e0b0}                  \u{e0b2} EXPANDED |
         ascii:   | Test Model > Ctx: 21% >                          |
         "
         );

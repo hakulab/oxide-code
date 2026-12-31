@@ -30,9 +30,7 @@ pub(super) fn render_heatmap(report: &StatsReport) -> Html {
                 div class="surface-card" data-heatmap="" {
                     (render_heatmap_header(report, active_days))
                     (render_heatmap_grid(report))
-                    div id="heatmap-detail" class="heatmap-detail" aria-live="polite" {
-                        "Select or focus a day cell to inspect its token volume."
-                    }
+                    div id="heatmap-detail" class="heatmap-detail" aria-live="polite" {}
                 }
             }
         }

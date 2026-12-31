@@ -788,6 +788,10 @@
     font-size: 0.8125rem;
   }
 
+  .heatmap-detail:empty {
+    display: none;
+  }
+
   .charts-grid {
     gap: calc(var(--spacing) * 4);
     grid-template-columns: repeat(1, minmax(0, 1fr));
@@ -905,15 +909,6 @@
     color: var(--accent);
     align-items: center;
     display: inline-flex;
-  }
-
-  .table-hint {
-    margin-bottom: calc(var(--spacing) * 2);
-    max-width: 90ch;
-    font-size: var(--text-xs);
-    line-height: var(--tw-leading, var(--text-xs--line-height));
-    text-wrap: pretty;
-    color: var(--ink-secondary);
   }
 
   .table-scroll {

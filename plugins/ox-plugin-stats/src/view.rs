@@ -103,10 +103,7 @@ fn build_overview_tab(
         lines.extend(render_notice(
             ctx.glyphs.notice_info,
             ctx.theme.info,
-            &format!(
-                "No usage events recorded for {}. Start a conversation or switch the timeframe filter above.",
-                range.label()
-            ),
+            &format!("No usage events recorded for {}.", range.label()),
             width,
             ctx,
         ));
@@ -441,7 +438,7 @@ fn build_context_tab(
         None => render_notice(
             ctx.glyphs.notice_info,
             ctx.theme.info,
-            "No active session context snapshot is available. Run /stats inside an interactive session to inspect live context window usage.",
+            "No active session context snapshot. Run /stats in an interactive session.",
             width,
             ctx,
         ),

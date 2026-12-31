@@ -84,6 +84,7 @@ pkgs
 pname
 ppid
 pydocstyle
+Qwen
 RDONLY
 rects
 resvg
