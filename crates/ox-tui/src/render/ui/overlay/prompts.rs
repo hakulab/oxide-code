@@ -247,27 +247,6 @@ struct PromptFooterLayout {
     rows: usize,
 }
 
-fn append_prompt_footer_chrome(
-    lines: &mut Vec<Line<'static>>,
-    footer: PromptFooterLayout,
-    session_rule: Option<&str>,
-    content_width: u16,
-    ctx: RenderCtx<'_>,
-    ascii: bool,
-) {
-    if footer.show_rule
-        && let Some(rule) = session_rule
-    {
-        if footer.show_rule_spacer {
-            lines.push(Line::default());
-        }
-        lines.push(session_rule_line(rule, content_width, ctx, ascii));
-    }
-    if footer.show_button_spacer {
-        lines.push(Line::default());
-    }
-}
-
 const fn prompt_footer_layout(
     inner_height: usize,
     button_rows: usize,
@@ -290,6 +269,27 @@ const fn prompt_footer_layout(
         show_rule_spacer,
         show_button_spacer,
         rows,
+    }
+}
+
+fn append_prompt_footer_chrome(
+    lines: &mut Vec<Line<'static>>,
+    footer: PromptFooterLayout,
+    session_rule: Option<&str>,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) {
+    if footer.show_rule
+        && let Some(rule) = session_rule
+    {
+        if footer.show_rule_spacer {
+            lines.push(Line::default());
+        }
+        lines.push(session_rule_line(rule, content_width, ctx, ascii));
+    }
+    if footer.show_button_spacer {
+        lines.push(Line::default());
     }
 }
 
