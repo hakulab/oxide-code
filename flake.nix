@@ -72,6 +72,7 @@
           src = ./.;
           hooks = {
             # General
+            check-added-large-files.excludes = [ "^docs/assets/demo/ox-demo\\.(mp4|webp)$" ];
             cspell.excludes = [ "\\.snap$" ];
             end-of-file-fixer.excludes = [ "\\.snap$" ];
             trim-trailing-whitespace.excludes = [ "\\.snap$" ];

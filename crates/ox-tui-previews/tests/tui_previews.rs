@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ox_tui_previews::{animated, preview_scenes};
+use ox_tui_previews::{
+    SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_OPENAI, animated, preview_scenes, showcase_model,
+};
 
 #[test]
 fn static_webp_previews_are_up_to_date() {
@@ -45,6 +47,23 @@ fn animated_webp_previews_are_up_to_date() {
             webp_path.is_file(),
             "missing rendered animated WebP preview at {}. Run `./scripts/render-previews.nu`",
             webp_path.display()
+        );
+    }
+
+    for extra in ["demo/ox-demo.mp4", "demo/ox-demo-poster.webp"] {
+        let path = assets_dir.join(extra);
+        let len = fs::metadata(&path)
+            .unwrap_or_else(|err| {
+                panic!(
+                    "missing rendered demo asset at {} ({err}). Run `./scripts/render-previews.nu`",
+                    path.display()
+                )
+            })
+            .len();
+        assert!(
+            len > 0,
+            "rendered demo asset at {} must be non-empty. Run `./scripts/render-previews.nu`",
+            path.display()
         );
     }
 
@@ -110,10 +129,58 @@ fn assert_demo_frames(animated_previews: &animated::AnimatedPreviews) {
         "expected elapsed turn seconds to advance from (0s) to (9s) across busy demo frames"
     );
     assert!(
+        demo.poster_frame.is_some(),
+        "expected demo/ox-demo to designate an explicit poster frame"
+    );
+    assert!(
         demo.frames
             .iter()
             .any(|(_, svg)| svg.contains("Session rule:") && svg.contains("Allow in this session")),
         "expected demo/ox-demo to showcase the 4-option permission overlay with session rule"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Update Nix flake inputs") && svg.contains("● live")),
+        "expected demo/ox-demo Act 1 to showcase cross-project daemon /resume with live badges"
+    );
+    let anthropic_name = showcase_model(SHOWCASE_MODEL_ANTHROPIC).display_name();
+    let openai_name = showcase_model(SHOWCASE_MODEL_OPENAI).display_name();
+    assert!(
+        demo.frames.iter().any(|(_, svg)| {
+            svg.contains("Also audit diff")
+                && svg.contains(anthropic_name)
+                && svg.contains(openai_name)
+        }),
+        "expected demo/ox-demo Act 4 to showcase pending steering and multi-model background subagents"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("subagent: reviewer")),
+        "expected demo/ox-demo Act 4 to peek the reviewer subagent live transcript"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("[Working]") && svg.contains("plugin/tests.rs")),
+        "expected demo/ox-demo Act 5 to showcase the /diff sidebar"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Side: Timeout") && svg.contains("Does Timeout retry")),
+        "expected demo/ox-demo Act 5 to showcase the /side chat pane"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Top Models"))
+            && demo
+                .frames
+                .iter()
+                .any(|(_, svg)| svg.contains("Context Breakdown")),
+        "expected demo/ox-demo Act 6 to showcase /stats Overview and Context Breakdown tabs"
     );
 }
 

@@ -63,16 +63,21 @@ const migrationCards = [
     },
   }}
 >
-  <img
+  <video
     class="hero-demo"
-    src="/assets/demo/ox-demo.webp"
-    alt="oxide-code terminal UI demo running an agent session"
+    aria-label="oxide-code terminal UI demo running an agent session"
+    controls
+    autoplay
+    loop
+    muted
+    playsinline
+    preload="metadata"
+    poster="/assets/demo/ox-demo-poster.webp"
     width={1728}
     height={1196}
-    loading="eager"
-    decoding="async"
-    fetchpriority="high"
-  />
+  >
+    <source src="/assets/demo/ox-demo.mp4" type="video/mp4" />
+  </video>
 
   <CardGrid>
     <Card title="Minimal Rust Core" icon="rocket">

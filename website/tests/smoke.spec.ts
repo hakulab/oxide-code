@@ -8,11 +8,20 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/');
     await expect(page).toHaveTitle(/oxide-code/);
 
-    const heroImg = page.locator('img[src="/assets/demo/ox-demo.webp"]');
-    await expect(heroImg).toBeVisible();
-    await expect
-      .poll(() => heroImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
-      .toBe(true);
+    const heroVideo = page.locator('video.hero-demo');
+    await expect(heroVideo).toBeVisible();
+    await expect(heroVideo).toHaveAttribute('poster', '/assets/demo/ox-demo-poster.webp');
+    await expect(heroVideo.locator('source')).toHaveAttribute('src', '/assets/demo/ox-demo.mp4');
+
+    const mp4Response = await page.request.get('/assets/demo/ox-demo.mp4');
+    expect(mp4Response.status()).toBe(200);
+    expect(mp4Response.headers()['content-type']).toContain('video/mp4');
+    expect((await mp4Response.body()).byteLength).toBeGreaterThan(0);
+
+    const posterResponse = await page.request.get('/assets/demo/ox-demo-poster.webp');
+    expect(posterResponse.status()).toBe(200);
+    expect(posterResponse.headers()['content-type']).toContain('image/webp');
+    expect((await posterResponse.body()).byteLength).toBeGreaterThan(0);
 
     const darkLogo = page.locator('a.site-title img[src*="logo-dark"]');
     const lightLogo = page.locator('a.site-title img[src*="logo-light"]');

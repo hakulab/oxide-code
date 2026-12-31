@@ -374,6 +374,14 @@ mod tests {
                 .expect("animated manifest.txt must exist");
             assert_ne!(frame_manifest, "");
             for frame_line in frame_manifest.lines() {
+                if let Some(poster) = frame_line.strip_prefix("# poster:") {
+                    let poster = poster.trim();
+                    assert!(
+                        preview_dir.join(poster).is_file(),
+                        "expected poster frame SVG {rel_stem}/{poster}"
+                    );
+                    continue;
+                }
                 let filename = frame_line
                     .split_whitespace()
                     .next()

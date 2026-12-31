@@ -13,6 +13,7 @@ use ox_core::client::{ReasoningEffort, StopReason, Usage};
 use ox_core::message::Message;
 use ox_core::session::{SessionRecord, SessionStore, SessionSummary};
 use ox_core::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
+use ox_daemon::DaemonSessionInfo;
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
     StatsReport, UsageSummary, build_stats_view,
@@ -41,7 +42,7 @@ use crate::{
 pub(crate) const PREVIEW_COLS: u16 = 104;
 const THEME_ROWS: u16 = 28;
 pub(crate) const CONTEXT_TOKENS_26_PCT: u64 = 52_000;
-const PREVIEW_RESUME_NOW_MS: i64 = 1_760_000_000_000;
+pub(crate) const PREVIEW_RESUME_NOW_MS: i64 = 1_760_000_000_000;
 
 pub struct StaticPreviews {
     /// Sorted `(relative_svg_path, svg_content)` pairs.
@@ -515,9 +516,7 @@ fn build_statusline_styles_svg() -> String {
             for (label, style, y) in rows {
                 let mut cfg = StatusLineConfig::default();
                 cfg.options.insert("style".to_owned(), json!(style));
-                let mut app = base_app(theme.clone(), false)
-                    .with_reasoning_effort(ReasoningEffort::Medium)
-                    .with_statusline(cfg);
+                let mut app = base_app(theme.clone(), false).with_statusline(cfg);
                 app.set_expanded(true);
                 _ = app.submit_user_message("inspect statusline".to_owned(), Vec::new());
                 app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -825,6 +824,34 @@ fn build_resume_picker_svg() -> String {
         .with_session_store(store);
     app.set_wall_clock_ms_override(Some(PREVIEW_RESUME_NOW_MS));
     app.open_resume_picker(summaries);
+    let google_id = &showcase_model(SHOWCASE_MODEL_GOOGLE).id;
+    let anthropic_id = &showcase_model(SHOWCASE_MODEL_ANTHROPIC).id;
+    app.merge_daemon_sessions(vec![
+        DaemonSessionInfo {
+            session_id: "s-rpc-timeout".to_owned(),
+            cwd: "oxide-code".to_owned(),
+            title: Some("Fix plugin RPC timeout handling".to_owned()),
+            model: google_id.clone(),
+            mode: "auto".to_owned(),
+            state: "running".to_owned(),
+            attached_clients: 1,
+            latest_seq: 8,
+            created_at: None,
+            updated_at: None,
+        },
+        DaemonSessionInfo {
+            session_id: "s-narrow-hints".to_owned(),
+            cwd: "oxide-code".to_owned(),
+            title: Some("Fit statusline and hints at narrow width".to_owned()),
+            model: anthropic_id.clone(),
+            mode: "manual".to_owned(),
+            state: "idle".to_owned(),
+            attached_clients: 0,
+            latest_seq: 11,
+            created_at: None,
+            updated_at: None,
+        },
+    ]);
     _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
     render_app_svg(
@@ -1067,7 +1094,6 @@ fn build_welcome_svg() -> String {
         .collect();
     let mut app = base_app(mocha_theme(), false)
         .with_provider("google")
-        .with_reasoning_effort(ReasoningEffort::Medium)
         .with_sandbox_enabled(true)
         .with_skills(&Arc::new(registry))
         .with_recent_sessions(recent);
@@ -1092,6 +1118,7 @@ pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
     let mut app = App::new(&google.id)
         .with_app_version(env!("CARGO_PKG_VERSION"))
         .with_model_display_name(google.display_name())
+        .with_reasoning_effort(ReasoningEffort::Medium)
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_context_window(200_000)

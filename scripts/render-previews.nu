@@ -1,6 +1,7 @@
 #!/usr/bin/env nu
 
-# Regenerate deterministic Maple Mono NF lossless static and animated WebP previews for `ox-tui`.
+# Regenerate deterministic Maple Mono NF lossless WebP previews and the 4K MP4 hero demo with
+# poster for `ox-tui`.
 
 use ./lib/nix-tools.nu [make-ox-tmpdir nix-out-path resolve-nix-path]
 
@@ -21,6 +22,19 @@ def render-svg [
   )
 }
 
+def encode-lossless-webp [
+  png: path
+  webp: path
+]: nothing -> nothing {
+  (
+    ^cwebp $png
+      -lossless
+      -z 9
+      -quiet
+      -o $webp
+  )
+}
+
 def render-static-one [
   svg: path
   static_svg_dir: path
@@ -35,13 +49,86 @@ def render-static-one [
   mkdir ($webp | path dirname)
 
   render-svg $svg $png $font_dir "2"
+  encode-lossless-webp $png $webp
+}
+
+def rasterize-frames [
+  svg_files: list<path>
+  png_dir: path
+  font_dir: path
+  zoom: string
+]: nothing -> nothing {
+  mkdir $png_dir
+  (
+    $svg_files
+    | par-each {|svg|
+      let base = ($svg | path parse | get stem)
+      render-svg $svg ($png_dir | path join $"($base).png") $font_dir $zoom
+    }
+    | ignore
+  )
+}
+
+def encode-animated-webp [
+  frames: table<base: string, duration_ms: string>
+  png_dir: path
+  webp: path
+]: nothing -> nothing {
+  let frame_args = (
+    $frames
+    | each {|f| ["-d" $f.duration_ms "-lossless" ($png_dir | path join $"($f.base).png")] }
+    | flatten
+  )
+  (
+    ^img2webp
+      -loop 0
+      ...$frame_args
+      -o $webp
+  )
+}
+
+def encode-demo-mp4 [
+  frames: table<base: string, duration_ms: string>
+  png_dir: path
+  mp4: path
+]: nothing -> nothing {
+  let concat_lines = (
+    $frames
+    | each {|f|
+      let secs = (($f.duration_ms | into float) / 1000)
+      [$"file '($f.base).png'" $"duration ($secs)"]
+    }
+    | flatten
+  )
+  let last_file = $"($frames | last | get base).png"
+  let concat_file = ($png_dir | path join "concat.txt")
+  let concat_body = (
+    ["ffconcat version 1.0"]
+    | append $concat_lines
+    | append [$"file '($last_file)'"]
+    | str join "\n"
+  )
+  $"($concat_body)\n" | save --force $concat_file
 
   (
-    ^cwebp $png
-      -lossless
-      -z 9
-      -quiet
-      -o $webp
+    ^ffmpeg
+      -y
+      -f concat
+      -i $concat_file
+      -c:v libx264
+      -preset slow
+      -crf 20
+      -tune stillimage
+      -pix_fmt yuv420p
+      -r 25
+      -g 250
+      -threads 4
+      -x264-params "threads=4:lookahead-threads=1"
+      -flags:v +bitexact
+      -movflags +faststart
+      -map_metadata -1
+      -fflags +bitexact
+      $mp4
   )
 }
 
@@ -54,39 +141,56 @@ def render-animated-one [
   let svg_dir = ($animated_svg_dir | path join $entry.rel_stem)
   let png_dir = ($animated_png_dir | path join $entry.rel_stem)
   let webp = ("docs/assets" | path join $"($entry.rel_stem).webp")
-  mkdir $png_dir
   mkdir ($webp | path dirname)
 
   let svg_files = (glob ($svg_dir | path join "frame_*.svg") | sort)
-  (
-    $svg_files
-    | par-each {|svg|
-      let base = ($svg | path parse | get stem)
-      let png = ($png_dir | path join $"($base).png")
-      render-svg $svg $png $font_dir $entry.zoom
-    }
-    | ignore
-  )
-
-  let frame_args = (
+  let manifest_lines = (
     open --raw ($svg_dir | path join "manifest.txt")
     | lines
     | where { $in | str trim | is-not-empty }
+  )
+  let frames = (
+    $manifest_lines
+    | where { not ($in | str starts-with "#") }
     | each {|line|
       let parts = ($line | split row --regex '\s+')
-      let base = ($parts.0 | path parse | get stem)
-      let duration_ms = $parts.1
-      ["-d" $duration_ms "-lossless" ($png_dir | path join $"($base).png")]
+      {
+        base: ($parts.0 | path parse | get stem)
+        duration_ms: $parts.1
+      }
     }
-    | flatten
   )
 
-  (
-    ^img2webp
-      -loop 0
-      ...$frame_args
-      -o $webp
-  )
+  rasterize-frames $svg_files $png_dir $font_dir $entry.zoom
+
+  if $entry.rel_stem == "demo/ox-demo" {
+    encode-demo-mp4 $frames $png_dir ("docs/assets" | path join $"($entry.rel_stem).mp4")
+
+    let png_2x_dir = $"($png_dir)-2x"
+    rasterize-frames $svg_files $png_2x_dir $font_dir "2"
+    encode-animated-webp $frames $png_2x_dir $webp
+
+    let poster_line = (
+      $manifest_lines
+      | where { $in | str starts-with "# poster:" }
+      | get --optional 0
+    )
+    if $poster_line == null {
+      error make {msg: $"missing `# poster:` entry in ($svg_dir)/manifest.txt"}
+    }
+    let poster_base = (
+      $poster_line
+      | str replace "# poster:" ""
+      | str trim
+      | path parse
+      | get stem
+    )
+    let poster_png = ($png_2x_dir | path join $"($poster_base).png")
+    let poster_webp = ("docs/assets" | path join $"($entry.rel_stem)-poster.webp")
+    encode-lossless-webp $poster_png $poster_webp
+  } else {
+    encode-animated-webp $frames $png_dir $webp
+  }
 }
 
 def render-with-tools [
@@ -164,7 +268,8 @@ def merge-sha256-manifest [
   $"($merged)\n" | save --force $target
 }
 
-# Regenerate static and animated WebP previews and SHA-256 parity manifests.
+# Regenerate static and animated WebP previews, the 4K MP4 hero demo with poster, and SHA-256
+# parity manifests.
 def main [
   --only: string # Regenerate one preview by stem (e.g. `demo/ox-demo` or `tui/command-palette`).
 ]: nothing -> nothing {
@@ -195,6 +300,7 @@ def main [
       resolve-nix-path $repo_root [
         "nixpkgs#resvg"
         "nixpkgs#libwebp"
+        "nixpkgs#ffmpeg-headless"
       ]
     )
     with-env {PATH: $render_path} {
