@@ -295,7 +295,7 @@ Standardized `host/*` callback methods (see [Plugin Callbacks] for full request 
 | [`host/ask_permission`][host-ask-perm]       | Prompt the host permission gate before sensitive tool operations                                     |
 | [`host/invoke_tool`][host-invoke-tool]       | Invoke another registered tool through the host tool registry                                        |
 | [`host/complete`][host-complete]             | Request a one-shot LLM completion using host profiles or models                                      |
-| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                                                 |
+| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI status row (or optional `"hints"` slot)                  |
 | [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the agent mailbox                                      |
 | [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions                                |
 | [`host/standing_state`][host-standing-state] | Report active standing hook count to keep daemons and workspaces alive                               |

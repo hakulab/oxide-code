@@ -13,7 +13,7 @@ Plugins can send standardized `host/*` JSON-RPC requests or notifications back t
 | [`host/ask_permission`][host-ask-permission] | Prompt the unified host permission gate before sensitive operations                                  |
 | [`host/invoke_tool`][host-invoke-tool]       | Invoke another registered tool through the host tool registry                                        |
 | [`host/complete`][host-complete]             | Request a one-shot LLM completion using host profiles or models                                      |
-| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                                                 |
+| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI status row (or optional `"hints"` slot)                  |
 | [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the active agent mailbox                               |
 | [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions                                |
 | [`host/standing_state`][host-standing-state] | Report the count of active standing hooks to keep the host alive                                     |
@@ -171,7 +171,7 @@ Response:
 
 ## `host/emit_hint`
 
-Queues a dynamic contextual hint for the [TUI hint bar][TUI Hints]. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+Queues a dynamic contextual hint for the [TUI status row (or optional `"hints"` slot)][TUI Hints]. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
 
 Request:
 
@@ -331,10 +331,10 @@ Notification:
 Enqueues a prompt onto a live or persisted session.
 
 - **Live idle**: When the target session is live and idle with `wake_if_idle: true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`).
-- **Busy session**: When a turn is already active and `steer_if_busy: true` (default), the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When `steer_if_busy: false`, daemon sessions queue a fresh turn after the active turn completes (`delivery: "started_turn"`). Standalone `--no-daemon` TUI also honors `steer_if_busy: false` when busy, rejecting the request when `wake_if_idle: false` and queuing it for the next turn via the root mailbox without injecting it into steering when `wake_if_idle: true`.
+- **Busy session**: When a turn is already active and `steer_if_busy: true` (default), the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When `steer_if_busy: false`, both daemon sessions and standalone `--no-daemon` TUI reject the request with `accepted: false` and `delivery: "session_not_found"` if `wake_if_idle: false`, and queue a fresh next turn (`delivery: "started_turn"`) if `wake_if_idle: true` (standalone TUI routes this through the root mailbox without injecting it into steering).
 - **Stopped persisted sessions on `ox daemon`**: With a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists. The daemon closes the worker once it becomes idle and detached unless a client attaches before it exits.
 - **Workspace isolation**: Workspace-scoped plugins may target only live sessions registered in their own workspace.
-- **Defaults and errors**: Omitting `session_id` defaults to the active session when available, and omitting `source` defaults to the calling plugin's name. Blank `prompt` values return `-32602` (`invalid params`). When no matching session or enqueue handler is available (or the session is idle or stopped with `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`.
+- **Defaults and errors**: Omitting `session_id` defaults to the active session when available, and omitting `source` defaults to the calling plugin's name. Blank `prompt` values return `-32602` (`invalid params`). When no matching session or enqueue handler is available (or the session is idle, stopped, or busy with `steer_if_busy: false` while `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`.
 
 Request:
 

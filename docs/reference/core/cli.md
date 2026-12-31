@@ -168,18 +168,22 @@ Manages persisted SQLite conversation sessions (see [Sessions] for schema, [comp
 
 #### `ox sessions show <id>` Flags
 
-- `--full`: Print all raw messages across every compaction epoch.
-- `--epoch <n>`: Print raw messages for a 1-based compaction epoch.
-- `--grep <pattern>`: Filter displayed messages with a case-insensitive substring match.
+| Flag               | Description                                                       |
+| ------------------ | ----------------------------------------------------------------- |
+| `--full`           | Print all raw messages across every compaction epoch              |
+| `--epoch <n>`      | Print raw messages for a 1-based compaction epoch                 |
+| `--grep <pattern>` | Filter displayed messages with a case-insensitive substring match |
 
 #### `ox sessions prune` Flags
 
 Aborts if liveness cannot be verified, and requires at least one selection filter:
 
-- `--older-than <duration>`: Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`).
-- `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
-- `--archived-only`: Restrict pruning to effectively archived sessions (directly archived or descended from an archived ancestor).
-- `--dry-run`: Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data.
+| Flag                      | Description                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--older-than <duration>` | Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`)        |
+| `--keep-latest <n>`       | Retain at least the `N` most recently updated sessions within the candidate scope                                  |
+| `--archived-only`         | Restrict pruning to effectively archived sessions (directly archived or descended from an archived ancestor)       |
+| `--dry-run`               | Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data |
 
 ### `ox mcp`
 

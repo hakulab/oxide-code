@@ -173,7 +173,7 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 | `auth_account`        | `string`              | None     | Optional account selector forwarded to `auth_plugin` requests                                                                               |
 | `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object                                                                  |
 | `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted, and higher-priority credentials suppress conflicting static auth headers) |
-| `wire_hints`          | `table`               | `{}`     | Optional wire-shaping booleans merged with dynamic `auth_plugin` hints                                                                      |
+| `wire_hints`          | `table`               | `{}`     | Optional [wire-shaping booleans][auth-resolve] merged with dynamic `auth_plugin` hints                                                      |
 | `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
 | `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
 | `timeout_ms`          | `integer`             | None     | Per-request total HTTP timeout in milliseconds (streaming reads also enforce a 180s per-chunk idle timeout by default)                      |
@@ -397,6 +397,7 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
+[auth-resolve]: ../plugins/methods.md#authresolve
 [cli-auth]: cli.md#ox-auth
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
