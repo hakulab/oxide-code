@@ -745,6 +745,7 @@ mod tests {
             &[
                 UserMessagePart::Text("ix ".into()),
                 UserMessagePart::Attachment {
+                    index: 1,
                     media_type: "image/png".into(),
                     filename: Some("a.png".into()),
                 },

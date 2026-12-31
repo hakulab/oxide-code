@@ -347,6 +347,7 @@ impl App {
         self.clear_pending_compact();
         let session = self.active_session_mut();
         session.transcript.clear();
+        session.reset_composer_attachment_counters();
         session.usage.reset_context();
         session.usage.session_cost_micros = None;
         self.clear_copied_code_block_for(CodeBlockSurface::Transcript);

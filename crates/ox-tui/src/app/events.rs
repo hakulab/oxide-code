@@ -249,6 +249,7 @@ impl App {
         }
         self.restore_pending_steering_for(target);
         if let Some(session) = self.sessions.get_mut(target) {
+            session.reseed_composer_attachment_counter();
             session.activity.clear_busy();
             session
                 .transcript
@@ -266,6 +267,7 @@ impl App {
         let now = self.task_clock_now();
         let session = self.sessions.root_mut();
         session.activity.start_turn(now);
+        session.reseed_composer_attachment_counter();
         session.transcript.messages.clone()
     }
 
@@ -275,12 +277,14 @@ impl App {
         message: Message,
         reset_scroll: bool,
     ) {
-        let entry = user_message_to_transcript_entry(&message);
         let Some(session) = self.sessions.get_mut(target) else {
             return;
         };
+        let mut next_att_idx = session.transcript.attachment_count() + 1;
+        let entry = user_message_to_transcript_entry(&message, &mut next_att_idx);
         session.transcript.entries.push(entry);
         session.transcript.messages.push(message);
+        session.sync_min_composer_attachment_counter();
         if reset_scroll {
             session.transcript.scroll.reset();
         }
@@ -314,6 +318,7 @@ impl App {
                 session
                     .transcript
                     .replace_transcript_from_messages_with_compaction(messages, has_summary);
+                session.reseed_composer_attachment_counter();
             }
             if let Some(session) = self.sessions.get_mut(target) {
                 session.live_turn_start_entry_idx = session.transcript.entries.len();
@@ -496,6 +501,7 @@ impl App {
             return;
         };
         let pending = session.activity.take_pending_steering();
+        session.reseed_composer_attachment_counter();
         if session.is_read_only() {
             return;
         }
@@ -563,9 +569,11 @@ impl App {
             }
             _ => {}
         }
-        self.active_session_mut()
+        let session = self.active_session_mut();
+        session
             .transcript
             .replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
+        session.reseed_composer_attachment_counter();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
     }
 
@@ -648,14 +656,16 @@ impl App {
         let is_focused = self.sessions.focused() == target;
         if let Some(session) = self.sessions.get_mut(target) {
             session.usage.reset_context();
+            session.reseed_composer_attachment_counter();
         }
         if is_focused {
             self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         }
         if prefill && let Some(session) = self.sessions.get_mut(target) {
-            session
-                .composer
-                .load_blocks(removed.into_display_content(), &self.tui_config.glyphs);
+            session.load_composer_blocks_reseeded(
+                removed.into_display_content(),
+                &self.tui_config.glyphs,
+            );
         }
         if let Some(session) = self.sessions.get_mut(target) {
             session
@@ -1015,7 +1025,10 @@ pub(super) fn compaction_summary_entry(message: &Message) -> TranscriptEntry {
     }
 }
 
-pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptEntry {
+pub(super) fn user_message_to_transcript_entry(
+    message: &Message,
+    next_attachment_index: &mut usize,
+) -> TranscriptEntry {
     if let Some(MessageDisplay::BackgroundNotifications { notifications }) =
         message.display_metadata()
         && !notifications.is_empty()
@@ -1024,13 +1037,17 @@ pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptE
             notifications: notifications.clone(),
         };
     }
-    TranscriptEntry::User(UserMessage::from_blocks(message.display_content()))
+    let msg =
+        UserMessage::from_blocks_starting_at(message.display_content(), *next_attachment_index);
+    *next_attachment_index += msg.attachment_count();
+    TranscriptEntry::User(msg)
 }
 
 pub(super) fn non_empty_user_message_to_transcript_entry(
     message: &Message,
+    next_attachment_index: &mut usize,
 ) -> Option<TranscriptEntry> {
-    let entry = user_message_to_transcript_entry(message);
+    let entry = user_message_to_transcript_entry(message, next_attachment_index);
     (!matches!(&entry, TranscriptEntry::User(msg) if msg.is_empty())).then_some(entry)
 }
 
@@ -1039,6 +1056,7 @@ pub(super) fn messages_to_transcript_entries(
     has_leading_compaction_summary: bool,
 ) -> Vec<TranscriptEntry> {
     let mut entries = Vec::new();
+    let mut next_att_idx = 1usize;
     for (idx, msg) in messages.iter().enumerate() {
         if idx == 0 && has_leading_compaction_summary && msg.role == Role::User {
             entries.push(compaction_summary_entry(msg));
@@ -1046,7 +1064,9 @@ pub(super) fn messages_to_transcript_entries(
         }
         match msg.role {
             Role::User => {
-                if let Some(entry) = non_empty_user_message_to_transcript_entry(msg) {
+                if let Some(entry) =
+                    non_empty_user_message_to_transcript_entry(msg, &mut next_att_idx)
+                {
                     entries.push(entry);
                 }
             }

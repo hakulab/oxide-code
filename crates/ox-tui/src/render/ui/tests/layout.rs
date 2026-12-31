@@ -1490,7 +1490,7 @@ fn render_pending_steering_strip_above_input() {
     .expect("queue item 2");
 
     let row1 = "↳ Queued: line one line two [◫ Image #1: shot.png]";
-    let row2 = "↳ Queued: [◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]";
+    let row2 = "↳ Queued: [◫ Image #2: shot.png] [◫ PDF #3: spec.pdf]";
     let two_items = render_to_string(&app, 80, 14);
     let activity_row = find_row(&two_items, "Thinking...");
     let queued_row_1 = find_row(&two_items, row1);
@@ -1564,6 +1564,82 @@ fn render_pending_steering_strip_above_input() {
     assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
     drop(tx);
     drop(rx);
+}
+
+#[test]
+fn attachment_chips_progress_monotonically_across_transcript_pending_steering_and_composer() {
+    let att = |name: &str| {
+        attachment_from_bytes(
+            b"\x89PNG\r\n\x1a\nfake",
+            "image/png",
+            Some(name.into()),
+            1024,
+        )
+        .expect("encode png")
+    };
+
+    let mut app = test_app();
+    app.submit_user_message("first".into(), vec![att("a.png")]);
+    app.set_turn_started_at(None);
+
+    let (tx, mut rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+
+    tx.send(
+        SteeringMessage::new("queued one", vec![att("b.png")]),
+        SteeringMode::Queue,
+    )
+    .expect("queue steering 1");
+    tx.send(
+        SteeringMessage::new("queued two", vec![att("c.png")]),
+        SteeringMode::Queue,
+    )
+    .expect("queue steering 2");
+    app.set_active_steering(Some(tx));
+    app.attach_bytes(b"\x89PNG\r\n\x1a\nfake", "image/png", Some("d.png".into()));
+
+    let before_inject = render_to_string(&app, 100, 18);
+    assert!(
+        before_inject.contains("first [◫ Image #1: a.png]"),
+        "transcript should show #1:\n{before_inject}"
+    );
+    assert!(
+        before_inject.contains("↳ Queued: queued one [◫ Image #2: b.png]"),
+        "first queued steering should show #2:\n{before_inject}"
+    );
+    assert!(
+        before_inject.contains("↳ Queued: queued two [◫ Image #3: c.png]"),
+        "second queued steering should show #3:\n{before_inject}"
+    );
+    assert!(
+        before_inject.contains("[◫ Image #4: d.png]"),
+        "composer should show #4:\n{before_inject}"
+    );
+
+    let (injected_msg, injected_mode) = rx.try_recv().expect("consume first steering item");
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: injected_msg.into_message(),
+        mode: injected_mode,
+        origin: ox_core::agent::SteeringOrigin::User,
+    });
+
+    let after_inject = render_to_string(&app, 100, 18);
+    assert!(
+        after_inject.contains("first [◫ Image #1: a.png]"),
+        "transcript should retain #1:\n{after_inject}"
+    );
+    assert!(
+        after_inject.contains("queued one [◫ Image #2: b.png]"),
+        "injected steering should appear in transcript as #2:\n{after_inject}"
+    );
+    assert!(
+        after_inject.contains("↳ Queued: queued two [◫ Image #3: c.png]"),
+        "remaining queued steering should stay #3:\n{after_inject}"
+    );
+    assert!(
+        after_inject.contains("[◫ Image #4: d.png]"),
+        "composer chip should stay #4:\n{after_inject}"
+    );
 }
 
 #[test]
@@ -2666,7 +2742,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized steering row expected in:\n{screen}"
     );
     assert!(
-        screen.contains("[◫ Image #1: chip 1.png]"),
+        screen.contains("[◫ Image #2: chip 1.png]"),
         "sanitized inline attachment token expected in:\n{screen}"
     );
     assert!(

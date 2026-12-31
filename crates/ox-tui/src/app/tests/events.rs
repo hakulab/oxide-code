@@ -1888,7 +1888,7 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
     app.submit_user_blocks(vec![img_a, img_b]);
     match app.entries().last() {
         Some(TranscriptEntry::User(msg)) => {
-            assert_eq!(msg.plain_text(), "[Image #1: a.png] [PDF #2: b.pdf]");
+            assert_eq!(msg.plain_text(), "[Image #3: a.png] [PDF #4: b.pdf]");
             assert_eq!(msg.parts().len(), 3);
         }
         other => panic!("expected user entry, got {other:?}"),
@@ -2253,4 +2253,101 @@ fn concurrent_tool_progress_updates_distinct_cards_independently() {
             ..
         } if id == "c2" && progress == "scanning src/"
     ));
+}
+
+#[test]
+fn clear_transcript_and_session_switch_reset_and_seed_attachment_counters() {
+    let img = |name: &str| ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some(name.into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+    let long_paste = (1..=10)
+        .map(|i| format!("pasted line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app();
+    app.submit_user_blocks(vec![img("a.png"), img("b.png")]);
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: app.messages().to_vec(),
+    });
+    app.handle_paste(long_paste.clone());
+    assert_eq!(app.input(), "[◫ File #3: pasted-1.txt]");
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action");
+    };
+    app.submit_user_blocks(content);
+
+    // `/clear` resets both attachment and pasted-text counters.
+    app.clear_transcript();
+    app.handle_paste(long_paste.clone());
+    assert_eq!(app.input(), "[◫ File #1: pasted-1.txt]");
+    app.set_input(String::new());
+
+    // Resuming or switching to a session with 2 existing attachments seeds next composer chip to #3
+    // while resetting `pasted-N.txt` numbering for the switched session.
+    let switched_messages = vec![
+        Message::user_blocks(vec![img("old1.png")]),
+        Message::assistant("ok"),
+        Message::user_blocks(vec![img("old2.png")]),
+    ];
+    app.replace_transcript_from_messages_with_compaction(switched_messages, false);
+    app.reset_composer_attachment_counters();
+
+    let user_plain: Vec<String> = app
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            TranscriptEntry::User(msg) => Some(msg.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        user_plain,
+        vec!["[Image #1: old1.png]", "[Image #2: old2.png]"]
+    );
+
+    app.handle_paste(long_paste);
+    assert_eq!(app.input(), "[◫ File #3: pasted-1.txt]");
+}
+
+#[test]
+fn append_replayed_user_chunk_coalescing_preserves_monotonic_attachment_indices() {
+    let img = |name: &str| ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some(name.into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+
+    let mut app = test_app();
+    app.append_replayed_user_chunk(img("a.png"), None, false);
+    app.append_replayed_user_chunk(img("b.png"), None, true);
+    app.append_replayed_user_chunk(img("c.png"), None, false);
+    app.append_replayed_user_chunk(img("d.png"), None, true);
+
+    assert_eq!(app.entries().len(), 2);
+    assert_eq!(
+        match &app.entries()[0] {
+            TranscriptEntry::User(msg) => msg.plain_text(),
+            other => panic!("expected user entry 0, got {other:?}"),
+        },
+        "[Image #1: a.png] [Image #2: b.png]"
+    );
+    assert_eq!(
+        match &app.entries()[1] {
+            TranscriptEntry::User(msg) => msg.plain_text(),
+            other => panic!("expected user entry 1, got {other:?}"),
+        },
+        "[Image #3: c.png] [Image #4: d.png]"
+    );
+
+    app.attach_bytes(b"\x89PNG\r\n\x1a\nfake", "image/png", Some("e.png".into()));
+    assert_eq!(app.input(), "[◫ Image #5: e.png]");
 }

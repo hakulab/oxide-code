@@ -321,22 +321,31 @@ impl App {
                 .messages
                 .last()
                 .is_some_and(|msg| msg.role == Role::User);
-        if can_coalesce && let Some(last_msg) = session.transcript.messages.last_mut() {
-            last_msg.content.push(block);
-            let entry = user_message_to_transcript_entry(last_msg);
-            _ = session.transcript.entries.mutate_last_if(|last_entry| {
-                *last_entry = entry.clone();
-                true
-            });
-            return;
+        if can_coalesce {
+            let mut next_att_idx = session
+                .transcript
+                .attachment_count_before(session.transcript.entries.len().saturating_sub(1))
+                + 1;
+            if let Some(last_msg) = session.transcript.messages.last_mut() {
+                last_msg.content.push(block);
+                let entry = user_message_to_transcript_entry(last_msg, &mut next_att_idx);
+                _ = session.transcript.entries.mutate_last_if(|last_entry| {
+                    *last_entry = entry.clone();
+                    true
+                });
+                session.sync_min_composer_attachment_counter();
+                return;
+            }
         }
         let mut message = Message::user_blocks(vec![block]);
         if let Some(display) = display {
             message = message.with_display(display);
         }
-        let entry = user_message_to_transcript_entry(&message);
+        let mut next_att_idx = session.transcript.attachment_count() + 1;
+        let entry = user_message_to_transcript_entry(&message, &mut next_att_idx);
         session.transcript.messages.push(message);
         session.transcript.entries.push(entry);
+        session.sync_min_composer_attachment_counter();
     }
 
     pub fn set_context_window(&mut self, window: Option<u64>) {
@@ -1607,17 +1616,15 @@ impl App {
     }
 
     pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
-        self.sessions
-            .root_mut()
-            .activity
-            .set_active_steering(steering);
+        let session = self.sessions.root_mut();
+        session.activity.set_active_steering(steering);
+        session.sync_min_composer_attachment_counter();
     }
 
     pub fn set_daemon_pending_steering(&mut self, pending: Vec<SteeringMessage>) {
-        self.sessions
-            .root_mut()
-            .activity
-            .set_daemon_pending_steering(pending);
+        let session = self.sessions.root_mut();
+        session.activity.set_daemon_pending_steering(pending);
+        session.sync_min_composer_attachment_counter();
     }
 
     pub fn load_recalled_steering(&mut self, message: SteeringMessage) {
@@ -1625,9 +1632,20 @@ impl App {
         if session.is_read_only() {
             return;
         }
+        session.reseed_composer_attachment_counter();
         session
             .composer
             .prepend_blocks(message.into_display_content(), &self.tui_config.glyphs);
+    }
+
+    pub(crate) fn reset_composer_attachment_counters(&mut self) {
+        self.active_session_mut()
+            .reset_composer_attachment_counters();
+    }
+
+    #[must_use]
+    pub(crate) fn transcript_attachment_count(&self) -> usize {
+        self.active_session().transcript.attachment_count()
     }
 
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {

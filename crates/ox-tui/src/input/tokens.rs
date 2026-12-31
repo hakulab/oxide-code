@@ -75,8 +75,23 @@ impl AttachmentStore {
     pub(crate) fn retain_referenced(&mut self, mut is_referenced: impl FnMut(&str) -> bool) {
         self.entries
             .retain(|entry| is_referenced(&entry.placeholder));
+    }
+
+    pub(crate) fn sync_min(&mut self, min_id: usize) {
+        self.next_id = self.next_id.max(min_id);
+    }
+
+    pub(crate) fn reseed(&mut self, base: usize) {
         if self.entries.is_empty() {
-            self.next_id = 0;
+            self.next_id = base;
+        } else {
+            self.next_id = self.next_id.max(base);
+        }
+    }
+
+    pub(crate) fn reset_for_session(&mut self, base: usize) {
+        self.reseed(base);
+        if self.entries.is_empty() {
             self.next_pasted_text_id = 0;
         }
     }
@@ -244,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn attachment_store_monotonic_ids_and_prune_reset() {
+    fn attachment_store_monotonic_ids_and_counter_maintenance() {
         let glyphs = ascii_glyphs();
         let mut store = AttachmentStore::default();
         let first = store.insert(sample_attachment("image/png", Some("a.png")), &glyphs);
@@ -259,8 +274,35 @@ mod tests {
 
         store.retain_referenced(|_| false);
         assert!(store.is_empty());
-        let reset = store.insert(sample_attachment("image/png", Some("d.png")), &glyphs);
-        assert_eq!(reset, "[Image #1: d.png]");
+        let fourth = store.insert(sample_attachment("image/png", Some("d.png")), &glyphs);
+        assert_eq!(fourth, "[Image #4: d.png]");
+
+        store.sync_min(10);
+        let eleventh = store.insert(sample_attachment("image/png", Some("e.png")), &glyphs);
+        assert_eq!(eleventh, "[Image #11: e.png]");
+
+        // `reseed` does not lower `next_id` while entries remain live.
+        store.reseed(2);
+        let twelfth = store.insert(sample_attachment("image/png", Some("f.png")), &glyphs);
+        assert_eq!(twelfth, "[Image #12: f.png]");
+
+        // Once empty, `reseed` lowers `next_id` to the session baseline.
+        store.retain_referenced(|_| false);
+        store.reseed(2);
+        let reseeded = store.insert(sample_attachment("image/png", Some("g.png")), &glyphs);
+        assert_eq!(reseeded, "[Image #3: g.png]");
+
+        // `reset_for_session` resets both `next_id` and `next_pasted_text_id` when empty.
+        let pasted = store
+            .insert_pasted_text("hello", 1024, &glyphs)
+            .expect("insert pasted text");
+        assert_eq!(pasted, "[File #4: pasted-1.txt]");
+        store.retain_referenced(|_| false);
+        store.reset_for_session(0);
+        let fresh_paste = store
+            .insert_pasted_text("world", 1024, &glyphs)
+            .expect("insert pasted text");
+        assert_eq!(fresh_paste, "[File #1: pasted-1.txt]");
     }
 
     #[test]

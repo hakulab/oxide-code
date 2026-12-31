@@ -153,8 +153,7 @@ impl App {
                 return SteeringRecall::None;
             };
             session
-                .composer
-                .load_blocks(msg.into_display_content(), &self.tui_config.glyphs);
+                .load_composer_blocks_reseeded(msg.into_display_content(), &self.tui_config.glyphs);
             return SteeringRecall::Recalled;
         }
         if session.activity.has_daemon_pending_steering() {

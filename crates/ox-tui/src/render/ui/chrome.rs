@@ -918,6 +918,7 @@ pub(super) fn render_activity_indicator(
 
 pub(super) fn render_pending_steering(
     queued: &[SteeringMessage],
+    attachment_offset: usize,
     plan: PendingSteeringPlan,
     ctx: RenderCtx<'_>,
     glyphs: &TuiGlyphsConfig,
@@ -935,8 +936,9 @@ pub(super) fn render_pending_steering(
     let visible_items = plan.visible_items.min(queued.len());
 
     let mut lines = Vec::with_capacity(visible_items + usize::from(plan.overflow_count > 0));
+    let mut att_idx = attachment_offset;
     for item in &queued[..visible_items] {
-        let row_spans = build_pending_steering_row(item, ctx, glyphs);
+        let row_spans = build_pending_steering_row(item, &mut att_idx, ctx, glyphs);
         let fitted = truncate_spans_to_width(row_spans, width, ascii, style);
         lines.push(Line::from(fitted));
     }
@@ -953,6 +955,7 @@ pub(super) fn render_pending_steering(
 
 fn build_pending_steering_row(
     msg: &SteeringMessage,
+    att_idx: &mut usize,
     ctx: RenderCtx<'_>,
     glyphs: &TuiGlyphsConfig,
 ) -> Vec<Span<'static>> {
@@ -965,7 +968,6 @@ fn build_pending_steering_row(
     let chip_style = ctx.theme.attachment_chip_style();
 
     let mut body_spans: Vec<Span<'static>> = Vec::new();
-    let mut att_idx = 0usize;
     for block in msg.display_content() {
         match block {
             ContentBlock::Text { text } => {
@@ -981,12 +983,12 @@ fn build_pending_steering_row(
                 filename,
                 ..
             } => {
-                att_idx += 1;
+                *att_idx += 1;
                 if !body_spans.is_empty() {
                     body_spans.push(Span::styled(" ", muted));
                 }
                 let chip =
-                    format_attachment_chip(media_type, filename.as_deref(), att_idx, Some(glyphs));
+                    format_attachment_chip(media_type, filename.as_deref(), *att_idx, Some(glyphs));
                 body_spans.push(Span::styled(chip, chip_style));
             }
             _ => {}

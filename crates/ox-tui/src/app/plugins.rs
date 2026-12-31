@@ -193,12 +193,10 @@ impl App {
         let Some(queued) = self.sessions.root_mut().pending_submit.take() else {
             return false;
         };
-        if self.sessions.root().composer.is_empty() {
+        let session = self.sessions.root_mut();
+        if session.composer.is_empty() {
             let blocks = queued.display_content.unwrap_or(queued.content);
-            self.sessions
-                .root_mut()
-                .composer
-                .load_blocks(blocks, &self.tui_config.glyphs);
+            session.load_composer_blocks_reseeded(blocks, &self.tui_config.glyphs);
         }
         self.sync_plugin_loading_notice();
         true

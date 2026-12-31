@@ -541,6 +541,7 @@ fn apply_switch_session_result_with_record(
             app.set_session_cost_micros(restored_cost);
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages_with_compaction(messages, has_summary);
+            app.reset_composer_attachment_counters();
             update_peer_session_handle(app, session_id, title);
             app.push_system_message(format!("Resumed session {session_id}"));
             true
