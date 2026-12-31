@@ -28,6 +28,7 @@ EPERM
 EROFS
 esac
 esbuild
+exfiltration
 fcntl
 FEFF
 flac
