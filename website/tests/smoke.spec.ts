@@ -207,6 +207,38 @@ test.describe('oxide-code docs smoke tests', () => {
         };
       });
 
+    const inspectCliTableCells = () =>
+      page.evaluate(() => {
+        const nonCompactCodes = Array.from(
+          document.querySelectorAll(
+            ".sl-markdown-content .table-scroll td:first-child:not([data-col='compact']) code",
+          ),
+        );
+        const compactCodes = Array.from(
+          document.querySelectorAll(
+            ".sl-markdown-content .table-scroll td:first-child[data-col='compact'] code",
+          ),
+        );
+        const proseCells = Array.from(
+          document.querySelectorAll(".sl-markdown-content .table-scroll td[data-col='prose']"),
+        );
+        const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const minProseWidth = Math.min(...proseCells.map((el) => el.getBoundingClientRect().width));
+        return {
+          nonCompactCodeCount: nonCompactCodes.length,
+          nonCompactWhiteSpaces: Array.from(
+            new Set(nonCompactCodes.map((el) => getComputedStyle(el).whiteSpace)),
+          ),
+          compactCodeCount: compactCodes.length,
+          compactWhiteSpaces: Array.from(
+            new Set(compactCodes.map((el) => getComputedStyle(el).whiteSpace)),
+          ),
+          proseCellCount: proseCells.length,
+          minProseWidth,
+          expectedMinProseWidth: 14 * rootFontSize,
+        };
+      });
+
     await page.setViewportSize({
       width: 1440,
       height: 900,
@@ -218,6 +250,14 @@ test.describe('oxide-code docs smoke tests', () => {
       expect(layout.wrapperCount).toBe(layout.tableCount);
       expect(layout.hasScrollableWrapper).toBe(false);
     }
+
+    await page.goto('/reference/core/cli/');
+    const desktopCliLayout = await inspectTables();
+    const desktopCliCells = await inspectCliTableCells();
+    expect(desktopCliLayout.hasPageOverflow).toBe(false);
+    expect(desktopCliLayout.wrapperCount).toBe(desktopCliLayout.tableCount);
+    expect(desktopCliCells.nonCompactCodeCount).toBeGreaterThan(0);
+    expect(desktopCliCells.nonCompactWhiteSpaces).toEqual(['nowrap']);
 
     await page.setViewportSize({
       width: 1200,
@@ -241,6 +281,20 @@ test.describe('oxide-code docs smoke tests', () => {
       expect(layout.wrapperCount).toBe(layout.tableCount);
       expect(layout.hasScrollableWrapper).toBe(true);
     }
+
+    await page.goto('/reference/core/cli/');
+    const mobileCliLayout = await inspectTables();
+    const mobileCliCells = await inspectCliTableCells();
+    expect(mobileCliLayout.hasPageOverflow).toBe(false);
+    expect(mobileCliLayout.wrapperCount).toBe(mobileCliLayout.tableCount);
+    expect(mobileCliCells.nonCompactCodeCount).toBeGreaterThan(0);
+    expect(mobileCliCells.nonCompactWhiteSpaces).toEqual(['normal']);
+    expect(mobileCliCells.compactCodeCount).toBeGreaterThan(0);
+    expect(mobileCliCells.compactWhiteSpaces).toEqual(['nowrap']);
+    expect(mobileCliCells.proseCellCount).toBeGreaterThan(0);
+    expect(mobileCliCells.minProseWidth).toBeGreaterThanOrEqual(
+      mobileCliCells.expectedMinProseWidth - 0.5,
+    );
   });
 });
 

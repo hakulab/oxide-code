@@ -123,6 +123,16 @@
   min-width: 10rem;
 }
 
+@media screen and (max-width: 40rem) {
+  .sl-markdown-content .table-scroll td:first-child:not([data-col='compact']) code {
+    white-space: normal;
+  }
+
+  .sl-markdown-content .table-scroll td[data-col='prose'] {
+    min-width: 14rem;
+  }
+}
+
 .card code {
   white-space: nowrap;
 }
