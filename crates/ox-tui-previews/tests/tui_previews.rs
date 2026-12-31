@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ox_tui_previews::{animated, preview_scenes};
+use ox_tui_previews::{
+    SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_OPENAI, animated, preview_scenes, showcase_model,
+};
 
 #[test]
 fn static_webp_previews_are_up_to_date() {
@@ -142,11 +144,13 @@ fn assert_demo_frames(animated_previews: &animated::AnimatedPreviews) {
             .any(|(_, svg)| svg.contains("Update Nix flake inputs") && svg.contains("● live")),
         "expected demo/ox-demo Act 1 to showcase cross-project daemon /resume with live badges"
     );
+    let anthropic_name = showcase_model(SHOWCASE_MODEL_ANTHROPIC).display_name();
+    let openai_name = showcase_model(SHOWCASE_MODEL_OPENAI).display_name();
     assert!(
         demo.frames.iter().any(|(_, svg)| {
             svg.contains("Also audit diff")
-                && svg.contains("Claude Opus 5.5")
-                && svg.contains("GPT-6.3 Astra")
+                && svg.contains(anthropic_name)
+                && svg.contains(openai_name)
         }),
         "expected demo/ox-demo Act 4 to showcase pending steering and multi-model background subagents"
     );
