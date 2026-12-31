@@ -2412,6 +2412,76 @@ fn user_attachment_chips_preserve_style_when_wrapped_narrow() {
     );
 }
 
+#[test]
+fn focus_expanded_group_indents_wraps_and_shifts_child_hits() {
+    let cfg = TuiConfig {
+        transcript_view: TranscriptViewMode::Focus,
+        ..TuiConfig::default()
+    };
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message("audit".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "Investigating a long reasoning line that must wrap cleanly inside the indented width END_THINK".into(),
+    ));
+    push_focus_tool_result(&mut app, "t1", "read", "line one\nTOOL_BODY_MARKER", false);
+    app.apply_agent_event(AgentEvent::TextDelta("Done".into()));
+
+    let collapsed = render_to_string(&app, 44, 22);
+    let summary_row = collapsed
+        .lines()
+        .position(|line| line.contains("▸ ✓ 1 tool call"))
+        .expect("collapsed focus summary row");
+    click_at(
+        &mut app,
+        0,
+        u16::try_from(summary_row).expect("row fits u16"),
+    );
+
+    let expanded = render_to_string(&app, 44, 22);
+    let rows: Vec<&str> = expanded.lines().map(str::trim_end).collect();
+    let header_row = rows
+        .iter()
+        .position(|line| line.contains("▾ ✓ 1 tool call"))
+        .expect("expanded header row");
+    let first_child_row = header_row + 1;
+    assert!(
+        rows[first_child_row].starts_with("├─ "),
+        "first expanded child must start with branch guide:\n{expanded}"
+    );
+    let wrapped_thinking_row = rows
+        .iter()
+        .position(|line| line.contains("END_THINK"))
+        .expect("wrapped thinking tail row");
+    assert!(
+        wrapped_thinking_row > first_child_row && rows[wrapped_thinking_row].starts_with("│  "),
+        "wrapped thinking continuation must stay within inner width with continuation guide:\n{expanded}"
+    );
+    let tool_row = rows
+        .iter()
+        .position(|line| line.starts_with("└─ ") && line.contains("read"))
+        .expect("last expanded child tool row");
+    assert!(
+        !expanded.contains("TOOL_BODY_MARKER"),
+        "tool call should start collapsed:\n{expanded}"
+    );
+
+    // Clicking the tree gutter must not toggle the child tool call.
+    click_at(&mut app, 0, u16::try_from(tool_row).expect("row fits u16"));
+    let after_gutter_click = render_to_string(&app, 44, 22);
+    assert!(
+        !after_gutter_click.contains("TOOL_BODY_MARKER"),
+        "gutter click must not toggle child entry:\n{after_gutter_click}"
+    );
+
+    // Clicking inside the shifted child body toggles the tool call open.
+    click_at(&mut app, 4, u16::try_from(tool_row).expect("row fits u16"));
+    let after_body_click = render_to_string(&app, 44, 22);
+    assert!(
+        after_body_click.contains("TOOL_BODY_MARKER"),
+        "shifted child body click must toggle tool entry:\n{after_body_click}"
+    );
+}
+
 fn push_focus_tool_result(app: &mut App, id: &str, name: &str, content: &str, is_error: bool) {
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: id.into(),

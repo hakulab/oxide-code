@@ -395,8 +395,10 @@ fn format_subagent_live_summary(
         SubagentActivity::Compacting => Some("Compacting...".to_owned()),
         SubagentActivity::WritingResponse => Some("Writing response...".to_owned()),
     };
-    let turn_label =
-        (turns > 0).then(|| format!("{turns} {}", crate::pluralize(turns, "turn", "turns")));
+    let turn_label = (turns > 0).then(|| {
+        let turn_word = crate::pluralize(turns, "turn", "turns");
+        format!("{turns} {turn_word}")
+    });
 
     let mut meta_parts = Vec::new();
     if let Some(phase_ref) = &phase {
