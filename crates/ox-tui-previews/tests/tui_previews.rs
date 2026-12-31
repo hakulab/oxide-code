@@ -127,10 +127,56 @@ fn assert_demo_frames(animated_previews: &animated::AnimatedPreviews) {
         "expected elapsed turn seconds to advance from (0s) to (9s) across busy demo frames"
     );
     assert!(
+        demo.poster_frame.is_some(),
+        "expected demo/ox-demo to designate an explicit poster frame"
+    );
+    assert!(
         demo.frames
             .iter()
             .any(|(_, svg)| svg.contains("Session rule:") && svg.contains("Allow in this session")),
         "expected demo/ox-demo to showcase the 4-option permission overlay with session rule"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Update Nix flake inputs") && svg.contains("● live")),
+        "expected demo/ox-demo Act 1 to showcase cross-project daemon /resume with live badges"
+    );
+    assert!(
+        demo.frames.iter().any(|(_, svg)| {
+            svg.contains("Also audit diff")
+                && svg.contains("Claude Opus 5.5")
+                && svg.contains("GPT-6.3 Astra")
+        }),
+        "expected demo/ox-demo Act 4 to showcase pending steering and multi-model background subagents"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("subagent: reviewer")),
+        "expected demo/ox-demo Act 4 to peek the reviewer subagent live transcript"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("[Working]") && svg.contains("plugin/tests.rs")),
+        "expected demo/ox-demo Act 5 to showcase the /diff sidebar"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Side: Timeout") && svg.contains("Does Timeout retry")),
+        "expected demo/ox-demo Act 5 to showcase the /side chat pane"
+    );
+    assert!(
+        demo.frames
+            .iter()
+            .any(|(_, svg)| svg.contains("Top Models"))
+            && demo
+                .frames
+                .iter()
+                .any(|(_, svg)| svg.contains("Context Breakdown")),
+        "expected demo/ox-demo Act 6 to showcase /stats Overview and Context Breakdown tabs"
     );
 }
 

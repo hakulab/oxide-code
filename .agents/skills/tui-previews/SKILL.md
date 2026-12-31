@@ -25,17 +25,17 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
 
 1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews), `crates/ox-tui-previews/src/animated.rs` (animated TUI feature previews), or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
 
-2. **Regenerate WebP previews and SHA-256 checksums**:
+2. **Regenerate WebP previews, 4K hero MP4 with poster, and SHA-256 checksums**:
 
    ```bash
    ./scripts/render-previews.nu
    ```
 
-   Pass `--only <stem>` (for example `demo/ox-demo`) to regenerate a single static or animated preview and update only its entry in the corresponding `.sha256` manifest. Full SHA-256 parity verification still runs afterward, so shared rendering changes should use a full run.
+   Pass `--only <stem>` (for example `demo/ox-demo`) to regenerate a single static or animated preview (including `ox-demo.mp4` and `ox-demo-poster.webp` for `demo/ox-demo`) and update only its entry in the corresponding `.sha256` manifest. Full SHA-256 parity verification still runs afterward, so shared rendering changes should use a full run.
 
-   Always regenerate the `.webp` assets and `.sha256` manifests together through this script (it writes the checksums only after every render succeeds), and never edit `.sha256` manifests alone.
+   Always regenerate the `.webp`, `.mp4`, poster, and `.sha256` outputs together through this script (it writes the checksums only after every render succeeds), and never edit `.sha256` manifests alone.
 
-3. **Visually inspect every changed `.webp` under `docs/assets/`** directly with `read_file` and check:
+3. **Visually inspect every changed `.webp` and `ox-demo.mp4` under `docs/assets/`** directly with `read_file` and check:
 
    - **Alignment and geometry**: borders, gutters, columns, and background fills line up cleanly across rows and edges.
    - **Spacing and rhythm**: adjacent blocks, labels, and chrome breathe cleanly without crowding or uneven gaps.

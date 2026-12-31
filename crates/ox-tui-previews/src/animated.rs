@@ -38,17 +38,23 @@ pub struct AnimatedPreview {
     pub zoom: u8,
     /// `(filename, svg_content)` pairs in playback order.
     pub frames: Vec<(String, String)>,
-    /// Line-delimited `<filename> <duration_ms>` manifest for WebP assembly.
+    /// Optional 0-based index into `frames` designating the poster frame for video outputs.
+    pub poster_frame: Option<usize>,
+    /// Line-delimited `<filename> <duration_ms>` manifest for WebP and MP4 assembly.
     pub manifest: String,
 }
 
 impl AnimatedPreview {
-    /// SHA-256 hex digest over `zoom`, `manifest`, and all `frames`.
+    /// SHA-256 hex digest over `zoom`, `poster_frame`, `manifest`, and all `frames`.
     #[must_use]
     pub fn sha256_hex(&self) -> String {
         let mut hasher = Sha256::new();
         hasher.update(b"zoom\0");
         hasher.update([self.zoom]);
+        if let Some(idx) = self.poster_frame {
+            hasher.update(b"\0poster_frame\0");
+            hasher.update((idx as u64).to_le_bytes());
+        }
         hasher.update(b"\0manifest.txt\0");
         hasher.update(self.manifest.as_bytes());
         hasher.update(b"\0");
@@ -103,6 +109,7 @@ pub(crate) struct FrameRecorder {
     title: String,
     canvas: CanvasPalette,
     frames: Vec<(String, String)>,
+    poster_frame: Option<usize>,
     manifest: String,
 }
 
@@ -119,6 +126,7 @@ impl FrameRecorder {
             title: title.into(),
             canvas,
             frames: Vec::new(),
+            poster_frame: None,
             manifest: String::new(),
         }
     }
@@ -129,6 +137,15 @@ impl FrameRecorder {
         let svg = render_app_svg(app, self.cols, self.rows, &self.title, self.canvas);
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
         self.frames.push((filename, svg));
+    }
+
+    pub(crate) fn mark_poster(&mut self) {
+        let idx = self
+            .frames
+            .len()
+            .checked_sub(1)
+            .expect("mark_poster must be called after capturing at least one frame");
+        self.poster_frame = Some(idx);
     }
 
     pub(crate) fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
@@ -155,11 +172,16 @@ impl FrameRecorder {
         }
     }
 
-    pub(crate) fn finish(self, rel_stem: impl Into<String>, zoom: u8) -> AnimatedPreview {
+    pub(crate) fn finish(mut self, rel_stem: impl Into<String>, zoom: u8) -> AnimatedPreview {
+        if let Some(idx) = self.poster_frame {
+            let (filename, _) = &self.frames[idx];
+            writeln!(self.manifest, "# poster: {filename}").expect("manifest write must succeed");
+        }
         AnimatedPreview {
             rel_stem: rel_stem.into(),
             zoom,
             frames: self.frames,
+            poster_frame: self.poster_frame,
             manifest: self.manifest,
         }
     }
@@ -469,6 +491,77 @@ fn build_task_strip_preview() -> AnimatedPreview {
     recorder.finish("tui/task-strip", FEATURE_ANIMATED_ZOOM)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TeammateSeed<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) profile: Option<&'a str>,
+    pub(crate) model: &'a str,
+    pub(crate) turns: usize,
+    pub(crate) session_id: &'a str,
+}
+
+pub(crate) struct TeammateToolCall<'a> {
+    pub(crate) call_id: &'a str,
+    pub(crate) tool_name: &'a str,
+    pub(crate) arguments: serde_json::Value,
+    pub(crate) summary: &'a str,
+    pub(crate) content: &'a str,
+    pub(crate) display: ToolDisplay,
+}
+
+pub(crate) fn spawn_running_teammate(app: &mut App, seed: TeammateSeed<'_>, started_at: Instant) {
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: seed.name.to_owned(),
+            description: seed.description.to_owned(),
+            profile: seed.profile.map(str::to_owned),
+            model: seed.model.to_owned(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: Usage::default(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: seed.turns,
+            session_id: Some(seed.session_id.to_owned()),
+        }),
+        started_at,
+    );
+}
+
+pub(crate) fn apply_teammate_tool_call(
+    app: &mut App,
+    teammate: &str,
+    call: TeammateToolCall<'_>,
+    at: Instant,
+) {
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: teammate.to_owned(),
+            event: AgentEvent::ToolCallStart {
+                id: call.call_id.to_owned(),
+                name: call.tool_name.to_owned(),
+                arguments: call.arguments,
+                summary: Some(call.summary.to_owned()),
+            },
+        },
+        at,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: teammate.to_owned(),
+            event: AgentEvent::ToolResult {
+                call_id: call.call_id.to_owned(),
+                name: call.tool_name.to_owned(),
+                content: call.content.to_owned(),
+                is_error: false,
+                display: serde_json::to_value(call.display).ok(),
+            },
+        },
+        at,
+    );
+}
+
 fn seed_task_strip_tasks(app: &mut App) {
     let origin = Instant::now();
     let now = origin + Duration::from_secs(65);
@@ -487,20 +580,16 @@ fn seed_task_strip_tasks(app: &mut App) {
     seed_reviewer_task(app, google, t_reviewer);
     seed_tester_task(app, openai, t_tester);
 
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "doc-writer".to_owned(),
-            description: "Tighten docs/reference/tui/tui.md".to_owned(),
-            profile: Some("doc-writer".to_owned()),
-            model: anthropic.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: ox_core::client::Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
+    spawn_running_teammate(
+        app,
+        TeammateSeed {
+            name: "doc-writer",
+            description: "Tighten docs/reference/tui/tui.md",
+            profile: Some("doc-writer"),
+            model: anthropic,
             turns: 1,
-            session_id: Some("s-sub-docs".to_owned()),
-        }),
+            session_id: "s-sub-docs",
+        },
         t_docs,
     );
 
@@ -520,20 +609,16 @@ fn seed_task_strip_tasks(app: &mut App) {
         t_plugin,
     );
 
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "bench".to_owned(),
-            description: "Startup and RSS benchmark passed (18.4ms, 14.2 MiB)".to_owned(),
+    spawn_running_teammate(
+        app,
+        TeammateSeed {
+            name: "bench",
+            description: "Startup and RSS benchmark passed (18.4ms, 14.2 MiB)",
             profile: None,
-            model: google.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: ox_core::client::Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
+            model: google,
             turns: 1,
-            session_id: Some("s-sub-bench".to_owned()),
-        }),
+            session_id: "s-sub-bench",
+        },
         t_bench,
     );
     app.apply_team_event_at(
@@ -549,58 +634,38 @@ fn seed_task_strip_tasks(app: &mut App) {
 }
 
 fn seed_reviewer_task(app: &mut App, model: &str, started_at: Instant) {
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "reviewer".to_owned(),
-            description: "Audit diff pane and inspector focus transitions".to_owned(),
+    spawn_running_teammate(
+        app,
+        TeammateSeed {
+            name: "reviewer",
+            description: "Audit diff pane and inspector focus transitions",
             profile: None,
-            model: model.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: ox_core::client::Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
+            model,
             turns: 2,
-            session_id: Some("s-sub-reviewer".to_owned()),
-        }),
-        started_at,
-    );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "reviewer".to_owned(),
-            event: AgentEvent::ToolCallStart {
-                id: "rev_read_1".to_owned(),
-                name: "read".to_owned(),
-                arguments: json!({ "path": "crates/ox-tui/src/app/tasks.rs" }),
-                summary: Some("crates/ox-tui/src/app/tasks.rs".to_owned()),
-            },
+            session_id: "s-sub-reviewer",
         },
         started_at,
     );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "reviewer".to_owned(),
-            event: AgentEvent::ToolResult {
-                call_id: "rev_read_1".to_owned(),
-                name: "read".to_owned(),
-                content: "Checked focus_task_strip and open_task_preview_selected".to_owned(),
-                is_error: false,
-                display: serde_json::to_value(
-                    ToolDisplay::default()
-                        .with_summary("crates/ox-tui/src/app/tasks.rs")
-                        .with_preview("84 lines")
-                        .with_block(DisplayBlock::Code {
-                            lang: Some("rs".to_owned()),
-                            title: None,
-                            start_line: Some(655),
-                            content: "pub fn focus_task_strip(&mut self) -> bool { ... }"
-                                .to_owned(),
-                            truncated: false,
-                            omitted_lines: None,
-                        }),
-                )
-                .ok(),
-            },
+    apply_teammate_tool_call(
+        app,
+        "reviewer",
+        TeammateToolCall {
+            call_id: "rev_read_1",
+            tool_name: "read",
+            arguments: json!({ "path": "crates/ox-tui/src/app/tasks.rs" }),
+            summary: "crates/ox-tui/src/app/tasks.rs",
+            content: "Checked focus_task_strip and open_task_preview_selected",
+            display: ToolDisplay::default()
+                .with_summary("crates/ox-tui/src/app/tasks.rs")
+                .with_preview("84 lines")
+                .with_block(DisplayBlock::Code {
+                    lang: Some("rs".to_owned()),
+                    title: None,
+                    start_line: Some(655),
+                    content: "pub fn focus_task_strip(&mut self) -> bool { ... }".to_owned(),
+                    truncated: false,
+                    omitted_lines: None,
+                }),
         },
         started_at,
     );
@@ -616,56 +681,37 @@ fn seed_reviewer_task(app: &mut App, model: &str, started_at: Instant) {
 }
 
 fn seed_tester_task(app: &mut App, model: &str, started_at: Instant) {
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "tester".to_owned(),
-            description: "Run cargo test -p ox-tui render::ui".to_owned(),
-            profile: Some("tester".to_owned()),
-            model: model.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: ox_core::client::Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
+    spawn_running_teammate(
+        app,
+        TeammateSeed {
+            name: "tester",
+            description: "Run cargo test -p ox-tui render::ui",
+            profile: Some("tester"),
+            model,
             turns: 1,
-            session_id: Some("s-sub-tester".to_owned()),
-        }),
-        started_at,
-    );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "tester".to_owned(),
-            event: AgentEvent::ToolCallStart {
-                id: "test_bash_1".to_owned(),
-                name: "bash".to_owned(),
-                arguments: json!({ "command": "cargo test -p ox-tui render::ui" }),
-                summary: Some("cargo test -p ox-tui render::ui".to_owned()),
-            },
+            session_id: "s-sub-tester",
         },
         started_at,
     );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "tester".to_owned(),
-            event: AgentEvent::ToolResult {
-                call_id: "test_bash_1".to_owned(),
-                name: "bash".to_owned(),
-                content: "test result: ok. 42 passed; 0 failed".to_owned(),
-                is_error: false,
-                display: serde_json::to_value(
-                    ToolDisplay::default()
-                        .with_summary("cargo test -p ox-tui render::ui")
-                        .with_preview("42 passed")
-                        .with_block(DisplayBlock::Text {
-                            title: None,
-                            content: "test result: ok. 42 passed; 0 failed".to_owned(),
-                            is_error: false,
-                            truncated: false,
-                            omitted_lines: None,
-                        }),
-                )
-                .ok(),
-            },
+    apply_teammate_tool_call(
+        app,
+        "tester",
+        TeammateToolCall {
+            call_id: "test_bash_1",
+            tool_name: "bash",
+            arguments: json!({ "command": "cargo test -p ox-tui render::ui" }),
+            summary: "cargo test -p ox-tui render::ui",
+            content: "test result: ok. 42 passed; 0 failed",
+            display: ToolDisplay::default()
+                .with_summary("cargo test -p ox-tui render::ui")
+                .with_preview("42 passed")
+                .with_block(DisplayBlock::Text {
+                    title: None,
+                    content: "test result: ok. 42 passed; 0 failed".to_owned(),
+                    is_error: false,
+                    truncated: false,
+                    omitted_lines: None,
+                }),
         },
         started_at,
     );

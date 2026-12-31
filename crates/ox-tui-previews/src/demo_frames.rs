@@ -10,7 +10,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason, SessionMode, SteeringMessage};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::Message;
 use ox_core::session::{SessionStore, SessionSummary};
-use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+use ox_core::subagent::{TeamEvent, TeammateState};
 use ox_daemon::DaemonSessionInfo;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::App;
@@ -19,22 +19,28 @@ use ox_tui::preview_support::{
 };
 use serde_json::json;
 
-use crate::animated::{AnimatedPreview, FrameRecorder};
+use crate::animated::{
+    AnimatedPreview, FrameRecorder, TeammateSeed, TeammateToolCall, apply_teammate_tool_call,
+    spawn_running_teammate,
+};
 use crate::preview_scenes::{
-    CONTEXT_TOKENS_26_PCT, PREVIEW_RESUME_NOW_MS, base_app, mocha_canvas, mocha_theme,
-    open_preview_stats,
+    CONTEXT_TOKENS_26_PCT, PREVIEW_COLS, PREVIEW_RESUME_NOW_MS, apply_completed_turn, base_app,
+    mocha_canvas, mocha_theme, open_preview_stats,
 };
 use crate::{
     SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
 };
 
-const COLS: u16 = 104;
 const ROWS: u16 = 30;
 const DEMO_ZOOM: u8 = 4;
 
+const RESUMED_USER_PROMPT: &str =
+    "Investigate hung plugin RPC calls in crates/ox-core/src/plugin.rs.";
+const RESUMED_ASSISTANT_REPLY: &str = "`transport.request(req)` awaits without a deadline; wrapping it in `tokio::time::timeout` and mapping `Elapsed` to `PluginError::Timeout` bounds every call.";
+
 #[must_use]
 pub fn render_demo_preview() -> AnimatedPreview {
-    let mut recorder = FrameRecorder::new(COLS, ROWS, "ox - oxide-code", mocha_canvas());
+    let mut recorder = FrameRecorder::new(PREVIEW_COLS, ROWS, "ox - oxide-code", mocha_canvas());
     let store = build_demo_session_store();
     let mut app = base_app(mocha_theme(), false)
         .with_permission_classifier(true)
@@ -74,10 +80,8 @@ fn build_demo_session_store() -> Arc<Mutex<SessionStore>> {
         )
         .expect("create rpc timeout session");
     for msg in [
-        Message::user("Investigate hung plugin RPC calls in crates/ox-core/src/plugin.rs."),
-        Message::assistant(
-            "`transport.request(req)` awaits without a deadline; wrapping it in `tokio::time::timeout` and mapping `Elapsed` to `PluginError::Timeout` bounds every call.",
-        ),
+        Message::user(RESUMED_USER_PROMPT),
+        Message::assistant(RESUMED_ASSISTANT_REPLY),
     ] {
         guard
             .append_message("s-rpc-timeout", &msg)
@@ -120,6 +124,30 @@ fn build_demo_session_store() -> Arc<Mutex<SessionStore>> {
 
     drop(guard);
     store
+}
+
+fn record_act_1_daemon_resume(app: &mut App, recorder: &mut FrameRecorder) {
+    app.open_resume_picker(demo_resume_summaries(PREVIEW_RESUME_NOW_MS));
+    app.merge_daemon_sessions(demo_live_daemon_sessions());
+    recorder.capture(app, 1_800);
+
+    // Toggle all-projects scope to reveal live daemon sessions across repositories.
+    _ = app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    recorder.capture(app, 2_000);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    recorder.capture(app, 1_400);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    recorder.capture(app, 1_000);
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    apply_completed_turn(
+        app,
+        RESUMED_USER_PROMPT,
+        RESUMED_ASSISTANT_REPLY,
+        CONTEXT_TOKENS_26_PCT,
+    );
 }
 
 fn demo_resume_summaries(now: i64) -> Vec<SessionSummary> {
@@ -222,33 +250,8 @@ fn demo_live_daemon_sessions() -> Vec<DaemonSessionInfo> {
     ]
 }
 
-fn record_act_1_daemon_resume(app: &mut App, recorder: &mut FrameRecorder) {
-    app.open_resume_picker(demo_resume_summaries(PREVIEW_RESUME_NOW_MS));
-    app.merge_daemon_sessions(demo_live_daemon_sessions());
-    recorder.capture(app, 1_000);
-
-    // Toggle all-projects scope to reveal live daemon sessions across repositories.
-    _ = app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    recorder.capture(app, 1_150);
-
-    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    recorder.capture(app, 800);
-
-    _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    recorder.capture(app, 800);
-
-    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-}
-
 fn record_act_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: CONTEXT_TOKENS_26_PCT,
-        output_tokens: 0,
-        reasoning_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-    }));
-    recorder.capture(app, 500);
+    recorder.capture(app, 1_200);
 
     type_input(app, recorder, "", "Guard @crates/ox-core/", None);
 
@@ -261,25 +264,17 @@ fn record_act_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) 
         selected: 0,
         scroll_offset: Cell::new(0),
     }));
-    recorder.capture(app, 600);
+    recorder.capture(app, 900);
 
-    app.set_active_trigger(Some(ActiveTrigger {
-        prefix: '@',
-        start_byte: 6,
-        end_byte: 22,
-        query: "crates/ox-core/".to_owned(),
-        candidates: file_trigger_candidates(),
-        selected: 1,
-        scroll_offset: Cell::new(0),
-    }));
-    recorder.capture(app, 650);
+    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    recorder.capture(app, 950);
 
     let completed = "Guard @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
-    recorder.capture(app, 300);
+    recorder.capture(app, 450);
 
-    type_input(app, recorder, completed, " timeout + run tests", Some(240));
+    type_input(app, recorder, completed, " timeout + run tests", Some(450));
 }
 
 fn record_act_3_tools_diff_and_permission(
@@ -292,16 +287,15 @@ fn record_act_3_tools_diff_and_permission(
         "Guard @crates/ox-core/src/plugin.rs timeout + run tests".to_owned(),
         Vec::new(),
     );
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "Loading rust skill, patching plugin.rs.".to_owned(),
     ));
-    recorder.capture_animated(app, 600, elapsed_ms);
+    recorder.capture_animated(app, 840, elapsed_ms);
 
     for call in act_3_tool_calls() {
-        let expand_result = call.name == "edit";
-        record_demo_tool_call(app, recorder, elapsed_ms, call, expand_result);
+        record_demo_tool_call(app, recorder, elapsed_ms, call);
     }
 }
 
@@ -314,6 +308,7 @@ struct DemoToolCall<'a> {
     display: ToolDisplay,
     running_ms: u32,
     result_ms: u32,
+    expand_result: bool,
     permission_session_rule: Option<&'a str>,
 }
 
@@ -334,8 +329,9 @@ fn act_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 360,
-            result_ms: 480,
+            running_ms: 480,
+            result_ms: 600,
+            expand_result: false,
             permission_session_rule: None,
         },
         DemoToolCall {
@@ -355,8 +351,9 @@ fn act_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 360,
-            result_ms: 480,
+            running_ms: 480,
+            result_ms: 600,
+            expand_result: false,
             permission_session_rule: None,
         },
         DemoToolCall {
@@ -397,8 +394,9 @@ fn act_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 480,
-            result_ms: 1_080,
+            running_ms: 600,
+            result_ms: 2_040,
+            expand_result: true,
             permission_session_rule: None,
         },
         demo_bash_tool_call(),
@@ -426,8 +424,9 @@ fn demo_bash_tool_call() -> DemoToolCall<'static> {
                 truncated: false,
                 omitted_lines: None,
             }),
-        running_ms: 360,
-        result_ms: 360,
+        running_ms: 600,
+        result_ms: 720,
+        expand_result: false,
         permission_session_rule: Some("bash: cargo test"),
     }
 }
@@ -437,7 +436,6 @@ fn record_demo_tool_call(
     recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
     call: DemoToolCall<'_>,
-    expand_result: bool,
 ) {
     let args_json = call.arguments.to_string();
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -448,7 +446,7 @@ fn record_demo_tool_call(
     });
 
     if let Some(session_rule) = call.permission_session_rule {
-        recorder.capture_animated(app, 240, elapsed_ms);
+        recorder.capture_animated(app, 360, elapsed_ms);
         let name = call.name;
         app.open_overlay(Overlay::permission(
             "Permission Required",
@@ -460,11 +458,11 @@ fn record_demo_tool_call(
             true,
             Some(session_rule.to_owned()),
         ));
-        recorder.capture_animated(app, 840, elapsed_ms);
+        recorder.capture_animated(app, 1_440, elapsed_ms);
 
         // Move from default `[y] Allow once` to `[a] Allow in this session`.
         _ = app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        recorder.capture_animated(app, 600, elapsed_ms);
+        recorder.capture_animated(app, 1_800, elapsed_ms);
 
         _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     }
@@ -478,11 +476,11 @@ fn record_demo_tool_call(
         is_error: false,
         display: serde_json::to_value(call.display).ok(),
     });
-    if expand_result {
+    if call.expand_result {
         app.set_expanded(true);
     }
     recorder.capture_animated(app, call.result_ms, elapsed_ms);
-    if expand_result {
+    if call.expand_result {
         app.set_expanded(false);
     }
 }
@@ -495,7 +493,7 @@ fn record_act_4_steering_and_subagents(
     app.set_daemon_pending_steering(vec![SteeringMessage::text(
         "Also audit diff & run clippy in parallel",
     )]);
-    recorder.capture_animated(app, 960, elapsed_ms);
+    recorder.capture_animated(app, 1_200, elapsed_ms);
 
     let origin = Instant::now();
     let now = origin + Duration::from_secs(18);
@@ -505,17 +503,18 @@ fn record_act_4_steering_and_subagents(
 
     seed_demo_reviewer(app, reviewer_model, origin + Duration::from_secs(4));
     seed_demo_tester(app, tester_model, origin + Duration::from_secs(7));
-    recorder.capture_animated(app, 1_200, elapsed_ms);
+    recorder.capture_animated(app, 2_040, elapsed_ms);
+    recorder.mark_poster();
 
     app.set_daemon_pending_steering(Vec::new());
     _ = app.focus_task_strip();
-    recorder.capture_animated(app, 480, elapsed_ms);
+    recorder.capture_animated(app, 600, elapsed_ms);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    recorder.capture_animated(app, 1_440, elapsed_ms);
+    recorder.capture_animated(app, 2_160, elapsed_ms);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    recorder.capture_animated(app, 600, elapsed_ms);
+    recorder.capture_animated(app, 720, elapsed_ms);
 
     app.apply_team_event_at(
         TeamEvent::StateChanged {
@@ -537,66 +536,47 @@ fn record_act_4_steering_and_subagents(
         },
         now,
     );
-    recorder.capture_animated(app, 840, elapsed_ms);
+    recorder.capture_animated(app, 960, elapsed_ms);
 }
 
 fn seed_demo_reviewer(app: &mut App, model: &str, started_at: Instant) {
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "reviewer".to_owned(),
-            description: "Audit plugin.rs timeout diff".to_owned(),
-            profile: Some("reviewer".to_owned()),
-            model: model.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
+    spawn_running_teammate(
+        app,
+        TeammateSeed {
+            name: "reviewer",
+            description: "Audit plugin.rs timeout diff",
+            profile: Some("reviewer"),
+            model,
             turns: 2,
-            session_id: Some("s-sub-reviewer".to_owned()),
-        }),
-        started_at,
-    );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "reviewer".to_owned(),
-            event: AgentEvent::ToolCallStart {
-                id: "demo_rev_read".to_owned(),
-                name: "read".to_owned(),
-                arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
-                summary: Some("crates/ox-core/src/plugin.rs".to_owned()),
-            },
+            session_id: "s-sub-reviewer",
         },
         started_at,
     );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "reviewer".to_owned(),
-            event: AgentEvent::ToolResult {
-                call_id: "demo_rev_read".to_owned(),
-                name: "read".to_owned(),
-                content: "Checked PluginError::Timeout mapping and cancellation safety.".to_owned(),
-                is_error: false,
-                display: serde_json::to_value(
-                    ToolDisplay::default()
-                        .with_summary("crates/ox-core/src/plugin.rs")
-                        .with_preview("128 lines")
-                        .with_block(DisplayBlock::Code {
-                            lang: Some("rs".to_owned()),
-                            title: None,
-                            start_line: Some(82),
-                            content: indoc! {"
-                                let resp = tokio::time::timeout(self.timeout, transport.request(req))
-                                    .await
-                                    .map_err(|_| PluginError::Timeout(self.timeout))??;"
-                            }
-                            .to_owned(),
-                            truncated: false,
-                            omitted_lines: None,
-                        }),
-                )
-                .ok(),
-            },
+    apply_teammate_tool_call(
+        app,
+        "reviewer",
+        TeammateToolCall {
+            call_id: "demo_rev_read",
+            tool_name: "read",
+            arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
+            summary: "crates/ox-core/src/plugin.rs",
+            content: "Checked PluginError::Timeout mapping and cancellation safety.",
+            display: ToolDisplay::default()
+                .with_summary("crates/ox-core/src/plugin.rs")
+                .with_preview("128 lines")
+                .with_block(DisplayBlock::Code {
+                    lang: Some("rs".to_owned()),
+                    title: None,
+                    start_line: Some(82),
+                    content: indoc! {"
+                        let resp = tokio::time::timeout(self.timeout, transport.request(req))
+                            .await
+                            .map_err(|_| PluginError::Timeout(self.timeout))??;"
+                    }
+                    .to_owned(),
+                    truncated: false,
+                    omitted_lines: None,
+                }),
         },
         started_at,
     );
@@ -613,59 +593,39 @@ fn seed_demo_reviewer(app: &mut App, model: &str, started_at: Instant) {
 }
 
 fn seed_demo_tester(app: &mut App, model: &str, started_at: Instant) {
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "tester".to_owned(),
-            description: "Run cargo clippy -p ox-core --all-targets".to_owned(),
-            profile: Some("tester".to_owned()),
-            model: model.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
+    spawn_running_teammate(
+        app,
+        TeammateSeed {
+            name: "tester",
+            description: "Run cargo clippy -p ox-core --all-targets",
+            profile: Some("tester"),
+            model,
             turns: 1,
-            session_id: Some("s-sub-tester".to_owned()),
-        }),
-        started_at,
-    );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "tester".to_owned(),
-            event: AgentEvent::ToolCallStart {
-                id: "demo_test_clippy".to_owned(),
-                name: "bash".to_owned(),
-                arguments: json!({
-                    "command": "cargo clippy -p ox-core --all-targets -- -D warnings"
-                }),
-                summary: Some("cargo clippy -p ox-core --all-targets -- -D warnings".to_owned()),
-            },
+            session_id: "s-sub-tester",
         },
         started_at,
     );
-    app.apply_team_event_at(
-        TeamEvent::AgentEvent {
-            name: "tester".to_owned(),
-            event: AgentEvent::ToolResult {
-                call_id: "demo_test_clippy".to_owned(),
-                name: "bash".to_owned(),
-                content: "Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.42s"
-                    .to_owned(),
-                is_error: false,
-                display: serde_json::to_value(
-                    ToolDisplay::default()
-                        .with_summary("cargo clippy -p ox-core --all-targets -- -D warnings")
-                        .with_preview("0 warnings")
-                        .with_block(DisplayBlock::Text {
-                            title: None,
-                            content: "Finished `dev` profile: 0 warnings".to_owned(),
-                            is_error: false,
-                            truncated: false,
-                            omitted_lines: None,
-                        }),
-                )
-                .ok(),
-            },
+    apply_teammate_tool_call(
+        app,
+        "tester",
+        TeammateToolCall {
+            call_id: "demo_test_clippy",
+            tool_name: "bash",
+            arguments: json!({
+                "command": "cargo clippy -p ox-core --all-targets -- -D warnings"
+            }),
+            summary: "cargo clippy -p ox-core --all-targets -- -D warnings",
+            content: "Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.42s",
+            display: ToolDisplay::default()
+                .with_summary("cargo clippy -p ox-core --all-targets -- -D warnings")
+                .with_preview("0 warnings")
+                .with_block(DisplayBlock::Text {
+                    title: None,
+                    content: "Finished `dev` profile: 0 warnings".to_owned(),
+                    is_error: false,
+                    truncated: false,
+                    omitted_lines: None,
+                }),
         },
         started_at,
     );
@@ -680,12 +640,12 @@ fn record_act_5_completion_and_diff_pane(
         "- Wrapped `transport.request` in `tokio::time::timeout` → `PluginError::Timeout`\n"
             .to_owned(),
     ));
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- `plugin::tests::timeout_returns_error` ok · `reviewer` & `tester` green\n".to_owned(),
     ));
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 64_000,
@@ -700,11 +660,11 @@ fn record_act_5_completion_and_diff_pane(
         turns: 1,
         messages,
     });
-    recorder.capture(app, 600);
+    recorder.capture(app, 1_800);
 
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(demo_diff_snapshot());
-    recorder.capture(app, 1_650);
+    recorder.capture(app, 2_400);
 
     app.close_diff_pane();
 
@@ -718,7 +678,7 @@ fn record_act_5_completion_and_diff_pane(
         _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
     _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    recorder.capture(app, 450);
+    recorder.capture(app, 600);
 
     app.apply_side_chat_event(AgentEvent::TextDelta(
         "No: `PluginError::Timeout` surfaces directly so callers control retries without polluting the main transcript."
@@ -729,10 +689,10 @@ fn record_act_5_completion_and_diff_pane(
         turns: 1,
         messages: Vec::new(),
     });
-    recorder.capture(app, 1_500);
+    recorder.capture(app, 2_600);
 
     _ = app.close_side_chat();
-    recorder.capture(app, 200);
+    recorder.capture(app, 300);
 }
 
 fn demo_diff_snapshot() -> DiffSnapshot {
@@ -789,18 +749,18 @@ fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
         selected: 1,
         scroll_offset: Cell::new(0),
     }));
-    recorder.capture(app, 450);
+    recorder.capture(app, 900);
 
     app.set_active_trigger(None);
     app.set_input("/stats:stats".to_owned());
-    recorder.capture(app, 300);
+    recorder.capture(app, 500);
 
     app.set_input(String::new());
-    open_preview_stats(app, (COLS, ROWS));
-    recorder.capture(app, 1_600);
+    open_preview_stats(app, (PREVIEW_COLS, ROWS));
+    recorder.capture(app, 2_800);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE));
-    recorder.capture(app, 1_600);
+    recorder.capture(app, 2_600);
 }
 
 fn type_input(
@@ -828,22 +788,22 @@ fn type_input(
 
 fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
     // Deterministic rhythm offsets avoid metronomic pacing while keeping frames reproducible.
-    const RHYTHM_MS: [i32; 12] = [-4, 3, -2, 5, -3, 2, 4, -5, 2, -2, 4, -3];
+    const RHYTHM_MS: [i32; 12] = [-8, 6, -5, 9, -6, 4, 8, -9, 5, -4, 7, -6];
 
     let base: i32 = match ch {
-        ' ' => 34,
-        '/' | '@' => 42,
-        '.' | '-' | '_' => 28,
-        _ if ch.is_ascii_uppercase() => 28,
-        _ => 22,
+        ' ' => 84,
+        '/' | '@' => 92,
+        '.' | '-' | '_' => 74,
+        _ if ch.is_ascii_uppercase() => 76,
+        _ => 64,
     };
     let word_onset = if matches!(prev, Some(' ' | '/' | '@')) {
-        6
+        12
     } else {
         0
     };
     let jitter = RHYTHM_MS[index % RHYTHM_MS.len()];
-    u32::try_from((base + word_onset + jitter).max(18)).expect("clamped delay is positive")
+    u32::try_from((base + word_onset + jitter).max(46)).expect("clamped delay is positive")
 }
 
 fn file_trigger_candidates() -> Vec<TriggerCandidate> {
