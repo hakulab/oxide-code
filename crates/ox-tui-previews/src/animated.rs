@@ -94,13 +94,6 @@ impl AnimatedPreviews {
         }
         out
     }
-
-    #[must_use]
-    pub fn get(&self, rel_stem: &str) -> Option<&AnimatedPreview> {
-        self.previews
-            .iter()
-            .find(|preview| preview.rel_stem == rel_stem)
-    }
 }
 
 pub(crate) struct FrameRecorder {

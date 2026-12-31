@@ -1323,54 +1323,9 @@ async fn enqueue_prompt_hydrates_stopped_session_persists_turn_and_auto_closes()
 
 #[tokio::test]
 async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_attaches_mid_turn() {
-    let dir = TempDir::new().expect("tempdir");
-    let workdir = dir.path().join("project");
-    std::fs::create_dir_all(&workdir).expect("create project dir");
-    let db_path = dir.path().join("sessions.db");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open(&db_path).expect("open session store"),
-    ));
-
     let session_id = "hydrated-promoted";
-    lock_unpoisoned(&store)
-        .create_session(
-            session_id,
-            "Promoted session",
-            TEST_MODEL,
-            &workdir.display().to_string(),
-        )
-        .expect("create session");
-
-    let first_entered = Arc::new(Notify::new());
-    let first_release = Arc::new(Notify::new());
-    let mut cfg = SessionHostConfig::daemon(1024 * 1024);
-    cfg.session_store = Some(Arc::clone(&store));
-    let host = SessionHost::new(
-        cfg,
-        enqueue_test_factory(
-            workdir.clone(),
-            Arc::clone(&first_entered),
-            Arc::clone(&first_release),
-        ),
-    );
-
-    let entered_wait = first_entered.notified();
-    tokio::pin!(entered_wait);
-    entered_wait.as_mut().enable();
-
-    assert_eq!(
-        host.enqueue_prompt(
-            session_id,
-            "scheduled wake".to_owned(),
-            Some("schedule:schedule-1".to_owned()),
-            true,
-            true,
-        )
-        .await,
-        EnqueueDelivery::StartedTurn
-    );
-    entered_wait.await;
-    assert_eq!(host.live_session_count(), 1);
+    let (_dir, store, host, first_release) =
+        setup_hydrated_session_host(session_id, "Promoted session").await;
 
     // Attach a client mid-turn, then detach before the turn finishes. Promotion must persist so
     // the session stays live after the turn completes.
@@ -1393,21 +1348,17 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
 
     first_release.notify_one();
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let live = host.list_live_sessions(None);
-        if live.len() == 1
-            && live[0].session_id == session_id
-            && live[0].state == crate::client_router::SessionActivityState::Idle
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for promoted hydrated session to settle idle"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    wait_until_host(
+        Duration::from_secs(5),
+        "timed out waiting for promoted hydrated session to settle idle",
+        || {
+            let live = host.list_live_sessions(None);
+            live.len() == 1
+                && live[0].session_id == session_id
+                && live[0].state == crate::client_router::SessionActivityState::Idle
+        },
+    )
+    .await;
     assert_eq!(host.live_session_count(), 1);
 
     // Sending a follow-up prompt reuses the same promoted worker without re-hydrating.
@@ -1431,7 +1382,7 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
 #[tokio::test]
 async fn failed_attach_to_hydrated_session_preserves_auto_close() {
     let session_id = "hydrated-failed-attach";
-    let (_dir, host, first_release) =
+    let (_dir, _store, host, first_release) =
         setup_hydrated_session_host(session_id, "Failed attach session").await;
 
     // Drop the receiver so the outbound writer is closed and `attach_client` fails during replay.
@@ -1470,7 +1421,7 @@ async fn failed_attach_to_hydrated_session_preserves_auto_close() {
 async fn hydrated_turn_completing_during_suspended_attach_stays_pinned_then_auto_closes_on_failure()
 {
     let session_id = "hydrated-suspended-attach";
-    let (_dir, host, first_release) =
+    let (_dir, _store, host, first_release) =
         setup_hydrated_session_host(session_id, "Suspended attach session").await;
 
     // Pre-fill a capacity-1 outbound writer so `attach_client` acquires `AttachPin` and suspends
@@ -1547,7 +1498,12 @@ async fn hydrated_turn_completing_during_suspended_attach_stays_pinned_then_auto
 async fn setup_hydrated_session_host(
     session_id: &str,
     title: &str,
-) -> (TempDir, Arc<SessionHost>, Arc<Notify>) {
+) -> (
+    TempDir,
+    Arc<Mutex<SessionStore>>,
+    Arc<SessionHost>,
+    Arc<Notify>,
+) {
     let dir = TempDir::new().expect("tempdir");
     let workdir = dir.path().join("project");
     std::fs::create_dir_all(&workdir).expect("create project dir");
@@ -1567,7 +1523,7 @@ async fn setup_hydrated_session_host(
     let first_entered = Arc::new(Notify::new());
     let first_release = Arc::new(Notify::new());
     let mut cfg = SessionHostConfig::daemon(1024 * 1024);
-    cfg.session_store = Some(store);
+    cfg.session_store = Some(Arc::clone(&store));
     let host = SessionHost::new(
         cfg,
         enqueue_test_factory(
@@ -1594,7 +1550,7 @@ async fn setup_hydrated_session_host(
     );
     entered_wait.await;
     assert_eq!(host.live_session_count(), 1);
-    (dir, host, first_release)
+    (dir, store, host, first_release)
 }
 
 async fn wait_until_host(timeout: Duration, message: &str, mut predicate: impl FnMut() -> bool) {

@@ -3314,45 +3314,6 @@ fn floating_overlays_and_completion_adapt_to_custom_layout_slot_orders() {
 }
 
 #[test]
-fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_queue() {
-    let mut app = test_app();
-    app.submit_user_message("initial".into(), Vec::new());
-    app.set_turn_started_at(None);
-    let (tx, mut rx) = steering_channel();
-    tx.send(SteeringMessage::text("follow up"), SteeringMode::Queue)
-        .expect("queue steering");
-    app.set_active_steering(Some(tx));
-
-    let buf = render_buffer(&app, 80, 14);
-    let (_, status_y) = find_text(&buf, "Thinking...");
-    let (_, queued_y) = find_text(&buf, "↳ Queued: follow up");
-    let status_row = row_text(&buf, status_y);
-    let queued_row = row_text(&buf, queued_y);
-    assert!(
-        status_row.trim_end().ends_with("Esc send now"),
-        "expected right-aligned interrupt hint on SystemStatusRow: {status_row:?}"
-    );
-    assert!(
-        !queued_row.contains("Esc send now"),
-        "queued row should not duplicate interrupt hint: {queued_row:?}"
-    );
-    assert_eq!(
-        queued_y,
-        status_y + 1,
-        "queued steering row should sit directly below SystemStatusRow"
-    );
-
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
-        None
-    );
-    assert_eq!(
-        rx.try_recv(),
-        Some((SteeringMessage::text("follow up"), SteeringMode::Interrupt))
-    );
-}
-
-#[test]
 fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt() {
     let setup = |app: &mut App| {
         app.submit_user_message("initial".into(), Vec::new());
@@ -3367,10 +3328,21 @@ fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt(
     setup(&mut default_app);
     let default_buf = render_buffer(&default_app, 80, 14);
     let (_, default_y) = find_text(&default_buf, "Thinking...");
+    let (_, queued_y) = find_text(&default_buf, "↳ Queued: follow up");
     let default_row = row_text(&default_buf, default_y);
+    let queued_row = row_text(&default_buf, queued_y);
     assert!(
         default_row.trim_end().ends_with("Esc send now"),
         "default hint should show Esc send now: {default_row:?}"
+    );
+    assert!(
+        !queued_row.contains("Esc send now"),
+        "queued row should not duplicate interrupt hint: {queued_row:?}"
+    );
+    assert_eq!(
+        queued_y,
+        default_y + 1,
+        "queued steering row should sit directly below SystemStatusRow"
     );
 
     // Drafting switches the hint to the steer-interrupt binding so it advertises draft submission.
@@ -3469,6 +3441,21 @@ fn esc_promotes_queued_steering_only_when_busy_empty_without_overlay() {
         rx.try_recv(),
         Some((
             SteeringMessage::text("queued item"),
+            SteeringMode::Interrupt
+        ))
+    );
+
+    // Ctrl+Enter on an empty composer also promotes queued steering.
+    tx.send(SteeringMessage::text("queued again"), SteeringMode::Queue)
+        .expect("re-queue steering");
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+        None
+    );
+    assert_eq!(
+        rx.try_recv(),
+        Some((
+            SteeringMessage::text("queued again"),
             SteeringMode::Interrupt
         ))
     );
