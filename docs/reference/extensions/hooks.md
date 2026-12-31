@@ -56,7 +56,7 @@ config:
     wrappingWidth: 190
 ---
 flowchart TD
-  Start(["Run Start"]) --> Cached(["Session already started?"])
+  Start(["Run Start"]) --> Cached("Session already started?")
   Cached -->|No| StartHook["SessionStart"] --> UPS("UserPromptSubmit")
   Cached -->|Yes| UPS
   UPS -->|Block| SE(["SessionEnd → Run Done"])

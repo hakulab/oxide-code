@@ -27,7 +27,7 @@ sequenceDiagram
     Host-->>Plugin: JSON-RPC result or error
   end
   opt Caller cancels in-flight request
-    Host-->>Plugin: $/cancelRequest (id)
+    Host--)Plugin: $/cancelRequest (id)
   end
   Plugin-->>Host: JSON-RPC result or -32800 RequestCancelled
   Host->>Plugin: shutdown

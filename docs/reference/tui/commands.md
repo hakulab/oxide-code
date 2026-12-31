@@ -78,7 +78,7 @@ Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from 
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume`. See [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts:
+Open the fullscreen searchable session picker with `/resume`. See [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts.
 
 - **Tree view**: Browse saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects.
 - **Live daemon sessions**: In daemon mode, `/resume` also fetches live hosted sessions from `ox daemon` (including ephemeral sessions not yet in SQLite) with live running, permission, and active badges.

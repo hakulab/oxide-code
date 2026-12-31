@@ -47,7 +47,7 @@ flowchart TD
   Policy -->|Deny| Deny(["Deny"])
   Policy -->|Ask| ForcedInteractive("Interactive?")
   ForcedInteractive -->|No| FailClosed
-  ForcedInteractive -->|Yes| ForcedPrompt["Prompt user once"]
+  ForcedInteractive -->|Yes| ForcedPrompt["Prompt user, uncached"]
   Policy -->|None| Cache("Session permission cache")
   Cache -->|Allow| Allow
   Cache -->|Deny| Deny

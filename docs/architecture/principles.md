@@ -22,7 +22,7 @@ config:
 flowchart LR
   Frontends["Frontends<br/>ox-tui / ox-acp / ox run"] --> Core["ox-core<br/>Loop, wires, SQLite, hosts"]
   Core -. "NDJSON-RPC 2.0<br/>ox-protocol" .-> Plugins["Out-of-process plugins<br/>tools, mcp, compaction, guard, stats, memory"]
-  Plugins -. "opaque JSON<br/>ToolDisplay, PluginView" .-> Core
+  Plugins -. "opaque JSON<br/>ToolDisplay, PluginViewPayload" .-> Core
   Core -. "pass-through" .-> Frontends
 ```
 
