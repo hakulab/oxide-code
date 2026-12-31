@@ -14,6 +14,19 @@ use crate::sanitize_single_line_text;
 pub(in crate::app) const MAX_TASK_PREVIEW_ENTRIES: usize = 128;
 pub(in crate::app) const MAX_TASK_PREVIEW_BYTES: usize = 128 * 1024;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SubagentActivity {
+    #[default]
+    Idle,
+    Thinking,
+    RunningTool {
+        name: String,
+        detail: Option<String>,
+    },
+    Compacting,
+    WritingResponse,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskKind {
     Subagent {
@@ -22,7 +35,7 @@ pub enum TaskKind {
         lifecycle: SpawnLifecycle,
         turns: usize,
         session_id: Option<String>,
-        latest_assistant_line: Option<String>,
+        activity: SubagentActivity,
     },
     PluginTask {
         kind: String,
@@ -63,7 +76,7 @@ impl BackgroundTaskRecord {
                 lifecycle: snapshot.lifecycle,
                 turns: snapshot.turns,
                 session_id: snapshot.session_id,
-                latest_assistant_line: None,
+                activity: SubagentActivity::Idle,
             },
             state,
             started_at: now,
@@ -153,26 +166,17 @@ impl BackgroundTaskRecord {
         self.preview_bytes
     }
 
-    /// Active subagents prefer active tool > latest assistant line > `description`.
+    /// Active subagents format `description` with structured activity and turn count.
     /// Active plugin tasks prefer latest output line > `description`.
     #[must_use]
     pub fn live_summary(&self) -> Option<String> {
         match (&self.kind, &self.state) {
             (
                 TaskKind::Subagent {
-                    latest_assistant_line,
-                    ..
+                    turns, activity, ..
                 },
-                TaskState::Running(activity),
-            ) => {
-                if let Some(clean) = sanitize_single_line_text(activity) {
-                    return Some(clean);
-                }
-                if let Some(line) = latest_assistant_line {
-                    return Some(line.clone());
-                }
-                sanitize_single_line_text(&self.description)
-            }
+                TaskState::Running(_),
+            ) => format_subagent_live_summary(&self.description, activity, *turns),
 
             (TaskKind::PluginTask { .. }, TaskState::Running(_)) => {
                 if let Some(line) = latest_shell_output_line(&self.entries) {
@@ -193,31 +197,29 @@ impl BackgroundTaskRecord {
 
     pub(super) fn sync_subagent_activity(
         &mut self,
-        running_tool: Option<&str>,
+        activity: SubagentActivity,
+        turn_completed: bool,
         done_turns: Option<usize>,
     ) {
-        if let TaskState::Running(activity) = &mut self.state {
-            match running_tool {
-                Some(name) => name.clone_into(activity),
-                None => activity.clear(),
+        if let TaskState::Running(tool_label) = &mut self.state {
+            match &activity {
+                SubagentActivity::RunningTool { name, .. } => name.clone_into(tool_label),
+                _ => tool_label.clear(),
             }
         }
-        if let Some(turns) = done_turns
-            && let TaskKind::Subagent {
-                turns: cur_turns, ..
-            } = &mut self.kind
-        {
-            *cur_turns = (*cur_turns).max(turns);
-        }
-    }
-
-    pub(super) fn set_latest_assistant_line(&mut self, line: Option<String>) {
         if let TaskKind::Subagent {
-            latest_assistant_line,
+            turns: cur_turns,
+            activity: cur_activity,
             ..
         } = &mut self.kind
         {
-            *latest_assistant_line = line;
+            *cur_activity = activity;
+            if turn_completed {
+                *cur_turns = cur_turns.saturating_add(1);
+            }
+            if let Some(turns) = done_turns {
+                *cur_turns = (*cur_turns).max(turns);
+            }
         }
     }
 
@@ -234,11 +236,13 @@ impl BackgroundTaskRecord {
             model: cur_model,
             turns: cur_turns,
             session_id: cur_session_id,
+            activity: cur_activity,
             ..
         } = &mut self.kind
         {
             *cur_model = model;
             *cur_turns = turns;
+            *cur_activity = SubagentActivity::Idle;
             if session_id.is_some() {
                 *cur_session_id = session_id;
             }
@@ -369,6 +373,54 @@ pub fn format_elapsed_compact(duration: Duration) -> String {
     }
 }
 
+fn format_subagent_live_summary(
+    description: &str,
+    activity: &SubagentActivity,
+    turns: usize,
+) -> Option<String> {
+    let desc = sanitize_single_line_text(description);
+    let phase = match activity {
+        SubagentActivity::Idle => None,
+        SubagentActivity::Thinking => Some("Thinking...".to_owned()),
+        SubagentActivity::RunningTool { name, detail } => {
+            let clean_name = sanitize_single_line_text(name);
+            let clean_detail = detail.as_deref().and_then(sanitize_single_line_text);
+            match (clean_name, clean_detail) {
+                (Some(n), Some(d)) => Some(format!("{n}: {d}")),
+                (Some(n), None) => Some(n),
+                (None, Some(d)) => Some(d),
+                (None, None) => None,
+            }
+        }
+        SubagentActivity::Compacting => Some("Compacting...".to_owned()),
+        SubagentActivity::WritingResponse => Some("Writing response...".to_owned()),
+    };
+    let turn_label =
+        (turns > 0).then(|| format!("{turns} {}", crate::pluralize(turns, "turn", "turns")));
+
+    let mut meta_parts = Vec::new();
+    if let Some(phase_ref) = &phase {
+        meta_parts.push(phase_ref.as_str());
+    }
+    if let Some(turn_ref) = &turn_label {
+        meta_parts.push(turn_ref.as_str());
+    }
+
+    match desc {
+        Some(desc) if meta_parts.is_empty() => Some(desc),
+        Some(desc) => {
+            let meta = meta_parts.join(", ");
+            Some(format!("{desc} ({meta})"))
+        }
+        None => match (phase, turn_label) {
+            (Some(phase), Some(turn_label)) => Some(format!("{phase} ({turn_label})")),
+            (Some(phase), None) => Some(phase),
+            (None, Some(turn_label)) => Some(turn_label),
+            (None, None) => None,
+        },
+    }
+}
+
 fn map_teammate_state(state: TeammateState) -> TaskState {
     match state {
         TeammateState::Running => TaskState::Running(String::new()),
@@ -386,7 +438,7 @@ fn latest_shell_output_line(entries: &[TranscriptEntry]) -> Option<String> {
     })
 }
 
-pub(super) fn last_non_empty_line(text: &str) -> Option<String> {
+fn last_non_empty_line(text: &str) -> Option<String> {
     text.lines().rev().find_map(sanitize_single_line_text)
 }
 

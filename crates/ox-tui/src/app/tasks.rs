@@ -11,8 +11,7 @@ use ox_core::agent::AgentEvent;
 use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{TeamEvent, TeammateSnapshot, TeammateState};
 
-use self::record::last_non_empty_line;
-pub use self::record::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
+pub use self::record::{BackgroundTaskRecord, SubagentActivity, TaskKind, format_elapsed_compact};
 #[cfg(test)]
 pub(super) use self::record::{MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES};
 pub(super) use self::strip::BackgroundTaskStripState;
@@ -24,9 +23,10 @@ use super::events::{
 };
 use super::{
     App, AppAction, AppStatus, FocusTarget, NormalFocus, SessionTarget, SessionViewState, TaskId,
-    TaskState, TranscriptEntry, UserMessage, with_session_store,
+    TaskState, ToolCallStatus, TranscriptEntry, UserMessage, with_session_store,
 };
 use crate::input::dismiss::DismissPolicy;
+use crate::sanitize_single_line_text;
 
 impl App {
     #[must_use]
@@ -114,24 +114,17 @@ impl App {
 
             TeamEvent::AgentEvent { name, event } => {
                 let target = SessionTarget::Subagent(name.clone());
-                let refresh_summary =
-                    matches!(event, AgentEvent::TextDelta(_) | AgentEvent::Done { .. });
+                let turn_completed = matches!(event, AgentEvent::TurnUsage(_));
                 let done_turns = match &event {
                     AgentEvent::Done { turns, .. } => Some(*turns),
                     _ => None,
                 };
                 self.apply_agent_event_for(&target, event);
                 if let Some(session) = self.sessions.get(&target) {
-                    let running_tool = match session.status() {
-                        AppStatus::RunningTool(tool) => Some(tool.as_str()),
-                        _ => None,
-                    };
+                    let activity =
+                        derive_subagent_activity(session.status(), &session.transcript.entries);
                     self.tasks
-                        .sync_subagent_activity(&name, running_tool, done_turns);
-                    if refresh_summary {
-                        let line = latest_assistant_line(&session.transcript.entries);
-                        self.tasks.set_subagent_latest_assistant_line(&name, line);
-                    }
+                        .sync_subagent_activity(&name, activity, turn_completed, done_turns);
                 }
             }
 
@@ -503,11 +496,35 @@ const fn is_teammate_finished(state: &TeammateState) -> bool {
     )
 }
 
-fn latest_assistant_line(entries: &[TranscriptEntry]) -> Option<String> {
-    entries.iter().rev().find_map(|entry| match entry {
-        TranscriptEntry::Assistant(text) => last_non_empty_line(text),
-        _ => None,
-    })
+fn derive_subagent_activity(status: &AppStatus, entries: &[TranscriptEntry]) -> SubagentActivity {
+    match status {
+        AppStatus::Idle => SubagentActivity::Idle,
+        AppStatus::Thinking => SubagentActivity::Thinking,
+        AppStatus::Streaming => SubagentActivity::WritingResponse,
+        AppStatus::Compacting { .. } => SubagentActivity::Compacting,
+        AppStatus::RunningTool(fallback) => {
+            let (name, detail) = entries
+                .iter()
+                .rev()
+                .find_map(|entry| match entry {
+                    TranscriptEntry::ToolCall {
+                        name,
+                        summary,
+                        status: ToolCallStatus::Running(progress),
+                        ..
+                    } => {
+                        let detail = progress
+                            .as_deref()
+                            .and_then(sanitize_single_line_text)
+                            .or_else(|| summary.as_deref().and_then(sanitize_single_line_text));
+                        Some((name.clone(), detail))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| (fallback.clone(), None));
+            SubagentActivity::RunningTool { name, detail }
+        }
+    }
 }
 
 #[cfg(test)]

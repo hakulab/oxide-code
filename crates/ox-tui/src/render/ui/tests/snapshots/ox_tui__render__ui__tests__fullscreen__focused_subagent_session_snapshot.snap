@@ -13,7 +13,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-  ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
+  ⣾ reviewer · Test Display Model · Check diff for race conditions (Writing…  0s
   ▸ 1 completed
 
 === focused_subagent ===
@@ -29,7 +29,7 @@ Found no race conditions.
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Steer reviewer...
 ────────────────────────────────────────────────────────────────────────────────
-▸ ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
+▸ ⣾ reviewer · Test Display Model · Check diff for race conditions (Writing…  0s
   ▸ 1 completed
 
 === subagent_draft ===
@@ -45,5 +45,5 @@ Found no race conditions.
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Also check error paths
 ────────────────────────────────────────────────────────────────────────────────
-▸ ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
+▸ ⣾ reviewer · Test Display Model · Check diff for race conditions (Writing…  0s
   ▸ 1 completed

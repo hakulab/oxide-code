@@ -35,8 +35,8 @@ use crate::render::markdown::{
     render_markdown_incremental_with_anchors,
 };
 use crate::render::transcript_cache::{
-    CachedCodeBlockHit, RenderedCachedEntry, TranscriptCacheSync, TranscriptRenderCache,
-    TranscriptStyleView,
+    CachedCodeBlockHit, EntryRenderRequest, RenderedCachedEntry, TranscriptCacheSync,
+    TranscriptRenderCache, TranscriptStyleView,
 };
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::{Density, TuiConfig};
@@ -472,14 +472,11 @@ fn sync_transcript_cache<'a>(
             running_glyph,
             now: spec.now,
         },
-        |idx, entry, expanded, selected, rewind_file_count| {
+        |req| {
             render_entry_for_cache(
-                entry,
-                spec.entry_offset + idx,
-                expanded,
-                selected,
-                rewind_file_count,
-                &mut md_caches[idx],
+                req,
+                spec.entry_offset + req.idx,
+                &mut md_caches[req.idx],
                 base_ctx,
             )
         },
@@ -490,17 +487,15 @@ fn sync_transcript_cache<'a>(
 }
 
 fn render_entry_for_cache(
-    entry: &TranscriptEntry,
+    req: EntryRenderRequest<'_>,
     abs_idx: usize,
-    expanded: bool,
-    selected: bool,
-    rewind_file_count: usize,
     cache: &mut MarkdownCache,
     base_ctx: TranscriptCtx<'_>,
 ) -> RenderedCachedEntry {
     let entry_ctx = TranscriptCtx {
         render: RenderCtx {
-            expanded,
+            width: req.width,
+            expanded: req.expanded,
             ..base_ctx.render
         },
         ..base_ctx
@@ -510,26 +505,26 @@ fn render_entry_for_cache(
     let (toggleable, show_all_hit) = render_transcript_entry(
         &mut lines,
         &mut code_hits,
-        entry,
+        req.entry,
         abs_idx,
-        selected,
+        req.selected,
         cache,
         entry_ctx,
     );
-    if rewind_file_count > 0
+    if req.rewind_file_count > 0
         && let Some(mut tail_line) = lines.pop()
     {
-        let file_word = crate::pluralize(rewind_file_count, "file", "files");
-        let badge_style = if selected {
+        let count = req.rewind_file_count;
+        let file_word = crate::pluralize(count, "file", "files");
+        let badge_style = if req.selected {
             base_ctx.render.theme.overlay.selected
         } else {
             base_ctx.render.theme.chrome.muted
         };
-        tail_line.spans.push(Span::styled(
-            format!(" [{rewind_file_count} {file_word}]"),
-            badge_style,
-        ));
-        let options = WrapOptions::new(usize::from(base_ctx.render.width)).hanging_indent(true);
+        tail_line
+            .spans
+            .push(Span::styled(format!(" [{count} {file_word}]"), badge_style));
+        let options = WrapOptions::new(usize::from(req.width)).hanging_indent(true);
         lines.extend(wrap_owned_line(tail_line, &options));
     }
     RenderedCachedEntry {

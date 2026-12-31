@@ -4,7 +4,9 @@ use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::TEST_MODEL;
 
-use super::{App, MAX_FINISHED_TASKS, SessionTarget, TaskId, TaskKind, TranscriptEntry};
+use super::{
+    App, MAX_FINISHED_TASKS, SessionTarget, SubagentActivity, TaskId, TaskKind, TranscriptEntry,
+};
 use crate::app::{AppStatus, EntryViewerSource, FullscreenMode, TaskState};
 use crate::test_support::plugin_task_started;
 
@@ -234,7 +236,7 @@ fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_f
         );
         assert_eq!(
             app.tasks.records()[0].live_summary().as_deref(),
-            Some(expected_remaining),
+            Some(format!("audit crate ({expected_remaining})").as_str()),
             "case `{label}` live_summary after first ToolResult"
         );
         assert_eq!(
@@ -261,8 +263,8 @@ fn subagent_concurrent_tool_results_preserve_remaining_running_tool_until_last_f
         );
         assert_eq!(
             app.tasks.records()[0].live_summary().as_deref(),
-            Some("audit crate"),
-            "case `{label}` live_summary falls back to description after final ToolResult"
+            Some("audit crate (Thinking...)"),
+            "case `{label}` live_summary shows Thinking after final ToolResult"
         );
         assert_eq!(
             app.session(&target).expect("worker-1 session").status(),
@@ -344,6 +346,136 @@ fn subagent_sessions_resolve_model_display_name_on_spawn_and_state_change() {
             .model_display_name
             .as_deref(),
         Some("uncataloged-raw")
+    );
+}
+
+#[test]
+fn subagent_activity_lifecycle_tracks_phase_detail_and_turns() {
+    let mut app = spawn_running_subagent_with_tools("worker-life", "audit crate", &[]);
+    assert_eq!(
+        app.tasks.records()[0].live_summary().as_deref(),
+        Some("audit crate")
+    );
+
+    let steps: Vec<(AgentEvent, &str)> = vec![
+        (
+            AgentEvent::ToolCallStart {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({}),
+                summary: Some("src/lib.rs".into()),
+            },
+            "audit crate (read: src/lib.rs)",
+        ),
+        (
+            AgentEvent::ToolProgress {
+                call_id: "c1".into(),
+                name: "read".into(),
+                detail: "reading lines 1-50".into(),
+            },
+            "audit crate (read: reading lines 1-50)",
+        ),
+        (
+            AgentEvent::ToolResult {
+                call_id: "c1".into(),
+                name: "read".into(),
+                content: "ok".into(),
+                is_error: false,
+                display: None,
+            },
+            "audit crate (Thinking...)",
+        ),
+        (
+            AgentEvent::Compacting {
+                attempt: 1,
+                max_attempts: 3,
+            },
+            "audit crate (Compacting...)",
+        ),
+        (
+            AgentEvent::TextDelta("findings".into()),
+            "audit crate (Writing response...)",
+        ),
+        (
+            AgentEvent::TurnUsage(ox_core::client::Usage::default()),
+            "audit crate (Writing response..., 1 turn)",
+        ),
+        (
+            AgentEvent::TurnUsage(ox_core::client::Usage::default()),
+            "audit crate (Writing response..., 2 turns)",
+        ),
+    ];
+
+    for (event, expected) in steps {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-life".into(),
+            event,
+        });
+        assert_eq!(
+            app.tasks.records()[0].live_summary().as_deref(),
+            Some(expected)
+        );
+    }
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker-life".into(),
+        model: TEST_MODEL.into(),
+        state: TeammateState::Running,
+        turns: 2,
+        session_id: None,
+    });
+    assert!(matches!(
+        app.tasks.records()[0].kind,
+        TaskKind::Subagent {
+            turns: 2,
+            activity: SubagentActivity::Idle,
+            ..
+        }
+    ));
+    assert_eq!(
+        app.tasks.records()[0].live_summary().as_deref(),
+        Some("audit crate (2 turns)")
+    );
+}
+
+#[test]
+fn subagent_live_summary_formats_empty_description_fallbacks() {
+    let mut app = spawn_running_subagent_with_tools("worker-empty", "   ", &[]);
+    assert_eq!(app.tasks.records()[0].live_summary(), None);
+
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker-empty".into(),
+        event: AgentEvent::ToolCallStart {
+            id: "e1".into(),
+            name: "grep".into(),
+            arguments: serde_json::json!({}),
+            summary: None,
+        },
+    });
+    assert_eq!(
+        app.tasks.records()[0].live_summary().as_deref(),
+        Some("grep")
+    );
+
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "worker-empty".into(),
+        event: AgentEvent::TurnUsage(ox_core::client::Usage::default()),
+    });
+    assert_eq!(
+        app.tasks.records()[0].live_summary().as_deref(),
+        Some("grep (1 turn)")
+    );
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "worker-empty".into(),
+        model: TEST_MODEL.into(),
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: None,
+    });
+    assert_eq!(
+        app.tasks.records()[0].live_summary().as_deref(),
+        Some("1 turn")
     );
 }
 
