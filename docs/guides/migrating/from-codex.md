@@ -19,7 +19,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Bounded Local Daemon and No Self-Updater
 
-`ox` ships as one compact native binary with no auto-updater. By default (`[daemon].enabled = "auto"`), local `ox` / `ox chat` and `ox run` sessions transparently share an on-demand `ox daemon` that exits automatically after idle timeout (`idle_timeout_secs`, default 1800s), while CI, `ox acp`, and `--no-daemon` / `OX_NO_DAEMON=1` stay strictly standalone (see [Performance], [Configuration]). This avoids:
+`ox` ships as one compact native binary with no auto-updater. Under the default `[daemon].enabled = "auto"`, local `ox` / `ox chat` and `ox run` sessions transparently share an on-demand `ox daemon` that exits automatically after `idle_timeout_secs` (default 1800s), while CI, `ox acp`, and `--no-daemon` / `OX_NO_DAEMON=1` stay strictly standalone. See [Performance] and [Configuration]. This avoids:
 
 - Silent `codex app-server --managed-daemon` (~374 MB in `~/.codex/packages/app-server-daemon/`) outliving exit and hourly self-updates killing turns ([issue][codex-48195], [discussion][hn-50060694])
 

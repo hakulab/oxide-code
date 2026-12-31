@@ -20,33 +20,33 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 
 - **Minimal Rust Core**
 
-  - Small, TUI-free Rust core (`ox-core`) with local SQLite session persistence, zero telemetry, and a workspace trust gate (see [Architecture] and [Architectural Principles]).
-  - Lightweight native footprint: ~23 MiB stripped binary, <10 ms median startup, ~16 MiB idle TUI memory, and ~0.14 ms frame draws (<1% of a 60 FPS budget) (see [Performance]).
+  - Small, TUI-free Rust core (`ox-core`) with local SQLite session persistence, zero telemetry, and a workspace trust gate. See [Architecture] and [Architectural Principles].
+  - Lightweight native footprint: ~23 MiB stripped binary, <10 ms median startup, ~16 MiB idle TUI memory, and ~0.14 ms frame draws (<1% of a 60 FPS budget). See [Performance].
 
 - **Everything-as-a-Plugin**
 
-  - Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools, hooks, commands, compaction, prompt sections, hints, and attachment converters (see [Building Plugins]).
-  - Core filesystem and shell tools (`ox-plugin-tools`), MCP servers (`ox-plugin-mcp`), compaction (`ox-plugin-compaction`), and external persistent memory (`ox-plugin-memory` from [`hakulab/agent-memory`][agent-memory]) ship out of process, keeping `ox-core` minimal (see [Official Plugins]).
+  - Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools, hooks, commands, compaction, prompt sections, hints, and attachment converters. See [Building Plugins].
+  - Core filesystem and shell tools (`ox-plugin-tools`), MCP servers (`ox-plugin-mcp`), compaction (`ox-plugin-compaction`), and external persistent memory (`ox-plugin-memory` from [`hakulab/agent-memory`][agent-memory]) ship out of process as [Official Plugins], keeping `ox-core` minimal.
 
 - **Declarative, Reproducible Control**
 
-  - Layered, read-only TOML configuration (`config.toml`, `config.d/*.toml`) and shareable `package_roots` for Git, Nix, and Home Manager setups (see [Configuration], [Package Roots], and [Nix]).
-  - Permission hooks (`allow` / `deny` / `ask` via `PermissionRequest`), unified subagents with depth caps and narrowing tool allowlists, and deterministic matcher-triggered skills (see [Hooks], [Subagents], and [Skills]).
+  - Layered, read-only TOML configuration (`config.toml`, `config.d/*.toml`) and shareable `package_roots` for Git, Nix, and Home Manager setups. See [Configuration], [Package Roots], and [Nix].
+  - Permission hooks (`allow` / `deny` / `ask` via `PermissionRequest`), unified subagents with depth caps and narrowing tool allowlists, and deterministic matcher-triggered skills. See [Hooks], [Subagents], and [Skills].
 
 - **Provider-Agnostic Wires & Gateways**
 
-  - Direct Anthropic, OpenAI, and Google Gemini streaming wires with custom gateways, headers, and external auth commands (see [Configuration]).
-  - Objective built-in model catalog with user and project overrides alongside named profiles (see [Models]).
+  - Direct Anthropic, OpenAI, and Google Gemini streaming wires with custom gateways, headers, and external auth commands. See [Configuration].
+  - Objective built-in model catalog with user and project overrides alongside named profiles. See [Models].
 
 - **Composable, Themeable TUI**
 
-  - Composable TOML themes ([Themes]), glyph and layout presets, custom keybindings, and session resume and branching ([TUI]).
-  - Configurable out-of-process statusline (`ox-plugin-statusline`, see [Statusline]) and fullscreen plugin views.
+  - Composable TOML [Themes], glyph and layout presets, custom keybindings, and session resume and branching in the [TUI].
+  - Configurable out-of-process statusline (`ox-plugin-statusline`) and fullscreen plugin views. See [Statusline].
 
 - **Headless CLI & Native ACP**
 
-  - Scriptable non-interactive `ox run` alongside interactive `ox chat` (see [CLI]).
-  - Native Agent Client Protocol stdio server (`ox acp`, zero TUI dependency) for editor and IDE integration (see [ACP]).
+  - Scriptable non-interactive `ox run` alongside interactive `ox chat`. See [CLI].
+  - Native `ox acp` Agent Client Protocol stdio server for editor and IDE integration. See [ACP].
 
 ## Installation
 
@@ -58,7 +58,7 @@ brew install hakulab/tap/oxide-code
 nix run github:hakulab/oxide-code
 ```
 
-Prebuilt release tarballs (bundling `ox` and the official plugins) are published on [GitHub Releases]. See [Getting Started] for archive targets, Cargo source builds, minimal configuration, and first-run setup, or the [Nix guide] for overlays and Home Manager.
+Prebuilt release tarballs bundling `ox` and the official plugins are published on [GitHub Releases]. See [Getting Started] for archive targets, Cargo source builds, minimal configuration, and first-run setup, or the [Nix guide] for overlays and Home Manager.
 
 ## Documentation
 

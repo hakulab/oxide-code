@@ -78,7 +78,7 @@ Run `/side [topic]` (or `Alt+S`) to open a read-only side-chat pane forked from 
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume` (see [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts):
+Open the fullscreen searchable session picker with `/resume`. See [Session Picker][keybindings-session-picker] for navigation, folding, fork, rename, archive, and delete shortcuts:
 
 - **Tree view**: Browse saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects.
 - **Live daemon sessions**: In daemon mode, `/resume` also fetches live hosted sessions from `ox daemon` (including ephemeral sessions not yet in SQLite) with live running, permission, and active badges.
@@ -87,7 +87,7 @@ Open the fullscreen searchable session picker with `/resume` (see [Session Picke
 
 ### Transcript Rewind
 
-Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode] for navigation shortcuts and [Sessions][sessions-rewind] for snapshot, drift, and rewind semantics).
+Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point. See [Rewind Mode] for navigation shortcuts and [Sessions][sessions-rewind] for snapshot, drift, and rewind semantics.
 
 - **File badges**: Turns that modified files via `edit` or `write` display a `[N files]` badge, and the footer shows the cumulative file count to restore for the selected turn.
 - **Restore modes**: Confirming a turn with recorded file snapshots opens a picker to choose between `Rewind chat + restore files`, `Rewind chat only`, and `Restore files only`, prompting to skip or force-restore if external drift is detected.

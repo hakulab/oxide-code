@@ -36,7 +36,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Composer
 
-Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens (including large pasted text attachments) as atomic units (see [Inline Attachments and Large Pastes][tui-inline-tokens]).
+Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens, including large pasted text attachments, as atomic units. See [Inline Attachments and Large Pastes][tui-inline-tokens].
 
 ### Cursor Movement
 

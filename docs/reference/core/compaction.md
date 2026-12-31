@@ -22,11 +22,11 @@ flowchart TD
   Prep["1–4. Trigger, PreCompact, cut point & rebuild"] --> Plugin["5. Dispatch compaction/compact"]
   Plugin -->|Success| Wrap["6. Wrap, persist & refresh prompt"]
   Plugin -->|"Transient error (auto)"| Retry("Retries left?")
-  Retry -->|"Yes (backoff)"| Plugin
+  Retry -->|Yes| Plugin
   Retry -->|No| Cooldown["Enter 60s failure cooldown"]
   Wrap --> NextTurn("Next turn at threshold?")
   NextTurn -->|No| Ready(["Resume turns"])
-  NextTurn -->|"Yes (auto)"| Breaker["Trip high-water breaker (pause auto)"]
+  NextTurn -->|"Yes (auto)"| Breaker["Trip high-water breaker"]
 ```
 
 1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and neither the high-water breaker nor the transient failure cooldown is active), or manually via `/compact`.

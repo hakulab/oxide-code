@@ -11,7 +11,7 @@ This guide covers switching from [DeepSeek Harness] to `oxide-code` (`ox`), focu
 
 ### Native Rust TUI Without Electron Heap Limits
 
-`ox` ships a native terminal UI inside a compact Rust binary (see [Performance], with an ACP-backed desktop GUI planned[^desktop-gui]). This avoids:
+`ox` ships a native terminal UI inside a compact Rust binary, with an ACP-backed desktop GUI planned[^desktop-gui]. See [Performance]. This avoids:
 
 - 4 GB Electron V8 OOM crashes ([heap exhaustion][dsh-13597], [long-session OOM][dsh-15208])
 - [Session and boot bloat][dsh-15334]

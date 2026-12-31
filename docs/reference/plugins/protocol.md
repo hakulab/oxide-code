@@ -12,9 +12,9 @@ sidebar:
 config:
   sequence:
     mirrorActors: false
-    messageMargin: 20
-    boxMargin: 6
-    height: 44
+    messageMargin: 40
+    boxMargin: 12
+    height: 48
 ---
 sequenceDiagram
   participant Host as Host (ox)
@@ -27,7 +27,7 @@ sequenceDiagram
     Host-->>Plugin: JSON-RPC result or error
   end
   opt Caller cancels in-flight request
-    Host--)Plugin: $/cancelRequest (id)
+    Host-->>Plugin: $/cancelRequest (id)
   end
   Plugin-->>Host: JSON-RPC result or -32800 RequestCancelled
   Host->>Plugin: shutdown

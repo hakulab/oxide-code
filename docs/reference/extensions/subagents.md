@@ -32,16 +32,16 @@ config:
 ---
 flowchart TD
   Start(["Subagent request"]) -->|Profile set| LookupProfile["Resolve profile"]
-  Start -->|No profile| SelectModel{"Explicit model?"}
+  Start -->|No profile| SelectModel(["Explicit model?"])
   LookupProfile -->|Missing| ErrProfile(["Error: unknown profile"])
   LookupProfile -->|Found| ApplyProfile["Apply profile defaults & constraints"]
   ApplyProfile --> SelectModel
   SelectModel -->|Yes| CheckModels["Look up in [models]"]
-  SelectModel -->|No| ProfileModel{"Profile sets a model?"}
+  SelectModel -->|No| ProfileModel(["Profile sets a model?"])
   ProfileModel -->|Yes| CheckModels
   ProfileModel -->|No| Inherit["Inherit session wire, model & limits"]
-  CheckModels -->|"Found (ok)"| CrossWire["Get or cache provider client"]
-  CheckModels -->|"Found (missing provider)"| ErrProvider(["Error: unknown provider"])
+  CheckModels -->|Found| CrossWire["Get or cache provider client"]
+  CheckModels -->|"Missing provider"| ErrProvider(["Error: unknown provider"])
   CheckModels -->|Not found| RawModel["Raw wire ID on session wire"]
   CrossWire --> Limits["Resolve model limits"]
   RawModel --> Limits

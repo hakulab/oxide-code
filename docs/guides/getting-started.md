@@ -142,9 +142,9 @@ ox complete -p "Explain Rust lifetimes in three sentences"
 
 Runtime defaults on your first run:
 
-- **Plugins**: `ox` looks for official plugins beside its executable and on `PATH` (see [Official Plugins] for activation requirements).
-- **Daemon**: By default (`[daemon].enabled = "auto"`), local `ox` and `ox run` sessions transparently share an on-demand local [daemon][Daemon] that exits automatically after idle timeout. Pass `--no-daemon` (or set `OX_NO_DAEMON=1`) to run standalone.
-- **Workspace trust**: Opening an untrusted workspace interactively prompts whether to load project-local resources, saving approvals in `$XDG_STATE_HOME/ox/trusted.toml` and prompting again on the next interactive launch if declined (see [Project Trust]).
+- **Plugins**: `ox` looks for official plugins beside its executable and on `PATH`. See [Official Plugins] for activation requirements.
+- **Daemon**: Under the default `[daemon].enabled = "auto"`, local `ox` and `ox run` sessions transparently share an on-demand local [daemon][Daemon] that exits automatically after idle timeout. Pass `--no-daemon` or set `OX_NO_DAEMON=1` to run standalone.
+- **Workspace trust**: Opening an untrusted workspace interactively prompts whether to load project-local resources, saving approvals in `$XDG_STATE_HOME/ox/trusted.toml` and prompting again on the next interactive launch if declined. See [Project Trust].
 - **Configless fallback**: Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or `--profile` to select a discovered [profile][Profiles] that specifies a [model][Models].
 
 ## Next Steps

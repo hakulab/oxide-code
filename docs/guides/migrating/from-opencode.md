@@ -11,7 +11,7 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 
 ### Lean Startup Context Without OMO Overhead
 
-`ox` builds named prompt sections, defers MCP schemas (`defer_tools = true`), and delegates only when explicitly invoked (see [Subagents]). This avoids Oh-My-OpenAgent's overhead:
+`ox` builds named prompt sections, defers MCP schemas (`defer_tools = true`), and delegates only when explicitly invoked. See [Subagents]. This avoids Oh-My-OpenAgent's overhead:
 
 - [~22K startup context][omo-379], [24K+ subagent prompts][omo-951], and [redundant prompt pollution][omo-3250] ([duplicate instructions][omo-4091])
 - [Runaway worker token burn][omo-10305] and [10+ second cold starts][omo-465]
