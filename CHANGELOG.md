@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-31
+
+### Added
+
+- _(tui)_ Show structured subagent status (task description, current phase, active tool detail, and turn count) in the background task strip, and indent children of expanded Focus-mode tool-call groups with connected Unicode / ASCII tree guides ([#2158](https://github.com/hakulab/oxide-code/pull/2158))
+- _(tui)_ Number attachment chips monotonically per session across transcript messages, queued steering rows, daemon replay, and the composer so attachment indices stay consistent across submits, recalls, rewinds, and forks ([#2164](https://github.com/hakulab/oxide-code/pull/2164))
+- _(tui)_ Support `Esc` (with an empty composer while busy and steering is queued) and `Alt+Enter` alongside `Ctrl+Enter` for `steer-interrupt` so terminals without Kitty keyboard enhancement (such as `tmux`) can interrupt and send queued steering immediately, and surface daemon steering-promotion errors as TUI warning toasts ([#2165](https://github.com/hakulab/oxide-code/pull/2165))
+
+### Changed
+
+- _(guard)_ Make `[auto_classifier]` return decisive `allow` or `deny` verdicts (forwarding `tool_read_only` context, allowing bounded reversible external actions explicitly requested by the user, and denying destructive, irreversible, unsolicited external, or unjustified unsandboxed `bash` actions) while keeping `on_error = "ask"` and custom three-way `PermissionRequest` rules unchanged ([#2163](https://github.com/hakulab/oxide-code/pull/2163))
+- _(tui)_ Unify above-input status chrome into a single priority-ordered system status row (notices, then contextual action hints, then tips when the `hints` slot is omitted) that stays single-row on narrow viewports for hints and tips, and expand the pending steering strip from 3 to up to 8 viewport-responsive rows ([#2159](https://github.com/hakulab/oxide-code/pull/2159))
+- _(docs,previews)_ Redesign the 6-act 4K MP4 hero demo and unified TUI preview scenes, restructure dense reference documentation sections with pre-`v0.4.1` accuracy updates, and polish Mermaid diagrams and shell examples ([#2150](https://github.com/hakulab/oxide-code/pull/2150), [#2166](https://github.com/hakulab/oxide-code/pull/2166), [#2167](https://github.com/hakulab/oxide-code/pull/2167))
+
+### Fixed
+
+- _(core,daemon,acp)_ Harden runtime, daemon, and session lifecycle edge cases:
+
+  - Emit terminal stream parse errors on mid-stream Gemini SSE `error` and `promptFeedback` block frames, persist mid-stream steering messages atomically in one `SessionStore` transaction, and bind lazily created child sessions and leases onto promoted foreground subagents so auto-compaction and per-turn cost rollups target the child session ([#2157](https://github.com/hakulab/oxide-code/pull/2157))
+  - Unlink the daemon Unix socket immediately on shutdown while keeping the companion lock active until teardown finishes, honor `steer_if_busy: false` in standalone `host/enqueue_prompt` by queuing for the next turn when busy, preserve idle-detached auto-close on hydrated sessions after a failed attach, and canonicalize workspace `workdir` paths before resolving pooled plugins ([#2157](https://github.com/hakulab/oxide-code/pull/2157))
+
+- _(plugins)_ Harden official plugin lifecycle, security, and cancellation behavior:
+
+  - Tag `Stop` hook inputs with `is_subagent` so `ox-plugin-goal` ignores subagent completions, and escape XML delimiter tags in `ox-plugin-goal` verifier and completeness-gate prompts ([#2157](https://github.com/hakulab/oxide-code/pull/2157))
+  - Ignore missing or mismatched OAuth `state` callbacks with HTTP 400 in `ox-plugin-auth-openai` and `ox-plugin-mcp` so local probes or browser reloads cannot abort an active login, dispatch `ox-plugin-schedule` handlers asynchronously with clean teardown on re-initialization, forward `$/cancelRequest` into `ox-plugin-mcp` server reconnects, and prune expired circuit-breaker entries in `ox-plugin-guard` ([#2157](https://github.com/hakulab/oxide-code/pull/2157))
+
+- _(statusline,stats)_ Align the `plain` statusline flush-left and flush-right with `pill` and `powerline`, share the 1-cell context usage icon (falling back to `Ctx:` on ASCII) and clickable `/effort` reasoning-effort indicator across all three statusline styles, trim redundant `/stats` helper copy, and collapse the `/stats` HTML heatmap detail panel until a day cell is inspected ([#2156](https://github.com/hakulab/oxide-code/pull/2156))
+
+- _(tui)_ Harden narrow-viewport rendering by capping searchable list overlay rows to the available inner height, dropping optional blank spacers before session rules in short confirm and permission prompts so action buttons stay visible, using grapheme-safe left truncation for NFD combining marks and VS16 emoji in diff pane headers, and requiring at least two body columns past line-number prefixes so wide CJK characters render ([#2155](https://github.com/hakulab/oxide-code/pull/2155))
+
+- _(website)_ Keep description columns readable in mobile scrollable reference tables by wrapping long non-compact first-column commands and raising minimum prose column widths on narrow viewports ([#2168](https://github.com/hakulab/oxide-code/pull/2168))
+
+[0.4.1]: https://github.com/hakulab/oxide-code/compare/v0.4.0...v0.4.1
+
 ## [0.4.0] - 2026-12-31
 
 ### Highlights
