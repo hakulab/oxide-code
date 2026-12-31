@@ -31,6 +31,8 @@ esbuild
 exfiltration
 fcntl
 FEFF
+ffconcat
+fflags
 flac
 ftyp
 geteuid
@@ -52,11 +54,13 @@ isort
 kbytes
 labelledby
 libwebp
+libx264
 ltrace
 mawk
 Menlo
 MFILE
 mkfifo
+movflags
 MSVC
 nawk
 ncpu

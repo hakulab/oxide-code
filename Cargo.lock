@@ -2469,6 +2469,7 @@ dependencies = [
  "crossterm",
  "indoc",
  "ox-core",
+ "ox-daemon",
  "ox-plugin-stats",
  "ox-plugin-statusline",
  "ox-protocol",

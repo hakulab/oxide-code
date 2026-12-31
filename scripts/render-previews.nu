@@ -45,6 +45,85 @@ def render-static-one [
   )
 }
 
+def rasterize-frames [
+  svg_files: list<path>
+  png_dir: path
+  font_dir: path
+  zoom: string
+]: nothing -> nothing {
+  mkdir $png_dir
+  (
+    $svg_files
+    | par-each {|svg|
+      let base = ($svg | path parse | get stem)
+      render-svg $svg ($png_dir | path join $"($base).png") $font_dir $zoom
+    }
+    | ignore
+  )
+}
+
+def encode-animated-webp [
+  frames: table<base: string, duration_ms: string>
+  png_dir: path
+  webp: path
+]: nothing -> nothing {
+  let frame_args = (
+    $frames
+    | each {|f| ["-d" $f.duration_ms "-lossless" ($png_dir | path join $"($f.base).png")] }
+    | flatten
+  )
+  (
+    ^img2webp
+      -loop 0
+      ...$frame_args
+      -o $webp
+  )
+}
+
+def encode-demo-mp4 [
+  frames: table<base: string, duration_ms: string>
+  png_dir: path
+  mp4: path
+]: nothing -> nothing {
+  let concat_lines = (
+    $frames
+    | each {|f|
+      let png = ($png_dir | path join $"($f.base).png")
+      let secs = (($f.duration_ms | into float) / 1000)
+      [$"file '($png)'" $"duration ($secs)"]
+    }
+    | flatten
+  )
+  let last_png = ($png_dir | path join $"($frames | last | get base).png")
+  let concat_file = ($png_dir | path join "concat.txt")
+  let concat_body = (
+    ["ffconcat version 1.0"]
+    | append $concat_lines
+    | append [$"file '($last_png)'"]
+    | str join "\n"
+  )
+  $"($concat_body)\n" | save --force $concat_file
+
+  (
+    ^ffmpeg
+      -y
+      -f concat
+      -safe 0
+      -i $concat_file
+      -c:v libx264
+      -preset slow
+      -crf 18
+      -tune stillimage
+      -pix_fmt yuv420p
+      -r 25
+      -g 50
+      -movflags +faststart
+      -map_metadata -1
+      -fflags +bitexact
+      $mp4
+  )
+}
+
 def render-animated-one [
   entry: record<rel_stem: string, zoom: string>
   animated_svg_dir: path
@@ -54,39 +133,42 @@ def render-animated-one [
   let svg_dir = ($animated_svg_dir | path join $entry.rel_stem)
   let png_dir = ($animated_png_dir | path join $entry.rel_stem)
   let webp = ("docs/assets" | path join $"($entry.rel_stem).webp")
-  mkdir $png_dir
   mkdir ($webp | path dirname)
 
   let svg_files = (glob ($svg_dir | path join "frame_*.svg") | sort)
-  (
-    $svg_files
-    | par-each {|svg|
-      let base = ($svg | path parse | get stem)
-      let png = ($png_dir | path join $"($base).png")
-      render-svg $svg $png $font_dir $entry.zoom
-    }
-    | ignore
-  )
-
-  let frame_args = (
+  let frames = (
     open --raw ($svg_dir | path join "manifest.txt")
     | lines
     | where { $in | str trim | is-not-empty }
     | each {|line|
       let parts = ($line | split row --regex '\s+')
-      let base = ($parts.0 | path parse | get stem)
-      let duration_ms = $parts.1
-      ["-d" $duration_ms "-lossless" ($png_dir | path join $"($base).png")]
+      {
+        base: ($parts.0 | path parse | get stem)
+        duration_ms: $parts.1
+      }
     }
-    | flatten
   )
 
-  (
-    ^img2webp
-      -loop 0
-      ...$frame_args
-      -o $webp
-  )
+  rasterize-frames $svg_files $png_dir $font_dir $entry.zoom
+
+  if $entry.rel_stem == "demo/ox-demo" {
+    encode-demo-mp4 $frames $png_dir ("docs/assets" | path join $"($entry.rel_stem).mp4")
+
+    let png_2x_dir = $"($png_dir)-2x"
+    rasterize-frames $svg_files $png_2x_dir $font_dir "2"
+    encode-animated-webp $frames $png_2x_dir $webp
+
+    let poster_base = ($frames | get (($frames | length) * 7 // 10) | get base)
+    (
+      ^cwebp ($png_2x_dir | path join $"($poster_base).png")
+        -lossless
+        -z 9
+        -quiet
+        -o ("docs/assets" | path join $"($entry.rel_stem)-poster.webp")
+    )
+  } else {
+    encode-animated-webp $frames $png_dir $webp
+  }
 }
 
 def render-with-tools [
@@ -195,6 +277,7 @@ def main [
       resolve-nix-path $repo_root [
         "nixpkgs#resvg"
         "nixpkgs#libwebp"
+        "nixpkgs#ffmpeg-headless"
       ]
     )
     with-env {PATH: $render_path} {

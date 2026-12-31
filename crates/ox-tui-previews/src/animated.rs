@@ -363,7 +363,7 @@ fn build_inspector_preview() -> AnimatedPreview {
                 DoctorCheck {
                     name: "environment".to_owned(),
                     status: DoctorCheckStatus::Pass,
-                    summary: "ox 0.2.0, rustc 1.96.0".to_owned(),
+                    summary: format!("ox {}, rustc 1.96.0", env!("CARGO_PKG_VERSION")),
                     details: vec!["cwd: /workspace/oxide-code".to_owned()],
                 },
                 DoctorCheck {
@@ -485,23 +485,7 @@ fn seed_task_strip_tasks(app: &mut App) {
     let t_docs = origin + Duration::from_secs(54);
 
     seed_reviewer_task(app, google, t_reviewer);
-
-    app.apply_team_event_at(
-        TeamEvent::Spawned(TeammateSnapshot {
-            name: "tester".to_owned(),
-            description: "Run cargo test -p ox-tui render::ui".to_owned(),
-            profile: Some("tester".to_owned()),
-            model: openai.to_owned(),
-            reasoning_effort: None,
-            context_window: None,
-            usage: ox_core::client::Usage::default(),
-            lifecycle: SpawnLifecycle::OneShot,
-            state: TeammateState::Running,
-            turns: 1,
-            session_id: Some("s-sub-tester".to_owned()),
-        }),
-        t_tester,
-    );
+    seed_tester_task(app, openai, t_tester);
 
     app.apply_team_event_at(
         TeamEvent::Spawned(TeammateSnapshot {
@@ -626,6 +610,62 @@ fn seed_reviewer_task(app: &mut App, model: &str, started_at: Instant) {
             event: AgentEvent::TextDelta(
                 "Verified TaskPreview focus restore and scroll bounds.".to_owned(),
             ),
+        },
+        started_at,
+    );
+}
+
+fn seed_tester_task(app: &mut App, model: &str, started_at: Instant) {
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: "tester".to_owned(),
+            description: "Run cargo test -p ox-tui render::ui".to_owned(),
+            profile: Some("tester".to_owned()),
+            model: model.to_owned(),
+            reasoning_effort: None,
+            context_window: None,
+            usage: ox_core::client::Usage::default(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 1,
+            session_id: Some("s-sub-tester".to_owned()),
+        }),
+        started_at,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: "tester".to_owned(),
+            event: AgentEvent::ToolCallStart {
+                id: "test_bash_1".to_owned(),
+                name: "bash".to_owned(),
+                arguments: json!({ "command": "cargo test -p ox-tui render::ui" }),
+                summary: Some("cargo test -p ox-tui render::ui".to_owned()),
+            },
+        },
+        started_at,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: "tester".to_owned(),
+            event: AgentEvent::ToolResult {
+                call_id: "test_bash_1".to_owned(),
+                name: "bash".to_owned(),
+                content: "test result: ok. 42 passed; 0 failed".to_owned(),
+                is_error: false,
+                display: serde_json::to_value(
+                    ToolDisplay::default()
+                        .with_summary("cargo test -p ox-tui render::ui")
+                        .with_preview("42 passed")
+                        .with_block(DisplayBlock::Text {
+                            title: None,
+                            content: "test result: ok. 42 passed; 0 failed".to_owned(),
+                            is_error: false,
+                            truncated: false,
+                            omitted_lines: None,
+                        }),
+                )
+                .ok(),
+            },
         },
         started_at,
     );

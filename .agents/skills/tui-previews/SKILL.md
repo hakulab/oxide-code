@@ -15,7 +15,9 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
 - `docs/assets/plugins/*.webp`: plugin feature previews
 - `docs/assets/themes/*.webp`: static theme previews
 - `docs/assets/tui/*.webp`: static and animated TUI interaction previews
-- `docs/assets/demo/ox-demo.webp`: animated hero demo
+- `docs/assets/demo/ox-demo.mp4`: 4K-class (`3456×2392`, zoom 4) H.264 hero demo for the website
+- `docs/assets/demo/ox-demo-poster.webp`: lossless 2x poster frame for the website `<video>` element
+- `docs/assets/demo/ox-demo.webp`: compact 2x (`1728×1196`) animated WebP hero demo for `README.md`
 - `crates/ox-tui-previews/tests/previews.sha256`: static preview SVG checksums
 - `crates/ox-tui-previews/tests/animated-previews.sha256`: animated preview frame SVG checksums
 

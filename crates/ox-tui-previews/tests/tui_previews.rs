@@ -48,6 +48,23 @@ fn animated_webp_previews_are_up_to_date() {
         );
     }
 
+    for extra in ["demo/ox-demo.mp4", "demo/ox-demo-poster.webp"] {
+        let path = assets_dir.join(extra);
+        let len = fs::metadata(&path)
+            .unwrap_or_else(|err| {
+                panic!(
+                    "missing rendered demo asset at {} ({err}). Run `./scripts/render-previews.nu`",
+                    path.display()
+                )
+            })
+            .len();
+        assert!(
+            len > 0,
+            "rendered demo asset at {} must be non-empty. Run `./scripts/render-previews.nu`",
+            path.display()
+        );
+    }
+
     assert_demo_frames(&animated_previews);
     assert_feature_animated_frames(&animated_previews);
 }

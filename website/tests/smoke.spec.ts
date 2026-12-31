@@ -8,11 +8,10 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/');
     await expect(page).toHaveTitle(/oxide-code/);
 
-    const heroImg = page.locator('img[src="/assets/demo/ox-demo.webp"]');
-    await expect(heroImg).toBeVisible();
-    await expect
-      .poll(() => heroImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
-      .toBe(true);
+    const heroVideo = page.locator('video.hero-demo');
+    await expect(heroVideo).toBeVisible();
+    await expect(heroVideo).toHaveAttribute('poster', '/assets/demo/ox-demo-poster.webp');
+    await expect(heroVideo.locator('source')).toHaveAttribute('src', '/assets/demo/ox-demo.mp4');
 
     const darkLogo = page.locator('a.site-title img[src*="logo-dark"]');
     const lightLogo = page.locator('a.site-title img[src*="logo-light"]');
