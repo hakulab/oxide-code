@@ -170,14 +170,6 @@ fn build_powerline_side(
     bar
 }
 
-fn neutral_powerline_pill(theme: &ResolvedTheme) -> Style {
-    let mut pill = theme.status_bar;
-    if let Some(bg) = theme.border.fg {
-        pill = pill.bg(bg);
-    }
-    pill
-}
-
 fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -> Style {
     let mut pill = theme.status_bar;
     if slot.payload.is_plain {
@@ -193,17 +185,6 @@ fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -
         pill = pill.bg(bg);
     }
     pill
-}
-
-const fn chevron_style(from_style: Style, to_style: Style) -> Style {
-    let mut style = Style::new();
-    if let Some(fg) = from_style.bg {
-        style = style.fg(fg);
-    }
-    if let Some(bg) = to_style.bg {
-        style = style.bg(bg);
-    }
-    style
 }
 
 fn build_powerline_content(
@@ -240,6 +221,25 @@ fn resolve_powerline_content_style(
             theme.status_bar.fg
         };
         style = style.fg(contrast_fg_for(bg, preferred));
+    }
+    style
+}
+
+fn neutral_powerline_pill(theme: &ResolvedTheme) -> Style {
+    let mut pill = theme.status_bar;
+    if let Some(bg) = theme.border.fg {
+        pill = pill.bg(bg);
+    }
+    pill
+}
+
+const fn chevron_style(from_style: Style, to_style: Style) -> Style {
+    let mut style = Style::new();
+    if let Some(fg) = from_style.bg {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = to_style.bg {
+        style = style.bg(bg);
     }
     style
 }

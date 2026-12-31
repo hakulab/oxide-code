@@ -116,7 +116,7 @@ The `git` segment renders multi-span colors across `pill`, `plain`, and `powerli
 When a row overflows the available width:
 
 - Whole segments drop from lowest to highest `priority`, breaking ties by dropping `right` before `left` (rightmost first).
-- If a single segment still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model`, and a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating.
+- If a single segment still overflows, a composite `model` + `effort` segment drops its secondary `effort` indicator before truncating `model`, and a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating.
 - Any remaining segment truncates with an ellipsis or hides if its chrome does not fit.
 
 ## Shared Daemon Architecture
