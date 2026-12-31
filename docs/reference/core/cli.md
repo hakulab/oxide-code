@@ -101,7 +101,7 @@ Manages interactive authentication for providers configured with [`auth_plugin`]
 
 ### `ox daemon`
 
-Manages the local Unix-socket session host daemon (see [Daemon]). Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) and `--config <path>` (also read from `OX_CONFIG`) globally.
+Manages the local Unix-socket session host [daemon][Daemon]. Accepts `--socket <path>` (`OX_DAEMON_SOCKET`) and `--config <path>` (`OX_CONFIG`) globally.
 
 - `ox daemon start [--foreground] [--session-db <path>] [--no-session] [--trust]`: Start the local daemon in the background (or in the foreground with `--foreground` for `systemd` / `launchd`).
 - `ox daemon stop [--force]`: Stop a running local daemon (`--force` aborts active turns immediately).

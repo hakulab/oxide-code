@@ -12,9 +12,9 @@ sidebar:
 config:
   sequence:
     mirrorActors: false
-    messageMargin: 20
-    boxMargin: 6
-    height: 44
+    messageMargin: 40
+    boxMargin: 12
+    height: 48
 ---
 sequenceDiagram
   participant Host as Host (ox)

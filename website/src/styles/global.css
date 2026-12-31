@@ -126,3 +126,7 @@
 .card code {
   white-space: nowrap;
 }
+
+.mermaid svg .loopLine {
+  opacity: 0.45;
+}

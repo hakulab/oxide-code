@@ -19,7 +19,7 @@ config:
     wrappingWidth: 200
 ---
 flowchart TD
-  Send["Send steering message (Queue or Interrupt)"] --> Pending["Shared queue (inspect / recall)"]
+  Send["Send steering message"] --> Pending["Shared steering queue"]
   Pending -->|"Up (empty composer)"| Recall(["Atomic recall into composer"])
   Pending -->|Queue| Boundary["Next tool-loop boundary or pre-completion check"]
   Pending -->|Interrupt| Cancel["Cancel active stream or tool batch"]
@@ -30,7 +30,7 @@ flowchart TD
 Each queued steering entry pairs ordered text and attachment content blocks with a delivery mode (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
 
 - **Queue mode**: Drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (when no tool calls remain and turns remain under `max_turns`, if set). In the TUI, `Enter` while busy queues a steering message with its [inline attachments][TUI].
-- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, [`Ctrl+Enter`][Keybindings] (`steer-interrupt`) interrupts the active turn with the composer input, or promotes queued `SteeringOrigin::User` messages in place to `Interrupt` (preserving FIFO order and leaving peer mail untouched) when the composer is empty.
+- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, [`Ctrl+Enter`][Keybindings] (`steer-interrupt`) interrupts the active turn with the composer input, or promotes queued `SteeringOrigin::User` messages in place to `Interrupt` when the composer is empty, preserving FIFO order and leaving peer mail untouched.
 
 ## Inspection and Atomic Recall
 

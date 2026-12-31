@@ -176,11 +176,11 @@ profile = "fast"
 # prompt = "..."
 ```
 
-For `profile = "fast"`, define a matching profile in `config.toml`. This example assumes you have already configured the `[models.haiku]` alias (see [Configuration]).
+For `profile = "fast"`, define a matching profile in `config.toml`. This example assumes you have already configured the `[models.mini]` alias (see [Configuration]).
 
 ```toml title="config.toml"
 [profiles.fast]
-model = "haiku"
+model = "mini"
 reasoning_effort = "low"
 ```
 

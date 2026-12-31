@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` (`ox`) pairs a minimal Rust core with out-of-process JSON-RPC plugins so daily-driver ergonomics stay predictable without runtime or prompt bloat (see [Architectural Principles] and [Performance]). Use this page for the high-level comparison and migration entry points, then open your harness's guide for specific pain points and mappings.
+`oxide-code` (`ox`) pairs a minimal Rust core with out-of-process JSON-RPC plugins so daily-driver ergonomics stay predictable without runtime or prompt bloat. See [Architectural Principles] and [Performance] for details. Use this page for the high-level comparison and migration entry points, then open your harness's guide for specific pain points and mappings.
 
 ## At a Glance
 
@@ -20,10 +20,10 @@ sidebar:
 
 ## End-User Perspective
 
-- **Native binary with predictable resources**: Compiles to a stripped Rust binary with low idle memory and no background updater daemon (see [Performance]).
-- **Read-only, symlink-safe configuration**: Reads layered TOML from `$XDG_CONFIG_HOME/ox/` and `package_roots`, keeps workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`, never writes plaintext shell approvals into project config, supports corporate TLS (`extra_ca_certs`, `no_proxy`), and works cleanly with Nix and Git dotfiles (see [Configuration], [Project Trust], [Nix]).
-- **Deterministic prompts, skills, and MCP context**: Assembles `AGENTS.md` and `.ox/prompts/*.md` into named system prompt sections, loads `SKILL.md` via explicit matchers or `load_skill`, and defers MCP tool schemas by default (see [Skills], [MCP Plugin]).
-- **Transactional SQLite session workflows**: Persists transcripts and pre-edit file snapshots in SQLite with `/fork`, `/side`, and non-destructive `/compact` epochs that refresh instructions from disk, while `/btw` runs ephemeral side questions without modifying persisted history. In `/rewind`, pressing `Enter` rewinds the selected turn and later rows (optionally restoring workspace files), while pressing `f` in the picker forks a new branch preserving the original session history. OS-level tool sandboxing (`[sandbox]` in [Configuration], [Permissions]) enforces boundaries for `bash` and built-in file tools, and an ACP-backed desktop GUI[^desktop-gui] is planned (see [Commands], [Sessions]).
+- **Native binary with predictable resources**: Compiles to a stripped Rust binary with low idle memory and no background updater daemon. See [Performance].
+- **Read-only, symlink-safe configuration**: Reads layered TOML from `$XDG_CONFIG_HOME/ox/` and `package_roots`, keeps workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`, never writes plaintext shell approvals into project config, supports corporate TLS (`extra_ca_certs`, `no_proxy`), and works cleanly with Nix and Git dotfiles. See [Configuration], [Project Trust], and [Nix].
+- **Deterministic prompts, skills, and MCP context**: Assembles `AGENTS.md` and `.ox/prompts/*.md` into named system prompt sections, loads `SKILL.md` via explicit matchers or `load_skill`, and defers MCP tool schemas by default. See [Skills] and [MCP Plugin].
+- **Transactional SQLite session workflows**: Persists transcripts and pre-edit file snapshots in SQLite with `/fork`, `/side`, and non-destructive `/compact` epochs that refresh instructions from disk, while `/btw` runs ephemeral side questions without modifying persisted history. In `/rewind`, pressing `Enter` rewinds the selected turn and later rows, optionally restoring workspace files, while pressing `f` in the picker forks a new branch preserving the original session history. OS-level tool sandboxing (`[sandbox]` in [Configuration] and [Permissions]) enforces boundaries for `bash` and built-in file tools, and an ACP-backed desktop GUI[^desktop-gui] is planned. See [Commands] and [Sessions].
 
 ## Plugin and Extension Author Perspective
 

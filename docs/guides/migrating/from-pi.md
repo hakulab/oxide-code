@@ -25,7 +25,7 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ### Stable SQLite, Responsive TUI & Language-Agnostic Plugins
 
-`ox` ships a native Rust binary with transactional SQLite (WAL) and out-of-process [plugin protocol][Plugin Protocol] v1 plugins in any language (see [Performance], [Sessions]). This avoids:
+`ox` ships a native Rust binary with transactional SQLite (WAL) and out-of-process [plugin protocol][Plugin Protocol] v1 plugins in any language. See [Performance] and [Sessions]. This avoids:
 
 - In-process TypeScript / JavaScript extension lock-in
 - [Prompt loss under SQLite WAL contention][oh-my-pi-13926] and [`/resume` hangs][oh-my-pi-8486]

@@ -41,7 +41,7 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 ### Clean XDG State & Predictable Permissions
 
-`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from [trust state][Project Trust] (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), executing `[[hooks]]` command hooks directly in the host and evaluating declarative `guard.toml` rules (including the built-in `[file_edits]` and `[auto_classifier]` presets, see [Permissions]) via [`ox-plugin-guard`][Guard Plugin]. This avoids:
+`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from [trust state][Project Trust] (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), executing `[[hooks]]` command hooks directly in the host and evaluating declarative `guard.toml` rules via [`ox-plugin-guard`][Guard Plugin], including the built-in `[file_edits]` and `[auto_classifier]` presets. See [Permissions]. This avoids:
 
 - Mutable `~/.claude.json` [bloat][claude-code-5024], [parallel-write corruption][claude-code-29217], and [wiped `mcpServers`][claude-code-73590]
 - [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix / Home Manager, [hook bricking on invalid matchers][claude-code-75071], and [TUI flicker][claude-code-769]

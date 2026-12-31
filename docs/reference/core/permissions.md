@@ -47,7 +47,7 @@ flowchart TD
   Policy -->|Deny| Deny(["Deny"])
   Policy -->|Ask| ForcedInteractive("Interactive?")
   ForcedInteractive -->|No| FailClosed
-  ForcedInteractive -->|Yes| ForcedPrompt["Prompt user (uncacheable)"]
+  ForcedInteractive -->|Yes| ForcedPrompt["Prompt user, uncached"]
   Policy -->|None| Cache("Session permission cache")
   Cache -->|Allow| Allow
   Cache -->|Deny| Deny
@@ -56,7 +56,7 @@ flowchart TD
   Classifier -->|Deny| Deny
   Classifier -->|"None + read-only"| Allow
   Classifier -->|"Ask / mutating"| Interactive("Interactive?")
-  Interactive -->|No| FailClosed(["Deny (headless)"])
+  Interactive -->|No| FailClosed(["Fail closed"])
   Interactive -->|Yes| Ask["Prompt user"]
   ForcedPrompt -->|Allow| Allow
   ForcedPrompt -->|Deny| Deny
@@ -65,9 +65,9 @@ flowchart TD
 ```
 
 1. **`YOLO` bypass**: In `YOLO` mode, the gate allows the call immediately without running `PermissionRequest` hooks, checking the session cache, or prompting. `PreToolUse` safety hooks still run beforehand.
-2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage (such as `ox-plugin-guard`'s deterministic `[file_edits]` policy) run first. Returning `deny` blocks immediately. Returning `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate. Returning `ask` skips the session cache and Stage 2 and jumps directly to interactive confirmation as an uncacheable prompt (or fails closed in headless runs), so a broad session rule cannot bypass protected `ask_paths`.
+2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage, such as `ox-plugin-guard`'s deterministic `[file_edits]` policy, run first. Returning `deny` blocks immediately. Returning `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate. Returning `ask` skips the session cache and Stage 2 and jumps directly to an uncacheable interactive confirmation prompt, or fails closed in headless runs, so a broad session rule cannot bypass protected `ask_paths`.
 3. **Session permission cache**: When the fallback handler maintains an in-memory session cache (such as the interactive TUI or ACP host), a cached `allow` or `deny` from an earlier session choice short-circuits before invoking Stage 2 classifiers.
-4. **Stage 2 (`Classifier`) `PermissionRequest` hooks**: Plugin subscriptions in the `classifier` stage (such as `ox-plugin-guard`'s `PermissionRequest` `[[rules]]` and `[auto_classifier]`) run on a cache miss. Returning `deny` blocks immediately. Returning `allow` permits execution immediately, including unsandboxed `bash` calls in `Auto` mode when the classifier approves the command and its `reason` (outside `Auto` mode, unsandboxed `bash` still escalates past `allow`). Returning `ask` or no opinion falls through. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request in both stages to prevent self-deadlock.
+4. **Stage 2 (`Classifier`) `PermissionRequest` hooks**: Plugin subscriptions in the `classifier` stage, such as `ox-plugin-guard`'s `PermissionRequest` `[[rules]]` and `[auto_classifier]`, run on a cache miss. Returning `deny` blocks immediately. Returning `allow` permits execution immediately, including unsandboxed `bash` calls in `Auto` mode when the classifier approves the command and its `reason`. Outside `Auto` mode, unsandboxed `bash` still escalates past `allow`. Returning `ask` or no opinion falls through. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request in both stages to prevent self-deadlock.
 5. **Read-only pass-through, interactive prompt, or fail closed**: When no hook decides and no custom handler opts into inspecting every call, tools declared read-only (other than unsandboxed `bash`) are allowed without prompting. Mutating tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit permission requests prompt the user in interactive sessions or fail closed in headless runs.
 
 ## Auto-Mode Classifier Setup
@@ -76,7 +76,7 @@ flowchart TD
 
 `[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
 
-To customize `[auto_classifier]` (for example to route classification to a faster profile or configured `[models.<key>]` alias, or to extend the declarative policy), add a `[auto_classifier]` section in global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard.auto_classifier]` in `config.toml`. Omitting `enabled` preserves the Layer 0 default (`enabled = true`):
+To customize `[auto_classifier]`, such as routing classification to a faster profile or configured `[models.<key>]` alias or extending the declarative policy, add an `[auto_classifier]` section in global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard.auto_classifier]` in `config.toml`. Omitting `enabled` preserves the Layer 0 default (`enabled = true`):
 
 ```toml title="guard.toml"
 [auto_classifier]

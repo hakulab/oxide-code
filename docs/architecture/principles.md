@@ -21,8 +21,8 @@ config:
 ---
 flowchart LR
   Frontends["Frontends<br/>ox-tui / ox-acp / ox run"] --> Core["ox-core<br/>Loop, wires, SQLite, hosts"]
-  Core -. "stdio NDJSON-RPC 2.0<br/>(ox-protocol)" .-> Plugins["Out-of-process plugins<br/>tools, mcp, compaction, guard, stats, memory"]
-  Plugins -. "opaque JSON<br/>(ToolDisplay, PluginViewPayload)" .-> Core
+  Core -. "NDJSON-RPC 2.0<br/>ox-protocol" .-> Plugins["Out-of-process plugins<br/>tools, mcp, compaction, guard, stats, memory"]
+  Plugins -. "opaque JSON<br/>ToolDisplay, PluginViewPayload" .-> Core
   Core -. "pass-through" .-> Frontends
 ```
 
@@ -49,9 +49,9 @@ If the first or second answer is yes, keep it outside `ox-core`.
 
 Concrete designs in the current codebase illustrate how overlapping features collapse onto shared primitives:
 
-- **Unified attachments (`ContentBlock::Attachment`)**: File attachments, clipboard images, and large bracketed text pastes (`text/plain` via [`insert_pasted_text`][tokens-rs]) all flow through [`ContentBlock::Attachment`][message-rs] and the content-addressed `blobs` table. Large pastes require no separate paste store, custom replay path, or special token accounting (see [TUI][tui-attachments] and [Sessions]).
-- **Cooperative background promotion (`DetachHandle` + `BackgroundTaskStore`)**: Foreground and background execution share one task model. Arming a [`DetachHandle`][agent-rs] lets an interactive frontend signal `task/detach` (`Ctrl+B Ctrl+B`) to promote a running `bash` command into [`BackgroundTaskStore`][tools-tasks] or promote a foreground `invoke_subagent` call into a background subagent while keeping live output intact (see [Subagents] and [Plugin Methods]).
-- **Opaque UI pass-through (`ox-protocol`)**: Tool `display` payloads (`ToolDisplay`) and fullscreen plugin `view` payloads (`PluginViewPayload`) are defined in [`ox-protocol`][ox-protocol] and pass through `ox-core` as opaque JSON. `ox-core` stays frontend-agnostic while `ox-tui` decodes, sanitizes, and clamps UI payloads to terminal bounds (see [Plugin UI]).
+- **Unified attachments (`ContentBlock::Attachment`)**: File attachments, clipboard images, and large bracketed text pastes (`text/plain` via [`insert_pasted_text`][tokens-rs]) all flow through [`ContentBlock::Attachment`][message-rs] and the content-addressed `blobs` table. Large pastes require no separate paste store, custom replay path, or special token accounting. See [TUI][tui-attachments] and [Sessions].
+- **Cooperative background promotion (`DetachHandle` + `BackgroundTaskStore`)**: Foreground and background execution share one task model. Arming a [`DetachHandle`][agent-rs] lets an interactive frontend signal `task/detach` (`Ctrl+B Ctrl+B`) to promote a running `bash` command into [`BackgroundTaskStore`][tools-tasks] or promote a foreground `invoke_subagent` call into a background subagent while keeping live output intact. See [Subagents] and [Plugin Methods].
+- **Opaque UI pass-through (`ox-protocol`)**: Tool `display` payloads (`ToolDisplay`) and fullscreen plugin `view` payloads (`PluginViewPayload`) are defined in [`ox-protocol`][ox-protocol] and pass through `ox-core` as opaque JSON. `ox-core` stays frontend-agnostic while `ox-tui` decodes, sanitizes, and clamps UI payloads to terminal bounds. See [Plugin UI].
 - **Shared session host (`SessionHost`)**: [`ox chat`, `ox run`, and `ox acp --daemon`][CLI] share the same ACP session host over a local Unix socket. Under `[daemon].enabled = "auto"`, `ox chat` and `ox run` route through `ox daemon` automatically, while `ox acp` stays standalone unless `--daemon` is passed. Interactive `ox chat` and TTY `ox attach` drive the TUI over `ox-daemon`'s client feature, `ox run` submits a prompt and streams the result (or detaches via `--detach`), and `ox acp --daemon` forwards ACP requests from an editor.
 
 ## Single Source of Truth and One-Way Projections

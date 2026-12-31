@@ -64,7 +64,7 @@ flowchart TB
   ox_core["crates/ox-core"] -. "stdio JSON-RPC" .-> core_plugins["plugins/* (core)"]
   ox_tui["crates/ox-tui"] -. "Unix socket / stdio<br/>JSON-RPC" .-> tui_plugins["plugins/* (TUI)"]
 
-  subgraph leaves["Shared Leaf Crates (zero ox-core dependency)"]
+  subgraph leaves["Shared Leaf Crates"]
     direction LR
     ox_protocol["crates/ox-protocol"] --> ox_jsonrpc["crates/ox-jsonrpc"]
     ox_sys["crates/ox-sys"] --> ox_protocol
@@ -80,14 +80,14 @@ flowchart TB
 ```
 
 - [`ox`][ox] owns CLI parsing and runtime startup.
-- [`ox-tui`][ox-tui] renders `ox-core` sessions (and daemon-hosted sessions via `ox-daemon`'s `client` feature, with zero `ox-acp` dependency) and communicates with TUI plugins over JSON-RPC. It leaves network requests to the core and CLI parsing to `ox`.
+- [`ox-tui`][ox-tui] renders `ox-core` sessions and daemon-hosted sessions via `ox-daemon`'s `client` feature with zero `ox-acp` dependency, and communicates with TUI plugins over JSON-RPC. It leaves network requests to the core and CLI parsing to `ox`.
 - [`ox-tui-previews`][ox-tui-previews] depends on the TUI for preview generation and stays outside the runtime dependency graph.
 - [`ox-acp`][ox-acp] exposes `ox-core` sessions through a multi-client `SessionHost` and stdio JSON-RPC 2.0 wrapper without CLI parsing or terminal rendering.
 - [`ox-daemon`][ox-daemon] provides the local Unix-socket daemon client (`client` feature, decoupled from `ox-acp`) and optional multi-client daemon server (`server` feature) with workspace plugin pooling.
 - [`ox-core`][ox-core] runs sessions independently of the CLI and frontends.
 - [`ox-sys`][ox-sys] provides Unix OS primitives without depending on `ox-core`.
 - [`ox-tui-ansi`][ox-tui-ansi] and [`ox-tui-svg`][ox-tui-svg] render Ratatui buffers independently of the rest of the workspace.
-- [`ox-protocol`][ox-protocol] defines wire types independently of `ox-core` (see [Plugin Protocol] and [Plugin UI]). The core passes tool `display` and plugin `view` payloads through as opaque JSON for frontends to decode and clamp.
+- [`ox-protocol`][ox-protocol] defines wire types independently of `ox-core`. The core passes tool `display` and plugin `view` payloads through as opaque JSON for frontends to decode and clamp. See [Plugin Protocol] and [Plugin UI].
 - [`ox-jsonrpc`][ox-jsonrpc] handles JSON-RPC framing independently of the application protocols.
 - [Official Plugins] run as separate executables without linking to `ox-core`.
 
