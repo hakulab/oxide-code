@@ -8,15 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- _(tui)_ Show structured subagent status (task description, current phase, active tool detail, and turn count) in the background task strip, and indent children of expanded Focus-mode tool-call groups with connected Unicode / ASCII tree guides ([#2158](https://github.com/hakulab/oxide-code/pull/2158))
+- _(tui)_ Show structured subagent status with task description, current phase, active tool detail, and turn count in the background task strip, and indent children of expanded Focus-mode tool-call groups with connected Unicode / ASCII tree guides ([#2158](https://github.com/hakulab/oxide-code/pull/2158))
 - _(tui)_ Number attachment chips monotonically per session across transcript messages, queued steering rows, daemon replay, and the composer so attachment indices stay consistent across submits, recalls, rewinds, and forks ([#2164](https://github.com/hakulab/oxide-code/pull/2164))
 - _(tui)_ Support `Esc` (with an empty composer while busy and steering is queued) and `Alt+Enter` alongside `Ctrl+Enter` for `steer-interrupt` so terminals without Kitty keyboard enhancement (such as `tmux`) can interrupt and send queued steering immediately, and surface daemon steering-promotion errors as TUI warning toasts ([#2165](https://github.com/hakulab/oxide-code/pull/2165))
 
 ### Changed
 
-- _(guard)_ Make `[auto_classifier]` return decisive `allow` or `deny` verdicts (forwarding `tool_read_only` context, allowing bounded reversible external actions explicitly requested by the user, and denying destructive, irreversible, unsolicited external, or unjustified unsandboxed `bash` actions) while keeping `on_error = "ask"` and custom three-way `PermissionRequest` rules unchanged ([#2163](https://github.com/hakulab/oxide-code/pull/2163))
+- _(guard)_ Make `[auto_classifier]` return decisive `allow` or `deny` verdicts, forwarding `tool_read_only` context, allowing bounded reversible external actions explicitly requested by the user, and denying destructive, irreversible, unsolicited external, or unjustified unsandboxed `bash` actions, while keeping `on_error = "ask"` and custom three-way `PermissionRequest` rules unchanged ([#2163](https://github.com/hakulab/oxide-code/pull/2163))
 - _(tui)_ Unify above-input status chrome into a single priority-ordered system status row (notices, then contextual action hints, then tips when the `hints` slot is omitted) that stays single-row on narrow viewports for hints and tips, and expand the pending steering strip from 3 to up to 8 viewport-responsive rows ([#2159](https://github.com/hakulab/oxide-code/pull/2159))
-- _(docs,previews)_ Redesign the 6-act 4K MP4 hero demo and unified TUI preview scenes, restructure dense reference documentation sections with pre-`v0.4.1` accuracy updates, and polish Mermaid diagrams and shell examples ([#2150](https://github.com/hakulab/oxide-code/pull/2150), [#2166](https://github.com/hakulab/oxide-code/pull/2166), [#2167](https://github.com/hakulab/oxide-code/pull/2167))
+- _(docs,previews)_ Redesign the 6-act 4K MP4 hero demo and unified TUI preview scenes, restructure dense reference documentation sections and sync them with current behavior, and polish Mermaid diagrams and shell examples ([#2150](https://github.com/hakulab/oxide-code/pull/2150), [#2166](https://github.com/hakulab/oxide-code/pull/2166), [#2167](https://github.com/hakulab/oxide-code/pull/2167))
 
 ### Fixed
 
