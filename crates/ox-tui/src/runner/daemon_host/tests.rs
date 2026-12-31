@@ -1786,17 +1786,25 @@ fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
     );
     assert_eq!(app.input(), "");
 
-    // Empty Ctrl+Enter and Ctrl+S promote queued daemon steering, while empty Enter does not.
+    // Empty Esc, Ctrl+Enter, and Alt+Enter promote queued daemon steering, unlike empty Enter.
+    let esc_promote_action = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(esc_promote_action, Some(AppAction::PromotePendingSteering));
+    assert!(!app.has_pending_chord());
     let promote_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
     assert_eq!(promote_action, Some(AppAction::PromotePendingSteering));
-    let fallback_promote_action =
-        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
-    assert_eq!(
-        fallback_promote_action,
-        Some(AppAction::PromotePendingSteering)
-    );
+    let alt_promote_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+    assert_eq!(alt_promote_action, Some(AppAction::PromotePendingSteering));
     let empty_enter_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(empty_enter_action, None);
+
+    // Non-empty Esc does not promote queued daemon steering or submit the draft.
+    app.set_input("draft".to_owned());
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(app.input(), "draft");
+    app.set_input(String::new());
 
     // Read-write turn Done restores unconsumed daemon pending steering into composer and clears it.
     app.apply_agent_event(AgentEvent::Done {

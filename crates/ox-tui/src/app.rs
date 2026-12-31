@@ -177,7 +177,6 @@ pub struct App {
     screen_snapshot: RefCell<Buffer>,
     mouse_gesture: MouseGesture,
     last_click: Option<LastClick>,
-    keyboard_enhancement: bool,
     daemon_mode: bool,
     daemon_model_options: Vec<DaemonModelOption>,
     should_quit: bool,
@@ -229,27 +228,10 @@ impl App {
             screen_snapshot: RefCell::new(Buffer::empty(Rect::ZERO)),
             mouse_gesture: MouseGesture::Idle,
             last_click: None,
-            keyboard_enhancement: true,
             daemon_mode: false,
             daemon_model_options: Vec::new(),
             should_quit: false,
         }
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn with_keyboard_enhancement(mut self, enabled: bool) -> Self {
-        self.keyboard_enhancement = enabled;
-        self
-    }
-
-    pub(crate) const fn set_keyboard_enhancement(&mut self, enabled: bool) {
-        self.keyboard_enhancement = enabled;
-    }
-
-    #[must_use]
-    pub(crate) const fn keyboard_enhancement(&self) -> bool {
-        self.keyboard_enhancement
     }
 
     #[must_use]
@@ -1672,6 +1654,12 @@ impl App {
         self.pending_chord
             .as_ref()
             .is_some_and(|pending| pending.is_detach_confirm)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn has_pending_chord(&self) -> bool {
+        self.pending_chord.is_some()
     }
 
     #[must_use]

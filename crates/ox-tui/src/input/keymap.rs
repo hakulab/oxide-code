@@ -77,25 +77,6 @@ impl KeyChord {
     pub const fn with_super(self) -> Self {
         self.with_modifier(KeyModifiers::SUPER)
     }
-
-    #[must_use]
-    const fn requires_keyboard_enhancement(&self) -> bool {
-        if self.modifiers.contains(KeyModifiers::SUPER) {
-            return true;
-        }
-        match self.code {
-            KeyCode::Enter => self
-                .modifiers
-                .intersects(KeyModifiers::CONTROL.union(KeyModifiers::SHIFT)),
-            KeyCode::Tab => self
-                .modifiers
-                .intersects(KeyModifiers::CONTROL.union(KeyModifiers::ALT)),
-            KeyCode::Char(_) => self
-                .modifiers
-                .contains(KeyModifiers::CONTROL.union(KeyModifiers::SHIFT)),
-            _ => false,
-        }
-    }
 }
 
 impl From<&KeyEvent> for KeyChord {
@@ -269,11 +250,6 @@ impl KeySequence {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-
-    #[must_use]
-    fn requires_keyboard_enhancement(&self) -> bool {
-        self.0.iter().any(KeyChord::requires_keyboard_enhancement)
     }
 }
 
@@ -602,11 +578,8 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::HistoryNext, &["down", "ctrl+n"]),
     (CommandId::ReverseSearch, &["ctrl+r"]),
     (CommandId::Submit, &["enter"]),
-    (CommandId::SteerInterrupt, &["ctrl+enter", "ctrl+s"]),
-    (
-        CommandId::InsertNewline,
-        &["shift+enter", "ctrl+j", "alt+enter"],
-    ),
+    (CommandId::SteerInterrupt, &["ctrl+enter", "alt+enter"]),
+    (CommandId::InsertNewline, &["shift+enter", "ctrl+j"]),
     (CommandId::ScrollUp, &["shift+up"]),
     (CommandId::ScrollDown, &["shift+down"]),
     (CommandId::PageUp, &["pageup"]),
@@ -729,26 +702,6 @@ impl Keymap {
             (seq.len(), first_rank, seq.to_string())
         });
         sequences
-    }
-
-    /// Returns the preferred binding for `command`, avoiding chords that require keyboard
-    /// enhancement when the terminal does not support it.
-    #[must_use]
-    pub(crate) fn preferred_sequence(
-        &self,
-        command: CommandId,
-        keyboard_enhancement: bool,
-    ) -> Option<KeySequence> {
-        let sequences = self.sequences_for(command);
-        if keyboard_enhancement {
-            sequences.into_iter().next()
-        } else {
-            sequences
-                .iter()
-                .find(|seq| !seq.requires_keyboard_enhancement())
-                .cloned()
-                .or_else(|| sequences.into_iter().next())
-        }
     }
 
     /// Returns the most compact keybinding label for `command`, preferring single-chord bindings

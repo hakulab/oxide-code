@@ -652,6 +652,13 @@ impl App {
             self.active_session_mut().composer.clear_all();
             return DismissOutcome::Consumed(None);
         }
+        if self.is_busy()
+            && !self.active_session().is_read_only()
+            && self.active_session().composer.is_empty()
+            && self.active_session().activity.has_pending_user_steering()
+        {
+            return DismissOutcome::Consumed(self.handle_steer_interrupt());
+        }
         _ = self.dismiss_active_hint();
         DismissOutcome::ContinueChord
     }

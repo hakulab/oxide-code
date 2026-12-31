@@ -1620,7 +1620,7 @@ fn render_hints_slot_shows_active_tip_and_collapses_when_empty() {
 
 #[test]
 fn system_status_row_priority_colocation_and_narrow_suppression() {
-    // Priority: Notice > ActionHint (Ctrl+Enter send now) > Tip, and hit targets only on Notice.
+    // Priority: Notice > ActionHint (Esc send now) > Tip, and hit targets only on Notice.
     let mut app = test_app();
     app.submit_user_message("initial".into(), Vec::new());
     app.set_turn_started_at(None);
@@ -1638,7 +1638,7 @@ fn system_status_row_priority_colocation_and_narrow_suppression() {
     let with_notice = render_buffer(&app, 100, 14);
     let with_notice_text = buffer_text(&with_notice);
     let (nx, ny) = find_text(&with_notice, "⚠ Plugin restarting");
-    assert!(!with_notice_text.contains("Ctrl+Enter send now"));
+    assert!(!with_notice_text.contains("Esc send now"));
     assert!(!with_notice_text.contains("Try /stats"));
     assert_eq!(
         app.hit_map().borrow().hit_test(nx, ny),
@@ -1649,7 +1649,7 @@ fn system_status_row_priority_colocation_and_narrow_suppression() {
     app.notices_mut().remove("test.notice");
     let with_action_hint = render_buffer(&app, 100, 14);
     let with_action_hint_text = buffer_text(&with_action_hint);
-    let (ax, ay) = find_text(&with_action_hint, "Ctrl+Enter send now");
+    let (ax, ay) = find_text(&with_action_hint, "Esc send now");
     let (_, act_y) = find_text(&with_action_hint, "Thinking...");
     assert_eq!(ay, act_y, "activity and action hint should co-locate");
     assert!(!with_action_hint_text.contains("Try /stats"));
@@ -1687,7 +1687,7 @@ fn system_status_row_priority_colocation_and_narrow_suppression() {
     let narrow_action = render_to_string(&app, 28, 14);
     assert!(narrow_action.contains("Thinking..."));
     assert!(
-        !narrow_action.contains("Ctrl+Enter send now"),
+        !narrow_action.contains("Esc send now"),
         "narrow busy viewport must suppress ActionHint instead of stacking:\n{narrow_action}"
     );
 
@@ -3253,11 +3253,11 @@ fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_qu
     let status_row = row_text(&buf, status_y);
     let queued_row = row_text(&buf, queued_y);
     assert!(
-        status_row.trim_end().ends_with("Ctrl+Enter send now"),
+        status_row.trim_end().ends_with("Esc send now"),
         "expected right-aligned interrupt hint on SystemStatusRow: {status_row:?}"
     );
     assert!(
-        !queued_row.contains("Ctrl+Enter send now"),
+        !queued_row.contains("Esc send now"),
         "queued row should not duplicate interrupt hint: {queued_row:?}"
     );
     assert_eq!(
@@ -3277,7 +3277,7 @@ fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_qu
 }
 
 #[test]
-fn pending_steering_hint_adapts_to_keyboard_enhancement_and_custom_overrides() {
+fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt() {
     let setup = |app: &mut App| {
         app.submit_user_message("initial".into(), Vec::new());
         app.set_turn_started_at(None);
@@ -3287,50 +3287,120 @@ fn pending_steering_hint_adapts_to_keyboard_enhancement_and_custom_overrides() {
         app.set_active_steering(Some(tx));
     };
 
-    let mut enhanced_app = test_app().with_keyboard_enhancement(true);
-    setup(&mut enhanced_app);
-    let enhanced_buf = render_buffer(&enhanced_app, 80, 14);
-    let (_, enhanced_y) = find_text(&enhanced_buf, "Thinking...");
-    let enhanced_row = row_text(&enhanced_buf, enhanced_y);
+    let mut default_app = test_app();
+    setup(&mut default_app);
+    let default_buf = render_buffer(&default_app, 80, 14);
+    let (_, default_y) = find_text(&default_buf, "Thinking...");
+    let default_row = row_text(&default_buf, default_y);
     assert!(
-        enhanced_row.trim_end().ends_with("Ctrl+Enter send now"),
-        "enhanced terminal should show Ctrl+Enter hint: {enhanced_row:?}"
+        default_row.trim_end().ends_with("Esc send now"),
+        "default hint should show Esc send now: {default_row:?}"
     );
 
-    let mut legacy_app = test_app().with_keyboard_enhancement(false);
-    setup(&mut legacy_app);
-    let legacy_buf = render_buffer(&legacy_app, 80, 14);
-    let (_, legacy_y) = find_text(&legacy_buf, "Thinking...");
-    let legacy_row = row_text(&legacy_buf, legacy_y);
-    assert!(
-        legacy_row.trim_end().ends_with("Ctrl+S send now"),
-        "legacy terminal without keyboard enhancement should show Ctrl+S hint: {legacy_row:?}"
-    );
-
-    let custom_cases = [("f5", "F5 send now"), ("ctrl+enter", "Ctrl+Enter send now")];
-    for (binding, expected_hint) in custom_cases {
-        let mut cfg = crate::input::keymap::KeybindingsConfig::new();
-        cfg.insert(
-            "steer-interrupt".to_owned(),
-            toml::Value::String(binding.to_owned())
-                .try_into()
-                .expect("valid keybinding value"),
-        );
+    let custom_cases = [
+        (
+            toml::toml! { "dismiss-overlay" = "f5" },
+            Some("F5 send now"),
+        ),
+        (
+            toml::toml! { "dismiss-overlay" = [] },
+            Some("Ctrl+Enter send now"),
+        ),
+        (
+            toml::toml! {
+                "dismiss-overlay" = []
+                "steer-interrupt" = []
+            },
+            None,
+        ),
+    ];
+    for (table, expected_hint) in custom_cases {
+        let cfg = crate::input::keymap::parse_keybindings_table(table)
+            .expect("custom keybindings should parse");
         let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
-        for enhanced in [true, false] {
-            let mut custom_app = test_app()
-                .with_keymap(keymap.clone())
-                .with_keyboard_enhancement(enhanced);
-            setup(&mut custom_app);
-            let buf = render_buffer(&custom_app, 80, 14);
-            let (_, y) = find_text(&buf, "Thinking...");
-            let row = row_text(&buf, y);
-            assert!(
-                row.trim_end().ends_with(expected_hint),
-                "binding={binding} enhanced={enhanced} expected `{expected_hint}` in {row:?}"
-            );
+        let mut custom_app = test_app().with_keymap(keymap);
+        setup(&mut custom_app);
+        let buf = render_buffer(&custom_app, 80, 14);
+        let (_, y) = find_text(&buf, "Thinking...");
+        let row = row_text(&buf, y);
+        match expected_hint {
+            Some(hint) => assert!(
+                row.trim_end().ends_with(hint),
+                "expected `{hint}` in {row:?}"
+            ),
+            None => assert!(
+                !row.contains("send now"),
+                "expected no send-now hint when both actions are unbound: {row:?}"
+            ),
         }
     }
+}
+
+#[test]
+fn esc_promotes_queued_steering_only_when_busy_empty_without_overlay() {
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    let (tx, mut rx) = steering_channel();
+    tx.send(SteeringMessage::text("queued item"), SteeringMode::Queue)
+        .expect("queue steering");
+    app.set_active_steering(Some(tx.clone()));
+
+    // Open overlay takes priority over promoting queued steering.
+    app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        tx.snapshot_user(),
+        vec![(SteeringMessage::text("queued item"), SteeringMode::Queue)]
+    );
+
+    // Non-empty composer does not promote or submit draft on Esc.
+    type_text(&mut app, "draft in progress");
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.input(), "draft in progress");
+    assert_eq!(
+        tx.snapshot_user(),
+        vec![(SteeringMessage::text("queued item"), SteeringMode::Queue)]
+    );
+
+    // Clearing composer and pressing Esc promotes queued steering without arming Esc Esc.
+    assert_eq!(app.handle_key(ctrl('u')), None);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(
+        !app.has_pending_chord(),
+        "Esc promoting steering must not arm Esc Esc"
+    );
+    assert_eq!(
+        rx.try_recv(),
+        Some((
+            SteeringMessage::text("queued item"),
+            SteeringMode::Interrupt
+        ))
+    );
+
+    // Alt+Enter with a draft still interrupts and submits the draft immediately.
+    type_text(&mut app, "urgent steer");
+    let alt_enter_action = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+    assert!(matches!(
+        alt_enter_action,
+        Some(crate::app::AppAction::Steer {
+            mode: SteeringMode::Interrupt,
+            ..
+        })
+    ));
+
+    // Ctrl+C hard-cancels and restores queued steering to the composer without sending.
+    let (cancel_tx, mut cancel_rx) = steering_channel();
+    cancel_tx
+        .send(SteeringMessage::text("restore me"), SteeringMode::Queue)
+        .expect("queue steering for cancel");
+    app.set_active_steering(Some(cancel_tx));
+    assert_eq!(
+        app.handle_key(ctrl('c')),
+        Some(crate::app::AppAction::InterruptTurn)
+    );
+    assert_eq!(app.input(), "restore me");
+    assert_eq!(cancel_rx.try_recv(), None);
 }
 
 #[test]

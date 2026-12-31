@@ -1105,9 +1105,17 @@ pub(super) fn build_status_message_parts<'a>(
 }
 
 fn steer_interrupt_hint(app: &App) -> Option<String> {
-    app.keymap()
-        .preferred_sequence(CommandId::SteerInterrupt, app.keyboard_enhancement())
-        .map(|seq| format!("{seq} send now"))
+    let keymap = app.keymap();
+    keymap
+        .compact_label(CommandId::DismissOverlay)
+        .or_else(|| {
+            keymap
+                .sequences_for(CommandId::SteerInterrupt)
+                .into_iter()
+                .next()
+                .map(|seq| seq.to_string())
+        })
+        .map(|label| format!("{label} send now"))
 }
 
 #[derive(Clone, Copy)]
