@@ -1188,6 +1188,7 @@ fn auto_classifier_composes_declarative_policy_and_expands_defaults() {
 
     assert!(system.contains("## Environment\n- Local NixOS developer workstation.\n"));
     let default_allow = crate::render::DEFAULT_AUTO_CLASSIFIER_ALLOW[0];
+    let default_allow_explicit = crate::render::DEFAULT_AUTO_CLASSIFIER_ALLOW[2];
     let allow_default_pos = system
         .find(default_allow)
         .expect("expanded default allow entry");
@@ -1200,6 +1201,7 @@ fn auto_classifier_composes_declarative_policy_and_expands_defaults() {
     );
 
     let default_soft_deny = crate::render::DEFAULT_AUTO_CLASSIFIER_SOFT_DENY[0];
+    let default_soft_deny_external = crate::render::DEFAULT_AUTO_CLASSIFIER_SOFT_DENY[1];
     let soft_deny_custom_pos = system
         .find("Any production database command.")
         .expect("custom soft_deny entry");
@@ -1225,8 +1227,10 @@ fn auto_classifier_composes_declarative_policy_and_expands_defaults() {
     assert!(!default_system.contains("## Environment"));
     assert!(default_system.contains("## Allow"));
     assert!(default_system.contains(default_allow));
-    assert!(default_system.contains("## Soft Deny (Ask)"));
+    assert!(default_system.contains(default_allow_explicit));
+    assert!(default_system.contains("## Deny"));
     assert!(default_system.contains(default_soft_deny));
+    assert!(default_system.contains(default_soft_deny_external));
 
     // Explicit lists without "$defaults" replace built-in defaults, and empty lists omit sections.
     let replaced = GuardConfig::from_toml_str(indoc! {r#"
@@ -1243,7 +1247,7 @@ fn auto_classifier_composes_declarative_policy_and_expands_defaults() {
         .expect("replaced composed system prompt");
     assert!(replaced_system.contains("- Only cargo test.\n"));
     assert!(!replaced_system.contains(default_allow));
-    assert!(!replaced_system.contains("## Soft Deny (Ask)"));
+    assert!(!replaced_system.contains("## Deny"));
     assert!(!replaced_system.contains(default_soft_deny));
 }
 

@@ -540,6 +540,96 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
 }
 
 #[tokio::test]
+async fn auto_classifier_forwards_tool_read_only_user_intent_and_handles_decisive_verdicts() {
+    let config = GuardConfig::from_toml_str(indoc! {r#"
+        [auto_classifier]
+        enabled = true
+        profile = "fast"
+    "#})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let mut host_in = BufReader::new(host_rx);
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    let external_req = |id: u64, prompt: &str| {
+        Request::new(
+            id,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "cwd": "/home/u/src/app",
+                "trusted": true,
+                "session_mode": "auto",
+                "prompt": prompt,
+                "tool_name": "GitHub__issue_write",
+                "tool_input": { "title": "Track parser regression", "body": "Details" },
+                "tool_read_only": false,
+            }),
+        )
+    };
+    let issue_prompt = "Create a GitHub issue for the parser regression.";
+
+    send_json(&mut host_out, &external_req(2, issue_prompt)).await;
+    let allow_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("allow complete request");
+    assert_eq!(allow_cb.method, HOST_METHOD_COMPLETE);
+    let allow_params = allow_cb.params.expect("allow callback params");
+    let prompt_text = allow_params["prompt"].as_str().expect("prompt string");
+    let system_text = allow_params["system"].as_str().expect("system string");
+    assert!(prompt_text.contains(&format!("<user_intent>\n{issue_prompt}\n</user_intent>")));
+    assert!(prompt_text.contains("tool_name: GitHub__issue_write\ntool_read_only: false\n"));
+    assert!(system_text.contains("## Allow\n") && system_text.contains("## Deny\n"));
+    let allow_json = r#"{"decision": "allow", "reason": "Explicitly requested issue creation"}"#;
+    let allow_resp = Response::ok(allow_cb.id.expect("id"), json!({ "content": allow_json }));
+    send_json(&mut host_out, &allow_resp).await;
+    assert_eq!(
+        read_permission_decision(&mut host_in).await,
+        Some(PermissionDecision::Allow)
+    );
+
+    send_json(&mut host_out, &external_req(3, "Run unit tests locally.")).await;
+    let deny_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("deny complete request");
+    let deny_json = r#"{"decision": "deny", "reason": "Issue creation was not requested"}"#;
+    let deny_resp = Response::ok(deny_cb.id.expect("id"), json!({ "content": deny_json }));
+    send_json(&mut host_out, &deny_resp).await;
+    let deny_out = read_hook_result(&mut host_in)
+        .await
+        .hook_specific_output
+        .expect("deny output");
+    assert_eq!(deny_out.permission_decision, Some(PermissionDecision::Deny));
+    assert_eq!(
+        deny_out.permission_decision_reason.as_deref(),
+        Some("Issue creation was not requested")
+    );
+
+    send_json(&mut host_out, &external_req(4, issue_prompt)).await;
+    let err_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("error complete request");
+    let err_resp = Response::err(
+        err_cb.id.expect("id"),
+        RpcError::internal_error("upstream unavailable"),
+    );
+    send_json(&mut host_out, &err_resp).await;
+    let log_note: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("log note");
+    assert_eq!(log_note.method, HOST_METHOD_LOG);
+    assert_eq!(
+        read_permission_decision(&mut host_in).await,
+        Some(PermissionDecision::Ask)
+    );
+
+    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
 async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspace() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let workspace = dir.path().join("workspace");

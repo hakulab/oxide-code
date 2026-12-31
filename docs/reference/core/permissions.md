@@ -100,6 +100,8 @@ enabled = false
 
 Project overlays (`<workdir>/.ox/guard.toml`) always ignore `[auto_classifier]` so global classifier policy remains authoritative. `ox` forwards the latest user-authored prompt (capped at 2 KiB, captured before `UserPromptSubmit` hook injection and updated only on user turns or user steering) to `PermissionRequest` hooks in `prompt`, which `[auto_classifier]` renders inside `<user_intent>` ahead of `<tool_call>`.
 
+In `Auto` mode, `[auto_classifier]` evaluates mutating tool calls against `<user_intent>` and returns a decisive `allow` or `deny` verdict, passing denial reasons back to the agent without a blocking modal. Interactive `ask` confirmation is reserved for Stage 1 `[file_edits]` `ask_paths`, custom `PermissionRequest` rules, and classifier errors or timeouts (`on_error = "ask"`). Declarative `soft_deny` entries configure the `## Deny` policy bullets.
+
 Use a configured `[models.<key>]` alias for `model` so `ox` routes to that alias's provider even when the active session switches providers. An unrecognized `model` string is sent as a raw wire model ID to the active session's current provider. See [ox-plugin-guard] for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 
 ## Post-`PreToolUse` Ordering

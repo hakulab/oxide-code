@@ -387,9 +387,9 @@ pub struct AutoClassifierConfig {
     /// expands in place to the built-in allow defaults, mutually exclusive with `system`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<String>>,
-    /// Declarative soft-deny (`ask`) rule bullets for the composed classifier system prompt
-    /// (`"$defaults"` expands in place to the built-in soft-deny defaults, mutually exclusive
-    /// with `system`).
+    /// Declarative `## Deny` policy bullets for the composed classifier system prompt, returning
+    /// `"deny"` with a concise reason to the agent (`"$defaults"` expands in place to the built-in
+    /// defaults, mutually exclusive with `system`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soft_deny: Option<Vec<String>>,
 }
