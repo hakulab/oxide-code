@@ -27,8 +27,6 @@ use crate::runner::actions::parse_plugin_view;
 use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
 use crate::runner::state::{BackgroundEvent, PluginCommandOutcome};
 
-const STEERING_PROMOTE_NOTICE_KEY: &str = "steering.promote";
-
 impl DaemonPump {
     pub(super) async fn handle_frame(&mut self, frame: DaemonFrame) -> bool {
         match frame {
@@ -525,15 +523,16 @@ impl DaemonPump {
             return;
         }
         if let Some(err) = &resp.error {
+            let error = &err.message;
             tracing::warn!(
                 session_id = %session_id,
-                error = %err.message,
+                error = %error,
                 "daemon steering promote failed"
             );
             _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-                key: Some(STEERING_PROMOTE_NOTICE_KEY.to_owned()),
+                key: None,
                 level: "warn".to_owned(),
-                message: Some(format!("Could not send queued steering: {}", err.message)),
+                message: Some(format!("Could not send queued steering: {error}")),
                 started_at_ms: None,
             });
         }

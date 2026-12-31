@@ -79,7 +79,7 @@ impl KeyChord {
     }
 
     #[must_use]
-    pub(crate) const fn requires_keyboard_enhancement(&self) -> bool {
+    const fn requires_keyboard_enhancement(&self) -> bool {
         if self.modifiers.contains(KeyModifiers::SUPER) {
             return true;
         }
@@ -272,7 +272,7 @@ impl KeySequence {
     }
 
     #[must_use]
-    pub(crate) fn requires_keyboard_enhancement(&self) -> bool {
+    fn requires_keyboard_enhancement(&self) -> bool {
         self.0.iter().any(KeyChord::requires_keyboard_enhancement)
     }
 }
@@ -729,6 +729,26 @@ impl Keymap {
             (seq.len(), first_rank, seq.to_string())
         });
         sequences
+    }
+
+    /// Returns the preferred binding for `command`, avoiding chords that require keyboard
+    /// enhancement when the terminal does not support it.
+    #[must_use]
+    pub(crate) fn preferred_sequence(
+        &self,
+        command: CommandId,
+        keyboard_enhancement: bool,
+    ) -> Option<KeySequence> {
+        let sequences = self.sequences_for(command);
+        if keyboard_enhancement {
+            sequences.into_iter().next()
+        } else {
+            sequences
+                .iter()
+                .find(|seq| !seq.requires_keyboard_enhancement())
+                .cloned()
+                .or_else(|| sequences.into_iter().next())
+        }
     }
 
     /// Returns the most compact keybinding label for `command`, preferring single-chord bindings

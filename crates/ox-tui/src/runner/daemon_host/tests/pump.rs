@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures_util::StreamExt as _;
@@ -38,6 +38,7 @@ use super::super::{
     DaemonHostEvent, DaemonRunnerHost, DaemonSessionStartup, DaemonTuiOptions, EffortUpdate,
 };
 use crate::app::{App, AppAction};
+use crate::notices::{DEFAULT_TOAST_DURATION, NoticeSeverity};
 use crate::runner::events::apply_daemon_host_event;
 use crate::runner::host::{CompactPrepared, DaemonPluginCommandRequest, RunnerHost};
 use crate::runner::state::{BackgroundEvent, LoopState};
@@ -2927,22 +2928,27 @@ async fn pump_emits_warn_notice_when_steering_promote_rpc_fails() {
         .await
         .expect("notice event")
         .expect("some");
-    let DaemonHostEvent::Notice {
-        key,
-        level,
-        message,
-        started_at_ms,
-    } = event
-    else {
-        panic!("expected Notice, got {event:?}");
-    };
-    assert_eq!(key.as_deref(), Some("steering.promote"));
-    assert_eq!(level, "warn");
+    assert!(matches!(
+        &event,
+        DaemonHostEvent::Notice {
+            key: None,
+            level,
+            message: Some(msg),
+            started_at_ms: None,
+        } if level == "warn" && msg == "Could not send queued steering: no active turn"
+    ));
+
+    _ = apply_daemon_host_event(event, &mut app);
+    let notice = app.notices().primary().expect("promote error toast");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
     assert_eq!(
-        message.as_deref(),
-        Some("Could not send queued steering: no active turn")
+        notice.message,
+        "Could not send queued steering: no active turn"
     );
-    assert_eq!(started_at_ms, None);
+    assert!(
+        app.prune_expired_notices(Instant::now() + DEFAULT_TOAST_DURATION + Duration::from_secs(1))
+    );
+    assert!(app.notices().primary().is_none());
 
     _ = res.host.finish().await;
 }

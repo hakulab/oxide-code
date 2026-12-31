@@ -3291,24 +3291,20 @@ fn pending_steering_hint_adapts_to_keyboard_enhancement_and_custom_overrides() {
     setup(&mut enhanced_app);
     let enhanced_buf = render_buffer(&enhanced_app, 80, 14);
     let (_, enhanced_y) = find_text(&enhanced_buf, "Thinking...");
+    let enhanced_row = row_text(&enhanced_buf, enhanced_y);
     assert!(
-        row_text(&enhanced_buf, enhanced_y)
-            .trim_end()
-            .ends_with("Ctrl+Enter send now"),
-        "enhanced terminal should show Ctrl+Enter hint: {:?}",
-        row_text(&enhanced_buf, enhanced_y)
+        enhanced_row.trim_end().ends_with("Ctrl+Enter send now"),
+        "enhanced terminal should show Ctrl+Enter hint: {enhanced_row:?}"
     );
 
     let mut legacy_app = test_app().with_keyboard_enhancement(false);
     setup(&mut legacy_app);
     let legacy_buf = render_buffer(&legacy_app, 80, 14);
     let (_, legacy_y) = find_text(&legacy_buf, "Thinking...");
+    let legacy_row = row_text(&legacy_buf, legacy_y);
     assert!(
-        row_text(&legacy_buf, legacy_y)
-            .trim_end()
-            .ends_with("Ctrl+S send now"),
-        "legacy terminal without keyboard enhancement should show Ctrl+S hint: {:?}",
-        row_text(&legacy_buf, legacy_y)
+        legacy_row.trim_end().ends_with("Ctrl+S send now"),
+        "legacy terminal without keyboard enhancement should show Ctrl+S hint: {legacy_row:?}"
     );
 
     let custom_cases = [("f5", "F5 send now"), ("ctrl+enter", "Ctrl+Enter send now")];

@@ -236,13 +236,14 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub const fn with_keyboard_enhancement(mut self, enabled: bool) -> Self {
+    pub(crate) const fn with_keyboard_enhancement(mut self, enabled: bool) -> Self {
         self.keyboard_enhancement = enabled;
         self
     }
 
-    pub const fn set_keyboard_enhancement(&mut self, enabled: bool) {
+    pub(crate) const fn set_keyboard_enhancement(&mut self, enabled: bool) {
         self.keyboard_enhancement = enabled;
     }
 
