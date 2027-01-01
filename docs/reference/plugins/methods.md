@@ -227,7 +227,7 @@ When a command modifies managed sub-services, tools, commands, or prompt section
 
 ## `hook/invoke`
 
-Invokes a lifecycle hook subscribed in the manifest's `hooks` array. Parameters match the JSON hook payload delivered on stdin to command hooks (see [Hooks]). On `Stop` events, the host populates `prompt` with the latest user text prompt and `recent_messages` with a bounded window of recent [`WireMessage`][wire-messages] entries (omitting inline attachment payloads and truncating large tool outputs).
+Invokes a lifecycle hook subscribed in the manifest's `hooks` array. Parameters match the JSON hook payload delivered on stdin to command hooks (see [Hooks]). On `Stop` events, the host populates `prompt` with the latest user text prompt and `recent_messages` with a bounded window of recent `{ role, content }` conversation messages (omitting inline attachment payloads and truncating large tool outputs).
 
 Request:
 
@@ -330,7 +330,7 @@ Request:
 }
 ```
 
-The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files. Response `blocks` follow the [`WireContentBlock`][wire-messages] schema, where returned `attachment` blocks must include a concrete `base64` or `blob_ref` `source`.
+The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files. Response `blocks` are tagged content block objects (`text`, `attachment`, `reasoning`, `redacted_reasoning`, `tool_call`, or `tool_result`), where returned `attachment` blocks must include a concrete `base64` or `blob_ref` `source`.
 
 Response:
 
@@ -407,7 +407,7 @@ Response:
 
 The host owns the `<compaction-summary>` XML envelope and renders `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks one-way from structured compaction metadata.
 
-Request `messages` follow the [`WireMessage`][wire-messages] schema. Before serializing `compaction/compact`, the host replaces inline `base64` attachment sources with metadata-only `{ "kind": "omitted", "size_bytes": ... }` placeholders so large binary attachments do not bloat or exceed the JSON-RPC frame cap.
+Request `messages` are `{ role, content }` objects containing tagged content blocks (`text`, `attachment`, `reasoning`, `redacted_reasoning`, `tool_call`, or `tool_result`). Before serializing `compaction/compact`, the host replaces inline `base64` attachment sources with metadata-only `{ "kind": "omitted", "size_bytes": ... }` placeholders so large binary attachments do not bloat or exceed the JSON-RPC frame cap.
 
 Plugins receive plain prior summary prose in `previous_summary` together with structured `previous_modified_files` and `previous_read_files` arrays (omitting the leading prior summary message from `messages`), and return plain Markdown prose in `summary` with structured `modified_files` and `read_files` arrays.
 
@@ -564,7 +564,7 @@ Response:
 
 ## `auth/resolve`
 
-Resolves provider credentials, optional HTTP headers, dynamic `base_url` override, and [`ProviderWireHints`][auth-dto] for a configured `[providers.<name>]` entry. Plugins advertise support by setting `"provider_auth": true` in their manifest `capabilities`.
+Resolves provider credentials, optional HTTP headers, dynamic `base_url` override, and optional wire-shaping hints (`wire_hints`) for a configured `[providers.<name>]` entry. Plugins advertise support by setting `"provider_auth": true` in their manifest `capabilities`.
 
 When interactive login is required before credentials can be resolved, the plugin returns JSON-RPC error code `-32010` (`AUTH_REQUIRED`). Requests with `force_refresh: true` are never replayed after a crash to avoid double-spending rotating refresh tokens.
 
@@ -607,7 +607,7 @@ Response:
 }
 ```
 
-`wire_hints` carries generic [`ProviderWireHints`][auth-dto] booleans that merge with static `[providers.<name>.wire_hints]` configuration.
+`wire_hints` carries optional boolean wire-shaping flags (`omit_max_output_tokens`, `require_instructions`) that merge with static `[providers.<name>.wire_hints]` configuration.
 
 ## `auth/login`
 
@@ -735,7 +735,6 @@ Response:
 ```
 
 [attachment-convert]: #attachmentconvert
-[auth-dto]: ../../../crates/ox-protocol/src/plugin/auth.rs
 [auth-login]: #authlogin
 [auth-logout]: #authlogout
 [auth-resolve]: #authresolve
@@ -756,10 +755,9 @@ Response:
 [Project Trust]: ../core/trust.md
 [prompt-sections]: #promptsections
 [service-restart]: #servicerestart
-[Sessions]: ../core/sessions.md#file_snapshots
+[Sessions]: ../core/sessions.md#storage-and-session-lifecycle
 [stats-summary]: #statssummary
 [System Prompt]: ../core/system-prompt.md
 [task-cancel]: #taskcancel
 [task-detach]: #taskdetach
 [tool-call]: #toolcall
-[wire-messages]: ../../../crates/ox-protocol/src/plugin/messages.rs

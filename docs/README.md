@@ -25,12 +25,12 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | [CLI]           | Shipped subcommands, flags, and SQLite session storage                 |
 | [Models]        | Data-driven model catalog TOML schema and tier profiles                |
 | [System Prompt] | Named system prompt sections and declarative Markdown overrides        |
-| [Sessions]      | SQLite session schema, `seq` invariants, and rewind semantics          |
+| [Sessions]      | SQLite conversation persistence, forking, rewind, and retention        |
 | [Permissions]   | Unified tool permission gate, approval overlay, and sandbox invariants |
 | [Trust]         | Project root trust store (`trusted.toml`) and extension gating         |
 | [Compaction]    | Automatic and manual compaction, preservation, and session boundaries  |
 | [Steering]      | Mid-stream steering channel, injection points, and persistence         |
-| [Performance]   | Measured binary footprint, startup latency, RSS, and hot-path benches  |
+| [Performance]   | Measured binary footprint, startup latency, RSS, and TUI frame budget  |
 | [Daemon]        | Local session host daemon, routing, sockets, and plugin pooling        |
 
 ### TUI Reference
@@ -85,7 +85,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | Document      | Topic                                                               |
 | ------------- | ------------------------------------------------------------------- |
 | [Conventions] | Repository-specific architecture, boundary, and documentation rules |
-| [Testing]     | Offline test suites and opt-in live provider tests                  |
+| [Testing]     | Offline test suites, live provider tests, and Criterion baselines   |
 
 [ACP]: reference/extensions/acp.md
 [Building Plugins]: guides/building-plugins.md

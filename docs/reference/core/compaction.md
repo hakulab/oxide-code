@@ -24,17 +24,15 @@ flowchart TD
   Plugin -->|"Transient error (auto)"| Retry("Retries left?")
   Retry -->|Yes| Plugin
   Retry -->|No| Cooldown["Enter 60s failure cooldown"]
-  Wrap --> NextTurn("Next turn at threshold?")
-  NextTurn -->|No| Ready(["Resume turns"])
-  NextTurn -->|"Yes (auto)"| Breaker["Trip high-water breaker"]
+  Wrap --> Ready(["Resume turns"])
 ```
 
-1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and neither the high-water breaker nor the transient failure cooldown is active), or manually via `/compact`.
+1. Trigger automatically when context usage crosses the configured threshold (when `[compaction].enabled = true`), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.
 5. Dispatch `compaction/compact` to the active compaction plugin to summarize the older turns and extract structured file lists.
-6. Persist the plain Markdown summary and structured metadata in `compactions`, render the `<compaction-summary>` XML envelope one-way from that metadata with sections for modified and read files, active skills, subagent outputs, and the archived transcript, and refresh the system prompt with pinned skills and `SessionStart` context.
+6. Persist the plain Markdown summary and structured metadata in session storage, render the `<compaction-summary>` XML envelope one-way from that metadata with sections for modified and read files, active skills, subagent outputs, and the archived transcript, and refresh the system prompt with pinned skills and `SessionStart` context.
 
 ## Triggers
 
@@ -52,14 +50,12 @@ min(
 
 Setting `threshold_tokens = 0` disables the absolute token ceiling so only the percentage and reserve limits apply.
 
-`[compaction].enabled`, `[compaction].max_attempts`, and the high-water circuit breaker apply specifically to threshold-triggered automatic compaction. When `[compaction].enabled = false`, threshold-triggered automatic compaction is disabled while manual `/compact` remains available.
+`[compaction].enabled` and `[compaction].max_attempts` apply specifically to threshold-triggered automatic compaction. Setting `[compaction].enabled = false` disables automatic compaction while keeping manual `/compact` available.
 
-During threshold-triggered automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress, and you can cancel while `ox` waits between retries using capped exponential backoff.
+During threshold-triggered automatic compaction, `[compaction].max_attempts` limits the total number of attempts, including the first. The TUI activity spinner shows progress, and you can cancel while `ox` waits between retries.
 
-Transient compaction failures enter a 60-second cooldown after exhausting `[compaction].max_attempts` and retry automatically once the cooldown elapses. When post-compaction usage remains at or above the threshold, the high-water circuit breaker pauses threshold-triggered automatic compaction across turns until usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
-
-- If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in [`ox run`][CLI].
-- If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that the fixed prompt or tool overhead may be too large or the threshold too low.
+- If all attempts fail on a transient error, `ox` pauses automatic retries for 60 seconds and reports the error in the TUI transcript or on `stderr` in [`ox run`][CLI].
+- If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that fixed prompt or tool overhead may be too large (or the threshold too low) and pauses automatic compaction until usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
 
 ### Idle
 
@@ -71,7 +67,7 @@ Run `/compact [focus]` in the TUI at any time (see [Commands]). Optional `focus`
 
 ## Safe Cut Point
 
-Before summarizing, `ox` walks backward through the conversation to find a split index `(to_summarize, to_keep)`:
+Before summarizing, `ox` walks backward through the conversation to find a safe split point:
 
 - Each message is estimated using a CJK-aware character heuristic plus a fixed token allowance per attachment.
 - `ox` accumulates at least `keep_recent_tokens` of recent messages to keep verbatim.
@@ -88,18 +84,17 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
   1. Collects host-tracked skill names recorded on compacted messages and any prior compaction summary, then reloads the skills from disk, skipping `always` and pinned skills already in the system prompt.
-  2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
-  3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
+  2. Shares the preserved-skills character budget across reloaded skill bodies, keeping small skills intact, truncating oversized skills to fit, and replacing skills below the minimum preserved-skill floor with `load_skill("<name>")` pointers.
 
   After compaction, matcher deduplication is rebuilt from `always` skills, pinned skills, and host-tracked skills recorded on kept post-compaction turns (skipping the leading `<compaction-summary>`). Compacted-away `on-files` and `on-tools` skills re-fire when matching activity recurs, while skills recorded on kept recent turns stay deduplicated.
 
 - **Recent subagent outputs (`<subagent-outputs>`)**: Collected structurally by the host and rendered one-way inside `<compaction-summary>`:
 
   1. Merges structured prior subagent output records with successful, non-empty [`invoke_subagent`][Subagents] tool results in the compacted prefix.
-  2. Retains the most recent outputs up to the preserved-subagent count and character limits using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
+  2. Retains the most recent outputs within the preserved-subagent count and character limits, truncating oversized outputs to fit.
   3. Formats each entry as `<subagent [profile="..."] task="...">...</subagent>` with XML-escaped attributes when rendering the prompt message.
 
-- **Archived transcript pointer (`<archived-transcript>`)**: Rendered one-way inside `<compaction-summary>` from the persisted `session_id` and `(archived_start_seq, archived_end_seq)` columns so sessions and forks always point at their own transcript range.
+- **Archived transcript pointer (`<archived-transcript>`)**: Rendered one-way inside `<compaction-summary>` from the persisted session identifier and archived message range so sessions and forks always point at their own transcript.
 
 ## Plugin Dispatch and Customization
 
@@ -124,13 +119,13 @@ Additional customization hooks into the same pipeline:
 
 ## Non-Destructive Session History
 
-Compaction appends a boundary record to the SQLite `compactions` table while leaving all original rows in `messages` intact.
+Compaction records a boundary in session storage while leaving all original messages intact.
 
 In the TUI, compaction clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card. The same card appears when restoring compacted history via `/resume`, `--session`, `--continue`, or `/rewind`. Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with [`Ctrl+O`][Keybindings] or a mouse click.
 
 ![Collapsible compaction summary card expanding via Ctrl+O](../../assets/tui/compaction-card.webp)
 
-Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for the SQLite schema and rewind semantics.
+Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for session storage, compaction epochs, and rewind semantics.
 
 [CLI]: cli.md#ox-run
 [Commands]: ../tui/commands.md
