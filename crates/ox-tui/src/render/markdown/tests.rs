@@ -1116,6 +1116,18 @@ fn render_markdown_incremental_matches_full_rendering_for_commonmark_edge_cases(
                 After list.
             "},
         ),
+        (
+            "nested blockquote and list inline fence",
+            indoc! {"
+                > - ```rust
+                >   let nested = 1;
+                >
+                >   let nested_two = 2;
+                >   ```
+
+                Outside.
+            "},
+        ),
     ];
 
     assert_incremental_matches_full(&cases);
@@ -1145,27 +1157,14 @@ fn render_markdown_incremental_matches_full_rendering_for_reference_links_and_ht
         ),
         (
             "paragraph followed by ignored HTML block and blank line",
-            "Para 1\n<div>x</div>\n\nPara 2\n",
+            indoc! {"
+                Para 1
+                <div>x</div>
+
+                Para 2
+            "},
         ),
     ];
-
-    assert_incremental_matches_full(&cases);
-}
-
-#[test]
-fn render_markdown_incremental_matches_full_rendering_for_container_fenced_code_blocks() {
-    let cases = [(
-        "nested blockquote and list inline fence",
-        indoc! {"
-            > - ```rust
-            >   let nested = 1;
-            >
-            >   let nested_two = 2;
-            >   ```
-
-            Outside.
-        "},
-    )];
 
     assert_incremental_matches_full(&cases);
 }
