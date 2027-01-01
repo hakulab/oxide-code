@@ -184,7 +184,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips, including dynamic plugin tips via [`host/emit_hint`][Plugin Callbacks]. By default, tips render right-aligned in the permanent above-input system status row whenever no notice or contextual action hint holds higher priority and space permits. Including `"hints"` in `layout.slots` moves tips into a dedicated slot that collapses to 0 rows when inactive and omits tips from the system status row:
+Controls contextual, rate-limited tips, including dynamic plugin tips via [`host/emit_hint`][Plugin Callbacks]. By default, tips render right-aligned on the bottom rail of the permanent above-input chrome zone whenever no notice or contextual action hint holds higher priority and space permits. Including `"hints"` in `layout.slots` moves tips into a dedicated slot that collapses to 0 rows when inactive and omits tips from the above-input rail:
 
 - **Dismissal**: Press `Esc` when no higher-priority overlay, popup, focused pane, or pending cancellation handles it (including while the agent is busy) to dismiss the current tip permanently.
 - **Auto-retirement and state**: Built-in tips retire automatically once you use the underlying feature. Display counts, dismissals, and retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
@@ -250,25 +250,25 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Notices and Startup
 
-A permanent 1-row system status row sits above the input box, holding the left-aligned activity indicator and a unified right-aligned status message slot so transcript layout never shifts.
+A permanent above-input chrome zone (at least 1 row tall) sits flush above the input box so transient indicators never shift the transcript. Its top-down left flow stacks the activity indicator above queued steering rows, while its bottom-anchored rail keeps the centered jump-to-bottom pill and the right-aligned status message pinned directly above the input box (see [TUI Layer Model]).
 
-- **Priority order**: Right-aligned messages resolve strictly in order: notices first, then contextual action hints (such as `Esc send now` while steering messages are queued), then contextual tips when `"hints"` is omitted from `layout.slots`.
-- **Narrow viewports**: When the activity indicator and right-aligned message cannot share one row, notices stack into a second row above the activity indicator while action hints and tips yield to it.
-- **Density spacing**: In `"normal"` density, a 1-row breathing gap sits above the system status row whenever the transcript is non-empty.
+- **Priority order**: Right-aligned messages resolve strictly in order: notices first, then contextual action hints while steering messages are queued, then contextual tips when `"hints"` is omitted from `layout.slots`.
+- **Narrow viewports**: When left-flow content and a right-aligned message cannot share the bottom row, notices stack onto a dedicated bottom footer below the activity indicator and queued steering while action hints and tips yield to them.
+- **Density spacing**: In `"normal"` density, a 1-row breathing gap sits above the chrome zone whenever the transcript is non-empty and viewport height permits.
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
 - **Priority notices**: Urgent prompts such as double-press quit confirmation and in-flight spinner notices for plugin startup, reload, and automatic restarts take display priority while active.
 - **Persistent plugin notices**: Keyed [`host/notice`][host-notice] updates from plugins support `accent` severity and an optional live elapsed timer, staying visible until updated, cleared, or dismissed.
 - **Toast queue**: Other notices for unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors play sequentially for a few seconds each, counting down the `(+N)` badge before clearing.
-- **Click actions**: Clicking a plugin or MCP health notice opens the `/plugin` inspector overlay. Clicking any other notice, including a persistent keyed plugin notice, dismisses it and advances to the next queued toast. Action hints and tips in the status row are non-clickable.
-- **Pending steering strip**: Queued steering messages render directly between the system status row and the input box, scaling up to 8 rows on tall viewports and shrinking to preserve the minimum transcript height on short viewports. When more messages are queued than fit the available rows, the final row displays a `+N more queued` overflow count.
+- **Click actions**: Clicking a plugin or MCP health notice opens the `/plugin` inspector overlay. Clicking any other notice, including a persistent keyed plugin notice, dismisses it and advances to the next queued toast. Action hints and tips on the bottom rail are non-clickable.
+- **Pending steering**: Queued steering messages stack below the activity indicator in the left flow, scaling up to 8 rows on tall viewports and shrinking to preserve the minimum transcript height on short viewports. Only the final visible steering row reserves space for an inline right-aligned status message, and any overflow displays a `+N more queued` count on that final row.
 
 Interactive TUI sessions open immediately while configured plugins load in the background with a `Loading plugins...` spinner notice. Prompts submitted before startup finishes queue and dispatch once ready. Pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft to an empty composer.
 
 ## Inline Overlays
 
-Confirmations, pickers, the command palette, completion popups, `/help`, scrollable info views, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them.
+Confirmations, pickers, the command palette, completion popups, `/help`, scrollable info views, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them. Inline overlays leave a 1-row breathing gap above the input box when space permits and occlude everything behind both the panel and that gap visually and for mouse clicks (see [TUI Layer Model]).
 
 List overlays such as pickers and slash-command selectors in [Commands] share top titles, vertical padding when viewport height allows, and bottom-border keybinding hints with a right-aligned position counter.
 
@@ -286,6 +286,7 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 - [Statusline]: built-in statusline styles, segments, and external ANSI command protocol.
 - [Commands]: interactive TUI slash commands and input triggers.
 - [Keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
+- [TUI Layer Model]: z-order rendering stack, above-input chrome invariants, and slot sizing rules.
 
 [Bundled Resource Packages]: ../extensions/packages.md#bundled-resource-packages
 [cli-doctor]: ../core/cli.md#ox-doctor
@@ -305,3 +306,4 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 [tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse
 [tui-input-paste]: #tuiinputpaste
+[TUI Layer Model]: ../../architecture/tui-layers.md

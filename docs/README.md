@@ -75,10 +75,11 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ## Architecture
 
-| Document     | Topic                                                                         |
-| ------------ | ----------------------------------------------------------------------------- |
-| [Overview]   | Workspace crate layout and dependency boundaries                              |
-| [Principles] | Minimal core, orthogonal primitives, one-way projections, and plugin boundary |
+| Document          | Topic                                                                         |
+| ----------------- | ----------------------------------------------------------------------------- |
+| [Overview]        | Workspace crate layout and dependency boundaries                              |
+| [Principles]      | Minimal core, orthogonal primitives, one-way projections, and plugin boundary |
+| [TUI Layer Model] | Z-order rendering stack, above-input chrome invariants, and slot sizing       |
 
 ## Contributing
 
@@ -131,3 +132,4 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [Themes]: reference/tui/themes.md
 [Trust]: reference/core/trust.md
 [TUI]: reference/tui/tui.md
+[TUI Layer Model]: architecture/tui-layers.md

@@ -34,19 +34,16 @@ Each queued steering entry pairs ordered text and attachment content blocks with
 
 ## Inspection and Atomic Recall
 
-Pending steering messages live in a single synchronized queue shared between the frontend and the active run:
-
-- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, the pending-steering strip above the input box filters to user-originated entries, displaying ordered user text and attachment labels inline until injected or cleared while leaving peer-mail entries hidden. When no higher-priority notice is active and width permits, the `Esc send now` hint renders right-aligned in the above-input system status row.
-- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer pops the latest user-originated item back into the composer with its inline attachment tokens in place for editing, leaving queued peer-mail entries untouched in FIFO order. When a turn ends with unfinished steering messages still queued, the TUI restores user-originated items in their inline order ahead of any existing draft.
+- **Live inspection**: Frontends read queued messages in FIFO order. In the interactive TUI, the above-input chrome displays queued user messages and their inline attachment labels while hiding peer mail. On writable sessions, when no higher-priority notice is active and width permits, a bottom-pinned right-aligned hint shows `Esc send now` while the composer is empty and switches to the active `steer-interrupt` binding while drafting (`Ctrl+Enter send now` when enhanced keyboard reporting is available, or `Alt+Enter send now` in terminals such as `tmux` without Kitty keyboard enhancement). The hint is suppressed on read-only sessions.
+- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the active turn loop. In the TUI, pressing `Up` (`history-prev`) in an empty composer pops the latest queued user message back into the composer with its inline attachment tokens intact, leaving queued peer mail untouched. When a turn ends with unsent steering messages still queued, the TUI restores user entries ahead of any current draft.
 
 ## Persistence and Events
 
 For each queued steering message, `ox`:
 
-1. Runs configured [`UserPromptSubmit` hooks][Hooks] for user-originated steering before history injection or persistence, appending any returned hook context to the message. [Peer-mail][Subagents] steering bypasses `UserPromptSubmit`. If a hook blocks a user steering message, `ox` emits a non-terminal steering-rejected event with the block reason, skips injection and persistence, and continues the active run.
-2. Converts each allowed steering entry into a user message and persists it to the attached session database when session persistence is enabled, externalizing inline attachment payloads to content-addressed blobs before notifying the frontend.
-3. Appends the message to the active conversation history.
-4. Emits a steering-injected event carrying the injected message, its delivery mode, and its origin.
+1. Runs configured [`UserPromptSubmit` hooks][Hooks] for user-originated steering before injection or persistence, appending any returned hook context. [Peer-mail][Subagents] steering bypasses `UserPromptSubmit`. If a hook blocks a user steering message, `ox` reports the block reason, skips injection and persistence, and continues the active run.
+2. Persists each allowed steering entry as a user message in the attached session database when persistence is enabled, externalizing inline attachment payloads as content-addressed blobs.
+3. Appends the message to the active conversation history and notifies the frontend with the injected message, delivery mode, and origin.
 
 [ACP]: ../extensions/acp.md#concurrent-sessions-queueing-and-steering
 [Hooks]: ../extensions/hooks.md
