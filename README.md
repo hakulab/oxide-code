@@ -14,7 +14,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 > [!NOTE]
 > `oxide-code` v0.2.0 is a clean-slate rewrite. The archived v0.1 codebase lives at [hakulattic/oxide-code-v0.1].
 
-[![oxide-code terminal UI demo](docs/assets/demo/ox-demo.webp)][themes-previews]
+<https://github.com/user-attachments/assets/369edb49-e769-43df-9023-64379914c1d9>
 
 ## Highlights
 
@@ -100,5 +100,4 @@ Copyright (c) 2026 [Hakula]. Licensed under the [MIT License][license].
 [Statusline]: docs/reference/tui/statusline.md
 [Subagents]: docs/reference/extensions/subagents.md
 [Themes]: docs/reference/tui/themes.md
-[themes-previews]: docs/reference/tui/themes.md#previews
 [TUI]: docs/reference/tui/tui.md
