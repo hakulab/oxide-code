@@ -1,10 +1,9 @@
 //! Compaction record persistence and chronological epoch projection.
 
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use ox_protocol::display::sanitize_single_line_checked;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
-use super::schema::{SchemaCaps, unwrap_compaction_summary_tags};
 use super::{
     CompactionRecord, SessionEpoch, SessionError, SessionStore, StoredMessage, decode_message_rows,
     is_user_turn, sync_active_messages_tx, touch_session,
@@ -93,7 +92,6 @@ impl SessionStore {
         let (latest_compaction, inserted_any) = sync_active_messages_tx(
             &tx,
             session_id,
-            &self.schema,
             pre_compaction_messages,
             persisted_prefix_len,
             persisted_prefix_len.unwrap_or(pre_compaction_messages.len()),
@@ -132,7 +130,7 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Option<CompactionRecord>, SessionError> {
-        latest_compaction_conn(&self.conn, session_id, &self.schema)
+        latest_compaction_conn(&self.conn, session_id)
     }
 
     /// Lists chronological conversation epochs for `session_id` from `compactions` and `messages`.
@@ -146,18 +144,18 @@ impl SessionStore {
             return Ok(Vec::new());
         }
 
-        let select_cols = self.schema.compaction_select_columns();
-        let sql = formatdoc! {"
-            SELECT {select_cols}
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT id, session_id, up_to_seq, summary, trigger, active_skills,
+                   archived_start_seq, archived_end_seq, active_skills_block,
+                   subagent_outputs, modified_files, read_files, created_at
             FROM compactions
             WHERE session_id = ?1
             ORDER BY up_to_seq ASC, id ASC
-        "};
-        let mut stmt = self.conn.prepare(&sql)?;
+        "})?;
         let raw_rows = stmt.query_map(params![session_id], read_compaction_row)?;
         let mut raw_compactions = Vec::new();
         for row in raw_rows {
-            raw_compactions.push(decode_compaction_row(row?, self.schema.is_legacy_v1)?);
+            raw_compactions.push(decode_compaction_row(row?)?);
         }
 
         let mut compactions: Vec<CompactionRecord> = Vec::new();
@@ -223,15 +221,12 @@ impl SessionStore {
         start_seq: i64,
         end_seq: i64,
     ) -> Result<Vec<Message>, SessionError> {
-        let loaded_skills_expr = self.schema.loaded_skills_expr();
-        let display_expr = self.schema.display_expr();
-        let sql = formatdoc! {"
-            SELECT role, content, {loaded_skills_expr}, {display_expr}
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT role, content, loaded_skills, display
             FROM messages
             WHERE session_id = ?1 AND seq >= ?2 AND seq <= ?3
             ORDER BY seq ASC
-        "};
-        let mut stmt = self.conn.prepare(&sql)?;
+        "})?;
         let rows = stmt.query_map(params![session_id, start_seq, end_seq], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -327,21 +322,23 @@ fn insert_compaction_row(
 pub(super) fn latest_compaction_conn(
     conn: &Connection,
     session_id: &str,
-    schema: &SchemaCaps,
 ) -> Result<Option<CompactionRecord>, SessionError> {
-    let select_cols = schema.compaction_select_columns();
-    let sql = formatdoc! {"
-        SELECT {select_cols}
-        FROM compactions
-        WHERE session_id = ?1
-        ORDER BY up_to_seq DESC, id DESC
-        LIMIT 1
-    "};
     let raw = conn
-        .query_row(&sql, params![session_id], read_compaction_row)
+        .query_row(
+            indoc! {"
+                SELECT id, session_id, up_to_seq, summary, trigger, active_skills,
+                       archived_start_seq, archived_end_seq, active_skills_block,
+                       subagent_outputs, modified_files, read_files, created_at
+                FROM compactions
+                WHERE session_id = ?1
+                ORDER BY up_to_seq DESC, id DESC
+                LIMIT 1
+            "},
+            params![session_id],
+            read_compaction_row,
+        )
         .optional()?;
-    raw.map(|row| decode_compaction_row(row, schema.is_legacy_v1))
-        .transpose()
+    raw.map(decode_compaction_row).transpose()
 }
 
 struct RawCompactionRow {
@@ -378,16 +375,7 @@ fn read_compaction_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCompactio
     })
 }
 
-fn decode_compaction_row(
-    row: RawCompactionRow,
-    is_legacy_v1: bool,
-) -> Result<CompactionRecord, SessionError> {
-    let summary =
-        if is_legacy_v1 && let Some(unwrapped) = unwrap_compaction_summary_tags(&row.summary) {
-            unwrapped.to_owned()
-        } else {
-            row.summary
-        };
+fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, SessionError> {
     let active_skills: Vec<String> = serde_json::from_str(&row.active_skills_raw)?;
     let subagent_outputs: Vec<CompactedSubagentOutput> =
         serde_json::from_str(&row.subagent_outputs_raw)?;
@@ -397,7 +385,7 @@ fn decode_compaction_row(
         id: row.id,
         session_id: row.session_id,
         up_to_seq: row.up_to_seq,
-        summary,
+        summary: row.summary,
         trigger: row.trigger,
         active_skills,
         archived_start_seq: row.archived_start_seq,

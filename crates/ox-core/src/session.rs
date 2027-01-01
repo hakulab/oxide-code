@@ -23,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use thiserror::Error;
 
 use self::compaction::latest_compaction_conn;
-use self::schema::{SchemaCaps, migrate, store_message_blobs};
+use self::schema::{has_current_schema, migrate, store_message_blobs};
 use self::snapshots::link_message_snapshots;
 use crate::compaction::{CompactedSubagentOutput, CompactionMetadata, render_compaction_summary};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
@@ -70,6 +70,19 @@ pub enum SessionError {
         version: u32,
         /// Highest schema version supported by this build.
         max_supported: u32,
+    },
+    /// Database schema is older than or missing columns or tables required by the current layout
+    /// and cannot be migrated in read-only mode.
+    #[error(
+        "session database schema requires migration to the current v{required} layout \
+         (found user_version {version}), run a normal `ox` command \
+         (such as `ox sessions list`) first"
+    )]
+    SchemaMigrationRequired {
+        /// Schema version read from `PRAGMA user_version`.
+        version: u32,
+        /// Schema version required by this build.
+        required: u32,
     },
     /// Requested session does not exist.
     #[error("session not found: {id}")]
@@ -197,27 +210,14 @@ pub enum SessionArchiveFilter {
 }
 
 impl SessionArchiveFilter {
-    pub(super) const fn sql_cte_for(self, has_archived_at: bool) -> &'static str {
-        if !has_archived_at {
-            return "";
-        }
+    pub(super) const fn sql_cte(self) -> &'static str {
         match self {
             Self::Active | Self::Archived => EFFECTIVE_ARCHIVED_CTE,
             Self::All => "",
         }
     }
 
-    pub(super) const fn sql_predicate_for(
-        self,
-        qualified: bool,
-        has_archived_at: bool,
-    ) -> &'static str {
-        if !has_archived_at {
-            return match self {
-                Self::Active | Self::All => "1 = 1",
-                Self::Archived => "1 = 0",
-            };
-        }
+    pub(super) const fn sql_predicate(self, qualified: bool) -> &'static str {
         match (self, qualified) {
             (Self::Active, false) => "id NOT IN (SELECT id FROM effective_archived)",
             (Self::Archived, false) => "id IN (SELECT id FROM effective_archived)",
@@ -399,7 +399,6 @@ pub struct SessionEpoch {
 pub struct SessionStore {
     conn: Connection,
     path: Option<PathBuf>,
-    schema: SchemaCaps,
 }
 
 impl SessionStore {
@@ -424,11 +423,15 @@ impl SessionStore {
                 max_supported,
             },
         )?;
-        let schema = SchemaCaps::probe(&conn, version)?;
+        if version < CURRENT_SCHEMA_VERSION || !has_current_schema(&conn)? {
+            return Err(SessionError::SchemaMigrationRequired {
+                version,
+                required: CURRENT_SCHEMA_VERSION,
+            });
+        }
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
-            schema,
         })
     }
 
@@ -556,16 +559,17 @@ impl SessionStore {
 
     /// Fetches a single session by identifier, returning `None` when it does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
-        let archived_at_expr = self.schema.archived_at_expr(false);
-        let cost_expr = self.schema.cost_expr();
-        let sql = formatdoc! {"
-            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, {archived_at_expr}, {cost_expr}
-            FROM sessions
-            WHERE id = ?1
-        "};
         self.conn
-            .query_row(&sql, params![id], row_to_session)
+            .query_row(
+                indoc! {"
+                    SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                           created_at, updated_at, archived_at, cost_micros
+                    FROM sessions
+                    WHERE id = ?1
+                "},
+                params![id],
+                row_to_session,
+            )
             .optional()
             .map_err(SessionError::from)
     }
@@ -576,14 +580,11 @@ impl SessionStore {
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionRecord>, SessionError> {
-        let has_archived_at = self.schema.has_archived_at();
-        let cte = filter.sql_cte_for(has_archived_at);
-        let predicate = filter.sql_predicate_for(false, has_archived_at);
-        let archived_at_expr = self.schema.archived_at_expr(false);
-        let cost_expr = self.schema.cost_expr();
+        let cte = filter.sql_cte();
+        let predicate = filter.sql_predicate(false);
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, {archived_at_expr}, {cost_expr}
+                   created_at, updated_at, archived_at, cost_micros
             FROM sessions
             WHERE {predicate}
             ORDER BY updated_at DESC, id ASC
@@ -641,19 +642,16 @@ impl SessionStore {
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
-        let has_archived_at = self.schema.has_archived_at();
-        let cte = filter.sql_cte_for(has_archived_at);
-        let predicate = filter.sql_predicate_for(false, has_archived_at);
+        let cte = filter.sql_cte();
+        let predicate = filter.sql_predicate(false);
         let root_predicate = if roots_only {
             "AND parent_session_id IS NULL"
         } else {
             ""
         };
-        let archived_at_expr = self.schema.archived_at_expr(false);
-        let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, {archived_at_expr}, {cost_expr}
+                   created_at, updated_at, archived_at, cost_micros
             FROM sessions
             WHERE {predicate}
               AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
@@ -697,13 +695,11 @@ impl SessionStore {
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let has_archived_at = self.schema.has_archived_at();
-        let cte = filter.sql_cte_for(has_archived_at);
-        let predicate = filter.sql_predicate_for(true, has_archived_at);
-        let archived_at_expr = self.schema.archived_at_expr(true);
+        let cte = filter.sql_cte();
+        let predicate = filter.sql_predicate(true);
         let sql = formatdoc! {"
             {cte}SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at, {archived_at_expr},
+                   s.created_at, s.updated_at, s.archived_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
             FROM sessions s
@@ -723,17 +719,15 @@ impl SessionStore {
         &self,
         parent_id: &str,
     ) -> Result<Vec<SessionSummary>, SessionError> {
-        let archived_at_expr = self.schema.archived_at_expr(true);
-        let sql = formatdoc! {"
+        let mut stmt = self.conn.prepare(indoc! {"
             SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at, {archived_at_expr},
+                   s.created_at, s.updated_at, s.archived_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
             FROM sessions s
             WHERE s.parent_session_id = ?1
             ORDER BY s.updated_at DESC, s.id ASC
-        "};
-        let mut stmt = self.conn.prepare(&sql)?;
+        "})?;
 
         let rows = stmt.query_map(params![parent_id], row_to_session_summary)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -763,9 +757,6 @@ impl SessionStore {
     /// Returns the identifier of an archived ancestor of `id`, or `None` if no ancestor is
     /// archived.
     pub fn archived_ancestor_id(&self, id: &str) -> Result<Option<String>, SessionError> {
-        if !self.schema.has_archived_at() {
-            return Ok(None);
-        }
         archived_ancestor_id_conn(&self.conn, id)
     }
 
@@ -800,7 +791,7 @@ impl SessionStore {
     /// Deletes a session and its cascaded messages, returning `true` if a session was removed.
     pub fn delete_session(&self, id: &str) -> Result<bool, SessionError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let affected = delete_session_tx(&tx, id, &self.schema)?;
+        let affected = delete_session_tx(&tx, id)?;
         tx.commit()?;
         Ok(affected > 0)
     }
@@ -936,7 +927,6 @@ impl SessionStore {
         _ = sync_active_messages_tx(
             &tx,
             session_id,
-            &self.schema,
             messages,
             (!compacted).then_some(persisted_prefix_len),
             persisted_prefix_len,
@@ -1010,15 +1000,12 @@ impl SessionStore {
 
     /// Loads all messages for `session_id` ordered by `seq` ascending.
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<StoredMessage>, SessionError> {
-        let loaded_skills_expr = self.schema.loaded_skills_expr();
-        let display_expr = self.schema.display_expr();
-        let sql = formatdoc! {"
-            SELECT id, session_id, seq, role, content, {loaded_skills_expr}, {display_expr}, created_at
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT id, session_id, seq, role, content, loaded_skills, display, created_at
             FROM messages
             WHERE session_id = ?1
             ORDER BY seq ASC
-        "};
-        let mut stmt = self.conn.prepare(&sql)?;
+        "})?;
 
         let rows = stmt.query_map(params![session_id], |row| {
             Ok((
@@ -1113,16 +1100,13 @@ impl SessionStore {
         let compaction = self.latest_compaction(session_id)?;
         let min_seq = compaction.as_ref().map(|record| record.up_to_seq);
 
-        let loaded_skills_expr = self.schema.loaded_skills_expr();
-        let display_expr = self.schema.display_expr();
-        let sql = formatdoc! {"
-            SELECT role, content, {loaded_skills_expr}, {display_expr}
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT role, content, loaded_skills, display
             FROM messages
             WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
             ORDER BY seq DESC
             LIMIT ?3
-        "};
-        let mut stmt = self.conn.prepare(&sql)?;
+        "})?;
         let rows = stmt.query_map(params![session_id, min_seq, sql_limit], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1147,15 +1131,12 @@ impl SessionStore {
     fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, SessionError> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
-        Ok(Self {
-            conn,
-            path,
-            schema: SchemaCaps::full_v2(),
-        })
+        Ok(Self { conn, path })
     }
 
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
-        load_active_history_conn(&self.conn, session_id, &self.schema)
+        let (active, latest) = load_active_history_with_compaction(&self.conn, session_id)?;
+        Ok((active, latest.is_some()))
     }
 }
 
@@ -1345,14 +1326,8 @@ fn touch_and_unarchive_if_eligible(
     Ok(())
 }
 
-fn delete_session_tx(
-    tx: &Transaction<'_>,
-    id: &str,
-    schema: &SchemaCaps,
-) -> Result<usize, SessionError> {
-    if schema.has_archived_at()
-        && let Some(archived_at) = effective_archived_at_conn(tx, id)?
-    {
+fn delete_session_tx(tx: &Transaction<'_>, id: &str) -> Result<usize, SessionError> {
+    if let Some(archived_at) = effective_archived_at_conn(tx, id)? {
         tx.execute(
             indoc! {"
                 UPDATE sessions
@@ -1490,7 +1465,6 @@ fn persist_message_display(
 fn sync_active_messages_tx(
     tx: &Transaction<'_>,
     session_id: &str,
-    schema: &SchemaCaps,
     messages: &[Message],
     min_persisted_prefix_len: Option<usize>,
     reported_expected_prefix_len: usize,
@@ -1509,8 +1483,7 @@ fn sync_active_messages_tx(
         });
     }
 
-    let (persisted, latest_compaction) =
-        load_active_history_with_compaction(tx, session_id, schema)?;
+    let (persisted, latest_compaction) = load_active_history_with_compaction(tx, session_id)?;
     let persisted_len = persisted.len();
     let prefix_conflict = min_persisted_prefix_len.is_some_and(|min| persisted_len < min)
         || persisted_len > messages.len()
@@ -1543,34 +1516,21 @@ fn sync_active_messages_tx(
     Ok((latest_compaction, false))
 }
 
-fn load_active_history_conn(
-    conn: &Connection,
-    session_id: &str,
-    schema: &SchemaCaps,
-) -> Result<(Vec<Message>, bool), SessionError> {
-    let (active, latest) = load_active_history_with_compaction(conn, session_id, schema)?;
-    Ok((active, latest.is_some()))
-}
-
 fn load_active_history_with_compaction(
     conn: &Connection,
     session_id: &str,
-    schema: &SchemaCaps,
 ) -> Result<(Vec<Message>, Option<CompactionRecord>), SessionError> {
-    let latest_compaction = latest_compaction_conn(conn, session_id, schema)?;
+    let latest_compaction = latest_compaction_conn(conn, session_id)?;
     let up_to_seq = latest_compaction
         .as_ref()
         .map_or(-1, |record| record.up_to_seq);
 
-    let loaded_skills_expr = schema.loaded_skills_expr();
-    let display_expr = schema.display_expr();
-    let sql = formatdoc! {"
-        SELECT role, content, {loaded_skills_expr}, {display_expr}
+    let mut stmt = conn.prepare(indoc! {"
+        SELECT role, content, loaded_skills, display
         FROM messages
         WHERE session_id = ?1 AND seq > ?2
         ORDER BY seq ASC
-    "};
-    let mut stmt = conn.prepare(&sql)?;
+    "})?;
     let rows = stmt.query_map(params![session_id, up_to_seq], |row| {
         Ok((
             row.get::<_, String>(0)?,
