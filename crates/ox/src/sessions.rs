@@ -1741,9 +1741,26 @@ mod tests {
         let mut out = Vec::new();
         run_sessions_vacuum(&store, &mut out).expect("vacuum");
         let vacuum_text = String::from_utf8(out).expect("utf8");
-        assert!(vacuum_text.contains("Vacuumed session database:"));
-        assert!(vacuum_text.contains("db:"));
-        assert!(vacuum_text.contains("wal:"));
+        assert!(vacuum_text.ends_with('\n'), "text={vacuum_text:?}");
+        let lines: Vec<&str> = vacuum_text.lines().collect();
+        assert_eq!(lines.len(), 3, "text={vacuum_text:?}");
+        assert!(
+            lines[0].starts_with("Vacuumed session database: ")
+                && lines[0].contains(" -> ")
+                && lines[0].contains("(reclaimed "),
+            "line0={:?}",
+            lines[0]
+        );
+        assert!(
+            lines[1].starts_with("  db:  ") && lines[1].contains(" -> "),
+            "line1={:?}",
+            lines[1]
+        );
+        assert!(
+            lines[2].starts_with("  wal: ") && lines[2].contains(" -> "),
+            "line2={:?}",
+            lines[2]
+        );
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KiB (2048 B)");
     }

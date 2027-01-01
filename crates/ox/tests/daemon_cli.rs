@@ -113,10 +113,27 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
     assert!(running_json["status"]["liveSessions"].as_u64().unwrap_or(0) >= 1);
     let pid_before_acp = running_json["status"]["pid"].as_u64().expect("daemon pid");
     let text_running = fetch_daemon_status_text(dir.path(), &socket_path).await;
+    let status_lines: Vec<&str> = text_running.lines().collect();
     assert!(
-        text_running.contains("ox daemon: running"),
+        status_lines.len() >= 6,
+        "expected daemon status header lines, text={text_running}"
+    );
+    assert!(
+        status_lines[0].starts_with("ox daemon: running"),
         "text={text_running}"
     );
+    for (line, prefix) in status_lines[1..6].iter().zip([
+        "  socket: ",
+        "  version: ",
+        "  uptime: ",
+        "  clients: ",
+        "  sessions: ",
+    ]) {
+        assert!(
+            line.starts_with(prefix),
+            "expected line starting with {prefix:?}, got {line:?}, text={text_running}"
+        );
+    }
 
     exercise_acp_daemon_bridge(dir.path(), &socket_path).await;
 

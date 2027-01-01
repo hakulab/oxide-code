@@ -156,7 +156,7 @@ fn write_keycap_badge(
             let sep_x = cursor_x + CHORD_SEP_W / 2.0;
             _ = writeln!(
                 svg,
-                r##"      <text x="{sep_x:.1}" y="{text_y:.1}" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
+                r##"{INDENT}  <text x="{sep_x:.1}" y="{text_y:.1}" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
             );
             cursor_x += CHORD_SEP_W;
         }
@@ -181,11 +181,11 @@ fn write_keycap_badge(
         write_escaped_xml(&mut escaped, label);
         _ = writeln!(
             svg,
-            r##"      <text x="{label_x:.1}" y="{text_y:.1}" fill="#bac2de" font-size="12" text-anchor="start">{escaped}</text>"##
+            r##"{INDENT}  <text x="{label_x:.1}" y="{text_y:.1}" fill="#bac2de" font-size="12" text-anchor="start">{escaped}</text>"##
         );
     }
 
-    _ = writeln!(svg, "    </g>");
+    _ = writeln!(svg, "{INDENT}</g>");
 }
 
 fn write_mouse_click(
@@ -241,7 +241,7 @@ fn write_mouse_click(
         );
     }
 
-    _ = writeln!(svg, "    </g>");
+    _ = writeln!(svg, "{INDENT}</g>");
 }
 
 fn display_width_f64(text: &str) -> f64 {
