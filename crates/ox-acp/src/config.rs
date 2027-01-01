@@ -7,7 +7,10 @@ use anyhow::Context as _;
 use ox_core::agent::Agent;
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::{ReasoningEffort, format_reasoning_effort_unsupported};
-use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::config::{
+    CONCURRENCY_UNLIMITED, MODEL_SWITCHING_UNAVAILABLE_MESSAGE, format_max_parallel_tool_calls,
+    parse_max_parallel_tool_calls,
+};
 use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _, SpawnError};
 use ox_jsonrpc::RpcError;
@@ -54,6 +57,8 @@ const CONFIG_ID_MODE: &str = "mode";
 pub const CONFIG_ID_MODEL: &str = "model";
 /// ACP `session/set_config_option` identifier for selecting the reasoning effort level.
 pub const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
+/// ACP `session/set_config_option` identifier for setting parallel tool concurrency.
+pub const CONFIG_ID_MAX_PARALLEL_TOOL_CALLS: &str = "max_parallel_tool_calls";
 pub(crate) const THOUGHT_LEVEL_DEFAULT: &str = "default";
 
 /// ACP `SessionModeState` advertised in `session/new` and `session/load`.
@@ -165,7 +170,7 @@ pub(crate) fn build_mode_state(agent: &Agent) -> SessionModeState {
 /// Builds the ACP `configOptions` array for `session`.
 #[must_use]
 pub(crate) fn build_config_options(session: &AcpSession) -> Vec<SessionConfigOption> {
-    let mut options = Vec::with_capacity(3);
+    let mut options = Vec::with_capacity(4);
     options.push(build_mode_config_option(session.agent()));
     options.push(build_model_config_option(session));
     if let Some(thought_level) = build_thought_level_config_option(
@@ -175,6 +180,7 @@ pub(crate) fn build_config_options(session: &AcpSession) -> Vec<SessionConfigOpt
     ) {
         options.push(thought_level);
     }
+    options.push(build_max_parallel_tool_calls_config_option(session.agent()));
     options
 }
 
@@ -216,8 +222,10 @@ pub(crate) fn apply_config_option(
 
         CONFIG_ID_THOUGHT_LEVEL => apply_thought_level_option(session, value),
 
+        CONFIG_ID_MAX_PARALLEL_TOOL_CALLS => apply_max_parallel_tool_calls_option(session, value),
+
         other => Err(RpcError::invalid_params(format!(
-            "unknown config option `{other}`: expected one of {CONFIG_ID_MODE}, {CONFIG_ID_MODEL}, {CONFIG_ID_THOUGHT_LEVEL}"
+            "unknown config option `{other}`: expected one of {CONFIG_ID_MODE}, {CONFIG_ID_MODEL}, {CONFIG_ID_THOUGHT_LEVEL}, {CONFIG_ID_MAX_PARALLEL_TOOL_CALLS}"
         ))),
     }
 }
@@ -361,6 +369,51 @@ pub(crate) fn build_thought_level_config_option(
     })
 }
 
+fn build_max_parallel_tool_calls_config_option(agent: &Agent) -> SessionConfigOption {
+    const PRESETS: &[usize] = &[1, 2, 4, 8, 16];
+
+    let current = agent.max_parallel_tool_calls();
+    let current_value = format_max_parallel_tool_calls(current);
+    let mut options = Vec::with_capacity(PRESETS.len() + 2);
+    options.push(SessionConfigSelectOption {
+        value: CONCURRENCY_UNLIMITED.to_owned(),
+        name: "Unlimited".to_owned(),
+        description: Some("Run all parallel-safe tool calls concurrently".to_owned()),
+        meta: None,
+    });
+    for &limit in PRESETS {
+        let label = limit.to_string();
+        options.push(SessionConfigSelectOption {
+            value: label.clone(),
+            name: label,
+            description: None,
+            meta: None,
+        });
+    }
+    if let Some(custom) = current
+        && !PRESETS.contains(&custom)
+    {
+        let label = custom.to_string();
+        options.push(SessionConfigSelectOption {
+            value: label.clone(),
+            name: label,
+            description: None,
+            meta: None,
+        });
+    }
+
+    SessionConfigOption {
+        id: CONFIG_ID_MAX_PARALLEL_TOOL_CALLS.to_owned(),
+        name: "Parallel tool concurrency".to_owned(),
+        description: Some("Maximum number of parallel-safe tool calls run concurrently".to_owned()),
+        category: "other",
+        kind: "select",
+        current_value,
+        options,
+        meta: None,
+    }
+}
+
 fn apply_model_option(
     session: &mut AcpSession,
     raw_value: &str,
@@ -482,6 +535,19 @@ fn apply_thought_level_option(
     })
 }
 
+fn apply_max_parallel_tool_calls_option(
+    session: &mut AcpSession,
+    raw_value: &str,
+) -> Result<ConfigChangeResult, RpcError> {
+    let requested = parse_max_parallel_tool_calls(raw_value).map_err(RpcError::invalid_params)?;
+    let previous = session.agent().max_parallel_tool_calls();
+    session.agent_mut().set_max_parallel_tool_calls(requested);
+    Ok(ConfigChangeResult {
+        changed: previous != requested,
+        mode_changed: None,
+    })
+}
+
 fn supported_efforts_for_active_model(
     agent: &Agent,
     resolver: Option<&ConfigModelResolver>,
@@ -559,8 +625,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CONFIG_ID_MODE, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT,
-        apply_config_option, apply_session_mode, build_config_options, build_mode_state,
+        CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, CONFIG_ID_MODE, CONFIG_ID_MODEL,
+        CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT, apply_config_option, apply_session_mode,
+        build_config_options, build_mode_state,
     };
     use crate::AcpSession;
 
@@ -642,13 +709,15 @@ mod tests {
             });
 
         let initial = build_config_options(&session);
-        assert_eq!(initial.len(), 3);
+        assert_eq!(initial.len(), 4);
         assert_eq!(initial[0].id, CONFIG_ID_MODE);
         assert_eq!(initial[0].current_value, "manual");
         assert_eq!(initial[1].id, CONFIG_ID_MODEL);
         assert_eq!(initial[1].current_value, "primary");
         assert_eq!(initial[2].id, CONFIG_ID_THOUGHT_LEVEL);
         assert_eq!(initial[2].current_value, THOUGHT_LEVEL_DEFAULT);
+        assert_eq!(initial[3].id, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS);
+        assert_eq!(initial[3].current_value, "unlimited");
         let effort_values: Vec<&str> = initial[2]
             .options
             .iter()
@@ -702,8 +771,9 @@ mod tests {
         );
 
         let after_switch = build_config_options(&session);
-        assert_eq!(after_switch.len(), 2);
+        assert_eq!(after_switch.len(), 3);
         assert_eq!(after_switch[1].current_value, "plain");
+        assert_eq!(after_switch[2].id, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS);
         let err = apply_config_option(&mut session, CONFIG_ID_THOUGHT_LEVEL, "low")
             .expect_err("thought_level must be rejected on non-reasoning model");
         assert_eq!(err.code, INVALID_PARAMS);
@@ -717,7 +787,10 @@ mod tests {
                 .contains("unknown config option `unknown_id`")
                 && unknown_cfg.message.contains(CONFIG_ID_MODE)
                 && unknown_cfg.message.contains(CONFIG_ID_MODEL)
-                && unknown_cfg.message.contains(CONFIG_ID_THOUGHT_LEVEL),
+                && unknown_cfg.message.contains(CONFIG_ID_THOUGHT_LEVEL)
+                && unknown_cfg
+                    .message
+                    .contains(CONFIG_ID_MAX_PARALLEL_TOOL_CALLS),
             "unexpected unknown config option error: {}",
             unknown_cfg.message
         );
@@ -737,6 +810,52 @@ mod tests {
         let options = build_config_options(&session);
         assert_eq!(options[2].id, CONFIG_ID_THOUGHT_LEVEL);
         assert_eq!(options[2].current_value, THOUGHT_LEVEL_DEFAULT);
+    }
+
+    #[test]
+    fn max_parallel_tool_calls_config_option_preserves_custom_value_and_validates_updates() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let mut config = ox_core::agent::AgentConfig::new(TEST_MODEL);
+        config.max_parallel_tool_calls = Some(6);
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(wire)
+            .config(config)
+            .build();
+        let mut session = AcpSession::new(agent);
+
+        let options = build_config_options(&session);
+        let concurrency = options
+            .iter()
+            .find(|opt| opt.id == CONFIG_ID_MAX_PARALLEL_TOOL_CALLS)
+            .expect("max_parallel_tool_calls option");
+        assert_eq!(concurrency.category, "other");
+        assert_eq!(concurrency.kind, "select");
+        assert_eq!(concurrency.current_value, "6");
+        let values: Vec<&str> = concurrency.option_values().collect();
+        assert_eq!(values, vec!["unlimited", "1", "2", "4", "8", "16", "6"]);
+
+        let same = apply_config_option(&mut session, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, "6")
+            .expect("re-selecting current limit should succeed");
+        assert!(!same.changed);
+        assert_eq!(same.mode_changed, None);
+
+        let set_four = apply_config_option(&mut session, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, "4")
+            .expect("setting limit 4 should succeed");
+        assert!(set_four.changed);
+        assert_eq!(session.agent().max_parallel_tool_calls(), Some(4));
+
+        let unlimited =
+            apply_config_option(&mut session, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, "UNLIMITED")
+                .expect("setting unlimited should succeed");
+        assert!(unlimited.changed);
+        assert_eq!(session.agent().max_parallel_tool_calls(), None);
+
+        for invalid in ["", "0", "-2", "abc"] {
+            let err = apply_config_option(&mut session, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, invalid)
+                .expect_err("invalid concurrency must fail");
+            assert_eq!(err.code, INVALID_PARAMS);
+        }
     }
 
     #[test]

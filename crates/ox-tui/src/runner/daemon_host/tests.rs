@@ -330,6 +330,7 @@ fn translate_session_update_routes_btw_mode_config_and_rewind() {
                         display_name: None,
                     }],
                     effort: super::EffortUpdate::Set(ReasoningEffort::High),
+                    max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                     mode: Some(SessionMode::Yolo),
                     has_permission_classifier: None,
                 },
@@ -368,6 +369,7 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
                 context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                 mode: None,
                 has_permission_classifier: None,
             },
@@ -388,6 +390,7 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
                 context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                 mode: None,
                 has_permission_classifier: None,
             },
@@ -408,6 +411,7 @@ fn translate_config_option_update_clears_effort_on_default_or_absent_thought_lev
                 context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Unchanged,
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                 mode: Some(SessionMode::Plan),
                 has_permission_classifier: None,
             },
@@ -476,6 +480,7 @@ fn parse_config_options_decodes_model_meta_and_option_display_names() {
                     },
                 ],
                 effort: super::EffortUpdate::Clear,
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                 mode: None,
                 has_permission_classifier: None,
             },
@@ -505,6 +510,7 @@ fn parse_config_options_decodes_model_meta_and_option_display_names() {
                 context_window: None,
                 model_options: Vec::new(),
                 effort: super::EffortUpdate::Clear,
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                 mode: None,
                 has_permission_classifier: None,
             },
@@ -542,6 +548,62 @@ fn daemon_config_update_merge_clears_stale_display_name_on_model_change() {
     assert_eq!(base.model.as_deref(), Some("uncataloged-model"));
     assert_eq!(base.model_display_name.as_deref(), Some("Backfilled Name"));
     assert_eq!(base.context_window, Some(64_000));
+}
+
+#[test]
+fn parse_config_options_and_apply_event_handle_max_parallel_tool_calls() {
+    let translated = translate_update(&json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            { "id": "max_parallel_tool_calls", "currentValue": "4" }
+        ]
+    }));
+    assert_eq!(
+        translated,
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Limit(4),
+                ..super::DaemonConfigUpdate::default()
+            },
+        }
+    );
+
+    let unlimited = translate_update(&json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            { "id": "max_parallel_tool_calls", "currentValue": "unlimited" }
+        ]
+    }));
+    assert_eq!(
+        unlimited,
+        TranslatedSessionUpdate::ConfigOptionsUpdated {
+            session_id: "s1".to_owned(),
+            update: super::DaemonConfigUpdate {
+                max_parallel_tool_calls: super::ConcurrencyUpdate::Unlimited,
+                ..super::DaemonConfigUpdate::default()
+            },
+        }
+    );
+
+    let mut app = App::new("test-model").with_daemon_mode(true);
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            max_parallel_tool_calls: super::ConcurrencyUpdate::Limit(8),
+            ..super::DaemonConfigUpdate::default()
+        }),
+        &mut app,
+    );
+    assert_eq!(app.max_parallel_tool_calls(), Some(8));
+
+    _ = apply_daemon_host_event(
+        DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
+            max_parallel_tool_calls: super::ConcurrencyUpdate::Unlimited,
+            ..super::DaemonConfigUpdate::default()
+        }),
+        &mut app,
+    );
+    assert_eq!(app.max_parallel_tool_calls(), None);
 }
 
 #[test]
@@ -584,6 +646,7 @@ fn translate_config_option_update_extracts_permission_classifier_from_mode_optio
                     context_window: None,
                     model_options: Vec::new(),
                     effort: super::EffortUpdate::Unchanged,
+                    max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
                     mode: Some(expected_mode),
                     has_permission_classifier: expected_classifier,
                 },
@@ -1091,6 +1154,7 @@ fn apply_daemon_host_event_covers_all_variants() {
             context_window: None,
             model_options: Vec::new(),
             effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
+            max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
             mode: Some(SessionMode::Yolo),
             has_permission_classifier: None,
         }),
@@ -1170,6 +1234,7 @@ fn apply_daemon_host_event_updates_config_options_and_model_switch_result() {
             context_window: Some(200_000),
             model_options: advertised.clone(),
             effort: super::EffortUpdate::Set(ReasoningEffort::Medium),
+            max_parallel_tool_calls: super::ConcurrencyUpdate::Unchanged,
             mode: Some(SessionMode::Yolo),
             has_permission_classifier: None,
         }),

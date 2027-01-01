@@ -522,6 +522,7 @@ pub(super) struct AgentRuntime {
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
+    pub(super) max_parallel_tool_calls: Arc<RwLock<Option<usize>>>,
     pub(super) session_close_count: Arc<AtomicU64>,
     pub(super) closing: Arc<AtomicBool>,
     auto_compaction_state: Arc<Mutex<AutoCompactionState>>,
@@ -631,12 +632,15 @@ impl Agent {
         wire: Arc<dyn Wire>,
         tools: Arc<ToolRegistry>,
         mut tool_ctx: ToolContext,
-        config: AgentConfig,
+        mut config: AgentConfig,
     ) -> Self {
         if tool_ctx.agent_id.is_none() {
             tool_ctx.agent_id = Some(ROOT_AGENT_ID.to_owned());
         }
         let session_mode = Arc::new(RwLock::new(config.session_mode));
+        let normalized_concurrency = config.max_parallel_tool_calls.map(|n| n.max(1));
+        config.max_parallel_tool_calls = normalized_concurrency;
+        let max_parallel_tool_calls = Arc::new(RwLock::new(normalized_concurrency));
         Self {
             runtime: AgentRuntime {
                 wire,
@@ -657,6 +661,7 @@ impl Agent {
                 persist_steering_messages: true,
                 shared_session_id: None,
                 session_mode,
+                max_parallel_tool_calls,
                 session_close_count: Arc::new(AtomicU64::new(0)),
                 closing: Arc::new(AtomicBool::new(false)),
                 auto_compaction_state: Arc::default(),
@@ -962,6 +967,21 @@ impl Agent {
         Arc::clone(&self.runtime.session_mode)
     }
 
+    /// Returns the active parallel tool concurrency limit (`None` means unlimited).
+    #[must_use]
+    pub fn max_parallel_tool_calls(&self) -> Option<usize> {
+        *read_unpoisoned(&self.runtime.max_parallel_tool_calls)
+    }
+
+    /// Updates the active parallel tool concurrency limit (`None` means unlimited).
+    ///
+    /// Takes effect on the next parallel tool wave, including waves within an in-flight run.
+    pub fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        let normalized = limit.map(|n| n.max(1));
+        self.config.max_parallel_tool_calls = normalized;
+        *write_unpoisoned(&self.runtime.max_parallel_tool_calls) = normalized;
+    }
+
     pub(crate) fn active_tool_specs(&self) -> (Vec<ToolSpec>, u64) {
         let tools = self.runtime.build_active_tool_specs(self.session_mode());
         (tools.specs, tools.registered)
@@ -1118,6 +1138,7 @@ impl Agent {
         };
         let mut config = self.config.clone();
         config.session_mode = self.session_mode();
+        config.max_parallel_tool_calls = self.max_parallel_tool_calls();
 
         let latest_user_prompt = if prompt_origin == SteeringOrigin::User {
             messages.iter().rev().find_map(extract_user_prompt)
@@ -1166,6 +1187,10 @@ impl RunContext {
 
     pub(super) fn set_session_mode(&self, mode: SessionMode) {
         *write_unpoisoned(&self.runtime.session_mode) = mode;
+    }
+
+    pub(super) fn max_parallel_tool_calls(&self) -> Option<usize> {
+        *read_unpoisoned(&self.runtime.max_parallel_tool_calls)
     }
 }
 
@@ -1510,7 +1535,6 @@ impl LoopState {
                 user_prompt: self.latest_user_prompt.as_deref(),
                 model: Some(self.config.model.as_str()),
                 provider: self.config.provider.as_deref(),
-                max_parallel_tool_calls: self.config.max_parallel_tool_calls,
                 cancel,
                 detach: self.detach.as_ref(),
             },

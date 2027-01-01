@@ -11,7 +11,9 @@ use super::agent::handle_agent_select;
 use crate::app::{App, MODEL_SWITCH_NOTICE_KEY};
 use crate::notices::NoticeSeverity;
 use crate::runner::actions::upsert_model_notice;
-use crate::runner::daemon_host::{DaemonConfigUpdate, DaemonHostEvent, EffortUpdate};
+use crate::runner::daemon_host::{
+    ConcurrencyUpdate, DaemonConfigUpdate, DaemonHostEvent, EffortUpdate,
+};
 use crate::runner::host::RunnerHost;
 use crate::runner::{LoopControl, LoopState, SyncOutputBackend};
 
@@ -247,6 +249,11 @@ pub(in crate::runner) fn apply_daemon_config_update(app: &mut App, update: Daemo
         EffortUpdate::Unchanged => {}
         EffortUpdate::Clear => app.set_reasoning_effort(None),
         EffortUpdate::Set(effort) => app.set_reasoning_effort(Some(effort)),
+    }
+    match update.max_parallel_tool_calls {
+        ConcurrencyUpdate::Unchanged => {}
+        ConcurrencyUpdate::Unlimited => app.set_max_parallel_tool_calls(None),
+        ConcurrencyUpdate::Limit(limit) => app.set_max_parallel_tool_calls(Some(limit)),
     }
     if let Some(has_classifier) = update.has_permission_classifier {
         app.set_permission_classifier(has_classifier);

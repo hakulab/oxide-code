@@ -8,11 +8,12 @@ use ox_core::commands::{
     BUILTIN_COMPACT, BUILTIN_CONTEXT, BUILTIN_DOCTOR, BUILTIN_EFFORT, BUILTIN_MODE, BUILTIN_MODEL,
     BuiltinCommandMeta, CommandExecution,
 };
+use ox_core::config::parse_max_parallel_tool_calls;
 use ox_core::permissions::SessionMode;
 
 use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, DiffPaneCmd,
-    HistoryCmd, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, ConcurrencyCmd,
+    DiffPaneCmd, HistoryCmd, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -111,6 +112,14 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         None,
         CommandExecution::Queued,
         |_, _| CommandEffect::ArchiveSession,
+    );
+    register_spec(
+        registry,
+        "concurrency",
+        "Show or set max parallel tool calls",
+        Some("[N|unlimited]"),
+        CommandExecution::Immediate,
+        handle_concurrency_command,
     );
     register_spec(
         registry,
@@ -312,6 +321,17 @@ fn handle_clear_screen_command(args: &str, ctx: &CommandContext<'_>) -> CommandE
 fn handle_compact_command(args: &str) -> CommandEffect {
     let focus = (!args.is_empty()).then(|| args.to_owned());
     CommandEffect::Compact(focus)
+}
+
+fn handle_concurrency_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return CommandEffect::Concurrency(ConcurrencyCmd::Show);
+    }
+    match parse_max_parallel_tool_calls(trimmed) {
+        Ok(limit) => CommandEffect::Concurrency(ConcurrencyCmd::Set(limit)),
+        Err(err) => CommandEffect::system_message(err),
+    }
 }
 
 fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {

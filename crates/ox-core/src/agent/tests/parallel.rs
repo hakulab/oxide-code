@@ -123,6 +123,76 @@ async fn parallel_safe_tools_default_unbounded_and_respect_explicit_cap() {
 }
 
 #[tokio::test]
+async fn set_max_parallel_tool_calls_applies_live_to_next_wave_in_flight() {
+    let dir = tempdir().expect("create tempdir");
+    let gate_barrier = Arc::new(Barrier::new(2));
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(AtomicUsize::new(0));
+    let (release_tx, _release_rx) = watch::channel(false);
+
+    let mut tools = ToolRegistry::new();
+    tools.register(barrier_tool("gate", Arc::clone(&gate_barrier), true, None));
+    tools.register(concurrency_cap_tool(
+        "read_cap",
+        2,
+        Arc::clone(&active),
+        Arc::clone(&max_active),
+        Arc::clone(&entered),
+        release_tx,
+    ));
+
+    let mut wave_events = Vec::new();
+    for idx in 0..6 {
+        wave_events.push(tool_call(&format!("cap_{idx}"), "read_cap", json!({})));
+    }
+    wave_events.push(ResponseEvent::Done(StopReason::ToolUse));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            tool_call("gate_1", "gate", json!({})),
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        events_turn(wave_events),
+        text_turn("done"),
+    ]));
+
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.max_parallel_tool_calls = Some(0);
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .config(config)
+        .build();
+    assert_eq!(agent.max_parallel_tool_calls(), Some(1));
+    agent.set_max_parallel_tool_calls(None);
+    assert_eq!(agent.max_parallel_tool_calls(), None);
+
+    let mut stream = agent.run(
+        vec![Message::user("throttle mid-run")],
+        RunOptions::default(),
+    );
+    let mut events = Vec::new();
+    while let Some(ev) = stream.next().await {
+        if matches!(&ev, AgentEvent::ToolCallStart { id, .. } if id == "gate_1") {
+            agent.set_max_parallel_tool_calls(Some(2));
+            assert_eq!(agent.max_parallel_tool_calls(), Some(2));
+            _ = tokio::time::timeout(TEST_TIMEOUT, gate_barrier.wait())
+                .await
+                .expect("gate barrier timed out");
+        }
+        events.push(ev);
+    }
+
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Done { .. }))
+    );
+    assert_eq!(max_active.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn contiguous_waves_overlap_reads_around_serial_writes_in_order() {
     let dir = tempdir().expect("create tempdir");
     let log = Arc::new(Mutex::new(Vec::<String>::new()));

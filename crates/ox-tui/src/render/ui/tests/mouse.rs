@@ -393,7 +393,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
 
     type_text(&mut app, "/");
     let buf = render_buffer(&app, 90, 30);
-    let (popup_col, popup_row) = find_text(&buf, "/detach");
+    let (popup_col, popup_row) = find_text(&buf, "/clear");
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
     assert_eq!(
@@ -437,7 +437,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
 
     assert_eq!(app.click(left_click(popup_col, popup_row)), None);
 
-    assert_eq!(app.input(), "/detach ");
+    assert_eq!(app.input(), "/clear ");
     assert!(app.active_trigger().is_none());
 
     app.handle_mouse(wheel(MouseEventKind::ScrollDown, tool_col, tool_row));
@@ -3508,7 +3508,7 @@ fn wheel_over_scrollable_panes_popups_and_overlays_keeps_target_surface() {
     app.set_input(String::new());
     type_text(&mut app, "/");
     let popup_buf = render_buffer(&app, 100, 24);
-    let (popup_col, popup_row) = find_text(&popup_buf, "/detach");
+    let (popup_col, popup_row) = find_text(&popup_buf, "/clear");
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollDown, popup_col, popup_row)),
         None

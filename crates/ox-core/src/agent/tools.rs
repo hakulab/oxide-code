@@ -133,7 +133,6 @@ struct ToolBatchState<'a> {
     user_prompt: Option<&'a str>,
     model: Option<&'a str>,
     provider: Option<&'a str>,
-    max_parallel_tool_calls: Option<usize>,
     cancel: Option<&'a CancellationToken>,
     detach: Option<&'a DetachHandle>,
 }
@@ -154,7 +153,6 @@ pub(super) struct ToolBatchParams<'a> {
     pub(super) user_prompt: Option<&'a str>,
     pub(super) model: Option<&'a str>,
     pub(super) provider: Option<&'a str>,
-    pub(super) max_parallel_tool_calls: Option<usize>,
     pub(super) cancel: Option<&'a CancellationToken>,
     pub(super) detach: Option<&'a DetachHandle>,
 }
@@ -176,7 +174,6 @@ pub(super) async fn execute_tools(
         user_prompt,
         model,
         provider,
-        max_parallel_tool_calls,
         cancel,
         detach,
     } = params;
@@ -187,7 +184,6 @@ pub(super) async fn execute_tools(
         user_prompt,
         model,
         provider,
-        max_parallel_tool_calls,
         cancel,
         detach,
     };
@@ -469,8 +465,8 @@ async fn dispatch_parallel_wave(
 ) -> bool {
     let cancel = state.cancel;
     let detach = state.detach;
-    let concurrency = state
-        .max_parallel_tool_calls
+    let concurrency = ctx
+        .max_parallel_tool_calls()
         .unwrap_or(ready_calls.len())
         .max(1);
     let mut in_flight =

@@ -1012,3 +1012,49 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
         })
     );
 }
+
+#[test]
+fn concurrency_slash_command_parses_show_set_and_invalid_values() {
+    let registry = CommandRegistry::with_builtins();
+    let spec = registry
+        .specs()
+        .into_iter()
+        .find(|spec| spec.name == "concurrency")
+        .expect("concurrency spec");
+    assert_eq!(spec.usage.as_deref(), Some("[N|unlimited]"));
+    assert_eq!(spec.execution, CommandExecution::Immediate);
+
+    assert_eq!(
+        registry.dispatch_stateless("/concurrency"),
+        Some(CommandEffect::Concurrency(super::ConcurrencyCmd::Show))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/concurrency   "),
+        Some(CommandEffect::Concurrency(super::ConcurrencyCmd::Show))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/concurrency 4"),
+        Some(CommandEffect::Concurrency(super::ConcurrencyCmd::Set(
+            Some(4)
+        )))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/concurrency unlimited"),
+        Some(CommandEffect::Concurrency(super::ConcurrencyCmd::Set(None)))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/concurrency UNLIMITED"),
+        Some(CommandEffect::Concurrency(super::ConcurrencyCmd::Set(None)))
+    );
+
+    for bad in ["/concurrency 0", "/concurrency -1", "/concurrency abc"] {
+        assert!(
+            matches!(
+                registry.dispatch_stateless(bad),
+                Some(CommandEffect::Local(LocalEffect::SystemMessage(msg)))
+                    if msg.contains("invalid concurrency value")
+            ),
+            "expected system error message for `{bad}`"
+        );
+    }
+}

@@ -3,6 +3,7 @@
 use ox_core::agent::{AgentEvent, SteeringMessage, SteeringMode, SteeringOrigin};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::CompactionTrigger;
+use ox_core::config::parse_max_parallel_tool_calls;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::{PermissionCacheTarget, PermissionDecisionScope, SessionMode};
@@ -13,7 +14,9 @@ use ox_protocol::display::ToolDisplay;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::{ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL};
+use super::{
+    ACP_CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL,
+};
 use crate::app::{DaemonModelOption, SessionTarget};
 use crate::input::command::DaemonCommandSpec;
 use crate::permissions::PendingPermissionRequest;
@@ -27,6 +30,15 @@ pub(crate) enum EffortUpdate {
     Set(ReasoningEffort),
 }
 
+/// Tri-state parallel tool concurrency delta decoded from ACP `configOptions`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ConcurrencyUpdate {
+    #[default]
+    Unchanged,
+    Unlimited,
+    Limit(usize),
+}
+
 /// Decoded session configuration update from ACP `modes` and `configOptions`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DaemonConfigUpdate {
@@ -35,6 +47,7 @@ pub(crate) struct DaemonConfigUpdate {
     pub(crate) context_window: Option<u64>,
     pub(crate) model_options: Vec<DaemonModelOption>,
     pub(crate) effort: EffortUpdate,
+    pub(crate) max_parallel_tool_calls: ConcurrencyUpdate,
     pub(crate) mode: Option<SessionMode>,
     pub(crate) has_permission_classifier: Option<bool>,
 }
@@ -59,6 +72,9 @@ impl DaemonConfigUpdate {
         }
         if other.effort != EffortUpdate::Unchanged {
             self.effort = other.effort;
+        }
+        if other.max_parallel_tool_calls != ConcurrencyUpdate::Unchanged {
+            self.max_parallel_tool_calls = other.max_parallel_tool_calls;
         }
         if other.mode.is_some() {
             self.mode = other.mode;
@@ -322,6 +338,16 @@ pub(super) fn parse_config_options(options: &[Value]) -> DaemonConfigUpdate {
                     {
                         parsed.effort = EffortUpdate::Set(effort);
                     }
+                }
+            }
+            ACP_CONFIG_ID_MAX_PARALLEL_TOOL_CALLS => {
+                if let Some(val) = current
+                    && let Ok(limit) = parse_max_parallel_tool_calls(val)
+                {
+                    parsed.max_parallel_tool_calls = match limit {
+                        Some(n) => ConcurrencyUpdate::Limit(n),
+                        None => ConcurrencyUpdate::Unlimited,
+                    };
                 }
             }
             "mode" => {

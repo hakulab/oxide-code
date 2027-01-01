@@ -3100,3 +3100,85 @@ async fn pump_suppresses_turn_complete_during_active_foreground_prompt() {
 
     _ = res.host.finish().await;
 }
+
+#[tokio::test]
+async fn daemon_set_max_parallel_tool_calls_sends_config_option_and_updates_app() {
+    let seen_values = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let seen_clone = Arc::clone(&seen_values);
+    let daemon = MockDaemon::spawn(move |req, w| {
+        let seen = Arc::clone(&seen_clone);
+        Box::pin(async move {
+            match req.method.as_str() {
+                "initialize" => send_ok(w, &req, json!({ "protocolVersion": 1 })).await,
+                "session/new" => send_ok(w, &req, default_session_payload("s-conc")).await,
+                SESSION_CONTEXT_METADATA_METHOD => send_ok(w, &req, json!({})).await,
+                "session/set_config_option" => {
+                    let params = req.params.as_ref().expect("params");
+                    let config_id = params["configId"].as_str().unwrap_or_default().to_owned();
+                    let value = params["value"].as_str().unwrap_or_default().to_owned();
+                    seen.lock()
+                        .expect("lock seen")
+                        .push((config_id.clone(), value.clone()));
+                    send_ok(
+                        w,
+                        &req,
+                        json!({
+                            "configOptions": [
+                                { "id": "max_parallel_tool_calls", "currentValue": value }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "shutdown" => {
+                    send_ok(w, &req, json!({ "ok": true })).await;
+                    return false;
+                }
+                _ => send_ok(w, &req, json!({ "ok": true })).await,
+            }
+            true
+        })
+    });
+
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+    let mut rx = RunnerHost::<TestBackend>::take_daemon_event_rx(&mut res.host).expect("rx");
+
+    RunnerHost::<TestBackend>::set_max_parallel_tool_calls(&mut res.host, Some(4));
+    let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timeout waiting for config update")
+        .expect("daemon event");
+    assert!(matches!(
+        ev,
+        DaemonHostEvent::ConfigOptionsUpdated(update)
+            if update.max_parallel_tool_calls == super::super::ConcurrencyUpdate::Limit(4)
+    ));
+
+    RunnerHost::<TestBackend>::set_max_parallel_tool_calls(&mut res.host, None);
+    let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timeout waiting for unlimited config update")
+        .expect("daemon event");
+    assert!(matches!(
+        ev,
+        DaemonHostEvent::ConfigOptionsUpdated(update)
+            if update.max_parallel_tool_calls == super::super::ConcurrencyUpdate::Unlimited
+    ));
+
+    _ = res.host.finish().await;
+    assert_eq!(
+        *seen_values.lock().expect("lock seen"),
+        vec![
+            ("max_parallel_tool_calls".to_owned(), "4".to_owned()),
+            ("max_parallel_tool_calls".to_owned(), "unlimited".to_owned()),
+        ]
+    );
+}

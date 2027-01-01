@@ -2557,6 +2557,10 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         )
     }
 
+    fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        self.agent.set_max_parallel_tool_calls(limit);
+    }
+
     fn sync_context_metadata(&self, app: &mut App) {
         super::super::sync_agent_context_metadata(&self.agent, app);
     }
@@ -3013,5 +3017,47 @@ fn apply_plugin_notice_event_drops_late_auth_challenge_when_no_login_is_active()
         app.notices()
             .iter()
             .any(|n| n.message.contains("auth.example.test"))
+    );
+}
+
+#[tokio::test]
+async fn handle_set_max_parallel_tool_calls_updates_app_and_emits_session_only_notice() {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut app = App::new(TEST_MODEL);
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        let control = handle_app_action(&mut ctx, AppAction::SetMaxParallelToolCalls(Some(4)))
+            .await
+            .expect("handle set concurrency");
+        assert!(matches!(control, super::super::LoopControl::Continue));
+    }
+    assert_eq!(app.max_parallel_tool_calls(), Some(4));
+    let notice = app
+        .notices()
+        .get(crate::app::CONCURRENCY_SWITCH_NOTICE_KEY)
+        .expect("concurrency notice");
+    assert_eq!(
+        notice.message,
+        "Parallel tool concurrency: 4 (session only)"
+    );
+    assert!(!notice.message.contains("config.toml"));
+
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(&mut ctx, AppAction::SetMaxParallelToolCalls(None))
+            .await
+            .expect("handle set unlimited concurrency");
+    }
+    assert_eq!(app.max_parallel_tool_calls(), None);
+    let notice = app
+        .notices()
+        .get(crate::app::CONCURRENCY_SWITCH_NOTICE_KEY)
+        .expect("unlimited notice");
+    assert_eq!(
+        notice.message,
+        "Parallel tool concurrency: unlimited (session only)"
     );
 }

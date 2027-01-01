@@ -773,6 +773,7 @@ fn build_chat_app(
         )
         .with_workspace_trust(ws.trust == TrustDecision::Allowed)
         .with_sandbox_enabled(ws.runtime.extensions.sandbox.enabled)
+        .with_max_parallel_tool_calls(ws.runtime.extensions.max_parallel_tool_calls)
         .with_plugins(plugins)
         .with_plugin_hint_receiver(receivers.hint)
         .with_plugin_lifecycle_receiver(receivers.lifecycle)

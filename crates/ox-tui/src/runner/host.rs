@@ -446,6 +446,8 @@ pub(super) trait RunnerHost<B: Backend> {
         Some(requested)
     }
 
+    fn set_max_parallel_tool_calls(&mut self, _limit: Option<usize>) {}
+
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
         None
     }
@@ -767,6 +769,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             active_model_key,
             requested,
         )
+    }
+
+    fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        self.agent.set_max_parallel_tool_calls(limit);
     }
 
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
