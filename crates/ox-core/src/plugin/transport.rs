@@ -398,6 +398,11 @@ impl PluginTransport {
                 Ok(Ok(status)) => Some(status),
                 Ok(Err(_)) => None,
                 Err(_) => {
+                    tracing::warn!(
+                        plugin = self.plugin_name.as_deref().unwrap_or("unknown"),
+                        grace_ms = u64::try_from(TERM_GRACE_PERIOD.as_millis()).unwrap_or(u64::MAX),
+                        "plugin did not exit within shutdown grace period, escalating to forced termination"
+                    );
                     child.terminate().await;
                     None
                 }

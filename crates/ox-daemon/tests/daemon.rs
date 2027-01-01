@@ -4,7 +4,7 @@
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -581,6 +581,100 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
         .expect("auto-started daemon must idle-exit once all counters are zero")
         .expect("join")
         .expect("server ok");
+}
+
+#[tokio::test]
+async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let _subscriber = tracing::subscriber::set_default(RecordingSubscriber(Arc::clone(&events)));
+
+    let dir = TempDir::new().expect("tempdir");
+    let socket_path = dir.path().join("already-bound.sock");
+    let (_listener, _guard) = bind_private_unix_listener(&socket_path).expect("bind existing");
+
+    let host_cfg = SessionHostConfig::daemon(1024 * 1024);
+    let factory = Arc::new(TestSessionFactory {
+        workdir: dir.path().to_path_buf(),
+        builder: Arc::new(|_req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([]));
+            Ok(AcpSession::new(
+                AgentTestBuilder::new(&workdir).wire(wire).build(),
+            ))
+        }),
+    });
+    let host = SessionHost::new(host_cfg, factory);
+    let server = DaemonServer::new(
+        DaemonServerConfig {
+            socket_path: socket_path.clone(),
+            config_path: None,
+            auto_started: false,
+            idle_timeout: None,
+            shutdown: CancellationToken::new(),
+        },
+        host,
+    );
+
+    let cleaned_up = Arc::new(AtomicBool::new(false));
+    let cleaned_up_clone = Arc::clone(&cleaned_up);
+    let err = server
+        .run_with_cleanup(|| async move {
+            cleaned_up_clone.store(true, Ordering::Release);
+        })
+        .await
+        .expect_err("binding an already-held daemon socket must fail");
+
+    assert!(
+        err.to_string()
+            .contains("failed to bind daemon Unix socket"),
+        "unexpected bind error: {err:#}"
+    );
+    assert!(
+        cleaned_up.load(Ordering::Acquire),
+        "on_shutdown cleanup must run when binding the daemon socket fails"
+    );
+    let recorded = events.lock().expect("lock events");
+    assert!(
+        recorded
+            .iter()
+            .any(|msg| msg.contains("ox daemon failed to bind socket")),
+        "expected bind-failure tracing event, got: {recorded:?}"
+    );
+}
+
+struct RecordingSubscriber(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for RecordingSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct MessageVisitor(String);
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut visitor = MessageVisitor(String::new());
+        event.record(&mut visitor);
+        if !visitor.0.is_empty() {
+            self.0.lock().expect("lock events").push(visitor.0);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
 }
 
 #[tokio::test]

@@ -89,8 +89,8 @@ pub(super) async fn check_daemon_with(
     }
 
     match default_log_path_from(state_home) {
-        Some(path) => details.push(format!("log path: {}", path.display())),
-        None => details.push("log path: unresolved (XDG_STATE_HOME / HOME unset)".to_owned()),
+        Some(path) => details.push(format!("stderr log: {}", path.display())),
+        None => details.push("stderr log: unresolved (XDG_STATE_HOME / HOME unset)".to_owned()),
     }
 
     let socket_path = match resolve_socket_path_from(

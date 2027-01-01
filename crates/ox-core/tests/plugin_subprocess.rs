@@ -1,7 +1,7 @@
 //! Offline integration tests for `PluginClient::spawn` over real OS subprocesses.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError, ToolCallOptions};
 use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
@@ -85,7 +85,23 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         matches!(timeout_err, PluginError::Timeout(1_000)),
         "unexpected error variant: {timeout_err:?}"
     );
-    drop(hang_client);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let _subscriber = tracing::subscriber::set_default(RecordingSubscriber(Arc::clone(&events)));
+    let shutdown_err = hang_client
+        .shutdown()
+        .await
+        .expect_err("expected Timeout error on hung child shutdown");
+    assert!(
+        matches!(shutdown_err, PluginError::Timeout(1_000)),
+        "unexpected shutdown error variant: {shutdown_err:?}"
+    );
+    let recorded = events.lock().expect("lock events");
+    assert!(
+        recorded
+            .iter()
+            .any(|msg| msg.contains("escalating to forced termination")),
+        "expected forced-termination warning event, got: {recorded:?}"
+    );
 }
 
 #[tokio::test]
@@ -240,4 +256,40 @@ fn slow_init_command() -> Vec<String> {
             .to_string_lossy()
             .into_owned(),
     ]
+}
+
+struct RecordingSubscriber(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for RecordingSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct MessageVisitor(String);
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut visitor = MessageVisitor(String::new());
+        event.record(&mut visitor);
+        if !visitor.0.is_empty() {
+            self.0.lock().expect("lock events").push(visitor.0);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
 }

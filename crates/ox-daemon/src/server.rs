@@ -116,20 +116,74 @@ impl DaemonServer {
             }) {
                 Ok(bound) => bound,
                 Err(err) => {
+                    tracing::error!(
+                        socket = %self.config.socket_path.display(),
+                        error = %format_args!("{err:#}"),
+                        "ox daemon failed to bind socket"
+                    );
                     on_shutdown().await;
                     return Err(err);
                 }
             };
 
+        tracing::info!(
+            pid = std::process::id(),
+            version = env!("CARGO_PKG_VERSION"),
+            socket = %self.config.socket_path.display(),
+            auto_started = self.config.auto_started,
+            "ox daemon started"
+        );
+
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let shutdown_force = Arc::new(AtomicBool::new(false));
         let extra_handler =
             self.build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
-
-        let session_closed = self.host.session_closed_notify();
         let mut client_tasks = JoinSet::new();
+
+        let (shutdown_reason, accept_err) = self
+            .serve_until_shutdown(
+                &listener,
+                &mut client_tasks,
+                &shutdown_requested,
+                &shutdown_force,
+                &extra_handler,
+            )
+            .await;
+
+        drop(listener);
+        socket_guard.unlink_socket();
+        let force = shutdown_force.load(Ordering::Acquire);
+        tracing::info!(
+            pid = std::process::id(),
+            socket = %self.config.socket_path.display(),
+            reason = shutdown_reason,
+            force,
+            uptime_secs = self.started_instant.elapsed().as_secs(),
+            "ox daemon shutting down"
+        );
+        self.host.shutdown_all_with_force(force).await;
+        client_tasks.shutdown().await;
+        on_shutdown().await;
+        drop(socket_guard);
+        tracing::info!(
+            pid = std::process::id(),
+            socket = %self.config.socket_path.display(),
+            reason = shutdown_reason,
+            "ox daemon stopped"
+        );
+        accept_err.map_or(Ok(()), Err)
+    }
+
+    async fn serve_until_shutdown(
+        &self,
+        listener: &tokio::net::UnixListener,
+        client_tasks: &mut JoinSet<()>,
+        shutdown_requested: &Arc<AtomicBool>,
+        shutdown_force: &Arc<AtomicBool>,
+        extra_handler: &Arc<dyn ExtraMethodHandler>,
+    ) -> (&'static str, Option<anyhow::Error>) {
+        let session_closed = self.host.session_closed_notify();
         let mut idle_deadline: Option<TokioInstant> = None;
-        let mut accept_err: Option<anyhow::Error> = None;
 
         loop {
             while client_tasks.try_join_next().is_some() {}
@@ -157,22 +211,38 @@ impl DaemonServer {
 
             tokio::select! {
                 biased;
-                () = self.config.shutdown.cancelled() => break,
-                accepted = accept_verified(&listener, idle_deadline) => {
+                () = self.config.shutdown.cancelled() => {
+                    let reason = if shutdown_requested.load(Ordering::Acquire) {
+                        if shutdown_force.load(Ordering::Acquire) {
+                            "rpc_force"
+                        } else {
+                            "rpc"
+                        }
+                    } else {
+                        "signal"
+                    };
+                    return (reason, None);
+                }
+                accepted = accept_verified(listener, idle_deadline) => {
                     let stream = match accepted {
                         Ok(stream) => stream,
                         Err(err) => {
-                            accept_err = Some(anyhow::Error::new(err).context("daemon accept failed"));
-                            break;
+                            let err = anyhow::Error::new(err).context("daemon accept failed");
+                            tracing::error!(
+                                socket = %self.config.socket_path.display(),
+                                error = %format_args!("{err:#}"),
+                                "ox daemon accept loop failed"
+                            );
+                            return ("accept_error", Some(err));
                         }
                     };
 
                     idle_deadline = None;
                     self.spawn_client_connection(
-                        &mut client_tasks,
+                        client_tasks,
                         stream,
-                        Arc::clone(&extra_handler),
-                        Arc::clone(&shutdown_requested),
+                        Arc::clone(extra_handler),
+                        Arc::clone(shutdown_requested),
                     );
                 }
                 () = async {
@@ -181,8 +251,7 @@ impl DaemonServer {
                     }
                 }, if idle_deadline.is_some() => {
                     if self.is_idle() {
-                        tracing::info!("auto-started daemon idle timeout reached, shutting down");
-                        break;
+                        return ("idle_timeout", None);
                     }
                     idle_deadline = None;
                 }
@@ -190,15 +259,6 @@ impl DaemonServer {
                 () = &mut session_closed_wait => {}
             }
         }
-
-        drop(listener);
-        socket_guard.unlink_socket();
-        let force = shutdown_force.load(Ordering::Acquire);
-        self.host.shutdown_all_with_force(force).await;
-        client_tasks.shutdown().await;
-        on_shutdown().await;
-        drop(socket_guard);
-        accept_err.map_or(Ok(()), Err)
     }
 
     fn build_extra_handler(
