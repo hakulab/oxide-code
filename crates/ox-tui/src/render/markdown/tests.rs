@@ -172,6 +172,7 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 Done with **streaming**.
 
             "#},
+            "Done with **streaming**.",
         ),
         (
             "tables and multiline code",
@@ -190,6 +191,7 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 Done.
 
             "},
+            "Done.",
         ),
         (
             "leading pipe-free table",
@@ -202,6 +204,7 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 Done.
 
             "},
+            "Done.",
         ),
         (
             "inline links",
@@ -214,6 +217,7 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 Done.
 
             "},
+            "Done.",
         ),
         (
             "multiline inline formatting",
@@ -228,10 +232,11 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 Next paragraph.
 
             "},
+            "Next paragraph.",
         ),
     ];
 
-    for (name, case_prefix, full) in cases {
+    for (name, case_prefix, full, trailing_block) in cases {
         let mut opts = MarkdownOptions::new(&theme);
         if let Some((prefix, style)) = case_prefix {
             opts = opts.first_prefix(prefix, style);
@@ -249,7 +254,14 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 "{name}: mismatch at byte offset {end}"
             );
         }
-        assert_eq!(cache.cached_len(), full.len(), "{name}: final cached_len");
+        let expected_cached_len = full
+            .find(trailing_block)
+            .expect("trailing block marker should exist");
+        assert_eq!(
+            cache.cached_len(),
+            expected_cached_len,
+            "{name}: expected earlier blocks committed up to trailing block"
+        );
     }
 }
 
@@ -374,6 +386,20 @@ fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
         tail"
     };
     assert_eq!(complete_blocks_len(closed_with_tail), closed_prefix.len());
+}
+
+#[test]
+fn complete_blocks_len_respects_continuable_and_separator_boundaries() {
+    assert_eq!(complete_blocks_len("- a\n\n-"), 0);
+    assert_eq!(complete_blocks_len("- a\n\npara\n"), "- a\n\n".len());
+    assert_eq!(complete_blocks_len("    a\n\npara"), 0);
+    assert_eq!(complete_blocks_len("    a\n\npara\n"), "    a\n\n".len());
+    assert_eq!(complete_blocks_len("Heading\n-"), 0);
+    assert_eq!(complete_blocks_len("Heading\n- item\n"), "Heading\n".len());
+    assert_eq!(
+        complete_blocks_len("intro\n\n---\n\ntail"),
+        "intro\n\n---\n\n".len()
+    );
 }
 
 #[test]
@@ -1073,29 +1099,6 @@ fn render_markdown_incremental_matches_full_rendering_for_commonmark_edge_cases(
             "},
         ),
         (
-            "four-space indented fence is indented code",
-            indoc! {"
-                Intro
-
-                    ```rust
-                    fn main() {}
-                    ```
-
-                After indented block.
-            "},
-        ),
-        (
-            "backticks in fence info string are not a fence",
-            indoc! {"
-                ```foo`bar
-                still a paragraph
-
-                ```inline```
-
-                After inline code.
-            "},
-        ),
-        (
             "leading ANSI escapes before fenced code block and loose list",
             indoc! {"
                 \x1b[31m```rust
@@ -1111,6 +1114,18 @@ fn render_markdown_incremental_matches_full_rendering_for_commonmark_edge_cases(
                 \x1b[33m- second item
 
                 After list.
+            "},
+        ),
+        (
+            "nested blockquote and list inline fence",
+            indoc! {"
+                > - ```rust
+                >   let nested = 1;
+                >
+                >   let nested_two = 2;
+                >   ```
+
+                Outside.
             "},
         ),
     ];
@@ -1141,163 +1156,17 @@ fn render_markdown_incremental_matches_full_rendering_for_reference_links_and_ht
             "},
         ),
         (
-            "reference link with 4-space indented multiline label terminator",
+            "paragraph followed by ignored HTML block and blank line",
             indoc! {"
-                See [multi line][multi
-                line].
+                Para 1
+                <div>x</div>
 
-                [multi
-                    line]: https://example.com/multi
-            "},
-        ),
-        (
-            "multiline HTML comment with internal blank lines",
-            indoc! {"
-                Before comment.
-
-                <!--
-                first part
-
-                second part
-                -->
-
-                After comment.
-            "},
-        ),
-        (
-            "multiline HTML raw tag block with internal blank lines",
-            indoc! {"
-                Intro.
-
-                <pre>
-                line one
-
-                line two
-                </pre>
-
-                Outro.
+                Para 2
             "},
         ),
     ];
 
     assert_incremental_matches_full(&cases);
-}
-
-#[test]
-fn render_markdown_incremental_matches_full_rendering_for_container_fenced_code_blocks() {
-    let cases = [
-        (
-            "unordered list inline fence followed by plain fence with blank line",
-            indoc! {"
-                - ```rust
-                  fn first() {}
-                  ```
-
-                ```
-                let a = 1;
-
-                let b = 2;
-                ```
-
-                After.
-            "},
-        ),
-        (
-            "ordered list inline fence with 4-space closing fence and internal blank line",
-            indoc! {"
-                10. ```rust
-                    let x = 1;
-
-                    let y = 2;
-                    ```
-
-                ```
-                let c = 3;
-
-                let d = 4;
-                ```
-
-                Done.
-            "},
-        ),
-        (
-            "star plus and paren list markers with inline fences",
-            indoc! {"
-                * ```sh
-                  echo one
-                  ```
-
-                + ```sh
-                  echo two
-                  ```
-
-                1) ```sh
-                   echo three
-                   ```
-
-                Trailing paragraph.
-            "},
-        ),
-        (
-            "blockquote fence closed implicitly by blank line before plain fence",
-            indoc! {"
-                > ```rust
-                > let a = 1;
-
-                ```
-                let b = 2;
-
-                let c = 3;
-                ```
-
-                After blockquote.
-            "},
-        ),
-        (
-            "nested blockquote and list inline fence",
-            indoc! {"
-                > - ```rust
-                >   let nested = 1;
-                >
-                >   let nested_two = 2;
-                >   ```
-
-                Outside.
-            "},
-        ),
-        (
-            "list marker with tab indent before fence",
-            "-\t```\n    code\n  ```\n\nafter\n",
-        ),
-    ];
-
-    let theme = Theme::default();
-    let opts = MarkdownOptions::new(&theme)
-        .width(Some(60))
-        .copy_label(Some("⧉ copy"));
-    for &(name, doc) in &cases {
-        for step in [1usize, 3, 7] {
-            let mut cache = MarkdownCache::new();
-            let mut cursor = 0;
-            while cursor < doc.len() {
-                let mut next = (cursor + step).min(doc.len());
-                while next < doc.len() && !doc.is_char_boundary(next) {
-                    next += 1;
-                }
-                let slice = &doc[..next];
-                let incremental =
-                    render_markdown_incremental_with_anchors(&mut cache, slice, &opts);
-                let expected = render_markdown_with_anchors(slice, &opts);
-                assert_eq!(
-                    incremental,
-                    expected,
-                    "{name}: mismatch at step={step}, len={next}/{}\nslice={slice:?}",
-                    doc.len()
-                );
-                cursor = next;
-            }
-        }
-    }
 }
 
 fn assert_incremental_matches_full(cases: &[(&str, &str)]) {

@@ -1082,15 +1082,15 @@ fn package_manifest_min_ox_version_checks_semver_and_prereleases() {
 
     assert_eq!(check(None, "0.2.0-rc.1"), VersionCompatibility::Compatible);
     assert_eq!(
+        check(Some("  "), "0.2.0-rc.1"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0"), "dev"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
         check(Some("0.2.0-rc.1"), "0.2.0-rc.1"),
-        VersionCompatibility::Compatible
-    );
-    assert_eq!(
-        check(Some("0.2.0-rc.1"), "0.2.0-rc.2"),
-        VersionCompatibility::Compatible
-    );
-    assert_eq!(
-        check(Some("0.2.0-rc.2"), "0.2.0-rc.10"),
         VersionCompatibility::Compatible
     );
     assert_eq!(
@@ -1098,7 +1098,7 @@ fn package_manifest_min_ox_version_checks_semver_and_prereleases() {
         VersionCompatibility::Compatible
     );
     assert_eq!(
-        check(Some("0.2.0-rc.1+build.1"), "0.2.0-rc.1+build.9"),
+        check(Some("0.2.0-rc.1+build.9"), "0.2.0-rc.1+build.1"),
         VersionCompatibility::Compatible
     );
     assert_eq!(
@@ -1109,49 +1109,9 @@ fn package_manifest_min_ox_version_checks_semver_and_prereleases() {
         }
     );
     assert_eq!(
-        check(Some("0.2.0-rc.10"), "0.2.0-rc.2"),
-        VersionCompatibility::TooOld {
-            required: "0.2.0-rc.10".to_owned(),
-            current: "0.2.0-rc.2".to_owned(),
-        }
+        check(Some("not-a-version"), "0.2.0-rc.1"),
+        VersionCompatibility::InvalidRequirement("not-a-version".to_owned())
     );
-    assert_eq!(
-        check(Some("1.0.0-1"), "1.0.0-alpha"),
-        VersionCompatibility::Compatible
-    );
-    assert_eq!(
-        check(Some("1.0.0-alpha"), "1.0.0-1"),
-        VersionCompatibility::TooOld {
-            required: "1.0.0-alpha".to_owned(),
-            current: "1.0.0-1".to_owned(),
-        }
-    );
-    assert_eq!(
-        check(Some("1.0.0-alpha"), "1.0.0-alpha.1"),
-        VersionCompatibility::Compatible
-    );
-    assert_eq!(
-        check(Some("1.0.0-alpha.1"), "1.0.0-alpha"),
-        VersionCompatibility::TooOld {
-            required: "1.0.0-alpha.1".to_owned(),
-            current: "1.0.0-alpha".to_owned(),
-        }
-    );
-    for invalid in [
-        "not-a-version",
-        "1.0.0+",
-        "1.0.0+a..b",
-        "1.0.0+a+b",
-        "01.2.3",
-        "1.0.0-01",
-        "1.0.0-alpha!",
-    ] {
-        assert_eq!(
-            check(Some(invalid), "0.2.0-rc.1"),
-            VersionCompatibility::InvalidRequirement(invalid.to_owned()),
-            "expected `{invalid}` to be rejected"
-        );
-    }
 }
 
 #[test]

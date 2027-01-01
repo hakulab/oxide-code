@@ -1,11 +1,11 @@
 //! Layered configuration directory and declarative package root loading.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use ox_sys::xdg;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -70,14 +70,14 @@ impl PackageManifest {
             return VersionCompatibility::Compatible;
         };
 
-        let Some(required) = SemVer::parse(raw_required) else {
+        let Ok(required) = Version::parse(raw_required) else {
             return VersionCompatibility::InvalidRequirement(raw_required.to_owned());
         };
-        let Some(current) = SemVer::parse(current_version.trim()) else {
+        let Ok(current) = Version::parse(current_version.trim()) else {
             return VersionCompatibility::Compatible;
         };
 
-        if current < required {
+        if current.cmp_precedence(&required).is_lt() {
             VersionCompatibility::TooOld {
                 required: raw_required.to_owned(),
                 current: current_version.trim().to_owned(),
@@ -889,127 +889,6 @@ fn dedup_canonical_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBu
         }
     }
     deduped
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum PreReleaseIdent {
-    Numeric(u64),
-    AlphaNumeric(String),
-}
-
-impl Ord for PreReleaseIdent {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
-            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
-            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
-            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for PreReleaseIdent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct SemVer {
-    major: u64,
-    minor: u64,
-    patch: u64,
-    pre: Vec<PreReleaseIdent>,
-}
-
-impl SemVer {
-    fn parse(input: &str) -> Option<Self> {
-        let without_build = match input.split_once('+') {
-            Some((before_build, build)) => {
-                if !is_valid_build_metadata(build) {
-                    return None;
-                }
-                before_build
-            }
-            None => input,
-        };
-        let (core, pre_str) = match without_build.split_once('-') {
-            Some((core, pre)) => (core, Some(pre)),
-            None => (without_build, None),
-        };
-
-        let mut parts = core.split('.');
-        let major = parse_numeric_ident(parts.next()?)?;
-        let minor = parse_numeric_ident(parts.next()?)?;
-        let patch = parse_numeric_ident(parts.next()?)?;
-        if parts.next().is_some() {
-            return None;
-        }
-
-        let mut pre = Vec::new();
-        if let Some(raw_pre) = pre_str {
-            if raw_pre.is_empty() {
-                return None;
-            }
-            for ident in raw_pre.split('.') {
-                if ident.is_empty() || !ident.bytes().all(is_semver_ident_char) {
-                    return None;
-                }
-                if ident.bytes().all(|b| b.is_ascii_digit()) {
-                    pre.push(PreReleaseIdent::Numeric(parse_numeric_ident(ident)?));
-                } else {
-                    pre.push(PreReleaseIdent::AlphaNumeric(ident.to_owned()));
-                }
-            }
-        }
-
-        Some(Self {
-            major,
-            minor,
-            patch,
-            pre,
-        })
-    }
-}
-
-fn is_semver_ident_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'-'
-}
-
-fn parse_numeric_ident(ident: &str) -> Option<u64> {
-    if ident.is_empty() || !ident.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if ident.len() > 1 && ident.starts_with('0') {
-        return None;
-    }
-    ident.parse::<u64>().ok()
-}
-
-fn is_valid_build_metadata(build: &str) -> bool {
-    !build.is_empty()
-        && build
-            .split('.')
-            .all(|ident| !ident.is_empty() && ident.bytes().all(is_semver_ident_char))
-}
-
-impl Ord for SemVer {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.patch)
-            .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.pre.cmp(&other.pre),
-            })
-    }
-}
-
-impl PartialOrd for SemVer {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 #[cfg(test)]
