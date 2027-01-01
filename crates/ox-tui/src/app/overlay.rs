@@ -363,7 +363,10 @@ impl App {
                 .collect();
             let action = if spec.name == "help" {
                 None
-            } else if matches!(spec.source, CommandSource::Skill) || spec.usage.is_some() {
+            } else if matches!(spec.source, CommandSource::Skill)
+                || spec.requires_args
+                || spec.usage.is_some()
+            {
                 Some(HelpAction::Prefill(format!("{prefix}{} ", spec.name)))
             } else if spec.execution == CommandExecution::Queued {
                 Some(HelpAction::Prefill(format!("{prefix}{}", spec.name)))

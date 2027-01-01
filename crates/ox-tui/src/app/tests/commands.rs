@@ -2525,26 +2525,7 @@ async fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_
     .await;
 
     let mut app = test_app().with_plugins(vec![plugin]);
-
-    app.open_palette();
-    type_text(&mut app, "/deploy:release");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.overlay().is_none());
-    assert_eq!(app.input(), "/deploy:release ");
-
-    app.set_input(String::new());
-    app.open_palette();
-    type_text(&mut app, "/deploy:status");
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::InvokePluginCommand {
-            plugin: "deploy".to_owned(),
-            command: "status".to_owned(),
-            args: String::new(),
-        })
-    );
-    assert!(app.overlay().is_none());
-    assert_eq!(app.input(), "");
+    assert_deploy_palette_prefill_and_run(&mut app);
 }
 
 #[test]
@@ -2572,16 +2553,19 @@ fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_daemon
             }),
         },
     ]);
+    assert_deploy_palette_prefill_and_run(&mut app);
+}
 
+fn assert_deploy_palette_prefill_and_run(app: &mut App) {
     app.open_palette();
-    type_text(&mut app, "/deploy:release");
+    type_text(app, "/deploy:release");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.input(), "/deploy:release ");
 
     app.set_input(String::new());
     app.open_palette();
-    type_text(&mut app, "/deploy:status");
+    type_text(app, "/deploy:status");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::InvokePluginCommand {

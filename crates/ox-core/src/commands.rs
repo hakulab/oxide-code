@@ -337,11 +337,11 @@ pub fn format_ambiguous_command_error(prefix: char, name: &str, matches: &[&str]
     format!("Ambiguous command `{prefix}{name}`, matches: {list}.")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CatalogEntryKind {
     BuiltIn(HeadlessBuiltin),
-    Skill { name: String },
-    Plugin(PluginCommandTarget),
+    Skill,
+    Plugin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,9 +397,7 @@ impl HeadlessCommandCatalog {
                             source: CommandSource::Skill,
                             execution: CommandExecution::Queued,
                         },
-                        kind: CatalogEntryKind::Skill {
-                            name: skill.name.clone(),
-                        },
+                        kind: CatalogEntryKind::Skill,
                     },
                 );
             }
@@ -417,10 +415,10 @@ impl HeadlessCommandCatalog {
                         description: cmd.description,
                         usage: cmd.usage,
                         requires_args: cmd.requires_args,
-                        source: CommandSource::Plugin(cmd.target.clone()),
+                        source: CommandSource::Plugin(cmd.target),
                         execution: CommandExecution::Immediate,
                     },
-                    kind: CatalogEntryKind::Plugin(cmd.target),
+                    kind: CatalogEntryKind::Plugin,
                 },
             );
         }
@@ -511,32 +509,30 @@ pub fn parse_headless_command(
             (!args.is_empty()).then(|| args.to_owned()),
         )),
 
-        CatalogEntryKind::Skill { name } => Ok(HeadlessCommandAction::Skill {
-            name: name.clone(),
+        CatalogEntryKind::Skill => Ok(HeadlessCommandAction::Skill {
+            name: entry.spec.name.clone(),
             args: args.to_owned(),
         }),
 
-        CatalogEntryKind::Plugin(target) => Ok(HeadlessCommandAction::Plugin {
-            plugin_name: target.plugin.clone(),
-            command_name: target.command.clone(),
-            args: args.to_owned(),
-        }),
+        CatalogEntryKind::Plugin => {
+            let target = entry
+                .spec
+                .plugin_target()
+                .expect("plugin catalog entry must carry a plugin target");
+            Ok(HeadlessCommandAction::Plugin {
+                plugin_name: target.plugin.clone(),
+                command_name: target.command.clone(),
+                args: args.to_owned(),
+            })
+        }
     })
 }
 
 /// Queries live commands from plugins in `plugins` that declare static commands or negotiate
 /// `dynamic_commands`, falling back to manifest declarations when `command/list` fails.
 pub async fn collect_plugin_commands(plugins: &PluginManager) -> Vec<(String, Vec<PluginCommand>)> {
-    collect_plugin_commands_from_clients(plugins.plugins()).await
-}
-
-/// Queries live commands from `plugins` that declare static commands or negotiate
-/// `dynamic_commands`, falling back to manifest declarations when `command/list` fails.
-pub async fn collect_plugin_commands_from_clients(
-    plugins: &[Arc<PluginClient>],
-) -> Vec<(String, Vec<PluginCommand>)> {
-    let mut collected = Vec::with_capacity(plugins.len());
-    for client in plugins {
+    let mut collected = Vec::with_capacity(plugins.plugins().len());
+    for client in plugins.plugins() {
         let manifest = client.manifest();
         if manifest.commands.is_empty()
             && !client.negotiated_protocol().capabilities.dynamic_commands

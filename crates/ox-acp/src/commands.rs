@@ -9,7 +9,7 @@ use ox_core::context::SessionContextSnapshot;
 use ox_core::message::{ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginCommandContext;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::AcpSession;
@@ -35,14 +35,14 @@ pub(crate) struct AvailableCommandInput {
 }
 
 /// Structured command metadata advertised under `_meta` on an [`AvailableCommand`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AvailableCommandMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) plugin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) command: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) requires_args: bool,
 }
 

@@ -1521,6 +1521,14 @@ fn available_commands_update_preserves_requires_args_and_plugin_target() {
                         "plugin": "deploy",
                         "command": "status"
                     }
+                },
+                {
+                    "name": "review",
+                    "description": "Review target",
+                    "input": { "hint": "<path>" },
+                    "_meta": {
+                        "requiresArgs": true
+                    }
                 }
             ]
         }
@@ -1550,6 +1558,13 @@ fn available_commands_update_preserves_requires_args_and_plugin_target() {
                         plugin: "deploy".to_owned(),
                         command: "status".to_owned(),
                     }),
+                },
+                DaemonCommandSpec {
+                    name: "review".to_owned(),
+                    description: "Review target".to_owned(),
+                    usage: Some("<path>".to_owned()),
+                    requires_args: true,
+                    plugin_target: None,
                 },
             ],
         }

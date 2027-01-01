@@ -483,27 +483,12 @@ fn translate_available_commands_update(
                 .to_owned();
             let usage = entry
                 .get("input")
-                .and_then(|input| input.get("hint"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|hint| !hint.is_empty())
-                .map(str::to_owned);
+                .and_then(|input| trimmed_non_empty(input, "hint"));
             let meta = entry.get("_meta");
             let plugin_target = meta.and_then(|meta| {
-                let plugin = meta
-                    .get("plugin")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                let command = meta
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                Some(PluginCommandTarget {
-                    plugin: plugin.to_owned(),
-                    command: command.to_owned(),
-                })
+                let plugin = trimmed_non_empty(meta, "plugin")?;
+                let command = trimmed_non_empty(meta, "command")?;
+                Some(PluginCommandTarget { plugin, command })
             });
             let requires_args = meta
                 .and_then(|meta| meta.get("requiresArgs"))
