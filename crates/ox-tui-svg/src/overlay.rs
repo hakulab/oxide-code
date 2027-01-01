@@ -108,6 +108,7 @@ fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Opti
         return;
     }
 
+    let label = label.filter(|text| !text.is_empty());
     let key_widths: Vec<f64> = keys
         .iter()
         .map(|key| {
@@ -118,7 +119,7 @@ fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Opti
 
     let keys_total_w: f64 = key_widths.iter().sum::<f64>()
         + f64::from(u32::try_from(keys.len().saturating_sub(1)).unwrap_or(0)) * CHORD_SEP_W;
-    let label_w = label.filter(|text| !text.is_empty()).map_or(0.0, |text| {
+    let label_w = label.map_or(0.0, |text| {
         LABEL_GAP + display_width_f64(text) * KEYCAP_CHAR_W
     });
     let badge_w = BADGE_PAD_X * 2.0 + keys_total_w + label_w;
@@ -160,7 +161,7 @@ fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Opti
         cursor_x += cap_w;
     }
 
-    if let Some(label) = label.filter(|text| !text.is_empty()) {
+    if let Some(label) = label {
         let label_x = cursor_x + LABEL_GAP;
         escaped.clear();
         write_escaped_xml(&mut escaped, label);

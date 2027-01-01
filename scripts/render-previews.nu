@@ -100,14 +100,7 @@ def encode-demo-mp4 [
     }
     | flatten
   )
-  let total_secs = (
-    (
-      $frames
-      | each { $in.duration_ms | into float }
-      | append 0.0
-      | math sum
-    ) / 1000
-  )
+  let total_secs = (($frames | get duration_ms | into int | math sum) / 1000)
   let last_file = $"($frames | last | get base).png"
   let concat_file = ($png_dir | path join "concat.txt")
   let concat_body = (
@@ -172,17 +165,15 @@ def render-animated-one [
 
   rasterize-frames $svg_files $png_dir $font_dir $entry.zoom
 
-  if $entry.rel_stem == "demo/ox-demo" {
+  let poster_line = (
+    $manifest_lines
+    | where { $in | str starts-with "# poster:" }
+    | get --optional 0
+  )
+
+  if $poster_line != null {
     encode-demo-mp4 $frames $png_dir ("docs/assets" | path join $"($entry.rel_stem).mp4")
 
-    let poster_line = (
-      $manifest_lines
-      | where { $in | str starts-with "# poster:" }
-      | get --optional 0
-    )
-    if $poster_line == null {
-      error make {msg: $"missing `# poster:` entry in ($svg_dir)/manifest.txt"}
-    }
     let poster_base = (
       $poster_line
       | str replace "# poster:" ""

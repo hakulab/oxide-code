@@ -1,4 +1,4 @@
-//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` WebP previews.
+//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` previews.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ fn static_webp_previews_are_up_to_date() {
 }
 
 #[test]
-fn animated_webp_previews_are_up_to_date() {
+fn animated_previews_are_up_to_date() {
     let assets_dir = workspace_root().join("docs/assets");
     let animated_previews = animated::render_animated_previews();
 
@@ -40,37 +40,30 @@ fn animated_webp_previews_are_up_to_date() {
     );
 
     for preview in &animated_previews.previews {
-        let output_path = assets_dir.join(preview.output_path());
-        let len = fs::metadata(&output_path)
-            .unwrap_or_else(|err| {
-                panic!(
-                    "missing rendered animated preview at {} ({err}). Run `./scripts/render-previews.nu`",
-                    output_path.display()
-                )
-            })
-            .len();
-        assert!(
-            len > 0,
-            "rendered animated preview at {} must be non-empty. Run `./scripts/render-previews.nu`",
-            output_path.display()
-        );
+        assert_non_empty_asset(&assets_dir.join(preview.output_path()), "animated preview");
         if preview.poster_frame.is_some() {
-            let poster_path = assets_dir.join(format!("{}-poster.webp", preview.rel_stem));
-            let poster_len = fs::metadata(&poster_path)
-                .unwrap_or_else(|err| {
-                    panic!(
-                        "missing rendered poster asset at {} ({err}). Run `./scripts/render-previews.nu`",
-                        poster_path.display()
-                    )
-                })
-                .len();
-            assert!(
-                poster_len > 0,
-                "rendered poster asset at {} must be non-empty. Run `./scripts/render-previews.nu`",
-                poster_path.display()
+            let stem = &preview.rel_stem;
+            assert_non_empty_asset(
+                &assets_dir.join(format!("{stem}-poster.webp")),
+                "poster asset",
             );
         }
     }
+}
+
+fn assert_non_empty_asset(path: &Path, kind: &str) {
+    let display = path.display();
+    let len = fs::metadata(path)
+        .unwrap_or_else(|err| {
+            panic!(
+                "missing rendered {kind} at {display} ({err}). Run `./scripts/render-previews.nu`"
+            )
+        })
+        .len();
+    assert!(
+        len > 0,
+        "rendered {kind} at {display} must be non-empty. Run `./scripts/render-previews.nu`"
+    );
 }
 
 fn workspace_root() -> PathBuf {

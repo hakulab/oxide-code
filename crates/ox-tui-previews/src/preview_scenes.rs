@@ -25,10 +25,7 @@ use ox_tui::preview_support::{
     HintContext, Overlay, TriggerCandidate, render, render_statusline,
 };
 use ox_tui::{App, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config};
-use ox_tui_svg::{
-    CanvasPalette, InputOverlay, SvgOptions, render_buffer_to_svg,
-    render_buffer_to_svg_with_overlay,
-};
+use ox_tui_svg::{CanvasPalette, InputOverlay, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -251,9 +248,10 @@ pub(crate) fn render_app_frame(
         title: title.to_owned(),
         canvas,
         cursor: terminal.backend().visible_cursor(),
+        overlay: overlay.cloned(),
     };
     let buffer = terminal.backend().buffer().clone();
-    let svg = render_buffer_to_svg_with_overlay(&buffer, &options, overlay);
+    let svg = render_buffer_to_svg(&buffer, &options);
     (svg, buffer)
 }
 
@@ -557,6 +555,7 @@ fn build_statusline_styles_svg() -> String {
         title: "ox - statusline styles".to_owned(),
         canvas: mocha_canvas(),
         cursor: terminal.backend().visible_cursor(),
+        overlay: None,
     };
     render_buffer_to_svg(terminal.backend().buffer(), &options)
 }

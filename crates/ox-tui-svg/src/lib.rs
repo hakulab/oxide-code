@@ -44,6 +44,8 @@ pub struct SvgOptions {
     pub canvas: CanvasPalette,
     /// `(col, row)` cursor position, rendered as a 2px vertical beam.
     pub cursor: Option<(u16, u16)>,
+    /// Optional input HUD overlay rendered on top of the terminal frame.
+    pub overlay: Option<InputOverlay>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,15 +64,6 @@ struct TextRun {
 
 #[must_use]
 pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
-    render_buffer_to_svg_with_overlay(buffer, options, None)
-}
-
-#[must_use]
-pub fn render_buffer_to_svg_with_overlay(
-    buffer: &Buffer,
-    options: &SvgOptions,
-    overlay: Option<&InputOverlay>,
-) -> String {
     let area = buffer.area;
     let width = f64::from(area.width).mul_add(CELL_W, f64::from(PAD_X * 2));
     let height = TITLE_BAR_H + u32::from(area.height) * CELL_H + PAD_Y * 2;
@@ -130,7 +123,7 @@ pub fn render_buffer_to_svg_with_overlay(
     write_box_drawing(&mut svg, buffer, canvas);
     write_text_rows(&mut svg, buffer, canvas);
     write_cursor(&mut svg, buffer, canvas, options.cursor);
-    if let Some(overlay) = overlay {
+    if let Some(overlay) = options.overlay.as_ref() {
         write_input_overlay(&mut svg, buffer, width, height, overlay);
     }
 
