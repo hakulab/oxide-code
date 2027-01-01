@@ -727,6 +727,26 @@ impl Keymap {
             .map(|(_, label)| label)
     }
 
+    /// Returns the preferred keybinding label for `command`, avoiding bindings that require
+    /// enhanced keyboard reporting (such as `Ctrl+Enter`) when `keyboard_enhancement` is false.
+    #[must_use]
+    pub(crate) fn preferred_label(
+        &self,
+        command: CommandId,
+        keyboard_enhancement: bool,
+    ) -> Option<String> {
+        let sequences = self.sequences_for(command);
+        let chosen = if keyboard_enhancement {
+            sequences.first()
+        } else {
+            sequences
+                .iter()
+                .find(|seq| !requires_keyboard_enhancement(seq))
+                .or_else(|| sequences.first())
+        };
+        chosen.map(ToString::to_string)
+    }
+
     pub fn resolve(&self, key: &KeyEvent) -> Option<CommandId> {
         self.bindings.get(&[KeyChord::from(key)][..]).copied()
     }
@@ -755,6 +775,18 @@ impl Keymap {
             (None, false) => KeyMatch::None,
         }
     }
+}
+
+fn requires_keyboard_enhancement(seq: &KeySequence) -> bool {
+    seq.chords().iter().any(|chord| {
+        matches!(
+            chord,
+            KeyChord {
+                code: KeyCode::Enter,
+                modifiers,
+            } if modifiers.contains(KeyModifiers::CONTROL)
+        )
+    })
 }
 
 const fn modifier_rank(modifiers: KeyModifiers) -> u8 {

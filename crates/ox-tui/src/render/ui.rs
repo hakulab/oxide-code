@@ -54,7 +54,7 @@ const MIN_TRANSCRIPT_ROWS: u16 = 3;
 enum ResolvedSlot {
     Configured(LayoutSlot),
     SessionBreadcrumb,
-    SystemStatusGap,
+    AboveInputGap,
     AboveInputChrome,
     BackgroundTaskStrip,
     StatuslineGap,
@@ -64,7 +64,7 @@ struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
     session_breadcrumb: bool,
     hint_height: u16,
-    system_status_gap: bool,
+    above_input_gap: bool,
     above_input_height: u16,
     input_height: u16,
     task_strip_height: u16,
@@ -89,7 +89,7 @@ impl LayoutPlanInputs<'_> {
             rows = rows.saturating_add(self.configured_slot_min_height(slot));
         }
         rows.saturating_add(u16::from(self.session_breadcrumb))
-            .saturating_add(u16::from(self.system_status_gap))
+            .saturating_add(u16::from(self.above_input_gap))
             .saturating_add(self.above_input_height)
             .saturating_add(self.task_strip_height)
             .saturating_add(u16::from(self.statusline_gap))
@@ -380,7 +380,7 @@ fn plan_main_layout<'a>(
         config,
         session_breadcrumb: *app.focused_target() != SessionTarget::Root || show_root_perm_banner,
         hint_height,
-        system_status_gap: false,
+        above_input_gap: false,
         above_input_height: 0,
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
         task_strip_height: 0,
@@ -405,7 +405,7 @@ fn plan_main_layout<'a>(
         .saturating_sub(layout_inputs.reserved_rows());
     let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
     layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
-    layout_inputs.system_status_gap = config.chrome.density == Density::Normal
+    layout_inputs.above_input_gap = config.chrome.density == Density::Normal
         && config.layout.slots.contains(&LayoutSlot::Transcript)
         && !app.entries().is_empty()
         && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
@@ -420,7 +420,7 @@ fn plan_main_layout<'a>(
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
     let config = inputs.config;
     let above_input = [
-        (inputs.system_status_gap, ResolvedSlot::SystemStatusGap),
+        (inputs.above_input_gap, ResolvedSlot::AboveInputGap),
         (true, ResolvedSlot::AboveInputChrome),
     ];
     let below_input = [(
@@ -484,7 +484,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             }
             ResolvedSlot::Configured(LayoutSlot::Header)
             | ResolvedSlot::SessionBreadcrumb
-            | ResolvedSlot::SystemStatusGap
+            | ResolvedSlot::AboveInputGap
             | ResolvedSlot::StatuslineGap => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) => Constraint::Length(inputs.hint_height),
             ResolvedSlot::AboveInputChrome => Constraint::Length(inputs.above_input_height),
@@ -578,7 +578,7 @@ fn render_main_slots(
                     );
                 }
             }
-            ResolvedSlot::SystemStatusGap | ResolvedSlot::StatuslineGap => {}
+            ResolvedSlot::AboveInputGap | ResolvedSlot::StatuslineGap => {}
         }
     }
 
