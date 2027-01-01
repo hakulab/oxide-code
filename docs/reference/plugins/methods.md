@@ -755,7 +755,7 @@ Response:
 [Project Trust]: ../core/trust.md
 [prompt-sections]: #promptsections
 [service-restart]: #servicerestart
-[Sessions]: ../core/sessions.md#rewind-semantics
+[Sessions]: ../core/sessions.md#storage-and-session-lifecycle
 [stats-summary]: #statssummary
 [System Prompt]: ../core/system-prompt.md
 [task-cancel]: #taskcancel
