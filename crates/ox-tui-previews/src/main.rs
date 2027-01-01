@@ -1,4 +1,4 @@
-//! Deterministic intermediate SVG exporter for all `ox-tui` static and animated WebP previews.
+//! Deterministic intermediate SVG exporter for all `ox-tui` static and animated previews.
 
 use std::env;
 use std::fs;

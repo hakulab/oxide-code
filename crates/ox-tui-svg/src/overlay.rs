@@ -1,4 +1,4 @@
-//! On-demand input HUD overlays (keycap badges and mouse click indicators) for SVG frames.
+//! On-demand input HUD overlays for SVG frames.
 
 use std::fmt::Write as _;
 

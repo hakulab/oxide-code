@@ -382,9 +382,24 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "expected exact centered chord pill geometry:\n{chord}"
     );
     assert!(chord.contains(">Ctrl</text>"), "{chord}");
-    assert!(chord.contains(">+</text>"), "{chord}");
-    assert!(chord.contains(">O</text>"), "{chord}");
-    assert!(chord.contains(">Expand</text>"), "{chord}");
+    assert!(
+        chord.contains(
+            r##"<text x="158.9" y="173.0" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
+        ),
+        "expected chord separator at x=158.9:\n{chord}"
+    );
+    assert!(
+        chord.contains(
+            r##"<text x="178.9" y="173.0" fill="#cdd6f4" font-size="12.5" font-weight="bold" text-anchor="middle">O</text>"##
+        ),
+        "expected second keycap text at x=178.9:\n{chord}"
+    );
+    assert!(
+        chord.contains(
+            r##"<text x="200.9" y="173.0" fill="#bac2de" font-size="12" text-anchor="start">Expand</text>"##
+        ),
+        "expected chord label at x=200.9:\n{chord}"
+    );
 
     // XML escaping on both keycap text and label.
     let escaped = render_with_overlay(
@@ -445,6 +460,18 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
         "empty mouse click label must match label: None"
     );
 
+    // Interior click places the label pill directly at (cx + 14.0, cy + 10.0) without clamping.
+    // Pill width = 5*6.5 + 14 = 46.5, pill_x = 52.0 + 14.0 = 66.0, pill_y = 91.0 + 10.0 = 101.0.
+    let interior = render_with_overlay(
+        &buf,
+        "interior-click",
+        Some(InputOverlay::click(4, 2).with_label("Click")),
+    );
+    assert!(
+        interior.contains(r#"<rect x="66.0" y="101.0" width="46.5" height="20.0""#),
+        "expected unclamped interior label pill at (66.0, 101.0):\n{interior}"
+    );
+
     let escaped = render_with_overlay(
         &buf,
         "click-esc",
@@ -468,6 +495,18 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
     assert!(
         corner.contains(r#"<rect x="98.5" y="140.0" width="85.5" height="20.0""#),
         "expected clamped label pill at (98.5, 140.0):\n{corner}"
+    );
+
+    // Narrow buffer with a wider label clamps pill_x to CLICK_PILL_MARGIN_X (8.0).
+    let narrow = Buffer::empty(Rect::new(0, 0, 8, 2));
+    let narrow_click = render_with_overlay(
+        &narrow,
+        "narrow-click",
+        Some(InputOverlay::click(4, 1).with_label("Long click label")),
+    );
+    assert!(
+        narrow_click.contains(r#"<rect x="8.0""#),
+        "expected narrow-buffer label pill clamped to x=8.0:\n{narrow_click}"
     );
 }
 

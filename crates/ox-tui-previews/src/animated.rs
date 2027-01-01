@@ -1,4 +1,4 @@
-//! Shared deterministic multi-frame SVG generator for animated `ox-tui` WebP previews.
+//! Shared deterministic multi-frame SVG generator for animated `ox-tui` previews.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -821,7 +821,7 @@ mod tests {
         // Row 1: "1 Overview  7 " is 14 cols => "Context" spans cols 16..=22, center = 19.
         assert_eq!(recorder.find_text_center("Context"), Some((19, 1)));
 
-        // Row 2: "日本語" = 6 cols, " · " = 3 cols (total 9 cols) => "Context" spans cols 9..=15.
+        // Row 2: "日本語" spans cols 0..=5 (center = 2), and "· Context" spans cols 7..=15 (center = 11).
         assert_eq!(recorder.find_text_center("日本語"), Some((2, 2)));
         assert_eq!(recorder.find_text_center("· Context"), Some((11, 2)));
     }

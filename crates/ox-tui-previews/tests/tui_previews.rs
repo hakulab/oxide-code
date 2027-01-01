@@ -51,21 +51,6 @@ fn animated_previews_are_up_to_date() {
     }
 }
 
-fn assert_non_empty_asset(path: &Path, kind: &str) {
-    let display = path.display();
-    let len = fs::metadata(path)
-        .unwrap_or_else(|err| {
-            panic!(
-                "missing rendered {kind} at {display} ({err}). Run `./scripts/render-previews.nu`"
-            )
-        })
-        .len();
-    assert!(
-        len > 0,
-        "rendered {kind} at {display} must be non-empty. Run `./scripts/render-previews.nu`"
-    );
-}
-
 fn workspace_root() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
@@ -80,16 +65,27 @@ fn assert_checksum(path: &Path, actual: &str) {
     let expected = fs::read_to_string(path).unwrap_or_else(|err| {
         panic!(
             "missing preview checksum at {path_display} ({err}). Run \
-             `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
+             `./scripts/render-previews.nu` to regenerate previews and checksums together"
         )
     });
     assert_eq!(
         actual, expected,
         "preview intermediate-SVG checksum out of date at {path_display}. Run \
-         `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
+         `./scripts/render-previews.nu` to regenerate previews and checksums together"
     );
 }
 
 fn tests_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
+fn assert_non_empty_asset(path: &Path, kind: &str) {
+    let display = path.display();
+    let meta = fs::metadata(path).unwrap_or_else(|err| {
+        panic!("missing rendered {kind} at {display} ({err}). Run `./scripts/render-previews.nu`")
+    });
+    assert!(
+        meta.is_file() && meta.len() > 0,
+        "rendered {kind} at {display} must be a non-empty file. Run `./scripts/render-previews.nu`"
+    );
 }
