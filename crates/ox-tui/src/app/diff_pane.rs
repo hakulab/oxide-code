@@ -52,10 +52,23 @@ impl DiffPaneState {
         }
         if self.selected_file != index {
             self.selected_file = index;
-            self.scroll.reset();
-            self.reset_scroll_x();
+            self.reset_scroll();
         }
         true
+    }
+
+    /// Wraps around at both ends.
+    pub fn step_file(&mut self, forward: bool) -> bool {
+        let count = self.file_count();
+        if count == 0 {
+            return false;
+        }
+        let next = if forward {
+            (self.selected_file + 1) % count
+        } else {
+            (self.selected_file + count - 1) % count
+        };
+        self.select_file(next)
     }
 
     #[must_use]
@@ -79,7 +92,8 @@ impl DiffPaneState {
         self.scroll_x.set(next);
     }
 
-    pub fn reset_scroll_x(&self) {
+    pub fn reset_scroll(&self) {
+        self.scroll.reset();
         self.scroll_x.set(0);
         self.max_scroll_x.set(0);
     }
@@ -89,20 +103,6 @@ impl DiffPaneState {
         let clamped = self.scroll_x.get().min(max_scroll_x);
         self.scroll_x.set(clamped);
         clamped
-    }
-
-    /// Wraps around at both ends.
-    pub fn step_file(&mut self, forward: bool) -> bool {
-        let count = self.file_count();
-        if count == 0 {
-            return false;
-        }
-        let next = if forward {
-            (self.selected_file + 1) % count
-        } else {
-            (self.selected_file + count - 1) % count
-        };
-        self.select_file(next)
     }
 
     pub(crate) fn record_layout_wide(&self, wide: bool) {
@@ -144,8 +144,7 @@ impl DiffPaneState {
                     != snapshot.files.get(new_selected).map(|f| f.path.as_str());
                 self.selected_file = new_selected;
                 if path_changed {
-                    self.scroll.reset();
-                    self.reset_scroll_x();
+                    self.reset_scroll();
                 }
                 self.snapshot = Some(snapshot);
             }
@@ -153,8 +152,7 @@ impl DiffPaneState {
                 self.error = Some(err);
                 self.snapshot = None;
                 self.selected_file = 0;
-                self.scroll.reset();
-                self.reset_scroll_x();
+                self.reset_scroll();
             }
         }
         true
@@ -236,8 +234,7 @@ impl App {
     pub fn toggle_diff_scope(&mut self) -> AppAction {
         self.diff_pane.scope = self.diff_pane.scope.toggled();
         self.diff_pane.selected_file = 0;
-        self.diff_pane.scroll.reset();
-        self.diff_pane.reset_scroll_x();
+        self.diff_pane.reset_scroll();
         self.request_diff_refresh(true)
     }
 
@@ -554,7 +551,50 @@ mod tests {
         diff.scroll_x_by(4, true);
         assert_eq!(diff.scroll_x(), 2);
 
-        diff.reset_scroll_x();
+        diff.reset_scroll();
+        assert_eq!(diff.scroll.offset(), 0);
+        assert_eq!(diff.scroll_x(), 0);
+        assert_eq!(diff.max_scroll_x(), 0);
+    }
+
+    #[test]
+    fn apply_refresh_result_preserves_scroll_x_for_same_path_and_resets_on_change_or_error() {
+        let mut diff = super::DiffPaneState::default();
+        let gen1 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(
+            gen1,
+            Ok(make_snapshot(&["a.rs", "b.rs"], DiffScope::WorkingTree)),
+        ));
+        assert!(diff.select_file(1));
+        _ = diff.record_horizontal_bounds(20);
+        diff.scroll_x_by(8, false);
+        assert_eq!(diff.scroll_x(), 8);
+
+        let gen2 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(
+            gen2,
+            Ok(make_snapshot(
+                &["c.rs", "b.rs", "a.rs"],
+                DiffScope::WorkingTree
+            )),
+        ));
+        assert_eq!(diff.selected_file, 1);
+        assert_eq!(diff.scroll_x(), 8);
+
+        let gen3 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(
+            gen3,
+            Ok(make_snapshot(&["c.rs", "a.rs"], DiffScope::WorkingTree)),
+        ));
+        assert_eq!(diff.scroll_x(), 0);
+        assert_eq!(diff.max_scroll_x(), 0);
+
+        _ = diff.record_horizontal_bounds(20);
+        diff.scroll_x_by(4, false);
+        assert_eq!(diff.scroll_x(), 4);
+
+        let gen4 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(gen4, Err("git failed".into())));
         assert_eq!(diff.scroll_x(), 0);
         assert_eq!(diff.max_scroll_x(), 0);
     }

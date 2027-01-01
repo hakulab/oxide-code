@@ -2,6 +2,7 @@ use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEven
 use indoc::indoc;
 use ox_core::message::Message;
 use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{render_buffer, render_to_string, row_text, test_app};
 use crate::app::{App, AppAction, SidePane};
@@ -12,7 +13,7 @@ use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
-use crate::test_support::key;
+use crate::test_support::{key, type_text};
 
 #[test]
 fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles() {
@@ -470,7 +471,7 @@ fn diff_pane_does_not_wrap_long_lines_shows_overflow_markers_and_fills_row_bg() 
             status: DiffFileStatus::Modified,
             additions: 1,
             deletions: 0,
-            patch: "+let new_value = compute_something_very_long_for_scrolling();".into(),
+            patch: "+let new_value = compute_something_very_long_for_scrolling();\n\n".into(),
         }],
         false,
     ));
@@ -486,10 +487,20 @@ fn diff_pane_does_not_wrap_long_lines_shows_overflow_markers_and_fills_row_bg() 
         })
         .expect("ascii added row");
     assert_eq!(ascii_buf[(right_x, ascii_added_y)].symbol(), ">");
+
+    assert_eq!(ascii_app.handle_key(key(KeyCode::Right)), None);
+    let ascii_panned = render_buffer(&ascii_app, 104, 20);
+    assert_eq!(ascii_panned[(ascii_inner_x, ascii_added_y)].symbol(), "<");
+    assert_eq!(ascii_panned[(right_x, ascii_added_y)].symbol(), ">");
+    assert_eq!(
+        ascii_panned[(ascii_inner_x, ascii_added_y + 1)].symbol(),
+        " ",
+        "empty line must not render a left overflow marker while panned"
+    );
 }
 
 #[test]
-fn diff_pane_horizontal_panning_mouse_wheel_and_reset_on_file_or_scope_change() {
+fn diff_pane_horizontal_panning_and_reset_on_file_or_scope_change() {
     let mut app = test_app();
     _ = app.open_diff_pane(true);
     let snap = DiffSnapshot::from_files(
@@ -535,29 +546,34 @@ fn diff_pane_horizontal_panning_mouse_wheel_and_reset_on_file_or_scope_change() 
         app.theme().diff.added.bg,
         "left overflow marker must keep added row background"
     );
+    assert_eq!(
+        buf1[(inner_x + 1, line_y)].symbol(),
+        "4",
+        "panning right by 4 with left marker should show source column 5 (`4`) at inner_x + 1"
+    );
     assert_eq!(buf1[(right_x, line_y)].symbol(), "›");
 
+    let max_x = app.diff_pane().expect("diff").max_scroll_x();
+    app.diff_pane().expect("diff").scroll_x_by(max_x, false);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), max_x);
+    let buf_end = render_buffer(&app, 104, 20);
+    assert_eq!(buf_end[(inner_x, line_y)].symbol(), "‹");
+    assert_eq!(
+        buf_end[(right_x, line_y)].symbol(),
+        "Z",
+        "panning to max_scroll_x must render the final character flush-right with no `›` marker"
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Char('0'))), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+    _ = render_buffer(&app, 104, 20);
+
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
     assert_eq!(app.handle_key(key(KeyCode::Char('l'))), None);
     assert_eq!(app.diff_pane().expect("diff").scroll_x(), 8);
     assert_eq!(app.handle_key(key(KeyCode::Char('h'))), None);
     assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
     assert_eq!(app.handle_key(key(KeyCode::Left)), None);
-    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
-
-    assert_eq!(
-        app.handle_mouse(mouse_event(MouseEventKind::ScrollRight, inner_x, line_y)),
-        None
-    );
-    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
-    assert_eq!(
-        app.handle_mouse(mouse_event(MouseEventKind::ScrollLeft, inner_x, line_y)),
-        None
-    );
-    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
-
-    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
-    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
-    assert_eq!(app.handle_key(key(KeyCode::Char('0'))), None);
     assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
 
     assert_eq!(app.handle_key(key(KeyCode::Right)), None);
@@ -575,6 +591,73 @@ fn diff_pane_horizontal_panning_mouse_wheel_and_reset_on_file_or_scope_change() 
         Some(AppAction::RefreshDiff { .. })
     ));
     assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+}
+
+#[test]
+fn diff_pane_horizontal_mouse_wheel_targets_only_diff_pane() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "src/a.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            patch: "+0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".into(),
+        }],
+        false,
+    ));
+
+    let buf = render_buffer(&app, 104, 20);
+    let split_x = (0..104)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let inner_x = split_x + 2;
+    let line_y = (0..20)
+        .find(|&y| buf[(inner_x, y)].symbol() == "+")
+        .expect("diff body line");
+
+    assert_eq!(
+        app.handle_mouse(mouse_event(MouseEventKind::ScrollRight, 2, line_y)),
+        None
+    );
+    assert_eq!(
+        app.diff_pane().expect("diff").scroll_x(),
+        0,
+        "horizontal wheel over main transcript must not pan diff pane"
+    );
+
+    assert_eq!(
+        app.handle_mouse(mouse_event(MouseEventKind::ScrollRight, inner_x, line_y)),
+        None
+    );
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    assert_eq!(
+        app.handle_mouse(mouse_event(MouseEventKind::ScrollLeft, inner_x, line_y)),
+        None
+    );
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+
+    app.focus_composer();
+    type_text(&mut app, "/");
+    _ = render_buffer(&app, 104, 20);
+    let (popup_col, popup_row) = find_hit(&app, 104, 20, &HitTarget::CompletionRow(0));
+    assert_eq!(
+        app.handle_mouse(mouse_event(
+            MouseEventKind::ScrollRight,
+            popup_col,
+            popup_row
+        )),
+        None
+    );
+    assert_eq!(
+        app.diff_pane().expect("diff").scroll_x(),
+        0,
+        "horizontal wheel inside CompletionPopup must not pan diff pane"
+    );
 }
 
 #[test]
@@ -625,8 +708,7 @@ fn diff_pane_handles_wide_cjk_and_emoji_straddling_horizontal_viewport() {
             app.theme().diff.added.bg,
             "straddled CJK row must keep continuous background fill at col {x}"
         );
-        x += u16::try_from(unicode_width::UnicodeWidthStr::width(cell.symbol()).max(1))
-            .expect("cell width fits in u16");
+        x += u16::try_from(cell.symbol().width().max(1)).expect("cell width fits in u16");
     }
 }
 

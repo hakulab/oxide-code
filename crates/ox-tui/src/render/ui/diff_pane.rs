@@ -374,78 +374,39 @@ fn render_diff_body(
     }
 
     _ = diff.record_horizontal_bounds(0);
-    let wrapped: Vec<Line<'static>> = if let Some(err) = diff.error.as_deref() {
-        let clean = crate::sanitize_body_line(err).into_owned();
-        wrap_lines(
-            &[Line::from(Span::styled(clean, theme.chrome.muted))],
-            width,
-        )
+    let status_msg: Option<Cow<'_, str>> = if let Some(err) = diff.error.as_deref() {
+        Some(crate::sanitize_body_line(err))
     } else if let Some(snapshot) = diff.snapshot.as_ref() {
         if snapshot.files.is_empty() {
-            let empty_msg = match snapshot.scope {
-                DiffScope::WorkingTree => "Working tree clean".to_owned(),
-                DiffScope::BranchVsMain => format!(
+            Some(match snapshot.scope {
+                DiffScope::WorkingTree => Cow::Borrowed("Working tree clean"),
+                DiffScope::BranchVsMain => Cow::Owned(format!(
                     "No changes vs {}",
                     snapshot.base_branch.as_deref().unwrap_or("main")
-                ),
-            };
-            wrap_lines(
-                &[Line::from(Span::styled(empty_msg, theme.chrome.muted))],
-                width,
-            )
+                )),
+            })
         } else if diff.selected_diff_file().is_some() {
-            wrap_lines(
-                &[Line::from(Span::styled(
-                    "Binary file or no textual diff",
-                    theme.chrome.muted,
-                ))],
-                width,
-            )
+            Some(Cow::Borrowed("Binary file or no textual diff"))
         } else {
-            Vec::new()
+            None
         }
     } else if diff.loading {
-        wrap_lines(
-            &[Line::from(Span::styled(
-                "Loading diff...",
-                theme.chrome.muted,
-            ))],
-            width,
-        )
+        Some(Cow::Borrowed("Loading diff..."))
     } else {
-        wrap_lines(
-            &[Line::from(Span::styled(
-                "No diff loaded",
-                theme.chrome.muted,
-            ))],
-            width,
-        )
+        Some(Cow::Borrowed("No diff loaded"))
     };
 
-    _ = render_scrolled_lines(&wrapped, &diff.scroll, frame, area);
-}
+    let wrapped: Vec<Line<'static>> = status_msg.map_or_else(Vec::new, |msg| {
+        wrap_lines(
+            &[Line::from(Span::styled(
+                msg.into_owned(),
+                theme.chrome.muted,
+            ))],
+            width,
+        )
+    });
 
-fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {
-    let ascii = view.config.glyphs.is_ascii();
-    let nav = nav_horizontal_key(ascii);
-    let pan_hint = format!("{nav} pan");
-    let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
-    let items = [
-        HintItem::new("[/] file", 0),
-        HintItem::new("Tab scope", 3),
-        HintItem::new(&pan_hint, 4),
-        HintItem::new("r refresh", 5),
-        HintItem::new(esc_hint, 1),
-        HintItem::new("q close", 2),
-    ];
-    let line = fit_hint_bar(
-        None,
-        &items,
-        theme.chrome.muted,
-        usize::from(area.width),
-        ascii,
-    );
-    frame.render_widget(Paragraph::new(line), area);
+    _ = render_scrolled_lines(&wrapped, &diff.scroll, frame, area);
 }
 
 fn format_diff_line(
@@ -455,10 +416,6 @@ fn format_diff_line(
     theme: &Theme,
     ascii: bool,
 ) -> Line<'static> {
-    if width == 0 {
-        return Line::default();
-    }
-
     let style = if clean.starts_with("@@") {
         theme.markdown.bullet
     } else if clean.starts_with('\\') {
@@ -495,10 +452,8 @@ fn format_diff_line(
             }
 
             if col < content_start {
-                let remainder = (next_col - content_start).min(content_budget - used);
-                for _ in 0..remainder {
-                    body.push(' ');
-                }
+                let remainder = (next_col - content_start).min(content_budget);
+                body.extend(std::iter::repeat_n(' ', remainder));
                 used += remainder;
                 col = next_col;
                 if used >= content_budget {
@@ -520,7 +475,12 @@ fn format_diff_line(
         }
     }
 
-    let mut spans = Vec::with_capacity(4);
+    let pad = content_budget.saturating_sub(used);
+    if pad > 0 && (clip_right || style.bg.is_some()) {
+        body.extend(std::iter::repeat_n(' ', pad));
+    }
+
+    let mut spans = Vec::with_capacity(3);
     if clip_left {
         let marker = if ascii { "<" } else { "‹" };
         spans.push(Span::styled(marker, indicator_style));
@@ -528,16 +488,35 @@ fn format_diff_line(
     if !body.is_empty() {
         spans.push(Span::styled(body, style));
     }
-    let pad = content_budget.saturating_sub(used);
-    if pad > 0 && (clip_right || style.bg.is_some()) {
-        spans.push(Span::styled(" ".repeat(pad), style));
-    }
     if clip_right {
         let marker = if ascii { ">" } else { "›" };
         spans.push(Span::styled(marker, indicator_style));
     }
 
     Line::from(spans)
+}
+
+fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {
+    let ascii = view.config.glyphs.is_ascii();
+    let nav = nav_horizontal_key(ascii);
+    let pan_hint = format!("{nav} pan");
+    let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
+    let items = [
+        HintItem::new("[/] file", 0),
+        HintItem::new("Tab scope", 3),
+        HintItem::new(&pan_hint, 4),
+        HintItem::new("r refresh", 5),
+        HintItem::new(esc_hint, 1),
+        HintItem::new("q close", 2),
+    ];
+    let line = fit_hint_bar(
+        None,
+        &items,
+        theme.chrome.muted,
+        usize::from(area.width),
+        ascii,
+    );
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn window_start(selected: usize, total: usize, visible: usize) -> usize {
