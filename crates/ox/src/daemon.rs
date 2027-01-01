@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
+use indoc::writedoc;
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonConfig, resolve_socket_path, spawn_detached_daemon,
     wait_for_daemon_connect,
@@ -315,12 +316,23 @@ async fn print_daemon_status(
     }
 
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    writeln!(stdout, "ox daemon: running (pid {})", status.pid)?;
-    writeln!(stdout, "  socket:    {}", status.socket_path)?;
-    writeln!(stdout, "  version:   {}", status.version)?;
-    writeln!(stdout, "  uptime:    {}", format_uptime(status.uptime_secs))?;
-    writeln!(stdout, "  clients:   {}", status.attached_clients)?;
-    writeln!(stdout, "  sessions:  {}", status.live_sessions)?;
+    let pid = status.pid;
+    let socket_path = &status.socket_path;
+    let version = &status.version;
+    let uptime = format_uptime(status.uptime_secs);
+    let attached_clients = status.attached_clients;
+    let live_sessions = status.live_sessions;
+    writedoc!(
+        stdout,
+        "
+        ox daemon: running (pid {pid})
+          socket:    {socket_path}
+          version:   {version}
+          uptime:    {uptime}
+          clients:   {attached_clients}
+          sessions:  {live_sessions}
+        "
+    )?;
     for s in &sessions.sessions {
         let cwd = collapse_tilde(Path::new(&s.cwd), home.as_deref());
         let cwd = cwd.display();

@@ -1590,8 +1590,8 @@ mod tests {
             serde_json::from_str::<Value>(&rx.recv().await.expect("stop kill")).expect("json");
         assert_eq!(stop_kill["method"], "terminal/kill");
 
-        // Advance past the original timeout while `bash_stop`'s `terminal/kill` is still in flight;
-        // the cancelled timer must not emit a duplicate `terminal/kill`.
+        // Advance past the original timeout while `bash_stop`'s `terminal/kill` is still in flight,
+        // so the cancelled timer must not emit a duplicate `terminal/kill`.
         tokio::time::advance(Duration::from_secs(6)).await;
         tokio::task::yield_now().await;
         assert!(

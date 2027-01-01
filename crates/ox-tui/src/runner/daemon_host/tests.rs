@@ -1813,8 +1813,8 @@ fn daemon_pending_steering_strip_recall_promote_restore_and_clear() {
     _ = apply_daemon_host_event(DaemonHostEvent::SteeringQueueUpdated { pending }, &mut app);
     assert_eq!(app.pending_steering().len(), 1);
 
-    // Up with empty composer requests daemon recall; SteeringRecalled prepends blocks without
-    // clobbering concurrent typing, and preserves attachments.
+    // Up with empty composer requests daemon recall, and SteeringRecalled prepends blocks without
+    // clobbering concurrent typing, preserving attachments.
     let recall_action = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(recall_action, Some(AppAction::RecallPendingSteering));
     app.set_input("draft".to_owned());

@@ -178,7 +178,7 @@ pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
     open_private_regular_file(path, &mut options)
 }
 
-/// Opens an existing private (`0o600`) regular file at `path` for read/write without following
+/// Opens an existing private (`0o600`) regular file at `path` for read / write without following
 /// symlinks (`O_NOFOLLOW`).
 pub fn open_existing_private_lock_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();

@@ -2126,7 +2126,7 @@ fn code_block_copy_feedback_degrades_in_ascii_and_omits_in_narrow_viewport() {
     let (_, ascii_row1) = find_text(&ascii_buf, "+- rust");
     _ = find_text_on_row(&ascii_buf, ascii_row1, "+ copied");
 
-    // Narrow viewport omits the copy/copied affordance on `+- rust` without leaking onto `+- sh`.
+    // Narrow viewport omits the copy / copied affordance on `+- rust` without leaking onto `+- sh`.
     let narrow_buf = render_buffer(&app, 12, 18);
     let narrow_text = buffer_text(&narrow_buf);
     assert!(

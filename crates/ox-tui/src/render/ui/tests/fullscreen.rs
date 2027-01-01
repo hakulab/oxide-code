@@ -1487,7 +1487,7 @@ fn dynamic_toggle_expand_keybind_updates_hints_rewind_and_task_preview_footers()
     assert!(render_to_string(&app, 110, 16).contains("Ctrl+T expand"));
     app.handle_key(key(KeyCode::Esc));
 
-    // Unbound ToggleExpand omits the expand/collapse hint in both Rewind and TaskPreview.
+    // Unbound ToggleExpand omits the expand / collapse hint in both Rewind and TaskPreview.
     let mut unbound = Keymap::default();
     unbound.unbind_command(CommandId::ToggleExpand);
     let mut unbound_app = test_app().with_keymap(unbound);

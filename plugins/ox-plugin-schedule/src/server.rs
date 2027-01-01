@@ -643,7 +643,7 @@ mod tests {
     async fn command_invoke_under_store_lock_does_not_block_dispatch() {
         let (mut h, _) = TestHarness::start().await;
 
-        // Hold the store lock so a concurrent `command/invoke` parks in `spawn_blocking`; a
+        // Hold the store lock so a concurrent `command/invoke` parks in `spawn_blocking`, while a
         // subsequent `command/list` must still reply immediately without waiting on the lock.
         let store_path = h.dir.path().join("schedules.json");
         let store_lock =

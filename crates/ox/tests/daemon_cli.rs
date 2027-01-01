@@ -38,7 +38,7 @@ fn acp_bridge_and_run_reject_conflicting_daemon_client_overrides_before_connecti
         "[daemon]\nenabled = true",
     );
 
-    // Smoke-check one conflicting flag per daemon client subcommand; the full flag matrix is
+    // Smoke-check one conflicting flag per daemon client subcommand. The full flag matrix is
     // covered by unit tests in `ox::daemon::tests`.
     for (flag, args) in [
         ("--mode", &["acp", "--mode", "plan"][..]),

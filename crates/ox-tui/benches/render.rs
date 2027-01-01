@@ -102,7 +102,7 @@ fn bench_svg_snapshot(c: &mut Criterion) {
         .expect("TUI benchmark frame must render");
     let buffer = terminal.backend().buffer().clone();
     let options = SvgOptions {
-        title: "ox — benchmark".to_owned(),
+        title: "ox - benchmark".to_owned(),
         canvas: mocha_canvas(),
         cursor: None,
         overlay: None,

@@ -408,7 +408,7 @@ async fn session_title_updates_from_first_prompt_and_preserves_on_follow_up() ->
         .expect("session should exist");
     assert_eq!(record_after.title, "fix failing tests");
 
-    // Verify 60-character truncation with `...` matches CLI/TUI title derivation.
+    // Verify 60-character truncation with `...` matches CLI / TUI title derivation.
     let long_session_id = harness.new_session(4).await?;
     let long_prompt = "a".repeat(80);
     harness

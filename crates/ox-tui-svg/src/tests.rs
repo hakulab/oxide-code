@@ -342,8 +342,8 @@ fn cursor_out_of_bounds_is_skipped() {
 #[test]
 fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
     // Canvas width = 40*8 + 32 = 352.0, height = 34 + 12*18 + 24 = 274.
-    // badge_y = 274 - 122 = 152.0; single 1-char key uses KEYCAP_MIN_W (26.0) =>
-    // badge_w = 20.0 + 26.0 = 46.0, centered badge_x = (352.0 - 46.0) / 2.0 = 153.0.
+    // badge_y = 274 - 122 = 152.0, and a single 1-char key uses KEYCAP_MIN_W (26.0), so
+    // badge_w = 20.0 + 26.0 = 46.0 and centered badge_x = (352.0 - 46.0) / 2.0 = 153.0.
     let buf = Buffer::empty(Rect::new(0, 0, 40, 12));
     let single = render_with_overlay(&buf, "key", Some(InputOverlay::key("↓")));
     assert!(
@@ -369,9 +369,9 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "empty label must match label: None"
     );
 
-    // Chord: "Ctrl" (4*7.6 + 16 = 46.4) + sep (14.0) + "O" (min 26.0) = 86.4;
-    // label "Expand" (6*7.6 = 45.6) + gap (9.0) = 54.6; badge_w = 20.0 + 86.4 + 54.6 = 161.0;
-    // badge_x = (352.0 - 161.0) / 2.0 = 95.5.
+    // Chord: "Ctrl" (4*7.6 + 16 = 46.4) + sep (14.0) + "O" (min 26.0) = 86.4.
+    // Label "Expand" (6*7.6 = 45.6) + gap (9.0) = 54.6, giving badge_w = 20.0 + 86.4 + 54.6 = 161.0
+    // and badge_x = (352.0 - 161.0) / 2.0 = 95.5.
     let chord = render_with_overlay(
         &buf,
         "chord",
@@ -401,7 +401,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "expected chord label at x=200.9:\n{chord}"
     );
 
-    // XML escaping on both keycap text and label.
+    // XML escaping on both keycap text and label
     let escaped = render_with_overlay(
         &buf,
         "esc",
@@ -413,7 +413,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "{escaped}"
     );
 
-    // Narrow/short buffer clamps badge_x to BADGE_MARGIN_X (12.0) and badge_y to min_y (42.0).
+    // Narrow / short buffer clamps badge_x to BADGE_MARGIN_X (12.0) and badge_y to min_y (42.0).
     let narrow = Buffer::empty(Rect::new(0, 0, 8, 2));
     let clamped = render_with_overlay(
         &narrow,
@@ -422,7 +422,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
     );
     assert!(
         clamped.contains(r#"<rect x="12.0" y="42.0""#),
-        "narrow/short buffer should clamp badge to (12.0, 42.0):\n{clamped}"
+        "narrow / short buffer should clamp badge to (12.0, 42.0):\n{clamped}"
     );
 
     let empty = render_with_overlay(&buf, "empty", Some(InputOverlay::chord::<[&str; 0], _>([])));
@@ -490,8 +490,8 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
     );
     assert!(corner.contains(">Context Tab</text>"), "{corner}");
     // Canvas width = 20*8 + 32 = 192.0, height = 34 + 6*18 + 24 = 166.
-    // Pill width = 11*6.5 + 14 = 85.5 => max_x = 192.0 - 85.5 - 8.0 = 98.5.
-    // Pill height = 20.0 => max_y = 166 - 20 - 6 = 140.0.
+    // Pill width = 11*6.5 + 14 = 85.5, so max_x = 192.0 - 85.5 - 8.0 = 98.5.
+    // Pill height = 20.0, so max_y = 166 - 20 - 6 = 140.0.
     assert!(
         corner.contains(r#"<rect x="98.5" y="140.0" width="85.5" height="20.0""#),
         "expected clamped label pill at (98.5, 140.0):\n{corner}"

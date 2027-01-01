@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use indoc::writedoc;
 use jiff::Timestamp;
 use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
@@ -680,24 +681,20 @@ pub(crate) fn run_sessions_vacuum(store: &SessionStore, mut stdout: impl Write) 
     let report = store
         .vacuum()
         .context("failed to vacuum session database")?;
-    writeln!(
+    let before_total = format_byte_size(report.before_total_bytes());
+    let after_total = format_byte_size(report.after_total_bytes());
+    let reclaimed = format_byte_size(report.reclaimed_bytes());
+    let before_db = format_byte_size(report.before_db_bytes);
+    let after_db = format_byte_size(report.after_db_bytes);
+    let before_wal = format_byte_size(report.before_wal_bytes);
+    let after_wal = format_byte_size(report.after_wal_bytes);
+    writedoc!(
         stdout,
-        "Vacuumed session database: {} -> {} (reclaimed {})",
-        format_byte_size(report.before_total_bytes()),
-        format_byte_size(report.after_total_bytes()),
-        format_byte_size(report.reclaimed_bytes()),
-    )?;
-    writeln!(
-        stdout,
-        "  db:  {} -> {}",
-        format_byte_size(report.before_db_bytes),
-        format_byte_size(report.after_db_bytes),
-    )?;
-    writeln!(
-        stdout,
-        "  wal: {} -> {}",
-        format_byte_size(report.before_wal_bytes),
-        format_byte_size(report.after_wal_bytes),
+        "
+        Vacuumed session database: {before_total} -> {after_total} (reclaimed {reclaimed})
+          db:  {before_db} -> {after_db}
+          wal: {before_wal} -> {after_wal}
+        "
     )?;
     Ok(())
 }

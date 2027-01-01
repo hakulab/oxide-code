@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+use indoc::{indoc, writedoc};
+
 use crate::db::{
     AgentProfileUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
     SubagentSummary, ToolUsageSummary, UsageSummary, compute_share_pct,
@@ -31,14 +33,10 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
         summary.cache_write_tokens,
     );
     let total_cost = format_cost_coverage(summary.cost_coverage());
-    _ = writeln!(
-        out,
-        "| Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |"
-    );
-    _ = writeln!(
-        out,
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-    );
+    out.push_str(indoc! {"
+        | Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    "});
 
     for row in &summary.by_model {
         let model = escape_md_cell(&row.model);
@@ -154,16 +152,23 @@ fn write_overview_section(out: &mut String, report: &StatsReport) {
         (None, _) => EMPTY_METRIC.to_owned(),
     };
 
-    _ = writeln!(out, "## Overview\n");
-    _ = writeln!(out, "- **Sessions**: {sessions}");
-    _ = writeln!(out, "- **Turns**: {turns}");
-    _ = writeln!(out, "- **Total Tokens**: {total_tokens}");
-    _ = writeln!(out, "- **Cache Hit Rate**: {cache_hit}");
-    _ = writeln!(out, "- **Active Time**: {active_time}");
-    _ = writeln!(out, "- **Est. Cost**: {cost}");
-    _ = writeln!(out, "- **Streaks**: {streaks}");
-    _ = writeln!(out, "- **Peak Day**: {peak_day}");
-    _ = writeln!(out, "- **Peak Hour**: {peak_hour}\n");
+    _ = writedoc!(
+        out,
+        "
+        ## Overview
+
+        - **Sessions**: {sessions}
+        - **Turns**: {turns}
+        - **Total Tokens**: {total_tokens}
+        - **Cache Hit Rate**: {cache_hit}
+        - **Active Time**: {active_time}
+        - **Est. Cost**: {cost}
+        - **Streaks**: {streaks}
+        - **Peak Day**: {peak_day}
+        - **Peak Hour**: {peak_hour}
+
+        "
+    );
 }
 
 fn write_models_section(out: &mut String, usage: &UsageSummary) {
@@ -173,14 +178,10 @@ fn write_models_section(out: &mut String, usage: &UsageSummary) {
         return;
     }
 
-    _ = writeln!(
-        out,
-        "| Model | Turns | Share | Input | Output | Cache Read | Cache Hit | Est. Cost |"
-    );
-    _ = writeln!(
-        out,
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-    );
+    out.push_str(indoc! {"
+        | Model | Turns | Share | Input | Output | Cache Read | Cache Hit | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+    "});
     for row in &usage.by_model {
         let model = escape_md_cell(&row.model);
         let turns = format_int(row.turns);
@@ -210,11 +211,10 @@ fn write_providers_section(out: &mut String, providers: &[ProviderUsageSummary])
         return;
     }
 
-    _ = writeln!(
-        out,
-        "| Provider | Turns | Errors | Share | Total Tokens | Cache Hit | Est. Cost |"
-    );
-    _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    out.push_str(indoc! {"
+        | Provider | Turns | Errors | Share | Total Tokens | Cache Hit | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+    "});
     for row in providers {
         let provider = escape_md_cell(&row.provider);
         let turns = format_int(row.turns);
@@ -249,11 +249,10 @@ fn write_projects_section(out: &mut String, projects: &[ProjectUsageSummary]) {
         .collect();
     let labels = shorten_project_labels(&roots);
 
-    _ = writeln!(
-        out,
-        "| Project | Sessions | Turns | Share | Total Tokens | Active Time | Est. Cost |"
-    );
-    _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    out.push_str(indoc! {"
+        | Project | Sessions | Turns | Share | Total Tokens | Active Time | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+    "});
     for (row, label) in projects.iter().zip(labels) {
         let name = escape_md_cell(&label);
         let sessions = format_int(row.sessions);
@@ -298,11 +297,10 @@ fn write_subagents_section(out: &mut String, subagents: &SubagentSummary) {
         total_turns,
     );
 
-    _ = writeln!(
-        out,
-        "| Role | Turns | Share | Total Tokens | Active Time | Est. Cost |"
-    );
-    _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: |");
+    out.push_str(indoc! {"
+        | Role | Turns | Share | Total Tokens | Active Time | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: |
+    "});
     for (role, bucket, share) in [
         ("Main agent", &subagents.main, main_share),
         ("Subagents", &subagents.subagent, sub_share),
@@ -328,11 +326,10 @@ fn write_subagents_section(out: &mut String, subagents: &SubagentSummary) {
 }
 
 fn write_subagent_profiles_table(out: &mut String, profiles: &[AgentProfileUsageSummary]) {
-    _ = writeln!(
-        out,
-        "| Profile | Turns | Errors | Share | Total Tokens | Active Time | Est. Cost |"
-    );
-    _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    out.push_str(indoc! {"
+        | Profile | Turns | Errors | Share | Total Tokens | Active Time | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+    "});
     for row in profiles {
         let profile = escape_md_cell(row.agent_profile.as_deref().unwrap_or("(default)"));
         let turns = format_int(row.turns);
@@ -356,11 +353,10 @@ fn write_tools_section(out: &mut String, tools: &[ToolUsageSummary]) {
         return;
     }
 
-    _ = writeln!(
-        out,
-        "| Tool | Calls | Share | Errors | Error Rate | Avg Duration | Avg Output |"
-    );
-    _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    out.push_str(indoc! {"
+        | Tool | Calls | Share | Errors | Error Rate | Avg Duration | Avg Output |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+    "});
     for tool in tools {
         let name = escape_md_cell(&tool.tool_name);
         let calls = format_int(tool.calls);

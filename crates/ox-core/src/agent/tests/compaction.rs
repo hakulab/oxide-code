@@ -1011,7 +1011,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
     next_history.push(Message::user("continue after cooldown window"));
 
     // Advancing past the transient-failure cooldown must NOT clear a post-compaction high-water
-    // lockout; only a below-threshold turn resets it.
+    // lockout. Only a below-threshold turn resets it.
     tokio::time::advance(Duration::from_secs(61)).await;
 
     let second_events: Vec<AgentEvent> = agent

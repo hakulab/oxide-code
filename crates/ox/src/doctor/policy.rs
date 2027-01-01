@@ -745,7 +745,7 @@ impl ComposedFileEdits {
     fn merge_overlay(&mut self, cfg: RawFileEditsConfig, source: PolicySource) {
         push_unique(&mut self.sources, source);
         // Project overlays ignore `enabled`, `session_modes`, and `allow_paths`, keeping only
-        // workspace-scoped allow appends and non-weakening ask/deny additions.
+        // workspace-scoped allow appends and non-weakening ask / deny additions.
         _ = (cfg.enabled, cfg.session_modes, cfg.allow_paths);
         extend_unique_strings(
             &mut self.allow_paths,

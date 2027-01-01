@@ -541,7 +541,7 @@ fn permission_typing_guard_arming_and_clearing_rules() {
     assert_eq!(stale.key(key('n')), None);
     assert_eq!(rx.try_recv().ok(), Some(PermissionDecision::Deny));
 
-    // Mutating composer edit keys arm the guard; non-mutating navigation / empty Ctrl+D do not.
+    // Mutating edit keys arm the guard, while navigation keys and empty Ctrl+D do not.
     for (name, edit_key) in [
         ("Backspace", key(KeyCode::Backspace)),
         ("Delete", key(KeyCode::Delete)),
@@ -646,7 +646,7 @@ fn permission_typing_guard_steer_shell_and_trigger_submits() {
     let _rx = shell_ok.open_bash_perm("echo after-shell");
     assert!(!shell_ok.is_guarded());
 
-    // Trigger completion: Tab and non-command `$rev` Enter arm; line-start `/he` Enter clears.
+    // Completion: Tab and non-command `$rev` Enter arm, whereas line-start `/he` Enter clears.
     let (_temp, skills) = review_skill_registry();
     for (name, typed, accept_key, expected_input) in [
         ("Tab trigger", "/he", key(KeyCode::Tab), "/help "),
@@ -898,7 +898,7 @@ fn permission_typing_guard_paste_arms_extends_and_clears_after_expiry() {
         assert!(h.is_guarded(), "case `{name}`: paste must arm guard");
     }
 
-    // Empty paste does not extend; non-empty paste extends; late paste after expiry clears.
+    // Empty paste does not extend, non-empty paste extends, and late paste after expiry clears.
     let mut guarded = GuardHarness::new();
     _ = guarded.key(key('a'));
     let t_perm = guarded.advance_ms(100);
@@ -1048,7 +1048,7 @@ fn permission_typing_guard_covers_subagent_and_resume_surfaces() {
     let _rx = enqueue_worker_perm(&mut sub_sent.app, "echo subagent-submitted");
     assert!(!sub_sent.is_guarded());
 
-    // Resume picker: query typing and rename draft arm; rename submit clears.
+    // Resume picker: query typing and rename draft arm, and rename submit clears.
     let open_resume = || {
         let (mut app, store) = test_app_with_sessions([
             SessionSeed::new("s-cur").working_dir("/repo/ox"),

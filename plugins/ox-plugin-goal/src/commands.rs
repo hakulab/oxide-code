@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail};
-use indoc::formatdoc;
+use indoc::{formatdoc, writedoc};
 use ox_protocol::plugin::{
     CommandInvokeParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
     PluginCommandOutputMode,
@@ -366,11 +366,16 @@ fn format_goal_status_sections(state: &GoalState, now_ms: i64, include_heading: 
         _ = writeln!(out, "## Goal Status");
         _ = writeln!(out);
     }
-    _ = writeln!(out, "- **Status**: `{status}`");
-    _ = writeln!(out, "- **Objective**: {objective}");
-    _ = writeln!(out, "- **Rounds**: {rounds}");
-    _ = writeln!(out, "- **Elapsed**: {elapsed}");
-    _ = writeln!(out, "- **Cost**: {cost}");
+    _ = writedoc!(
+        out,
+        "
+        - **Status**: `{status}`
+        - **Objective**: {objective}
+        - **Rounds**: {rounds}
+        - **Elapsed**: {elapsed}
+        - **Cost**: {cost}
+        "
+    );
     if let Some(reason) = &state.last_verdict_reason {
         _ = writeln!(out, "- **Last verdict**: {reason}");
     }
