@@ -112,7 +112,6 @@ pub(super) struct SessionRegistration {
     pub(super) session_lease: Option<SessionLease>,
     pub(super) initial_cost_micros: Option<i64>,
     pub(super) created_at_ms: i64,
-    pub(super) untrusted: bool,
     pub(super) auto_close_when_idle_detached: bool,
 }
 
@@ -233,7 +232,6 @@ impl SessionHost {
                     session_lease,
                     initial_cost_micros: record.cost_micros,
                     created_at_ms: record.created_at,
-                    untrusted: false,
                     auto_close_when_idle_detached: true,
                 },
                 command_catalog,
@@ -386,9 +384,10 @@ impl SessionHost {
             session_lease,
             initial_cost_micros,
             created_at_ms,
-            untrusted,
             auto_close_when_idle_detached,
         } = reg;
+
+        let untrusted = session.agent().trusted() == Some(false);
 
         let event_bus = Arc::new(SessionEventBus::new(
             self.config.emit_seq_meta,

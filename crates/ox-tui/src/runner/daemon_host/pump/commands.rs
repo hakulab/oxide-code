@@ -24,6 +24,10 @@ use super::super::{
 use super::{DaemonPump, PendingAfterNewSession, PendingPluginCommand, PendingRpcKind};
 
 impl DaemonPump {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive command dispatch keeps every DaemonCommand variant compiler-checked"
+    )]
     pub(super) async fn handle_command(&mut self, cmd: DaemonCommand) -> bool {
         match cmd {
             DaemonCommand::StartPrompt {
@@ -60,10 +64,17 @@ impl DaemonPump {
             }
             DaemonCommand::CancelBtw { btw_id } => self.cmd_cancel_btw(&btw_id).await,
             DaemonCommand::StartCompact {
+                compact_id,
                 session_id,
                 focus,
                 reply_tx,
-            } => self.cmd_start_compact(session_id, focus, reply_tx).await,
+            } => {
+                self.cmd_start_compact(compact_id, session_id, focus, reply_tx)
+                    .await
+            }
+            DaemonCommand::CancelCompact { compact_id } => {
+                self.cmd_cancel_compact(compact_id).await
+            }
             DaemonCommand::Rewind { params, reply_tx } => self.cmd_rewind(params, reply_tx).await,
             DaemonCommand::ForkSession { params, reply_tx } => {
                 self.cmd_fork_session(params, reply_tx).await
@@ -87,10 +98,9 @@ impl DaemonPump {
             DaemonCommand::SwitchSession {
                 old_session_id,
                 new_session_id,
-                cwd,
                 reply_tx,
             } => {
-                self.cmd_switch_session(old_session_id, new_session_id, cwd, reply_tx)
+                self.cmd_switch_session(old_session_id, new_session_id, reply_tx)
                     .await
             }
             DaemonCommand::DetachSession { session_id } => {
@@ -217,55 +227,89 @@ impl DaemonPump {
         event_tx: mpsc::UnboundedSender<AgentEvent>,
     ) -> bool {
         self.active_btw_streams.insert(btw_id.clone(), event_tx);
-        let Ok(params) = serde_json::to_value(SessionBtwParams {
-            session_id,
-            prompt,
-            btw_id: btw_id.clone(),
-        }) else {
-            return true;
-        };
-        match self
-            .send_rpc(
+        let Ok(rpc_id) = self
+            .send_typed_rpc_id(
                 SESSION_BTW_METHOD,
-                params,
+                SessionBtwParams {
+                    session_id,
+                    prompt,
+                    btw_id: btw_id.clone(),
+                },
                 PendingRpcKind::Btw {
                     btw_id: btw_id.clone(),
                 },
             )
             .await
-        {
-            Ok(rpc_id) => {
-                self.active_btw_rpc_ids.insert(btw_id, rpc_id);
-                true
-            }
+        else {
+            return false;
+        };
+        if let Some(rpc_id) = rpc_id {
+            self.active_btw_rpc_ids.insert(btw_id, rpc_id);
+        }
+        true
+    }
+
+    async fn cmd_cancel_btw(&mut self, btw_id: &str) -> bool {
+        let rpc_id = self.active_btw_rpc_ids.remove(btw_id);
+        self.cancel_rpc(rpc_id).await
+    }
+
+    async fn cmd_start_compact(
+        &mut self,
+        compact_id: u64,
+        session_id: String,
+        focus: Option<String>,
+        reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
+    ) -> bool {
+        let Ok(rpc_id) = self
+            .send_typed_rpc_id(
+                SESSION_COMPACT_METHOD,
+                SessionCompactParams { session_id, focus },
+                PendingRpcKind::Compact {
+                    compact_id,
+                    reply_tx,
+                },
+            )
+            .await
+        else {
+            return false;
+        };
+        if let Some(rpc_id) = rpc_id {
+            self.active_compact_rpc_ids.insert(compact_id, rpc_id);
+        }
+        true
+    }
+
+    async fn cmd_cancel_compact(&mut self, compact_id: u64) -> bool {
+        let rpc_id = self.active_compact_rpc_ids.remove(&compact_id);
+        self.cancel_rpc(rpc_id).await
+    }
+
+    async fn send_typed_rpc_id<T: serde::Serialize>(
+        &mut self,
+        method: &str,
+        params: T,
+        kind: PendingRpcKind,
+    ) -> std::result::Result<Option<u64>, ()> {
+        let Ok(value) = serde_json::to_value(params) else {
+            return Ok(None);
+        };
+        match self.send_rpc(method, value, kind).await {
+            Ok(rpc_id) => Ok(Some(rpc_id)),
             Err(err) => {
                 self.notify_disconnect(&err.to_string());
-                false
+                Err(())
             }
         }
     }
 
-    async fn cmd_cancel_btw(&mut self, btw_id: &str) -> bool {
-        let Some(rpc_id) = self.active_btw_rpc_ids.remove(btw_id) else {
+    async fn cancel_rpc(&mut self, rpc_id: Option<u64>) -> bool {
+        let Some(rpc_id) = rpc_id else {
             return true;
         };
         self.send_notification_or_disconnect(
             ACP_CANCEL_REQUEST_METHOD,
             json!({ "requestId": rpc_id }),
-        )
-        .await
-    }
-
-    async fn cmd_start_compact(
-        &mut self,
-        session_id: String,
-        focus: Option<String>,
-        reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
-    ) -> bool {
-        self.send_typed_rpc(
-            SESSION_COMPACT_METHOD,
-            SessionCompactParams { session_id, focus },
-            PendingRpcKind::Compact { reply_tx },
         )
         .await
     }
@@ -313,6 +357,7 @@ impl DaemonPump {
                 mcp_servers: None,
                 read_only: true,
                 untrusted: self.untrusted,
+                fork_point: None,
             };
             self.send_typed_rpc(
                 SESSION_FORK_METHOD,
@@ -357,23 +402,13 @@ impl DaemonPump {
         &mut self,
         old_session_id: Option<String>,
         new_session_id: String,
-        cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     ) -> bool {
-        if let Some(old_id) = old_session_id
-            && old_id != new_session_id
-            && !self
-                .send_typed_rpc(
-                    DAEMON_DETACH_METHOD,
-                    DaemonDetachParams { session_id: old_id },
-                    PendingRpcKind::FireAndForget,
-                )
-                .await
-        {
-            return false;
-        }
+        let detach_after_switch = old_session_id.filter(|old_id| old_id != &new_session_id);
         if self.untrusted {
-            return self.send_switch_load(new_session_id, &cwd, reply_tx).await;
+            return self
+                .send_switch_load(detach_after_switch, new_session_id, reply_tx)
+                .await;
         }
         self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
         let mode = if self.read_only {
@@ -390,8 +425,8 @@ impl DaemonPump {
             DAEMON_ATTACH_METHOD,
             attach_params,
             PendingRpcKind::SwitchAttach {
+                old_session_id: detach_after_switch,
                 new_session_id,
-                cwd,
                 reply_tx,
             },
         )

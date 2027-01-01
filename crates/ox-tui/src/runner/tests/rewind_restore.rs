@@ -461,6 +461,48 @@ async fn run_loop_rewind_file_restore_error_aborts_before_chat_mutation() {
     );
 }
 
+#[tokio::test]
+async fn run_loop_daemon_rewind_invokes_host_on_rewind_when_prefix_len_is_zero() {
+    let mut app = test_app()
+        .with_daemon_mode(true)
+        .with_session_id("s-daemon");
+    app.replace_transcript_from_messages(vec![
+        Message::user("first"),
+        Message::assistant("reply 1"),
+        Message::user("second"),
+        Message::assistant("reply 2"),
+    ]);
+
+    let rewound_turns = Arc::new(Mutex::new(Vec::new()));
+    let rewound_turns_cb = Arc::clone(&rewound_turns);
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+    let mut host = TestHost::<TestBackend> {
+        daemon_mode: true,
+        on_rewind: Box::new(move |turn_idx| {
+            rewound_turns_cb.lock().expect("lock turns").push(turn_idx);
+            Ok(())
+        }),
+        ..TestHost::default()
+    };
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+    state.turn_persistence.reset(0);
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(
+            &mut ctx,
+            AppAction::Rewind {
+                turn_index: 1,
+                prefill: false,
+            },
+        )
+        .await
+        .expect("handle RewindToTurn");
+    }
+
+    assert_eq!(*rewound_turns.lock().expect("lock turns"), vec![1]);
+    assert_eq!(app.messages().len(), 2);
+}
+
 fn seed_session_with_created_file_snapshot(
     session_id: &str,
 ) -> (

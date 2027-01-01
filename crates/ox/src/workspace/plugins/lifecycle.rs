@@ -210,10 +210,7 @@ async fn spawn_single_plugin_cancellable(
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(PluginError::Cancelled);
     }
-    let scoped = Arc::new(ScopedHostCallback::new(
-        plugin_cfg.name.clone(),
-        Arc::clone(callback),
-    ));
+    let scoped = Arc::new(ScopedHostCallback::new(plugin_cfg.name.clone(), callback));
     let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
     let mut client =
         PluginClient::spawn_in_dir_cancellable(plugin_cfg, workdir, host_callback, cancel).await?;

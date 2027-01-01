@@ -97,7 +97,41 @@ impl From<AgentContextMetadata> for SessionContextSnapshot {
     }
 }
 
-/// Request parameters for `session/fork` including additive `readOnly` and `untrusted` options.
+/// Point in a source session at which `session/fork` branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SessionForkPoint {
+    /// Copy all messages from the source session.
+    Head,
+    /// Copy messages up to and including the given sequence number.
+    Seq {
+        /// Sequence number to fork at.
+        seq: i64,
+    },
+    /// Copy messages up to and including the given sequence number, excluding any compaction
+    /// boundary at that sequence number.
+    BeforeCompaction {
+        /// Compaction sequence number to fork before.
+        seq: i64,
+    },
+    /// Copy messages up to and including the zero-based human user turn index.
+    UserTurn {
+        /// Zero-based human user turn index.
+        turn_index: usize,
+    },
+    /// Copy messages up to and including the zero-based active human user turn index.
+    ActiveUserTurn {
+        /// Zero-based active human user turn index.
+        turn_index: usize,
+    },
+}
+
+/// Request parameters for `session/fork` including additive `readOnly`, `untrusted`, and
+/// `forkPoint` options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionForkParams {
@@ -115,6 +149,9 @@ pub struct SessionForkParams {
     /// When `true`, force the forked session to treat its workspace as untrusted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,
+    /// Optional branch point within the source session (defaults to [`SessionForkPoint::Head`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_point: Option<SessionForkPoint>,
 }
 
 impl SessionForkParams {
@@ -127,6 +164,7 @@ impl SessionForkParams {
             mcp_servers: None,
             read_only: false,
             untrusted: false,
+            fork_point: None,
         }
     }
 
@@ -141,6 +179,13 @@ impl SessionForkParams {
     #[must_use]
     pub const fn with_untrusted(mut self, untrusted: bool) -> Self {
         self.untrusted = untrusted;
+        self
+    }
+
+    /// Sets the branch point within the source session.
+    #[must_use]
+    pub const fn with_fork_point(mut self, fork_point: SessionForkPoint) -> Self {
+        self.fork_point = Some(fork_point);
         self
     }
 }

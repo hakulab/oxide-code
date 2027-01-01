@@ -3496,6 +3496,248 @@ async fn live_session_resume_and_post_refresh_snapshot_attach_emit_latest_comman
     _ = plugin.shutdown().await;
 }
 
+#[tokio::test]
+async fn session_fork_respects_non_head_fork_point() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session(
+                "s-src",
+                "src",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("create session");
+        for msg in [
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+            Message::assistant("reply 1"),
+        ] {
+            _ = guard.append_message("s-src", &msg).expect("append message");
+        }
+    }
+
+    let mut config = SessionHostConfig::daemon(1024 * 1024);
+    config.session_store = Some(Arc::clone(&store));
+    let workdir = dir.path().to_path_buf();
+    let host = SessionHost::new(
+        config,
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(Arc::new(ScriptedWire::from_turns([])))
+                .build();
+            Ok(AcpSession::new(agent))
+        })),
+    );
+
+    let (mut client_w, mut client_r, task) = spawn_test_connection(&host, None);
+
+    let fork_resp = send_test_rpc(
+        &mut client_w,
+        &mut client_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/fork",
+            "params": {
+                "sessionId": "s-src",
+                "cwd": dir.path().display().to_string(),
+                "forkPoint": { "kind": "activeUserTurn", "turnIndex": 0 }
+            }
+        }),
+    )
+    .await;
+    let forked_id = fork_resp["result"]["sessionId"]
+        .as_str()
+        .expect("forked sessionId")
+        .to_owned();
+
+    let forked_msgs = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages(&forked_id)
+        .expect("load forked messages");
+    assert_eq!(
+        forked_msgs,
+        vec![Message::user("turn 0")],
+        "fork at ActiveUserTurn(0) must copy up to and including turn 0 only"
+    );
+
+    let bad_resp = send_test_rpc(
+        &mut client_w,
+        &mut client_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/fork",
+            "params": {
+                "sessionId": "s-src",
+                "cwd": dir.path().display().to_string(),
+                "forkPoint": { "kind": "activeUserTurn", "turnIndex": 9 }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        bad_resp["error"]["code"],
+        json!(-32602),
+        "out-of-range forkPoint must return INVALID_PARAMS: {bad_resp}"
+    );
+
+    drop(client_w);
+    task.await.expect("join").expect("serve ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn hosted_session_untrusted_tracks_effective_agent_trust() {
+    let dir = TempDir::new().expect("tempdir");
+    let cwd_str = dir.path().display().to_string();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+    {
+        let guard = store.lock().expect("lock store");
+        for sid in ["s-untrusted-ws", "s-trusted-ws"] {
+            guard
+                .create_session(sid, sid, TEST_MODEL, &cwd_str)
+                .expect("create session");
+        }
+    }
+
+    let mut config = SessionHostConfig::daemon(1024 * 1024);
+    config.session_store = Some(Arc::clone(&store));
+    let workdir = dir.path().to_path_buf();
+    let host = SessionHost::new(
+        config,
+        Arc::new(ClosureSessionFactory(move |req: AcpSessionRequest| {
+            let cwd = req.cwd.unwrap_or_else(|| workdir.clone());
+            let effective_trusted = req.session_id == "s-trusted-ws" && !req.untrusted;
+            let agent = ox_core::agent::Agent::new(
+                Arc::new(ScriptedWire::from_turns([])),
+                Arc::new(ToolRegistry::new()),
+                ox_core::tools::ToolContext::new(cwd).with_trusted(effective_trusted),
+                ox_core::agent::AgentConfig::new(TEST_MODEL),
+            );
+            Ok(AcpSession::new(agent))
+        })),
+    );
+
+    let resume_req = |id: u64, sid: &str, untrusted: bool| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/resume",
+            "params": { "sessionId": sid, "cwd": cwd_str, "untrusted": untrusted }
+        })
+    };
+
+    let (mut c1_w, mut c1_r, t1) = spawn_test_connection(&host, None);
+    let r1 = send_test_rpc(&mut c1_w, &mut c1_r, resume_req(1, "s-untrusted-ws", false)).await;
+    assert!(r1.get("error").is_none(), "resume untrusted ws: {r1}");
+    let r2 = send_test_rpc(&mut c1_w, &mut c1_r, resume_req(2, "s-trusted-ws", false)).await;
+    assert!(r2.get("error").is_none(), "resume trusted ws: {r2}");
+
+    let (mut c2_w, mut c2_r, t2) = spawn_test_connection(&host, None);
+    let ok_untrusted =
+        send_test_rpc(&mut c2_w, &mut c2_r, resume_req(3, "s-untrusted-ws", true)).await;
+    assert!(
+        ok_untrusted.get("error").is_none(),
+        "untrusted client must attach to effectively-untrusted live session: {ok_untrusted}"
+    );
+    let err_trusted =
+        send_test_rpc(&mut c2_w, &mut c2_r, resume_req(4, "s-trusted-ws", true)).await;
+    assert!(
+        err_trusted["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("already running as trusted")),
+        "untrusted client must be rejected for effectively-trusted live session: {err_trusted}"
+    );
+
+    drop(c1_w);
+    drop(c2_w);
+    t1.await.expect("join c1").expect("c1 ok");
+    t2.await.expect("join c2").expect("c2 ok");
+    host.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn live_session_resume_rejects_mismatched_cwd_and_allows_omitted_cwd() {
+    let dir_a = TempDir::new().expect("dir_a");
+    let dir_b = TempDir::new().expect("dir_b");
+    let cwd_a = dir_a.path().display().to_string();
+    let cwd_b = dir_b.path().display().to_string();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("s-live-cwd", "live", TEST_MODEL, &cwd_a)
+        .expect("create session");
+
+    let mut config = SessionHostConfig::daemon(1024 * 1024);
+    config.session_store = Some(Arc::clone(&store));
+    let workdir = dir_a.path().to_path_buf();
+    let host = SessionHost::new(config, simple_factory(workdir));
+
+    let (mut c1_w, mut c1_r, t1) = spawn_test_connection(&host, None);
+    let opened = send_test_rpc(
+        &mut c1_w,
+        &mut c1_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/resume",
+            "params": { "sessionId": "s-live-cwd", "cwd": cwd_a }
+        }),
+    )
+    .await;
+    assert!(opened.get("error").is_none(), "initial resume: {opened}");
+
+    let (mut c2_w, mut c2_r, t2) = spawn_test_connection(&host, None);
+    let mismatch = send_test_rpc(
+        &mut c2_w,
+        &mut c2_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/resume",
+            "params": { "sessionId": "s-live-cwd", "cwd": cwd_b }
+        }),
+    )
+    .await;
+    assert_eq!(mismatch["error"]["code"], json!(-32600));
+    assert!(
+        mismatch["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("already running in") && m.contains("does not match")),
+        "mismatched cwd must be rejected: {mismatch}"
+    );
+
+    let omitted = send_test_rpc(
+        &mut c2_w,
+        &mut c2_r,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/resume",
+            "params": { "sessionId": "s-live-cwd" }
+        }),
+    )
+    .await;
+    assert!(
+        omitted.get("error").is_none(),
+        "resume without cwd must attach to live session: {omitted}"
+    );
+
+    drop(c1_w);
+    drop(c2_w);
+    t1.await.expect("join c1").expect("c1 ok");
+    t2.await.expect("join c2").expect("c2 ok");
+    host.shutdown_all().await;
+}
+
 fn mailbox_team_factory(
     workdir: PathBuf,
     wire: Arc<dyn Wire>,

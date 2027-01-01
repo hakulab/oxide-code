@@ -227,6 +227,10 @@ impl DaemonPump {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive response dispatch keeps every PendingRpcKind variant compiler-checked"
+    )]
     async fn handle_response(&mut self, resp: RpcResponse) -> bool {
         let Some(id_num) = resp.id.as_u64() else {
             return true;
@@ -255,7 +259,11 @@ impl DaemonPump {
                 }
                 finish_prompt_stream(self.active_side_streams.remove(&session_id), resp);
             }
-            PendingRpcKind::Compact { reply_tx } => {
+            PendingRpcKind::Compact {
+                compact_id,
+                reply_tx,
+            } => {
+                _ = self.active_compact_rpc_ids.remove(&compact_id);
                 _ = reply_tx.send(decode_rpc_result::<SessionCompactResult>(resp));
             }
             PendingRpcKind::Rewind { reply_tx } => {
@@ -265,18 +273,23 @@ impl DaemonPump {
                 _ = reply_tx.send(decode_rpc_result::<SessionForkResult>(resp));
             }
             PendingRpcKind::SwitchAttach {
+                old_session_id,
                 new_session_id,
-                cwd,
                 reply_tx,
             } => {
                 return self
-                    .resp_switch_attach(new_session_id, cwd, reply_tx, resp)
+                    .resp_switch_attach(old_session_id, new_session_id, reply_tx, resp)
                     .await;
             }
             PendingRpcKind::SwitchLoad {
+                old_session_id,
                 new_session_id,
                 reply_tx,
-            } => self.resp_switch_load(new_session_id, reply_tx, resp),
+            } => {
+                return self
+                    .resp_switch_load(old_session_id, new_session_id, reply_tx, resp)
+                    .await;
+            }
             PendingRpcKind::ListSessions { reply_tx } => {
                 let res = decode_rpc_result::<DaemonListSessionsResult>(resp).map(|r| r.sessions);
                 _ = reply_tx.send(res);
@@ -417,8 +430,8 @@ impl DaemonPump {
 
     async fn resp_switch_attach(
         &mut self,
+        old_session_id: Option<String>,
         new_session_id: String,
-        cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
         resp: RpcResponse,
     ) -> bool {
@@ -429,6 +442,9 @@ impl DaemonPump {
                 .map(|(_, frames)| frames)
                 .unwrap_or_default();
             self.set_primary_session_id(Some(new_session_id));
+            if !self.detach_previous_session(old_session_id).await {
+                return false;
+            }
             let mut is_busy = false;
             if let Ok(attached) = serde_json::from_value::<DaemonAttachResult>(res) {
                 is_busy = attached.state != "idle";
@@ -454,16 +470,18 @@ impl DaemonPump {
             _ = reply_tx.send(Ok(()));
             true
         } else {
-            self.send_switch_load(new_session_id, &cwd, reply_tx).await
+            self.send_switch_load(old_session_id, new_session_id, reply_tx)
+                .await
         }
     }
 
-    fn resp_switch_load(
+    async fn resp_switch_load(
         &mut self,
+        old_session_id: Option<String>,
         new_session_id: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
         resp: RpcResponse,
-    ) {
+    ) -> bool {
         let buffered = self
             .pending_switch_session
             .take()
@@ -471,9 +489,12 @@ impl DaemonPump {
             .unwrap_or_default();
         if let Some(err) = resp.error {
             _ = reply_tx.send(Err(err.message));
-            return;
+            return true;
         }
         self.set_primary_session_id(Some(new_session_id));
+        if !self.detach_previous_session(old_session_id).await {
+            return false;
+        }
         _ = self.daemon_tx.send(DaemonHostEvent::SnapshotReset);
         for notification in &buffered {
             self.dispatch_notification(notification);
@@ -488,6 +509,7 @@ impl DaemonPump {
             .daemon_tx
             .send(DaemonHostEvent::ReplayComplete { is_busy: false });
         _ = reply_tx.send(Ok(()));
+        true
     }
 
     fn resp_inject_context(&self, resp: RpcResponse) {

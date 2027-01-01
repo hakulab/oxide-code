@@ -123,29 +123,35 @@ impl App {
             return;
         }
 
-        let (mut per_turn_file_counts, mut cumulative_file_counts) = match (
-            self.session_store().cloned(),
-            self.active_session().meta.session_id.as_deref(),
-        ) {
-            (Some(store), Some(session_id)) => {
-                match with_session_store(&store, |s| s.active_turn_file_change_counts(session_id)) {
-                    Ok(counts) => {
-                        let mut per_turn = counts.per_turn;
-                        let mut cumulative = counts.cumulative_from;
-                        if counts.unlinked_count > 0 && per_turn.len() < turn_count {
-                            while per_turn.len() + 1 < turn_count {
-                                per_turn.push(0);
+        let (mut per_turn_file_counts, mut cumulative_file_counts) = if self.daemon_mode {
+            (Vec::new(), Vec::new())
+        } else {
+            match (
+                self.session_store().cloned(),
+                self.active_session().meta.session_id.as_deref(),
+            ) {
+                (Some(store), Some(session_id)) => {
+                    match with_session_store(&store, |s| {
+                        s.active_turn_file_change_counts(session_id)
+                    }) {
+                        Ok(counts) => {
+                            let mut per_turn = counts.per_turn;
+                            let mut cumulative = counts.cumulative_from;
+                            if counts.unlinked_count > 0 && per_turn.len() < turn_count {
+                                while per_turn.len() + 1 < turn_count {
+                                    per_turn.push(0);
+                                    cumulative.push(counts.unlinked_count);
+                                }
+                                per_turn.push(counts.unlinked_count);
                                 cumulative.push(counts.unlinked_count);
                             }
-                            per_turn.push(counts.unlinked_count);
-                            cumulative.push(counts.unlinked_count);
+                            (per_turn, cumulative)
                         }
-                        (per_turn, cumulative)
+                        Err(_) => (Vec::new(), Vec::new()),
                     }
-                    Err(_) => (Vec::new(), Vec::new()),
                 }
+                _ => (Vec::new(), Vec::new()),
             }
-            _ => (Vec::new(), Vec::new()),
         };
         per_turn_file_counts.truncate(turn_count);
         cumulative_file_counts.truncate(turn_count);
@@ -436,4 +442,77 @@ fn display_relative_path(path: &Path, cwd: Option<&Path>) -> String {
         return rel.display().to_string();
     }
     path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use ox_core::message::{ContentBlock, Message, Role};
+    use ox_core::plugin::FileChangeSnapshot;
+    use ox_core::session::SessionStore;
+    use ox_core::test_support::TEST_MODEL;
+
+    use super::*;
+
+    #[test]
+    fn open_rewind_picker_hides_local_file_change_counts_in_daemon_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(Mutex::new(SessionStore::open_in_memory().expect("store")));
+        let file_path = dir.path().join("changed.txt");
+        std::fs::write(&file_path, "before").expect("write file");
+        let msgs = vec![
+            Message::user("edit file"),
+            Message::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall {
+                    id: "tc-1".into(),
+                    name: "write".into(),
+                    arguments: serde_json::json!({ "path": "changed.txt" }),
+                    thought_signature: None,
+                }],
+            ),
+            Message::assistant("done"),
+        ];
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("s-daemon", "daemon", TEST_MODEL, "/home/u/src/app")
+                .expect("create session");
+            _ = guard
+                .record_file_snapshots(
+                    "s-daemon",
+                    "tc-1",
+                    &[FileChangeSnapshot {
+                        path: file_path.clone(),
+                        existed: false,
+                        staged_pre_path: None,
+                        pre_size_bytes: None,
+                        pre_mode: None,
+                        oversized: false,
+                        post_sha256: "abc".into(),
+                    }],
+                )
+                .expect("record snapshot");
+            for msg in &msgs {
+                _ = guard
+                    .append_message("s-daemon", msg)
+                    .expect("append message");
+            }
+        }
+
+        let mut app = App::new(TEST_MODEL)
+            .with_daemon_mode(true)
+            .with_session_store(store)
+            .with_session_id("s-daemon");
+        app.replace_transcript_from_messages(msgs);
+
+        app.open_rewind_picker(false);
+
+        let Some(FullscreenMode::Rewind(rewind)) = app.fullscreen() else {
+            panic!("expected rewind fullscreen mode");
+        };
+        assert_eq!(rewind.per_turn_file_counts(), &[0usize; 0]);
+        assert_eq!(rewind.cumulative_files_for_selected(), 0);
+    }
 }

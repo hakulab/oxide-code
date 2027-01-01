@@ -28,7 +28,7 @@ async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() 
     let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
 
-    let scoped = ScopedHostCallback::new("configured-tools".into(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("configured-tools".into(), &callback);
     scoped.set_manifest_name("tools".into());
 
     let started = TaskStartedParams {
@@ -137,7 +137,7 @@ async fn workspace_host_callback_falls_back_to_root_when_originating_agent_unreg
     let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
 
-    let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("tools".into(), &callback);
     scoped
         .handle_notification(
             METHOD_TASK_STARTED,
@@ -180,8 +180,8 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
     let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
 
-    let tools_scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
-    let builder_scoped = ScopedHostCallback::new("builder".into(), Arc::clone(&callback));
+    let tools_scoped = ScopedHostCallback::new("tools".into(), &callback);
+    let builder_scoped = ScopedHostCallback::new("builder".into(), &callback);
 
     tools_scoped
         .handle_notification(
@@ -314,11 +314,11 @@ async fn reload_disconnect_does_not_clobber_replacement_instance_state() {
     let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
     callback.set_notice_sender(Some(notice_tx));
 
-    let old_scoped = ScopedHostCallback::new("goal".into(), Arc::clone(&callback));
+    let old_scoped = ScopedHostCallback::new("goal".into(), &callback);
     old_scoped.set_manifest_name("goal".into());
     seed_instance(&old_scoped, 2, "Old loop", "old-task").await;
 
-    let new_scoped = ScopedHostCallback::new("goal".into(), Arc::clone(&callback));
+    let new_scoped = ScopedHostCallback::new("goal".into(), &callback);
     new_scoped.set_manifest_name("goal".into());
     seed_instance(&new_scoped, 1, "New loop", "new-task").await;
 
@@ -391,7 +391,7 @@ async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completio
     assert_eq!(peer_inbox[0].body, "hello session-a");
     assert_eq!(default_mailbox.drain_inbox("worker-1"), []);
 
-    let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("tools".into(), &callback);
     scoped
         .handle_notification(
             METHOD_TASK_STARTED,
@@ -473,7 +473,7 @@ async fn handle_task_finished_falls_back_to_params_session_id_for_untracked_task
     let (callback, default_mailbox) = test_task_callback(dir.path(), task_tx);
     let session_mailbox = register_mailbox_session(&callback, "session-a", dir.path());
 
-    let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("tools".into(), &callback);
     scoped
         .handle_notification(
             METHOD_TASK_FINISHED,
@@ -561,7 +561,7 @@ async fn workspace_host_callback_forwards_auth_challenge_notifications_to_notice
     let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
     callback.set_notice_sender(Some(notice_tx));
 
-    let scoped = ScopedHostCallback::new("auth-openai".into(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("auth-openai".into(), &callback);
     scoped.set_manifest_name("auth-openai".into());
 
     let challenge = AuthChallengeParams {

@@ -93,6 +93,9 @@ pub enum CompactionError {
     /// Session persistence error while recording the compaction boundary.
     #[error(transparent)]
     Session(#[from] SessionError),
+    /// Remote daemon or host compaction failure carrying the server error message.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// Formats a user-facing message for [`CompactionError::NothingToCompact`], mentioning the

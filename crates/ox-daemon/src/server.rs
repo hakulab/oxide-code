@@ -13,8 +13,9 @@ use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
     parse_optional_params, parse_required_params,
 };
-use ox_jsonrpc::unix::{accept_verified, bind_private_unix_listener};
+use ox_jsonrpc::unix::{SocketGuard, accept_verified, bind_private_unix_listener};
 use serde_json::{Value, json};
+use tokio::net::UnixListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
@@ -54,6 +55,14 @@ pub struct DaemonServer {
     started_at: Timestamp,
 }
 
+/// A [`DaemonServer`] that has already acquired its private Unix listener and companion `.lock`
+/// file and is ready to serve connections.
+pub struct BoundDaemonServer {
+    server: DaemonServer,
+    listener: UnixListener,
+    socket_guard: SocketGuard,
+}
+
 impl DaemonServer {
     /// Creates a new [`DaemonServer`] wrapping `host`.
     pub fn new(config: DaemonServerConfig, host: Arc<SessionHost>) -> Self {
@@ -90,6 +99,33 @@ impl DaemonServer {
             && self.active_standing_hooks.load(Ordering::Acquire) == 0
     }
 
+    /// Acquires the private Unix domain socket and companion `.lock` file before starting
+    /// long-lived daemon resources or serving connections.
+    pub fn bind(self) -> Result<BoundDaemonServer> {
+        let (listener, socket_guard) = match bind_private_unix_listener(&self.config.socket_path)
+            .with_context(|| {
+                format!(
+                    "failed to bind daemon Unix socket at {}",
+                    self.config.socket_path.display()
+                )
+            }) {
+            Ok(bound) => bound,
+            Err(err) => {
+                tracing::error!(
+                    socket = %self.config.socket_path.display(),
+                    error = %format_args!("{err:#}"),
+                    "ox daemon failed to bind socket"
+                );
+                return Err(err);
+            }
+        };
+        Ok(BoundDaemonServer {
+            server: self,
+            listener,
+            socket_guard,
+        })
+    }
+
     /// Binds the private Unix domain socket and serves connections until `daemon/shutdown`,
     /// external shutdown signal, or auto-start idle timeout.
     pub async fn run(self) -> Result<()> {
@@ -107,71 +143,13 @@ impl DaemonServer {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let (listener, mut socket_guard) =
-            match bind_private_unix_listener(&self.config.socket_path).with_context(|| {
-                format!(
-                    "failed to bind daemon Unix socket at {}",
-                    self.config.socket_path.display()
-                )
-            }) {
-                Ok(bound) => bound,
-                Err(err) => {
-                    tracing::error!(
-                        socket = %self.config.socket_path.display(),
-                        error = %format_args!("{err:#}"),
-                        "ox daemon failed to bind socket"
-                    );
-                    on_shutdown().await;
-                    return Err(err);
-                }
-            };
-
-        tracing::info!(
-            pid = std::process::id(),
-            version = env!("CARGO_PKG_VERSION"),
-            socket = %self.config.socket_path.display(),
-            auto_started = self.config.auto_started,
-            "ox daemon started"
-        );
-
-        let shutdown_requested = Arc::new(AtomicBool::new(false));
-        let shutdown_force = Arc::new(AtomicBool::new(false));
-        let extra_handler =
-            self.build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
-        let mut client_tasks = JoinSet::new();
-
-        let (shutdown_reason, accept_err) = self
-            .serve_until_shutdown(
-                &listener,
-                &mut client_tasks,
-                &shutdown_requested,
-                &shutdown_force,
-                &extra_handler,
-            )
-            .await;
-
-        drop(listener);
-        socket_guard.unlink_socket();
-        let force = shutdown_force.load(Ordering::Acquire);
-        tracing::info!(
-            pid = std::process::id(),
-            socket = %self.config.socket_path.display(),
-            reason = shutdown_reason,
-            force,
-            uptime_secs = self.started_instant.elapsed().as_secs(),
-            "ox daemon shutting down"
-        );
-        self.host.shutdown_all_with_force(force).await;
-        client_tasks.shutdown().await;
-        on_shutdown().await;
-        drop(socket_guard);
-        tracing::info!(
-            pid = std::process::id(),
-            socket = %self.config.socket_path.display(),
-            reason = shutdown_reason,
-            "ox daemon stopped"
-        );
-        accept_err.map_or(Ok(()), Err)
+        match self.bind() {
+            Ok(bound) => bound.run_with_cleanup(on_shutdown).await,
+            Err(err) => {
+                on_shutdown().await;
+                Err(err)
+            }
+        }
     }
 
     async fn serve_until_shutdown(
@@ -310,6 +288,91 @@ impl DaemonServer {
                 () = conn_shutdown.cancelled() => {}
             }
         });
+    }
+}
+
+impl BoundDaemonServer {
+    /// Serves connections until `daemon/shutdown`, external shutdown signal, or auto-start idle
+    /// timeout, then drops the listener and unlinks the socket path before running `on_shutdown`
+    /// while keeping the companion `.lock` file reserved until `on_shutdown` completes.
+    pub async fn run_with_cleanup<F, Fut>(self, on_shutdown: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let Self {
+            server,
+            listener,
+            mut socket_guard,
+        } = self;
+
+        tracing::info!(
+            pid = std::process::id(),
+            version = env!("CARGO_PKG_VERSION"),
+            socket = %server.config.socket_path.display(),
+            auto_started = server.config.auto_started,
+            "ox daemon started"
+        );
+
+        let shutdown_requested = Arc::new(AtomicBool::new(false));
+        let shutdown_force = Arc::new(AtomicBool::new(false));
+        let extra_handler = server
+            .build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
+        let mut client_tasks = JoinSet::new();
+
+        let (shutdown_reason, accept_err) = server
+            .serve_until_shutdown(
+                &listener,
+                &mut client_tasks,
+                &shutdown_requested,
+                &shutdown_force,
+                &extra_handler,
+            )
+            .await;
+
+        drop(listener);
+        socket_guard.unlink_socket();
+        let force = shutdown_force.load(Ordering::Acquire);
+        tracing::info!(
+            pid = std::process::id(),
+            socket = %server.config.socket_path.display(),
+            reason = shutdown_reason,
+            force,
+            uptime_secs = server.started_instant.elapsed().as_secs(),
+            "ox daemon shutting down"
+        );
+        server.host.shutdown_all_with_force(force).await;
+        client_tasks.shutdown().await;
+        on_shutdown().await;
+        drop(socket_guard);
+        tracing::info!(
+            pid = std::process::id(),
+            socket = %server.config.socket_path.display(),
+            reason = shutdown_reason,
+            "ox daemon stopped"
+        );
+        accept_err.map_or(Ok(()), Err)
+    }
+
+    /// Aborts startup after binding, unlinking the socket and shutting down the host before
+    /// awaiting `on_shutdown` while keeping the companion `.lock` file reserved until cleanup
+    /// completes.
+    pub async fn shutdown_with_cleanup<F, Fut>(self, on_shutdown: F)
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let Self {
+            server,
+            listener,
+            mut socket_guard,
+        } = self;
+
+        drop(listener);
+        socket_guard.unlink_socket();
+        server.host.shutdown_all().await;
+        on_shutdown().await;
+        drop(socket_guard);
     }
 }
 

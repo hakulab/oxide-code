@@ -32,14 +32,14 @@ pub use protocol::{
     SESSION_STEERING_METHOD, SessionBtwParams, SessionBtwResult, SessionCloseParams,
     SessionCloseResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
     SessionContextMetadataResult, SessionDetachTaskParams, SessionDetachTaskResult,
-    SessionForkParams, SessionForkResult, SessionInjectContextParams, SessionInjectContextResult,
-    SessionInvokePluginCommandParams, SessionInvokePluginCommandResult,
+    SessionForkParams, SessionForkPoint, SessionForkResult, SessionInjectContextParams,
+    SessionInjectContextResult, SessionInvokePluginCommandParams, SessionInvokePluginCommandResult,
     SessionPromptTokenBreakdown, SessionRewindParams, SessionRewindResult,
     decode_acp_content_block, decode_acp_content_blocks, encode_base64_attachment_block,
     encode_prompt_block, encode_prompt_blocks,
 };
 #[cfg(feature = "server")]
-pub use server::{DaemonServer, DaemonServerConfig};
+pub use server::{BoundDaemonServer, DaemonServer, DaemonServerConfig};
 pub use socket::{
     MAX_SUN_PATH_BYTES, OX_DAEMON_SOCKET_ENV, OX_NO_DAEMON_ENV, default_log_path,
     default_log_path_from, resolve_socket_path, resolve_socket_path_from,

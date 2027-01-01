@@ -534,7 +534,7 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
         } else {
             assert!(matches!(
                 outcome,
-                Err(CompactionError::NothingToCompact | CompactionError::Unavailable)
+                Err(CompactionError::NothingToCompact | CompactionError::Failed(_))
             ));
         }
     }
@@ -1318,6 +1318,10 @@ async fn untrusted_option_propagates_to_runtime_fork_side_switch_and_clear_turn(
         .map(|(_, p)| p)
         .expect("expected session/load on switch_session");
     assert_eq!(load_call.get("untrusted"), Some(&json!(true)));
+    assert!(
+        load_call.get("cwd").is_none(),
+        "switch_session session/load must omit cwd so cross-directory live sessions attach cleanly: {load_call}"
+    );
 }
 
 fn spawn_model_switch_daemon() -> MockDaemon {
@@ -3205,4 +3209,243 @@ async fn daemon_set_max_parallel_tool_calls_sends_config_option_and_updates_app(
             .any(|method| method == "session/set_config_option"),
         "read-only daemon host must not send session/set_config_option"
     );
+}
+
+#[tokio::test]
+async fn fork_session_forwards_non_head_fork_point_and_omits_head() {
+    let daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let head_fork = RunnerHost::<TestBackend>::fork_session(
+        &mut res.host,
+        None,
+        ForkPoint::Head,
+        Some("head"),
+        false,
+    )
+    .await
+    .expect("head fork_session")
+    .expect("head forked session");
+    assert_eq!(head_fork.record.id, "s-forked");
+
+    let turn_fork = RunnerHost::<TestBackend>::fork_session(
+        &mut res.host,
+        None,
+        ForkPoint::ActiveUserTurn(2),
+        Some("branched"),
+        false,
+    )
+    .await
+    .expect("turn fork_session")
+    .expect("turn forked session");
+    assert_eq!(turn_fork.record.id, "s-forked");
+
+    _ = res.host.finish().await;
+
+    let recorded = daemon.recorded.lock().expect("lock");
+    let fork_calls: Vec<&Value> = recorded
+        .iter()
+        .filter(|(m, _)| m == SESSION_FORK_METHOD)
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(fork_calls.len(), 2);
+    assert!(
+        fork_calls[0].get("forkPoint").is_none(),
+        "ForkPoint::Head must omit forkPoint on the wire: {}",
+        fork_calls[0]
+    );
+    assert_eq!(
+        fork_calls[1]["forkPoint"],
+        json!({ "kind": "activeUserTurn", "turnIndex": 2 })
+    );
+}
+
+#[tokio::test]
+async fn successful_switch_detaches_previous_session_after_attach_or_load() {
+    for fallback_to_load in [false, true] {
+        let daemon = MockDaemon::spawn(move |req, w| {
+            Box::pin(async move {
+                if fallback_to_load && req.method == DAEMON_ATTACH_METHOD {
+                    send_err(w, &req, "not live").await;
+                    return true;
+                }
+                standard_handler(req, w).await
+            })
+        });
+        let client = daemon.connect().await;
+        let mut res = DaemonRunnerHost::connect(
+            client,
+            default_daemon_opts(DaemonSessionStartup::New),
+            None,
+            false,
+        )
+        .await
+        .expect("connect");
+
+        RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-target")
+            .await
+            .expect("switch_session");
+        assert_eq!(res.host.current_session_id().as_deref(), Some("s-target"));
+
+        _ = res.host.finish().await;
+
+        let recorded = daemon.recorded.lock().expect("lock");
+        let switch_method = if fallback_to_load {
+            "session/load"
+        } else {
+            DAEMON_ATTACH_METHOD
+        };
+        let switch_pos = recorded
+            .iter()
+            .position(|(m, p)| m == switch_method && p["sessionId"] == "s-target")
+            .expect("switch RPC recorded");
+        let detach_pos = recorded
+            .iter()
+            .position(|(m, p)| m == DAEMON_DETACH_METHOD && p["sessionId"] == "s-new")
+            .expect("detach RPC for previous session recorded");
+        assert!(
+            detach_pos > switch_pos,
+            "fallback_to_load={fallback_to_load}: expected daemon/detach ({detach_pos}) after {switch_method} ({switch_pos}): {recorded:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_switch_session_keeps_client_attached_to_previous_session() {
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            match req.method.as_str() {
+                DAEMON_ATTACH_METHOD => {
+                    send_err(w, &req, "unknown session").await;
+                    true
+                }
+                "session/load" => {
+                    send_err(w, &req, "session not found").await;
+                    true
+                }
+                _ => standard_handler(req, w).await,
+            }
+        })
+    });
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let err = RunnerHost::<TestBackend>::switch_session(&mut res.host, "s-missing")
+        .await
+        .expect_err("switch to missing session must fail");
+    assert!(err.to_string().contains("session not found"));
+
+    let recorded_before_finish: Vec<(String, Value)> =
+        daemon.recorded.lock().expect("lock").clone();
+    assert!(
+        !recorded_before_finish
+            .iter()
+            .any(|(m, p)| m == DAEMON_DETACH_METHOD && p["sessionId"] == "s-new"),
+        "failed switch must not detach previous session s-new: {recorded_before_finish:?}"
+    );
+    assert_eq!(res.host.current_session_id().as_deref(), Some("s-new"));
+
+    _ = res.host.finish().await;
+}
+
+#[tokio::test]
+async fn start_compact_preserves_daemon_error_and_cancels_in_flight_rpc() {
+    let compact_started = Arc::new(tokio::sync::Notify::new());
+    let compact_started_cb = Arc::clone(&compact_started);
+    let cancel_seen = Arc::new(tokio::sync::Notify::new());
+    let cancel_seen_cb = Arc::clone(&cancel_seen);
+    let compact_rpc_id = Arc::new(Mutex::new(None::<Value>));
+    let compact_rpc_id_cb = Arc::clone(&compact_rpc_id);
+    let compact_attempt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let compact_attempt_cb = Arc::clone(&compact_attempt);
+
+    let daemon = MockDaemon::spawn(move |req, w| {
+        let compact_started = Arc::clone(&compact_started_cb);
+        let cancel_seen = Arc::clone(&cancel_seen_cb);
+        let compact_rpc_id = Arc::clone(&compact_rpc_id_cb);
+        let compact_attempt = Arc::clone(&compact_attempt_cb);
+        Box::pin(async move {
+            match req.method.as_str() {
+                SESSION_COMPACT_METHOD => {
+                    let n = compact_attempt.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    if n == 0 {
+                        send_err(w, &req, "summarizer timed out").await;
+                    } else {
+                        *compact_rpc_id.lock().expect("lock") = req.id.clone();
+                        compact_started.notify_one();
+                    }
+                    true
+                }
+                "$/cancel_request" => {
+                    if req.params.as_ref().and_then(|p| p.get("requestId"))
+                        == compact_rpc_id.lock().expect("lock").as_ref()
+                    {
+                        cancel_seen.notify_one();
+                    }
+                    true
+                }
+                _ => standard_handler(req, w).await,
+            }
+        })
+    });
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let outcome = RunnerHost::<TestBackend>::start_compact(
+        &mut res.host,
+        Vec::new(),
+        CompactionTrigger::Manual,
+        None,
+        CancellationToken::new(),
+    )
+    .expect("compact future")
+    .await
+    .expect("compact outcome");
+    assert!(
+        matches!(outcome, Err(CompactionError::Failed(ref msg)) if msg == "summarizer timed out"),
+        "expected CompactionError::Failed preserving server message"
+    );
+
+    let cancel = CancellationToken::new();
+    let fut = RunnerHost::<TestBackend>::start_compact(
+        &mut res.host,
+        Vec::new(),
+        CompactionTrigger::Manual,
+        None,
+        cancel.clone(),
+    )
+    .expect("second compact future");
+    let handle = tokio::spawn(fut);
+    compact_started.notified().await;
+    cancel.cancel();
+
+    let outcome = handle.await.expect("join compact");
+    assert!(outcome.is_none(), "cancelled compact must resolve to None");
+    tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
+        .await
+        .expect("$/cancel_request must be sent for in-flight compact RPC");
+
+    _ = res.host.finish().await;
 }

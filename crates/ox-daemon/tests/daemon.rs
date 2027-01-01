@@ -1761,6 +1761,61 @@ async fn daemon_status_attached_clients_excludes_unattached_status_probes() {
         .expect("server ok");
 }
 
+#[tokio::test]
+async fn daemon_server_bind_fails_fast_when_socket_lock_is_already_held() -> Result<()> {
+    let dir = TempDir::new()?;
+    let sock = dir.path().join("daemon.sock");
+    let make_server = |auto_started| {
+        let factory = Arc::new(TestSessionFactory {
+            workdir: dir.path().to_path_buf(),
+            builder: Arc::new(|_req, cwd| Ok(AcpSession::new(AgentTestBuilder::new(cwd).build()))),
+        });
+        let host = SessionHost::new(SessionHostConfig::daemon(1024 * 1024), factory);
+        DaemonServer::new(
+            DaemonServerConfig {
+                socket_path: sock.clone(),
+                config_path: None,
+                auto_started,
+                idle_timeout: None,
+                shutdown: CancellationToken::new(),
+            },
+            host,
+        )
+    };
+
+    let bound1 = make_server(false).bind()?;
+
+    let Err(err) = make_server(true).bind() else {
+        panic!("second daemon bind must fail while first holds .sock.lock");
+    };
+    let io_err = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .expect("underlying io::Error");
+    assert_eq!(io_err.kind(), std::io::ErrorKind::AddrInUse);
+
+    bound1
+        .shutdown_with_cleanup(|| async {
+            assert!(
+                !sock.exists(),
+                "socket path must be unlinked before on_shutdown runs"
+            );
+            let Err(cleanup_err) = make_server(true).bind() else {
+                panic!(".sock.lock must remain held while on_shutdown is running");
+            };
+            let cleanup_io = cleanup_err
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .expect("underlying io::Error during cleanup");
+            assert_eq!(cleanup_io.kind(), std::io::ErrorKind::AddrInUse);
+        })
+        .await;
+
+    let rebound = make_server(false).bind()?;
+    rebound.shutdown_with_cleanup(|| async {}).await;
+    Ok(())
+}
+
 async fn spawn_priced_compacting_daemon(
     dir: &TempDir,
 ) -> (
