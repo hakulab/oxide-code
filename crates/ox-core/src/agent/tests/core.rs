@@ -800,18 +800,7 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         text_turn("uncataloged-ok"),
     ]));
 
-    let text_only = CatalogModel {
-        id: TEST_MODEL.to_owned(),
-        name: None,
-        wire: crate::config::ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 16_384,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
-        pricing: None,
-    };
+    let text_only = crate::test_support::test_catalog_model(vec![InputModality::Text], None);
     let vision_model = CatalogModel {
         id: crate::test_support::TEST_MODEL_ALT.to_owned(),
         input_modalities: vec![InputModality::Text, InputModality::Image],
@@ -827,16 +816,7 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         .build()
         .with_attachment_resolver(resolver);
 
-    let image_msg = Message::new(
-        Role::User,
-        vec![ContentBlock::Attachment {
-            media_type: "image/png".to_owned(),
-            filename: Some("shot.png".to_owned()),
-            source: AttachmentSource::Base64 {
-                data: "iVBORw0KGgo=".to_owned(),
-            },
-        }],
-    );
+    let image_msg = image_user_message();
 
     let blocked: Vec<AgentEvent> = agent
         .run(vec![image_msg.clone()], RunOptions::default())
@@ -849,18 +829,12 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         "text-only model should reject image attachment: {blocked:?}"
     );
 
-    let vision_target = crate::subagent::ResolvedModelTarget {
-        wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
-        model: crate::test_support::TEST_MODEL_ALT.to_owned(),
-        provider: Some("anthropic".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_384),
-        reasoning_effort: None,
-        catalog_model: Some(vision_model),
-        resolution: crate::subagent::ModelResolution::Inherited,
-    };
+    let wire_b: Arc<dyn Wire> = wire_b;
+    let vision_target = resolved_model_target(
+        Arc::clone(&wire_b),
+        crate::test_support::TEST_MODEL_ALT,
+        Some(vision_model),
+    );
     agent.apply_model_target(&vision_target);
 
     let allowed: Vec<AgentEvent> = agent
@@ -869,11 +843,7 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         .await;
     assert!(allowed.contains(&AgentEvent::TextDelta("image-ok".into())));
 
-    let uncataloged_target = crate::subagent::ResolvedModelTarget {
-        model: "custom-uncataloged".to_owned(),
-        catalog_model: None,
-        ..vision_target.clone()
-    };
+    let uncataloged_target = resolved_model_target(Arc::clone(&wire_b), "custom-uncataloged", None);
     agent.apply_model_target(&uncataloged_target);
     assert!(agent.attachment_resolver().is_none());
 
@@ -883,11 +853,7 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         .await;
     assert!(passthrough.contains(&AgentEvent::TextDelta("uncataloged-ok".into())));
 
-    let restored_target = crate::subagent::ResolvedModelTarget {
-        model: TEST_MODEL.to_owned(),
-        catalog_model: Some(text_only),
-        ..vision_target
-    };
+    let restored_target = resolved_model_target(wire_b, TEST_MODEL, Some(text_only));
     agent.apply_model_target(&restored_target);
     assert_eq!(
         agent.attachment_resolver().map(|r| r.model().id.as_str()),
@@ -904,6 +870,38 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
             .any(|event| matches!(event, AgentEvent::Error(msg) if msg.contains("image/png"))),
         "switching back to a catalog text-only model should restore attachment resolution: {reblocked:?}"
     );
+}
+
+fn image_user_message() -> Message {
+    Message::new(
+        Role::User,
+        vec![ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("shot.png".to_owned()),
+            source: AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".to_owned(),
+            },
+        }],
+    )
+}
+
+fn resolved_model_target(
+    wire: Arc<dyn Wire>,
+    model: &str,
+    catalog_model: Option<CatalogModel>,
+) -> crate::subagent::ResolvedModelTarget {
+    crate::subagent::ResolvedModelTarget {
+        wire,
+        model: model.to_owned(),
+        provider: Some("anthropic".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+        catalog_model,
+        resolution: crate::subagent::ModelResolution::Inherited,
+    }
 }
 
 #[tokio::test]
