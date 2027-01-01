@@ -1,27 +1,24 @@
 //! OAuth 2.1 + PKCE discovery, Dynamic Client Registration, loopback callback, and silent refresh.
 
-mod callback;
 mod discovery;
 mod provider;
 mod token;
 
-use std::net::{Ipv4Addr, TcpListener};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use sha2::{Digest as _, Sha256};
+use ox_oauth::StoreError;
+use ox_oauth::callback::{CallbackError, LoopbackCallbackListener};
+use ox_oauth::pkce::{RandomError, generate_pkce_pair, generate_random_token};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use self::callback::wait_for_callback;
 use self::discovery::{
     DiscoveredEndpoints, discover_endpoints, register_client, validate_oauth_endpoint_url,
 };
 pub(crate) use self::provider::OAuthTokenProvider;
 use self::token::{AuthCodeExchange, exchange_authorization_code};
 use super::token_store::{
-    StoredToken, TokenStore, TokenStoreError, normalize_resource_url, token_store_key,
+    NoStateDirError, StoredToken, TokenStore, normalize_resource_url, token_store_key,
 };
 use crate::config::OAuthConfig;
 use crate::mcp::read_secret_file;
@@ -50,8 +47,8 @@ pub(crate) enum OAuthError {
     #[error("OAuth dynamic client registration failed: {0}")]
     Registration(String),
     /// Cryptographic random generation failed.
-    #[error("failed to generate cryptographic random bytes: {0}")]
-    Random(String),
+    #[error(transparent)]
+    Random(#[from] RandomError),
     /// Loopback callback server failed to bind or serve.
     #[error("OAuth loopback callback error: {0}")]
     Callback(String),
@@ -76,16 +73,26 @@ pub(crate) enum OAuthError {
     /// Failed to read a configured `client_secret_file`.
     #[error("failed to read OAuth client_secret_file: {0}")]
     SecretFile(String),
+    /// Could not determine a state directory for persisting tokens.
+    #[error(transparent)]
+    NoStateDir(#[from] NoStateDirError),
     /// Persistent token store operation failed.
     #[error(transparent)]
-    TokenStore(#[from] TokenStoreError),
+    TokenStore(#[from] StoreError),
 }
 
-/// Validated PKCE challenge pair (`S256`).
-#[derive(Clone)]
-struct PkcePair {
-    verifier: String,
-    challenge: String,
+impl From<CallbackError> for OAuthError {
+    fn from(err: CallbackError) -> Self {
+        match err {
+            CallbackError::AddrInUse { addr } => {
+                Self::Callback(format!("OAuth callback address `{addr}` is already in use"))
+            }
+            CallbackError::Server(msg) => Self::Callback(msg),
+            CallbackError::AuthorizationDenied(msg) => Self::AuthorizationDenied(msg),
+            CallbackError::Timeout { timeout_secs } => Self::Timeout { timeout_secs },
+            CallbackError::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 /// Runs the interactive OAuth 2.1 + PKCE authorization code flow and persists the resulting token
@@ -140,14 +147,10 @@ where
         ));
     }
 
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .map_err(|err| OAuthError::Callback(format!("failed to bind loopback listener: {err}")))?;
-    let local_addr = listener
-        .local_addr()
-        .map_err(|err| OAuthError::Callback(format!("failed to read loopback address: {err}")))?;
-    let server = tiny_http::Server::from_listener(listener, None)
-        .map_err(|err| OAuthError::Callback(format!("failed to start loopback server: {err}")))?;
-    let redirect_uri = format!("http://127.0.0.1:{}/callback", local_addr.port());
+    let listener = LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback")?;
+    let port = listener.port();
+    let callback_path = listener.callback_path();
+    let redirect_uri = format!("http://127.0.0.1:{port}{callback_path}");
 
     let (client_id, registered_secret) = if let Some(id) = &oauth_config.client_id {
         (id.clone(), None)
@@ -197,7 +200,9 @@ where
 
     on_authorize_url(auth_url.as_str());
 
-    let code = wait_for_callback(server, &state, callback_timeout, cancel).await?;
+    let code = listener
+        .wait_for_code(&state, callback_timeout, cancel)
+        .await?;
 
     let token_resp = exchange_authorization_code(
         http_client,
@@ -228,36 +233,8 @@ where
     };
 
     let store_key = token_store_key(server_url, oauth_config.client_id.as_deref());
-    token_store.save(&store_key, stored.clone()).await?;
+    token_store.save(&store_key, stored.clone(), cancel).await?;
     Ok(stored)
-}
-
-/// Generates a 32-byte CSPRNG PKCE `S256` verifier and challenge pair.
-fn generate_pkce_pair() -> Result<PkcePair, OAuthError> {
-    let verifier = generate_random_token()?;
-    let digest = Sha256::digest(verifier.as_bytes());
-    let challenge = URL_SAFE_NO_PAD.encode(digest);
-    Ok(PkcePair {
-        verifier,
-        challenge,
-    })
-}
-
-fn generate_random_token() -> Result<String, OAuthError> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|err| OAuthError::Random(err.to_string()))?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 struct AuthorizationUrlParams<'a> {
@@ -297,12 +274,8 @@ fn build_authorization_url(
 
 fn open_browser_best_effort(url: &str) {
     let url = url.to_owned();
-    _ = tokio::task::spawn_blocking(move || {
-        let mut options = webbrowser::BrowserOptions::new();
-        _ = options.with_suppress_output(true);
-        if let Err(err) =
-            webbrowser::open_browser_with_options(webbrowser::Browser::Default, &url, &options)
-        {
+    _ = tokio::spawn(async move {
+        if let Err(err) = ox_sys::process::open_in_browser(&url).await {
             tracing::debug!(
                 error = %err,
                 "failed to open browser for OAuth authorization"
@@ -345,14 +318,6 @@ async fn send_with_cancel(
         () = cancel.cancelled() => Err(OAuthError::Cancelled),
         res = builder.send() => res.map_err(|err| OAuthError::Http(err.to_string())),
     }
-}
-
-fn unix_now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

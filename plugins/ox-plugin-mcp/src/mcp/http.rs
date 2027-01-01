@@ -25,7 +25,7 @@ use super::{
     McpClient, McpError, OxMcpClientHandler, auth_required_message, read_secret_file, with_timeout,
 };
 use crate::auth::oauth::OAuthTokenProvider;
-use crate::auth::token_store::TokenStore;
+use crate::auth::token_store::{TokenStore, default_token_store};
 use crate::auth::{AuthCommandCache, AuthenticatingHttpClient, BearerAuthProvider};
 use crate::config::HttpServerConfig;
 
@@ -215,7 +215,7 @@ async fn build_http_auth_provider(
     if let Some(oauth) = &config.oauth {
         let store = match token_store {
             Some(store) => store,
-            None => TokenStore::default_store().map_err(|err| McpError::AuthCommand {
+            None => default_token_store().map_err(|err| McpError::AuthCommand {
                 reason: err.to_string(),
             })?,
         };

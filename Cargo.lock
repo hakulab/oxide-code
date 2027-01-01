@@ -768,16 +768,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dispatch2"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
-dependencies = [
- "bitflags 2.13.4",
- "objc2",
-]
-
-[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1847,12 +1837,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ndk-context"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
-
-[[package]]
 name = "nix"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1960,54 +1944,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "objc2"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
-dependencies = [
- "objc2-encode",
-]
-
-[[package]]
-name = "objc2-app-kit"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
-dependencies = [
- "bitflags 2.13.4",
- "objc2",
- "objc2-foundation",
-]
-
-[[package]]
-name = "objc2-core-foundation"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
-dependencies = [
- "bitflags 2.13.4",
- "dispatch2",
- "objc2",
-]
-
-[[package]]
-name = "objc2-encode"
-version = "4.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
-
-[[package]]
-name = "objc2-foundation"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
-dependencies = [
- "bitflags 2.13.4",
- "objc2",
- "objc2-core-foundation",
 ]
 
 [[package]]
@@ -2193,17 +2129,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "ox-plugin-auth-openai"
+name = "ox-oauth"
 version = "0.4.2"
 dependencies = [
- "anyhow",
  "base64 0.23.1",
- "clap",
  "getrandom 0.4.4",
- "ox-jsonrpc",
- "ox-protocol",
  "ox-sys",
- "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2212,7 +2143,27 @@ dependencies = [
  "tiny_http",
  "tokio",
  "tokio-util",
- "webbrowser",
+ "url",
+]
+
+[[package]]
+name = "ox-plugin-auth-openai"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "ox-jsonrpc",
+ "ox-oauth",
+ "ox-protocol",
+ "ox-sys",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.31",
+ "tokio",
+ "tokio-util",
  "wiremock",
 ]
 
@@ -2276,31 +2227,27 @@ name = "ox-plugin-mcp"
 version = "0.4.2"
 dependencies = [
  "anyhow",
- "base64 0.23.1",
  "clap",
  "futures-util",
- "getrandom 0.4.4",
  "indoc",
  "jiff",
  "ox-core",
  "ox-jsonrpc",
+ "ox-oauth",
  "ox-protocol",
  "ox-sys",
  "reqwest",
  "rmcp",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "sse-stream 0.2.6",
  "tempfile",
  "thiserror 2.0.31",
- "tiny_http",
  "tokio",
  "tokio-util",
  "toml",
  "tracing",
  "tracing-subscriber",
- "webbrowser",
  "wiremock",
 ]
 
@@ -4516,22 +4463,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "webbrowser"
-version = "1.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c39686b80869b46f4aae7bbd53eaf12c035e30dbc4b4f0840eb94241655f26e"
-dependencies = [
- "jni",
- "log",
- "ndk-context",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "url",
- "web-sys",
 ]
 
 [[package]]

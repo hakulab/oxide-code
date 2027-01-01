@@ -549,7 +549,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::oauth::OAuthTokenProvider;
-    use super::token_store::{StoredToken, TokenStore, token_store_key};
+    use super::token_store::{StoredToken, open_token_store, token_store_key};
     use super::{
         AuthCommandCache, AuthenticatingHttpClient, BearerAuthProvider, is_command_token_stale,
         is_http_401, parse_auth_command_output,
@@ -836,7 +836,7 @@ mod tests {
         let server = MockServer::start().await;
         let uri: Arc<str> = Arc::from(format!("{}/mcp", server.uri()));
         let dir = TempDir::new().expect("tempdir");
-        let store = TokenStore::new(dir.path().join("oauth-tokens.json"));
+        let store = open_token_store(dir.path().join("oauth-tokens.json"));
         let oauth_provider = Arc::new(OAuthTokenProvider::new(
             "oauth-srv".to_owned(),
             uri.to_string(),
@@ -877,6 +877,7 @@ mod tests {
                     token_endpoint: Some(format!("{base_uri}/token")),
                     scopes: None,
                 },
+                &CancellationToken::new(),
             )
             .await
             .expect("save oauth token");

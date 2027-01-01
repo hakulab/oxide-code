@@ -1,19 +1,17 @@
 //! OAuth 2.0 + PKCE (`S256`) loopback authorization, token exchange, and token refresh.
 
-use std::io::ErrorKind;
-use std::net::TcpListener;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::future::Future;
+use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ox_jsonrpc::NotificationSender;
+use ox_oauth::callback::{CallbackError, LoopbackCallbackListener, format_host_port};
+use ox_oauth::pkce::{RandomError, generate_pkce_pair, generate_random_token};
+use ox_oauth::token::{encode_form_urlencoded, unix_now_secs};
 use ox_protocol::plugin::{
     AuthChallengeParams, HOST_METHOD_NOTICE, HostNoticeParams, METHOD_AUTH_CHALLENGE,
     PluginNoticeSeverity,
 };
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -37,8 +35,8 @@ pub(crate) enum OAuthError {
     #[error("OAuth HTTP request failed: {0}")]
     Http(String),
     /// Cryptographic random generation failed.
-    #[error("failed to generate cryptographic random bytes: {0}")]
-    Random(String),
+    #[error(transparent)]
+    Random(#[from] RandomError),
     /// Configured loopback callback address is already bound by another process.
     #[error("OAuth callback address `{addr}` is already in use")]
     CallbackBindAddrInUse {
@@ -69,6 +67,18 @@ pub(crate) enum OAuthError {
     /// Token or device-auth endpoint returned an error or malformed payload.
     #[error("OAuth token exchange failed: {0}")]
     TokenExchange(String),
+}
+
+impl From<CallbackError> for OAuthError {
+    fn from(err: CallbackError) -> Self {
+        match err {
+            CallbackError::AddrInUse { addr } => Self::CallbackBindAddrInUse { addr },
+            CallbackError::Server(msg) => Self::Callback(msg),
+            CallbackError::AuthorizationDenied(msg) => Self::AuthorizationDenied(msg),
+            CallbackError::Timeout { timeout_secs } => Self::Timeout { timeout_secs },
+            CallbackError::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 /// Emits interactive authentication challenges over `auth/challenge` or falls back to
@@ -110,15 +120,6 @@ impl ChallengeEmitter {
                 .send_serialize(HOST_METHOD_NOTICE, &notice);
         }
     }
-}
-
-/// Validated PKCE `S256` verifier / challenge pair.
-#[derive(Clone)]
-pub(crate) struct PkcePair {
-    /// High-entropy code verifier.
-    pub(crate) verifier: String,
-    /// Base64url-encoded SHA-256 digest of [`Self::verifier`].
-    pub(crate) challenge: String,
 }
 
 /// Parsed response from `POST {issuer}/oauth/token`.
@@ -168,7 +169,7 @@ struct RawOAuthError {
 }
 
 /// Runs the interactive OAuth 2.0 + PKCE loopback login flow and returns the exchanged tokens.
-pub(crate) async fn run_pkce_login<F>(
+pub(crate) async fn run_pkce_login<F, Fut>(
     config: &PluginConfig,
     http_client: &reqwest::Client,
     no_browser: bool,
@@ -178,34 +179,22 @@ pub(crate) async fn run_pkce_login<F>(
     open_browser: F,
 ) -> Result<TokenResponse, OAuthError>
 where
-    F: FnOnce(&str) -> Result<(), String> + Send + 'static,
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
 {
     if cancel.is_cancelled() {
         return Err(OAuthError::Cancelled);
     }
 
-    let bind_addr = format_host_port(&config.callback_host, config.callback_port);
-    let listener = TcpListener::bind(bind_addr.as_str()).map_err(|err| {
-        if err.kind() == ErrorKind::AddrInUse {
-            OAuthError::CallbackBindAddrInUse {
-                addr: bind_addr.clone(),
-            }
-        } else {
-            OAuthError::Callback(format!(
-                "failed to bind loopback listener `{bind_addr}`: {err}"
-            ))
-        }
-    })?;
-    let local_port = listener
-        .local_addr()
-        .map_err(|err| OAuthError::Callback(format!("failed to read loopback address: {err}")))?
-        .port();
-    let server = tiny_http::Server::from_listener(listener, None)
-        .map_err(|err| OAuthError::Callback(format!("failed to start loopback server: {err}")))?;
+    let listener = LoopbackCallbackListener::bind(
+        &config.callback_host,
+        config.callback_port,
+        config.callback_path.clone(),
+    )?;
 
     let redirect_host = format_redirect_host(&config.callback_host);
-    let redirect_host_port = format_host_port(redirect_host, local_port);
-    let callback_path = &config.callback_path;
+    let redirect_host_port = format_host_port(redirect_host, listener.port());
+    let callback_path = listener.callback_path();
     let redirect_uri = format!("http://{redirect_host_port}{callback_path}");
 
     let pkce = generate_pkce_pair()?;
@@ -223,10 +212,7 @@ where
         let launch = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(OAuthError::Cancelled),
-            res = tokio::task::spawn_blocking(move || open_browser(&launch_url)) => res
-                .map_err(|err| {
-                    OAuthError::BrowserLaunchFailed(format!("browser launch task failed: {err}"))
-                })?,
+            res = open_browser(launch_url) => res,
         };
         if let Err(err) = launch {
             return Err(OAuthError::BrowserLaunchFailed(err));
@@ -240,14 +226,9 @@ where
         expires_in_secs: Some(callback_timeout.as_secs()),
     });
 
-    let code = wait_for_callback(
-        server,
-        &config.callback_path,
-        &state,
-        callback_timeout,
-        cancel,
-    )
-    .await?;
+    let code = listener
+        .wait_for_code(&state, callback_timeout, cancel)
+        .await?;
 
     exchange_authorization_code(
         http_client,
@@ -334,14 +315,7 @@ async fn post_form_urlencoded(
     form: &[(&str, &str)],
     cancel: &CancellationToken,
 ) -> Result<reqwest::Response, OAuthError> {
-    let mut serializer = reqwest::Url::parse("http://localhost").expect("static URL parses");
-    {
-        let mut pairs = serializer.query_pairs_mut();
-        for &(k, v) in form {
-            pairs.append_pair(k, v);
-        }
-    }
-    let body = serializer.query().unwrap_or_default().to_owned();
+    let body = encode_form_urlencoded(form);
     send_with_cancel(
         http_client
             .post(url)
@@ -379,50 +353,10 @@ pub(crate) async fn read_text_with_cancel(
     }
 }
 
-/// Generates a 32-byte CSPRNG PKCE `S256` verifier and challenge pair.
-pub(crate) fn generate_pkce_pair() -> Result<PkcePair, OAuthError> {
-    let verifier = generate_random_token()?;
-    let digest = Sha256::digest(verifier.as_bytes());
-    let challenge = URL_SAFE_NO_PAD.encode(digest);
-    Ok(PkcePair {
-        verifier,
-        challenge,
-    })
-}
-
-/// Generates a 32-byte CSPRNG base64url-encoded token.
-pub(crate) fn generate_random_token() -> Result<String, OAuthError> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|err| OAuthError::Random(err.to_string()))?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
-/// Compares two byte slices in constant time with respect to their contents.
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Returns the current Unix epoch timestamp in seconds.
-pub(crate) fn unix_now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
-}
-
 /// Opens `url` in the system default web browser with stdout and stderr suppressed.
-pub(crate) fn open_browser_url(url: &str) -> Result<(), String> {
-    let mut options = webbrowser::BrowserOptions::new();
-    _ = options.with_suppress_output(true);
-    webbrowser::open_browser_with_options(webbrowser::Browser::Default, url, &options)
+pub(crate) async fn open_browser_url(url: String) -> Result<(), String> {
+    ox_sys::process::open_in_browser(&url)
+        .await
         .map_err(|err| err.to_string())
 }
 
@@ -511,174 +445,6 @@ fn is_invalid_grant_code(code: &str) -> bool {
     )
 }
 
-enum CallbackOutcome {
-    Ignore,
-    Code(String),
-}
-
-async fn wait_for_callback(
-    server: tiny_http::Server,
-    callback_path: &str,
-    expected_state: &str,
-    timeout: Duration,
-    cancel: &CancellationToken,
-) -> Result<String, OAuthError> {
-    if cancel.is_cancelled() {
-        return Err(OAuthError::Cancelled);
-    }
-
-    let server = Arc::new(server);
-    let cancel_server = Arc::clone(&server);
-    let cancel_watch = cancel.clone();
-    let cancel_guard = tokio::spawn(async move {
-        cancel_watch.cancelled().await;
-        cancel_server.unblock();
-    });
-
-    let callback_path = callback_path.to_owned();
-    let expected_state = expected_state.to_owned();
-    let cancel_blocking = cancel.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        wait_for_callback_blocking(
-            &server,
-            &callback_path,
-            &expected_state,
-            timeout,
-            &cancel_blocking,
-        )
-    })
-    .await
-    .map_err(|err| OAuthError::Callback(format!("callback server task failed: {err}")))?;
-
-    cancel_guard.abort();
-    result
-}
-
-fn wait_for_callback_blocking(
-    server: &tiny_http::Server,
-    callback_path: &str,
-    expected_state: &str,
-    timeout: Duration,
-    cancel: &CancellationToken,
-) -> Result<String, OAuthError> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(OAuthError::Cancelled);
-        }
-
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(OAuthError::Timeout {
-                timeout_secs: timeout.as_secs(),
-            });
-        }
-
-        let request = match server.recv_timeout(remaining) {
-            Ok(Some(req)) => req,
-            Ok(None) => continue,
-            Err(err) => {
-                return Err(OAuthError::Callback(format!(
-                    "failed to accept callback request: {err}"
-                )));
-            }
-        };
-
-        match handle_callback_request(request, callback_path, expected_state)? {
-            CallbackOutcome::Ignore => {}
-            CallbackOutcome::Code(code) => return Ok(code),
-        }
-    }
-}
-
-fn handle_callback_request(
-    request: tiny_http::Request,
-    callback_path: &str,
-    expected_state: &str,
-) -> Result<CallbackOutcome, OAuthError> {
-    if request.method() != &tiny_http::Method::Get {
-        respond_html(request, 405, "Method not allowed.");
-        return Ok(CallbackOutcome::Ignore);
-    }
-
-    let Ok(parsed) = reqwest::Url::parse(&format!("http://127.0.0.1{}", request.url())) else {
-        respond_html(request, 400, "Invalid callback URL.");
-        return Ok(CallbackOutcome::Ignore);
-    };
-
-    if parsed.path() != callback_path {
-        respond_html(request, 404, "Not found.");
-        return Ok(CallbackOutcome::Ignore);
-    }
-
-    let mut code = None;
-    let mut state = None;
-    let mut error = None;
-    let mut error_description = None;
-    for (k, v) in parsed.query_pairs() {
-        match k.as_ref() {
-            "code" => code = Some(v.into_owned()),
-            "state" => state = Some(v.into_owned()),
-            "error" => error = Some(v.into_owned()),
-            "error_description" => error_description = Some(v.into_owned()),
-            _ => {}
-        }
-    }
-
-    let state_valid = state
-        .as_deref()
-        .is_some_and(|received| constant_time_eq(received.as_bytes(), expected_state.as_bytes()));
-    if !state_valid {
-        respond_html(request, 400, "Invalid state parameter.");
-        // Ignore missing or mismatched state requests so local probes or browser reloads
-        // cannot abort an in-flight login attempt.
-        return Ok(CallbackOutcome::Ignore);
-    }
-
-    if let Some(err_code) = error {
-        let detail = match error_description {
-            Some(desc) if !desc.trim().is_empty() => format!("{err_code}: {desc}"),
-            _ => err_code,
-        };
-        respond_html(
-            request,
-            400,
-            "Authorization failed. You can close this window.",
-        );
-        return Err(OAuthError::AuthorizationDenied(detail));
-    }
-
-    let Some(auth_code) = code.filter(|c| !c.trim().is_empty()) else {
-        respond_html(request, 400, "Missing authorization code.");
-        return Err(OAuthError::Callback(
-            "callback did not include an authorization code".to_owned(),
-        ));
-    };
-
-    respond_html(
-        request,
-        200,
-        "Authentication complete. You can close this window.",
-    );
-    Ok(CallbackOutcome::Code(auth_code))
-}
-
-fn respond_html(request: tiny_http::Request, status_code: u16, body_text: &str) {
-    let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"#
-    );
-    let mut response = tiny_http::Response::from_string(html).with_status_code(status_code);
-    for (name, value) in [
-        ("Content-Type", "text/html; charset=utf-8"),
-        ("Connection", "close"),
-    ] {
-        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
-            response.add_header(header);
-        }
-    }
-    _ = request.respond(response);
-}
-
 // OpenAI's registered redirect URI uses `localhost`, so map `127.0.0.1` and `localhost`
 // to `localhost` in `redirect_uri` while still binding the local socket to `callback_host`.
 fn format_redirect_host(host: &str) -> &str {
@@ -690,59 +456,32 @@ fn format_redirect_host(host: &str) -> &str {
     }
 }
 
-fn format_host_port(host: &str, port: u16) -> String {
-    let trimmed = host.trim();
-    if trimmed.contains(':') && !trimmed.starts_with('[') {
-        format!("[{trimmed}]:{port}")
-    } else {
-        format!("{trimmed}:{port}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use base64::Engine as _;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
-    use sha2::{Digest as _, Sha256};
     use tokio_util::sync::CancellationToken;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        OAuthError, build_authorize_url, constant_time_eq, format_redirect_host,
-        generate_pkce_pair, is_invalid_grant_code, parse_oauth_error, run_pkce_login,
-        wait_for_callback,
+        OAuthError, build_authorize_url, format_redirect_host, is_invalid_grant_code,
+        parse_oauth_error, run_pkce_login,
     };
     use crate::config::PluginConfig;
     use crate::test_support::{dummy_emitter, recording_emitter};
 
-    fn bind_test_server() -> (tiny_http::Server, u16) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-        let port = listener.local_addr().expect("local_addr").port();
-        let server = tiny_http::Server::from_listener(listener, None).expect("tiny_http server");
-        (server, port)
-    }
-
     #[test]
-    fn pkce_pair_and_authorize_url_include_required_parameters() {
-        let pkce = generate_pkce_pair().expect("generate PKCE pair");
-        assert!(pkce.verifier.len() >= 43);
-        assert!(pkce.challenge.len() >= 43);
-        assert_ne!(pkce.verifier, pkce.challenge);
-        let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
-        assert_eq!(pkce.challenge, expected_challenge);
-
+    fn authorize_url_includes_required_parameters() {
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
         let url = build_authorize_url(
             "https://auth.openai.com",
             "app_test",
             "http://localhost:1455/auth/callback",
-            &pkce.challenge,
+            challenge,
             "state-xyz",
         )
         .expect("build authorize URL");
@@ -760,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             query.get("code_challenge").map(String::as_str),
-            Some(pkce.challenge.as_str())
+            Some(challenge)
         );
         assert_eq!(
             query.get("code_challenge_method").map(String::as_str),
@@ -787,13 +526,6 @@ mod tests {
         assert_eq!(format_redirect_host("localhost"), "localhost");
         assert_eq!(format_redirect_host("LOCALHOST"), "localhost");
         assert_eq!(format_redirect_host("::1"), "::1");
-    }
-
-    #[test]
-    fn constant_time_eq_compares_bytes() {
-        assert!(constant_time_eq(b"abc123", b"abc123"));
-        assert!(!constant_time_eq(b"abc123", b"abc124"));
-        assert!(!constant_time_eq(b"abc", b"abcd"));
     }
 
     #[test]
@@ -841,173 +573,6 @@ mod tests {
                 .is_some_and(|(code, _)| is_invalid_grant_code(code));
             assert_eq!(is_ig, expected_invalid_grant, "body: {body}");
         }
-    }
-
-    #[tokio::test]
-    async fn wait_for_callback_ignores_missing_and_mismatched_state_before_valid_code() {
-        let (server, port) = bind_test_server();
-        let cancel = CancellationToken::new();
-
-        let client = reqwest::Client::new();
-        let client_task = tokio::spawn(async move {
-            let missing_state = client
-                .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?code=no-state"
-                ))
-                .send()
-                .await
-                .expect("send missing state");
-            assert_eq!(missing_state.status(), reqwest::StatusCode::BAD_REQUEST);
-
-            let wrong_state = client
-                .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?code=bad-code&state=wrong-state"
-                ))
-                .send()
-                .await
-                .expect("send wrong state");
-            assert_eq!(wrong_state.status(), reqwest::StatusCode::BAD_REQUEST);
-
-            let valid = client
-                .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?code=good-code&state=expected-state"
-                ))
-                .send()
-                .await
-                .expect("send valid callback");
-            assert_eq!(valid.status(), reqwest::StatusCode::OK);
-        });
-
-        let code = wait_for_callback(
-            server,
-            "/auth/callback",
-            "expected-state",
-            Duration::from_secs(5),
-            &cancel,
-        )
-        .await
-        .expect("valid callback after invalid state probes must succeed");
-        assert_eq!(code, "good-code");
-
-        client_task.await.expect("client task");
-    }
-
-    #[tokio::test]
-    async fn wait_for_callback_ignores_favicon_non_get_and_forged_error_before_valid_code() {
-        let (server, port) = bind_test_server();
-        let cancel = CancellationToken::new();
-
-        let client = reqwest::Client::new();
-        let client_task = tokio::spawn(async move {
-            let favicon = client
-                .get(format!("http://127.0.0.1:{port}/favicon.ico"))
-                .send()
-                .await
-                .expect("favicon");
-            assert_eq!(favicon.status(), reqwest::StatusCode::NOT_FOUND);
-
-            let post_resp = client
-                .post(format!("http://127.0.0.1:{port}/auth/callback"))
-                .send()
-                .await
-                .expect("post");
-            assert_eq!(post_resp.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
-
-            let forged = client
-                .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?error=access_denied&state=wrong"
-                ))
-                .send()
-                .await
-                .expect("forged error");
-            assert_eq!(forged.status(), reqwest::StatusCode::BAD_REQUEST);
-
-            let valid = client
-                .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?code=real-code&state=expected-state"
-                ))
-                .send()
-                .await
-                .expect("valid callback");
-            assert_eq!(valid.status(), reqwest::StatusCode::OK);
-        });
-
-        let code = wait_for_callback(
-            server,
-            "/auth/callback",
-            "expected-state",
-            Duration::from_secs(5),
-            &cancel,
-        )
-        .await
-        .expect("valid callback should succeed after ignored probes");
-        assert_eq!(code, "real-code");
-        client_task.await.expect("client task");
-    }
-
-    #[tokio::test]
-    async fn wait_for_callback_returns_authorization_denied_with_valid_state() {
-        let (server, port) = bind_test_server();
-        let cancel = CancellationToken::new();
-
-        let client = reqwest::Client::new();
-        let client_task = tokio::spawn(async move {
-            client
-                .get(format!(
-                    "http://127.0.0.1:{port}/auth/callback?error=access_denied&error_description=user+cancelled&state=expected-state"
-                ))
-                .send()
-                .await
-                .expect("denied callback")
-        });
-
-        let err = wait_for_callback(
-            server,
-            "/auth/callback",
-            "expected-state",
-            Duration::from_secs(5),
-            &cancel,
-        )
-        .await
-        .expect_err("denied callback must fail");
-        assert!(
-            matches!(err, OAuthError::AuthorizationDenied(ref msg) if msg.contains("access_denied"))
-        );
-        let resp = client_task.await.expect("client task");
-        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn wait_for_callback_handles_timeout_and_cancellation() {
-        let (server, _) = bind_test_server();
-        let err = wait_for_callback(
-            server,
-            "/auth/callback",
-            "expected-state",
-            Duration::from_millis(80),
-            &CancellationToken::new(),
-        )
-        .await
-        .expect_err("timeout expected");
-        assert!(matches!(err, OAuthError::Timeout { .. }));
-
-        let (server, _) = bind_test_server();
-        let cancel = CancellationToken::new();
-        let trigger = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            trigger.cancel();
-        });
-        let err = wait_for_callback(
-            server,
-            "/auth/callback",
-            "expected-state",
-            Duration::from_secs(5),
-            &cancel,
-        )
-        .await
-        .expect_err("cancel expected");
-        assert!(matches!(err, OAuthError::Cancelled));
     }
 
     #[tokio::test]
@@ -1065,8 +630,8 @@ mod tests {
             Duration::from_secs(5),
             &emitter,
             &CancellationToken::new(),
-            move |url| {
-                _ = url_tx.send(url.to_owned());
+            move |url| async move {
+                _ = url_tx.send(url);
                 Ok(())
             },
         )
@@ -1085,7 +650,7 @@ mod tests {
             Duration::from_millis(80),
             &emitter,
             &CancellationToken::new(),
-            move |_| {
+            move |_| async move {
                 opened_flag.store(true, Ordering::SeqCst);
                 Ok(())
             },
@@ -1108,7 +673,7 @@ mod tests {
             Duration::from_secs(5),
             &rec_emitter,
             &CancellationToken::new(),
-            |_| Err("no browser available".to_owned()),
+            |_| async { Err("no browser available".to_owned()) },
         )
         .await
         .expect_err("browser launch failure must return immediately");

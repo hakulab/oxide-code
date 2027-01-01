@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::super::{authenticate_server_cli, authenticate_server_cli_impl};
 use super::{TestBridge, http_server_config, mock_mcp_command};
-use crate::auth::token_store::TokenStore;
+use crate::auth::token_store::open_token_store;
 use crate::config::{
     CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, OAuthConfig, StdioServerConfig,
 };
@@ -848,7 +848,7 @@ async fn initialize_reports_auth_required_without_blocking_and_scopes_subagent_o
     );
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::auth::token_store::TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let bridge = TestBridge::with_token_store(
         McpConfig {
             defer_tools: true,
@@ -1121,7 +1121,7 @@ async fn tool_call_cancelled_while_waiting_on_lifecycle_lock_during_reconnect() 
 async fn mcp_auth_command_authenticates_reconnects_and_updates_manifest() {
     let (server, oauth_config) = mount_oauth_mcp_mock().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let mut servers = BTreeMap::new();
     servers.insert("oauth_srv".to_owned(), oauth_config);
 
@@ -1220,7 +1220,7 @@ async fn mcp_auth_command_authenticates_reconnects_and_updates_manifest() {
 async fn mcp_auth_command_honors_cancel_request() {
     let (server, oauth_config) = mount_oauth_mcp_mock().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let mut servers = BTreeMap::new();
     servers.insert("oauth_srv".to_owned(), oauth_config);
 
@@ -1341,7 +1341,7 @@ async fn authenticate_server_cli_validates_and_authenticates_hermetically() {
 
     let (server, oauth_config) = mount_oauth_mcp_mock().await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("cli-tokens.json"));
+    let store = open_token_store(dir.path().join("cli-tokens.json"));
     let mut servers = BTreeMap::new();
     servers.insert("oauth_srv".to_owned(), oauth_config);
     let config = McpConfig {

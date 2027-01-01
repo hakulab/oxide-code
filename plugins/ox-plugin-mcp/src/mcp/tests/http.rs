@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::super::*;
 use super::test_http_config;
-use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
+use crate::auth::token_store::{StoredToken, open_token_store, token_store_key};
 use crate::config::{HttpServerConfig, OAuthConfig};
 use crate::test_support::MockMcpServerBuilder;
 
@@ -592,7 +592,7 @@ async fn http_connect_enforces_startup_timeout_on_oauth_refresh() {
         .await;
 
     let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let base_uri = server.uri();
     let mcp_url = format!("{base_uri}/mcp");
     let key = token_store_key(&mcp_url, Some("cid"));
@@ -609,6 +609,7 @@ async fn http_connect_enforces_startup_timeout_on_oauth_refresh() {
                 token_endpoint: Some(format!("{base_uri}/token")),
                 scopes: None,
             },
+            &CancellationToken::new(),
         )
         .await
         .expect("seed expired oauth token");
