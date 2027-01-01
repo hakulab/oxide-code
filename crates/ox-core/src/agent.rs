@@ -641,7 +641,7 @@ impl Agent {
         let normalized_concurrency = config.max_parallel_tool_calls.map(|n| n.max(1));
         config.max_parallel_tool_calls = normalized_concurrency;
         let max_parallel_tool_calls =
-            Arc::new(AtomicUsize::new(encode_concurrency(normalized_concurrency)));
+            Self::new_max_parallel_tool_calls_handle(normalized_concurrency);
         Self {
             runtime: AgentRuntime {
                 wire,
@@ -992,6 +992,13 @@ impl Agent {
         self.runtime
             .max_parallel_tool_calls
             .store(encode_concurrency(normalized), Ordering::Release);
+    }
+
+    /// Creates a shared atomic handle (`0` = unlimited, `>= 1` = cap) initialized from `limit`,
+    /// normalizing `Some(0)` to `Some(1)`.
+    #[must_use]
+    pub fn new_max_parallel_tool_calls_handle(limit: Option<usize>) -> Arc<AtomicUsize> {
+        Arc::new(AtomicUsize::new(encode_concurrency(limit)))
     }
 
     /// Returns a shared atomic handle (`0` = unlimited, `>= 1` = cap) tracking live parallel tool

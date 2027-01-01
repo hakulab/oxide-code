@@ -424,9 +424,9 @@ impl AcpSessionBuilder<'_> {
             skills,
             profiles,
             session_mode,
-            max_parallel_tool_calls: Arc::new(AtomicUsize::new(
-                agent_cfg.max_parallel_tool_calls.unwrap_or(0),
-            )),
+            max_parallel_tool_calls: Agent::new_max_parallel_tool_calls_handle(
+                agent_cfg.max_parallel_tool_calls,
+            ),
             permission_handler: req.permission_handler,
             subagent_permission_handler: req.subagent_permission_handler,
             model_resolver,

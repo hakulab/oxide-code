@@ -7,7 +7,6 @@ mod prompt;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
@@ -577,12 +576,8 @@ impl WorkspaceRuntime {
             self.runtime
                 .build_model_resolver(Arc::clone(&self.wire), inputs.agent_cfg.reasoning_effort)
         });
-        let max_parallel_tool_calls_handle = Arc::new(AtomicUsize::new(
-            inputs
-                .agent_cfg
-                .max_parallel_tool_calls
-                .map_or(0, |n| n.max(1)),
-        ));
+        let max_parallel_tool_calls_handle =
+            Agent::new_max_parallel_tool_calls_handle(inputs.agent_cfg.max_parallel_tool_calls);
         let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             &inputs.skills,
