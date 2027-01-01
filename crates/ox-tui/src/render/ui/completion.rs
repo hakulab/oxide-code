@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::primitives::{bordered_block, list_item_prefix};
+use super::primitives::{bordered_block, highlight_selected_row, list_item_prefix};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
@@ -130,12 +130,12 @@ pub(super) fn render_completion_popup(
                 HitTarget::CompletionRow(start + offset),
             );
             let is_selected = start + offset == trigger.selected;
-            let row_style = if is_selected {
-                ctx.theme.overlay.selected
+            let line = fit_completion_row(candidate, is_selected, ctx.theme.chrome.muted, &layout);
+            if is_selected {
+                highlight_selected_row(line, layout.inner_width, ctx.theme.overlay.selected)
             } else {
-                ctx.theme.chrome.muted
-            };
-            fit_completion_row(candidate, is_selected, row_style, &layout)
+                line
+            }
         })
         .collect();
 

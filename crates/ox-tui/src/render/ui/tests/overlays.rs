@@ -23,8 +23,8 @@ use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix, render_to_string,
-    rounded_box_bounds, row_text, test_app, type_text,
+    assert_cell_style, key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix,
+    render_to_string, rounded_box_bounds, row_text, test_app, type_text,
 };
 use crate::app::{App, PERMISSION_GUARD_WINDOW};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
@@ -1813,5 +1813,84 @@ fn permission_overlay_ascii_mode_paints_hash_thumb_below_pinned_header() {
     assert!(
         row_text(&ascii_buf, ascii_bottom_y).contains("v 1-10/45"),
         "ASCII permission overlay should render `v` indicator"
+    );
+}
+
+#[test]
+fn inspector_overlay_row_styles_separate_titles_status_and_full_row_selection() {
+    let mut app = test_app();
+    let item = |id: &str, depth: u8, status: InspectorStatus, name: &str| InspectorItem {
+        id: id.into(),
+        depth,
+        status,
+        name: name.into(),
+        tag: None,
+        summary: "summary".into(),
+        details: Vec::new(),
+        actions: Vec::new(),
+    };
+    let inspector = InspectorState::new(
+        "Inspector",
+        "empty",
+        vec![
+            item("sel", 0, InspectorStatus::Warn, "SelectedTop"),
+            item("ok0", 0, InspectorStatus::Ok, "TopOk"),
+            item("pend0", 0, InspectorStatus::Pending, "TopPending"),
+            item("ok1", 1, InspectorStatus::Ok, "ChildOk"),
+            item("warn1", 1, InspectorStatus::Warn, "ChildWarn"),
+            item("err0", 0, InspectorStatus::Error, "TopError"),
+        ],
+        Vec::new(),
+    );
+    app.open_overlay(Overlay::inspector(inspector));
+
+    let buf = render_buffer(&app, 100, 18);
+    let theme = app.theme();
+    let bold_item = theme
+        .overlay
+        .item
+        .add_modifier(ratatui::style::Modifier::BOLD);
+
+    let (sel_col, sel_row) = find_text(&buf, "SelectedTop");
+    assert_cell_style(
+        &buf[(sel_col, sel_row)],
+        theme.overlay.selected,
+        "inspector",
+        "selected row title",
+    );
+    let (ok0_col, ok0_row) = find_text(&buf, "TopOk");
+    assert_cell_style(
+        &buf[(ok0_col, ok0_row)],
+        bold_item,
+        "inspector",
+        "depth 0 ok",
+    );
+    let (pend_col, pend_row) = find_text(&buf, "TopPending");
+    assert_cell_style(
+        &buf[(pend_col, pend_row)],
+        bold_item,
+        "inspector",
+        "depth 0 pending",
+    );
+    let (ok1_col, ok1_row) = find_text(&buf, "ChildOk");
+    assert_cell_style(
+        &buf[(ok1_col, ok1_row)],
+        theme.overlay.item,
+        "inspector",
+        "depth 1 ok",
+    );
+    let (warn1_col, warn1_row) = find_text(&buf, "ChildWarn");
+    assert_cell_style(
+        &buf[(warn1_col, warn1_row)],
+        theme.tool.running,
+        "inspector",
+        "depth 1 warn",
+    );
+    let (err_col, err_row) = find_text(&buf, "TopError");
+    assert_cell_style(
+        &buf[(err_col, err_row)],
+        theme.tool.error,
+        "inspector",
+        "error row",
     );
 }

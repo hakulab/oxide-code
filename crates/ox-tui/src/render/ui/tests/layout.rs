@@ -1099,7 +1099,7 @@ fn background_task_strip_respects_segments_config_and_omits_model_for_plugin_tas
 }
 
 #[test]
-fn task_strip_three_tier_contrast_right_aligned_elapsed_and_narrow_degradation() {
+fn task_strip_contrast_right_aligned_elapsed_and_narrow_degradation() {
     for &theme_name in Theme::builtin_names() {
         let theme = Theme::by_name(theme_name).expect("builtin theme");
         let mut app = test_app().with_theme(theme.clone());
@@ -1126,7 +1126,7 @@ fn task_strip_three_tier_contrast_right_aligned_elapsed_and_narrow_degradation()
         let (summary_col, _) = find_text(&buf, "audit code");
         assert_cell_style(
             &buf[(name_col, row)],
-            theme.overlay.title,
+            theme.overlay.item,
             theme_name,
             "name",
         );

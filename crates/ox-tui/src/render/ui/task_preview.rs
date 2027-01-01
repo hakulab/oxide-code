@@ -124,7 +124,7 @@ fn render_header(
 
     let header_text = parts.join(sep);
     let state_style = match record.state {
-        TaskState::Running(_) => view.render.theme.overlay.title,
+        TaskState::Running(_) => view.render.theme.tool.running,
         TaskState::Completed => view.render.theme.tool.ok,
         TaskState::Failed(_) => view.render.theme.tool.error,
         TaskState::Waiting | TaskState::Cancelled => view.render.theme.chrome.muted,
