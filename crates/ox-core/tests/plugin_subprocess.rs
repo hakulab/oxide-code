@@ -85,7 +85,14 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         matches!(timeout_err, PluginError::Timeout(1_000)),
         "unexpected error variant: {timeout_err:?}"
     );
-    drop(hang_client);
+    let shutdown_err = hang_client
+        .shutdown()
+        .await
+        .expect_err("expected Timeout error on hung child shutdown");
+    assert!(
+        matches!(shutdown_err, PluginError::Timeout(1_000)),
+        "unexpected shutdown error variant: {shutdown_err:?}"
+    );
 }
 
 #[tokio::test]

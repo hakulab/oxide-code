@@ -4,7 +4,7 @@
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -581,6 +581,54 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
         .expect("auto-started daemon must idle-exit once all counters are zero")
         .expect("join")
         .expect("server ok");
+}
+
+#[tokio::test]
+async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
+    let dir = TempDir::new().expect("tempdir");
+    let socket_path = dir.path().join("already-bound.sock");
+    let (_listener, _guard) = bind_private_unix_listener(&socket_path).expect("bind existing");
+
+    let host_cfg = SessionHostConfig::daemon(1024 * 1024);
+    let factory = Arc::new(TestSessionFactory {
+        workdir: dir.path().to_path_buf(),
+        builder: Arc::new(|_req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([]));
+            Ok(AcpSession::new(
+                AgentTestBuilder::new(&workdir).wire(wire).build(),
+            ))
+        }),
+    });
+    let host = SessionHost::new(host_cfg, factory);
+    let server = DaemonServer::new(
+        DaemonServerConfig {
+            socket_path: socket_path.clone(),
+            config_path: None,
+            auto_started: false,
+            idle_timeout: None,
+            shutdown: CancellationToken::new(),
+        },
+        host,
+    );
+
+    let cleaned_up = Arc::new(AtomicBool::new(false));
+    let cleaned_up_clone = Arc::clone(&cleaned_up);
+    let err = server
+        .run_with_cleanup(|| async move {
+            cleaned_up_clone.store(true, Ordering::Release);
+        })
+        .await
+        .expect_err("binding an already-held daemon socket must fail");
+
+    assert!(
+        err.to_string()
+            .contains("failed to bind daemon Unix socket"),
+        "unexpected bind error: {err:#}"
+    );
+    assert!(
+        cleaned_up.load(Ordering::Acquire),
+        "on_shutdown cleanup must run when binding the daemon socket fails"
+    );
 }
 
 #[tokio::test]
