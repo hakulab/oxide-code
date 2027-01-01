@@ -153,6 +153,7 @@ fn normalize_preview_stem(raw: &str) -> &str {
         .unwrap_or(trimmed);
     without_prefix
         .strip_suffix(".webp")
+        .or_else(|| without_prefix.strip_suffix(".mp4"))
         .or_else(|| without_prefix.strip_suffix(".svg"))
         .unwrap_or(without_prefix)
 }
@@ -307,7 +308,7 @@ mod tests {
             "tui/command-palette"
         );
         assert_eq!(
-            normalize_preview_stem("docs/assets/demo/ox-demo.webp"),
+            normalize_preview_stem("docs/assets/demo/ox-demo.mp4"),
             "demo/ox-demo"
         );
         assert_eq!(

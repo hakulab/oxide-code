@@ -15,14 +15,15 @@ use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_protocol::plugin::TaskStartedParams;
 use ox_tui::preview_support::{Notice, NoticeAction, NoticeSeverity};
 use ox_tui::{App, DoctorCheck, DoctorCheckStatus, DoctorReport};
-use ox_tui_svg::CanvasPalette;
+use ox_tui_svg::{CanvasPalette, InputOverlay};
+use ratatui::buffer::Buffer;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::demo_frames;
 use crate::preview_scenes::{
     CONTEXT_TOKENS_26_PCT, PREVIEW_COLS, apply_completed_turn, base_app, mocha_canvas, mocha_theme,
-    render_app_svg, sha256_hex,
+    render_app_frame, sha256_hex,
 };
 use crate::{
     SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
@@ -45,6 +46,17 @@ pub struct AnimatedPreview {
 }
 
 impl AnimatedPreview {
+    /// Relative output file path under `docs/assets/` (`.mp4` for video demos, `.webp` otherwise).
+    #[must_use]
+    pub fn output_path(&self) -> String {
+        let ext = if self.poster_frame.is_some() {
+            "mp4"
+        } else {
+            "webp"
+        };
+        format!("{}.{ext}", self.rel_stem)
+    }
+
     /// SHA-256 hex digest over `zoom`, `poster_frame`, `manifest`, and all `frames`.
     #[must_use]
     pub fn sha256_hex(&self) -> String {
@@ -79,7 +91,7 @@ impl AnimatedPreviews {
         let mut out = String::new();
         for preview in &self.previews {
             let hex = preview.sha256_hex();
-            writeln!(out, "{hex}  {}.webp", preview.rel_stem)
+            writeln!(out, "{hex}  {}", preview.output_path())
                 .expect("manifest line write cannot fail");
         }
         out
@@ -104,6 +116,7 @@ pub(crate) struct FrameRecorder {
     frames: Vec<(String, String)>,
     poster_frame: Option<usize>,
     manifest: String,
+    last_buffer: Option<Buffer>,
 }
 
 impl FrameRecorder {
@@ -121,15 +134,58 @@ impl FrameRecorder {
             frames: Vec::new(),
             poster_frame: None,
             manifest: String::new(),
+            last_buffer: None,
         }
     }
 
     pub(crate) fn capture(&mut self, app: &mut App, duration_ms: u32) {
+        self.capture_with_overlay(app, duration_ms, None);
+    }
+
+    pub(crate) fn capture_with_overlay(
+        &mut self,
+        app: &mut App,
+        duration_ms: u32,
+        overlay: Option<&InputOverlay>,
+    ) {
         let index = self.frames.len() + 1;
         let filename = format!("frame_{index:03}.svg");
-        let svg = render_app_svg(app, self.cols, self.rows, &self.title, self.canvas);
+        let (svg, buffer) =
+            render_app_frame(app, self.cols, self.rows, &self.title, self.canvas, overlay);
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
         self.frames.push((filename, svg));
+        self.last_buffer = Some(buffer);
+    }
+
+    pub(crate) fn find_text_center(&self, needle: &str) -> Option<(u16, u16)> {
+        let buffer = self.last_buffer.as_ref()?;
+        if needle.is_empty() {
+            return None;
+        }
+        let area = buffer.area;
+        for row in 0..area.height {
+            let mut row_text = String::with_capacity(usize::from(area.width));
+            let mut byte_to_col: Vec<(usize, u16)> = Vec::with_capacity(usize::from(area.width));
+            for col in 0..area.width {
+                let symbol = buffer[(area.x + col, area.y + row)].symbol();
+                byte_to_col.push((row_text.len(), col));
+                row_text.push_str(symbol);
+            }
+            if let Some(start_byte) = row_text.find(needle) {
+                let end_byte = start_byte + needle.len();
+                let start_col = byte_to_col
+                    .iter()
+                    .rfind(|(byte, _)| *byte <= start_byte)
+                    .map_or(0, |(_, col)| *col);
+                let end_col = byte_to_col
+                    .iter()
+                    .rfind(|(byte, _)| *byte < end_byte)
+                    .map_or(start_col, |(_, col)| *col);
+                let center_col = start_col + (end_col.saturating_sub(start_col)) / 2;
+                return Some((center_col, row));
+            }
+        }
+        None
     }
 
     pub(crate) fn mark_poster(&mut self) {
@@ -142,6 +198,16 @@ impl FrameRecorder {
     }
 
     pub(crate) fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
+        self.capture_animated_with_overlay(app, total_ms, elapsed_ms, None);
+    }
+
+    pub(crate) fn capture_animated_with_overlay(
+        &mut self,
+        app: &mut App,
+        total_ms: u32,
+        elapsed_ms: &mut u32,
+        overlay: Option<&InputOverlay>,
+    ) {
         assert_eq!(
             total_ms % SPINNER_FRAME_MS,
             0,
@@ -151,7 +217,7 @@ impl FrameRecorder {
         while remaining > 0 {
             let step = remaining.min(SPINNER_FRAME_MS);
             app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
-            self.capture(app, step);
+            self.capture_with_overlay(app, step, overlay);
             app.tick_spinner();
             *elapsed_ms += step;
             remaining -= step;
@@ -221,7 +287,7 @@ pub fn render_animated_previews() -> AnimatedPreviews {
             preview
         })
         .collect();
-    previews.sort_by(|a, b| format!("{}.webp", a.rel_stem).cmp(&format!("{}.webp", b.rel_stem)));
+    previews.sort_by_key(AnimatedPreview::output_path);
     AnimatedPreviews { previews }
 }
 

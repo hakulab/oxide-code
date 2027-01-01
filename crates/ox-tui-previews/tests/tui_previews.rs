@@ -40,29 +40,36 @@ fn animated_webp_previews_are_up_to_date() {
     );
 
     for preview in &animated_previews.previews {
-        let webp_path = assets_dir.join(format!("{}.webp", preview.rel_stem));
-        assert!(
-            webp_path.is_file(),
-            "missing rendered animated WebP preview at {}. Run `./scripts/render-previews.nu`",
-            webp_path.display()
-        );
-    }
-
-    for extra in ["demo/ox-demo.mp4", "demo/ox-demo-poster.webp"] {
-        let path = assets_dir.join(extra);
-        let len = fs::metadata(&path)
+        let output_path = assets_dir.join(preview.output_path());
+        let len = fs::metadata(&output_path)
             .unwrap_or_else(|err| {
                 panic!(
-                    "missing rendered demo asset at {} ({err}). Run `./scripts/render-previews.nu`",
-                    path.display()
+                    "missing rendered animated preview at {} ({err}). Run `./scripts/render-previews.nu`",
+                    output_path.display()
                 )
             })
             .len();
         assert!(
             len > 0,
-            "rendered demo asset at {} must be non-empty. Run `./scripts/render-previews.nu`",
-            path.display()
+            "rendered animated preview at {} must be non-empty. Run `./scripts/render-previews.nu`",
+            output_path.display()
         );
+        if preview.poster_frame.is_some() {
+            let poster_path = assets_dir.join(format!("{}-poster.webp", preview.rel_stem));
+            let poster_len = fs::metadata(&poster_path)
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "missing rendered poster asset at {} ({err}). Run `./scripts/render-previews.nu`",
+                        poster_path.display()
+                    )
+                })
+                .len();
+            assert!(
+                poster_len > 0,
+                "rendered poster asset at {} must be non-empty. Run `./scripts/render-previews.nu`",
+                poster_path.display()
+            );
+        }
     }
 }
 

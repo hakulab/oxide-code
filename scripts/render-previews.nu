@@ -100,6 +100,14 @@ def encode-demo-mp4 [
     }
     | flatten
   )
+  let total_secs = (
+    (
+      $frames
+      | each { $in.duration_ms | into float }
+      | append 0.0
+      | math sum
+    ) / 1000
+  )
   let last_file = $"($frames | last | get base).png"
   let concat_file = ($png_dir | path join "concat.txt")
   let concat_body = (
@@ -115,12 +123,13 @@ def encode-demo-mp4 [
       -y
       -f concat
       -i $concat_file
+      -vf "fps=25"
+      -t $"($total_secs)"
       -c:v libx264
       -preset slow
       -crf 20
       -tune stillimage
       -pix_fmt yuv420p
-      -r 25
       -g 250
       -threads 4
       -x264-params "threads=4:lookahead-threads=1"
@@ -166,10 +175,6 @@ def render-animated-one [
   if $entry.rel_stem == "demo/ox-demo" {
     encode-demo-mp4 $frames $png_dir ("docs/assets" | path join $"($entry.rel_stem).mp4")
 
-    let png_2x_dir = $"($png_dir)-2x"
-    rasterize-frames $svg_files $png_2x_dir $font_dir "2"
-    encode-animated-webp $frames $png_2x_dir $webp
-
     let poster_line = (
       $manifest_lines
       | where { $in | str starts-with "# poster:" }
@@ -185,8 +190,9 @@ def render-animated-one [
       | path parse
       | get stem
     )
-    let poster_png = ($png_2x_dir | path join $"($poster_base).png")
+    let poster_png = ($png_dir | path join $"($poster_base)-2x.png")
     let poster_webp = ("docs/assets" | path join $"($entry.rel_stem)-poster.webp")
+    render-svg ($svg_dir | path join $"($poster_base).svg") $poster_png $font_dir "2"
     encode-lossless-webp $poster_png $poster_webp
   } else {
     encode-animated-webp $frames $png_dir $webp
