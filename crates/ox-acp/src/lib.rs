@@ -24,21 +24,17 @@ use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use anyhow::Result;
 use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::diagnostics::format_internal_bug_hint;
 use ox_core::doctor::DoctorRunner;
 use ox_core::elicitation::ElicitationHandler;
-use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::prompt::PromptSection;
-use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
 use ox_core::tools::{Tool, ToolOutput};
 use ox_jsonrpc::RpcError;
 use ox_protocol::display::ToolDisplay;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 pub use capability_router::CapabilityRouter;
@@ -65,60 +61,6 @@ pub(crate) fn attach_display(output: ToolOutput, display: &ToolDisplay) -> ToolO
     match serde_json::to_value(display) {
         Ok(value) => output.with_display(value),
         Err(_) => output,
-    }
-}
-
-/// Configuration for the ACP JSON-RPC 2.0 stdio server.
-pub struct AcpServerConfig {
-    /// Maximum decoded byte size allowed for inline or file-backed prompt attachments.
-    pub attachment_max_bytes: usize,
-    /// When `true` (default), route `fs/*` and `terminal/*` tools through client capabilities
-    /// advertised during `initialize`.
-    pub proxy_client_capabilities: bool,
-    /// Optional SQLite session store enabling persisted sessions and `session/list`,
-    /// `session/load`, `session/resume`, and `session/fork`.
-    pub session_store: Option<Arc<Mutex<SessionStore>>>,
-    /// Optional receiver of plugin lifecycle events used to refresh and re-emit
-    /// `available_commands_update` after plugin restarts.
-    pub plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
-}
-
-impl AcpServerConfig {
-    /// Creates an ephemeral server configuration with no persistent [`SessionStore`].
-    #[must_use]
-    pub const fn new(attachment_max_bytes: usize) -> Self {
-        Self {
-            attachment_max_bytes,
-            proxy_client_capabilities: true,
-            session_store: None,
-            plugin_lifecycle_rx: None,
-        }
-    }
-
-    /// Enables or disables client-first proxying for `fs/*` and `terminal/*` capabilities.
-    #[must_use]
-    pub const fn with_proxy_client_capabilities(mut self, enabled: bool) -> Self {
-        self.proxy_client_capabilities = enabled;
-        self
-    }
-
-    /// Attaches a persistent [`SessionStore`], enabling `loadSession` and `session/list`,
-    /// `session/load`, `session/resume`, and `session/fork`.
-    #[must_use]
-    pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
-        self.session_store = Some(store);
-        self
-    }
-
-    /// Attaches a [`PluginLifecycleEvent`] receiver so restarted plugins trigger command catalog
-    /// refreshes across live sessions.
-    #[must_use]
-    pub fn with_plugin_lifecycle_rx(
-        mut self,
-        rx: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
-    ) -> Self {
-        self.plugin_lifecycle_rx = Some(rx);
-        self
     }
 }
 
@@ -446,39 +388,6 @@ impl Drop for AcpSession {
             on_drop();
         }
     }
-}
-
-/// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
-///
-/// The `factory` closure builds an [`AcpSession`] for each `session/new`, `session/load`,
-/// `session/resume`, or `session/fork` request, receiving the session identifier, optional working
-/// directory override, and ACP permission handler.
-pub async fn run_stdio<F, Fut>(config: AcpServerConfig, factory: F) -> Result<()>
-where
-    F: FnMut(AcpSessionRequest) -> Fut,
-    Fut: Future<Output = Result<AcpSession>>,
-{
-    serve_stdio(tokio::io::stdin(), tokio::io::stdout(), config, factory).await
-}
-
-/// Runs the ACP JSON-RPC 2.0 server over arbitrary async streams.
-///
-/// Reads newline-delimited JSON-RPC 2.0 requests from `reader` and writes responses,
-/// `session/request_permission` requests, and `session/update` notifications to `writer` until
-/// `shutdown` is received or `reader` reaches EOF.
-pub async fn serve_stdio<R, W, F, Fut>(
-    reader: R,
-    writer: W,
-    config: AcpServerConfig,
-    factory: F,
-) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    F: FnMut(AcpSessionRequest) -> Fut,
-    Fut: Future<Output = Result<AcpSession>>,
-{
-    server::serve_stdio(reader, writer, config, factory).await
 }
 
 pub(crate) fn internal_error(detail: impl fmt::Display) -> RpcError {

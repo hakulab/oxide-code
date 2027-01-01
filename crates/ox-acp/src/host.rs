@@ -124,7 +124,7 @@ pub struct SessionHostConfig {
     pub detached_permission_policy: DetachedPermissionPolicy,
     /// When `true`, include `params._meta.seq` on every `session/update` notification.
     pub emit_seq_meta: bool,
-    /// When `true` (standalone `serve_stdio`), shut down all sessions on connection EOF or
+    /// When `true` (standalone `ox acp`), shut down all sessions on connection EOF or
     /// shutdown and use blocking single-client delivery.
     pub single_connection_mode: bool,
     /// Optional receiver of plugin lifecycle events used to refresh command catalogs across live

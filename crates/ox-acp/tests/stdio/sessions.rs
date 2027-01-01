@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_acp::{AcpServerConfig, AcpSession};
+use ox_acp::{AcpSession, SessionHostConfig};
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
 use ox_core::config::CompactionConfig;
@@ -325,7 +325,8 @@ async fn session_load_drains_active_worker_before_replaying_history() -> Result<
     let session_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let session_count_clone = Arc::clone(&session_count);
 
-    let config = AcpServerConfig::new(1024).with_session_store(Arc::clone(&store));
+    let mut config = SessionHostConfig::stdio(1024);
+    config.session_store = Some(Arc::clone(&store));
     let mut harness = TestHarness::spawn_with_config(config, move |req| {
         let idx = session_count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let wire: Arc<dyn Wire> = if idx == 0 {

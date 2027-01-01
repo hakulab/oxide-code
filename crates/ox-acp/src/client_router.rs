@@ -1,30 +1,30 @@
 //! Multi-client permission and elicitation arbitration router for hosted ACP sessions.
 
 mod elicitation;
+mod pending;
 mod permissions;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ox_core::elicitation::{ElicitationError, ElicitationOutcome};
+use ox_core::elicitation::ElicitationError;
 use ox_core::hooks::PermissionDecision;
 use ox_jsonrpc::{Notification as RpcNotification, Request as RpcRequest};
 use ox_sys::sync::lock_unpoisoned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub(crate) use self::elicitation::ELICITATION_RPC_ID_PREFIX;
 pub use self::elicitation::SessionElicitationHandler;
-use self::elicitation::{PendingElicitationEntry, reconcile_client_elicitations};
+use self::elicitation::{ElicitationPayload, is_elicitation_eligible, spawn_elicitation_timeout};
+use self::pending::PendingBroadcastMap;
 pub(crate) use self::permissions::PERMISSION_RPC_ID_PREFIX;
-use self::permissions::{PendingPermissionEntry, reconcile_client_permissions};
+use self::permissions::{PermissionPayload, is_permission_eligible, spawn_permission_timeout};
 use crate::ACP_CANCEL_REQUEST_METHOD;
 use crate::event_bus::ClientId;
-use crate::permissions::PendingAcpPermission;
 use crate::server::protocol::AcpClientCapabilities;
 use crate::session_worker::ClientSessionCapabilities;
 use crate::writer::{OutboundWriter, TrySendStatus, WriteStatus};
@@ -93,7 +93,7 @@ impl SessionActivityState {
     }
 }
 
-struct AttachedClient {
+pub(super) struct AttachedClient {
     mode: AttachMode,
     writer: OutboundWriter,
     caps: AcpClientCapabilities,
@@ -101,8 +101,8 @@ struct AttachedClient {
 
 struct RouterState {
     clients: HashMap<ClientId, AttachedClient>,
-    pending_permissions: HashMap<String, PendingPermissionEntry>,
-    pending_elicitations: HashMap<String, PendingElicitationEntry>,
+    pending_permissions: PendingBroadcastMap<PermissionPayload>,
+    pending_elicitations: PendingBroadcastMap<ElicitationPayload>,
 }
 
 #[derive(Clone, Copy)]
@@ -115,7 +115,6 @@ enum BroadcastKind {
 /// zero, one, or many attached clients.
 pub struct AttachedClientRouter {
     session_id: String,
-    detached_policy: DetachedPermissionPolicy,
     emit_cancel_on_deny: bool,
     drop_on_full: bool,
     perm_id_counter: Arc<AtomicU64>,
@@ -133,15 +132,14 @@ impl AttachedClientRouter {
     ) -> Self {
         Self {
             session_id,
-            detached_policy,
             emit_cancel_on_deny: true,
             drop_on_full: true,
             perm_id_counter,
             elicit_id_counter,
             state: Mutex::new(RouterState {
                 clients: HashMap::new(),
-                pending_permissions: HashMap::new(),
-                pending_elicitations: HashMap::new(),
+                pending_permissions: PendingBroadcastMap::new(detached_policy),
+                pending_elicitations: PendingBroadcastMap::new(detached_policy),
             }),
         }
     }
@@ -243,7 +241,8 @@ impl AttachedClientRouter {
     ) {
         let (pending_to_send, cancel_on_client, denied_perms, cancelled_elicits) = {
             let mut guard = lock_unpoisoned(&self.state);
-            let previous_writer = guard
+            let state = &mut *guard;
+            let previous_writer = state
                 .clients
                 .insert(
                     client_id,
@@ -257,18 +256,18 @@ impl AttachedClientRouter {
 
             let mut to_send = Vec::new();
             let mut cancel_ids = Vec::new();
-            reconcile_client_permissions(
-                &mut guard.pending_permissions,
+            let attached_client = &state.clients[&client_id];
+            state.pending_permissions.reconcile_client(
                 client_id,
-                mode,
+                attached_client,
+                is_permission_eligible,
                 &mut to_send,
                 &mut cancel_ids,
             );
-            reconcile_client_elicitations(
-                &mut guard.pending_elicitations,
+            state.pending_elicitations.reconcile_client(
                 client_id,
-                mode,
-                caps,
+                attached_client,
+                is_elicitation_eligible,
                 &mut to_send,
                 &mut cancel_ids,
             );
@@ -276,7 +275,7 @@ impl AttachedClientRouter {
             let (denied_perms, cancelled_elicits) = if cancel_ids.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                self.apply_detached_policy_transitions(&mut guard)
+                self.apply_detached_policy_transitions(state)
             };
             let cancel_writer = previous_writer.unwrap_or_else(|| writer.clone());
             (
@@ -339,27 +338,21 @@ impl AttachedClientRouter {
                 remove_clients(&mut guard, &evicted_clients);
                 self.apply_detached_policy_transitions(&mut guard)
             };
-            let entry = match kind {
-                BroadcastKind::Permission => guard
-                    .pending_permissions
-                    .get_mut(req_id)
-                    .map(PendingPermissionEntry::broadcast_parts_mut),
-                BroadcastKind::Elicitation => guard
-                    .pending_elicitations
-                    .get_mut(req_id)
-                    .map(PendingElicitationEntry::broadcast_parts_mut),
+            let should_deny = match kind {
+                BroadcastKind::Permission => guard.pending_permissions.reconcile_after_broadcast(
+                    req_id,
+                    any_written,
+                    &failed_clients,
+                    spawn_timeout,
+                ),
+                BroadcastKind::Elicitation => guard.pending_elicitations.reconcile_after_broadcast(
+                    req_id,
+                    any_written,
+                    &failed_clients,
+                    spawn_timeout,
+                ),
             };
-            if let Some((delivered_to, timeout_task)) = entry {
-                for cid in failed_clients {
-                    delivered_to.remove(&cid);
-                }
-                let should_deny = !any_written
-                    && resolve_detached_after_broadcast(
-                        self.detached_policy,
-                        delivered_to,
-                        timeout_task,
-                        spawn_timeout,
-                    );
+            if let Some(should_deny) = should_deny {
                 (denied_perms, cancelled_elicits, false, should_deny)
             } else {
                 let transitioned = match kind {
@@ -390,28 +383,17 @@ impl AttachedClientRouter {
 
     fn apply_detached_policy_transitions(
         self: &Arc<Self>,
-        guard: &mut RouterState,
-    ) -> (
-        Vec<PendingAcpPermission>,
-        Vec<oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>>,
-    ) {
-        let has_interactive = guard
-            .clients
-            .values()
-            .any(|c| c.mode == AttachMode::Interactive && !c.writer.is_closed());
-        let has_form_client = guard.clients.values().any(|c| {
-            c.mode == AttachMode::Interactive && !c.writer.is_closed() && c.caps.elicitation.form
-        });
-        let has_url_client = guard.clients.values().any(|c| {
-            c.mode == AttachMode::Interactive && !c.writer.is_closed() && c.caps.elicitation.url
-        });
-
-        let denied_perms =
-            self.apply_detached_permission_policy(&mut guard.pending_permissions, has_interactive);
-        let cancelled_elicits = self.apply_detached_elicitation_policy(
-            &mut guard.pending_elicitations,
-            has_form_client,
-            has_url_client,
+        state: &mut RouterState,
+    ) -> (Vec<PermissionPayload>, Vec<ElicitationPayload>) {
+        let denied_perms = state.pending_permissions.apply_detached_policy(
+            &state.clients,
+            is_permission_eligible,
+            |req_id, dur| spawn_permission_timeout(Arc::clone(self), req_id, dur),
+        );
+        let cancelled_elicits = state.pending_elicitations.apply_detached_policy(
+            &state.clients,
+            is_elicitation_eligible,
+            |req_id, dur| spawn_elicitation_timeout(Arc::clone(self), req_id, dur),
         );
         (denied_perms, cancelled_elicits)
     }
@@ -452,56 +434,21 @@ async fn broadcast_to_targets(
 fn remove_clients(guard: &mut RouterState, client_ids: &[ClientId]) {
     for &cid in client_ids {
         guard.clients.remove(&cid);
-        for entry in guard.pending_permissions.values_mut() {
-            entry.remove_client(cid);
-        }
-        for entry in guard.pending_elicitations.values_mut() {
-            entry.remove_client(cid);
-        }
+        guard.pending_permissions.remove_client(cid);
+        guard.pending_elicitations.remove_client(cid);
     }
 }
 
 fn resolve_detached_transitions(
-    denied_perms: Vec<PendingAcpPermission>,
-    cancelled_elicits: Vec<oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>>,
+    denied_perms: Vec<PermissionPayload>,
+    cancelled_elicits: Vec<ElicitationPayload>,
 ) {
-    for pending in denied_perms {
-        pending.respond(PermissionDecision::Deny);
+    for payload in denied_perms {
+        payload.pending.respond(PermissionDecision::Deny);
     }
-    for tx in cancelled_elicits {
-        _ = tx.send(Err(ElicitationError::Cancelled));
+    for payload in cancelled_elicits {
+        _ = payload.reply_tx.send(Err(ElicitationError::Cancelled));
     }
-}
-
-fn resolve_detached_after_broadcast(
-    policy: DetachedPermissionPolicy,
-    delivered_to: &HashSet<ClientId>,
-    timeout_task: &mut Option<JoinHandle<()>>,
-    spawn_timeout: impl FnOnce(Duration) -> JoinHandle<()>,
-) -> bool {
-    if !delivered_to.is_empty() {
-        return false;
-    }
-    match policy {
-        DetachedPermissionPolicy::Deny => true,
-        DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
-            if timeout_task.is_none() {
-                *timeout_task = Some(spawn_timeout(dur));
-            }
-            false
-        }
-        DetachedPermissionPolicy::ParkWithTimeout(_) => false,
-    }
-}
-
-fn collect_delivered_writers(
-    guard: &RouterState,
-    delivered_to: &HashSet<ClientId>,
-) -> Vec<OutboundWriter> {
-    delivered_to
-        .iter()
-        .filter_map(|cid| guard.clients.get(cid).map(|c| c.writer.clone()))
-        .collect()
 }
 
 async fn send_cancel_notifications(req_id: &str, writers: &[OutboundWriter], drop_on_full: bool) {

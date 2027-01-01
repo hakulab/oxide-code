@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use async_trait::async_trait;
 use futures_util::stream;
-use ox_acp::{AcpServerConfig, AcpSession};
+use ox_acp::{AcpSession, SessionHostConfig};
 use ox_core::agent::AgentConfig;
 use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
 use ox_core::config::{AttachmentsConfig, CompactionConfig};
@@ -37,9 +37,9 @@ async fn available_commands_update_emitted_across_lifecycle_and_plugin_restart()
     ]));
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store))
-        .with_plugin_lifecycle_rx(lifecycle_rx);
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
+    config.plugin_lifecycle_rx = Some(lifecycle_rx);
 
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
     let cwd = dir.path().to_path_buf();

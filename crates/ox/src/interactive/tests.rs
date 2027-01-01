@@ -627,6 +627,16 @@ impl ox_core::agent::PermissionHandler for AllowAllPermissionHandler {
     }
 }
 
+#[async_trait]
+impl ox_acp::SessionFactory for AcpSessionFactory {
+    async fn create_session(
+        &self,
+        req: ox_acp::AcpSessionRequest,
+    ) -> anyhow::Result<ox_acp::AcpSession> {
+        Self::create_session(self, req).await
+    }
+}
+
 struct AcpTestClient {
     tx: tokio::io::DuplexStream,
     rx: tokio::io::BufReader<tokio::io::DuplexStream>,
@@ -635,20 +645,15 @@ struct AcpTestClient {
 
 impl AcpTestClient {
     fn spawn(factory: AcpSessionFactory) -> Self {
-        let factory = Arc::new(factory);
         let (tx, server_rx) = tokio::io::duplex(16 * 1024);
         let (server_tx, client_rx) = tokio::io::duplex(16 * 1024);
-        let mut config = ox_acp::AcpServerConfig::new(1024);
+        let mut config = ox_acp::SessionHostConfig::stdio(1024);
         if let Some(store) = &factory.session_store {
-            config = config.with_session_store(Arc::clone(store));
+            config.session_store = Some(Arc::clone(store));
         }
-        let server = tokio::spawn(async move {
-            ox_acp::serve_stdio(server_rx, server_tx, config, move |req| {
-                let factory = Arc::clone(&factory);
-                async move { factory.create_session(req).await }
-            })
-            .await
-        });
+        let host = ox_acp::SessionHost::new(config, Arc::new(factory));
+        let server =
+            tokio::spawn(async move { host.serve_connection(server_rx, server_tx, None).await });
         Self {
             tx,
             rx: tokio::io::BufReader::new(client_rx),

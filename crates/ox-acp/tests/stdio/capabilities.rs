@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_acp::{AcpMcpServer, AcpServerConfig, AcpSession, AcpSessionRequest};
+use ox_acp::{AcpMcpServer, AcpSession, AcpSessionRequest, SessionHostConfig};
 use ox_core::agent::{ASK_USER_TOOL_NAME, AskUserTool, SessionMode};
 use ox_core::client::Wire;
 use ox_core::config::AttachmentsConfig;
@@ -274,8 +274,8 @@ async fn partial_capabilities_and_proxy_disabled_fallback_behave_cleanly() -> Re
     let seen_disabled_overrides_clone = Arc::clone(&seen_disabled_overrides);
     let seen_disabled_elicit_clone = Arc::clone(&seen_disabled_elicit);
     let cwd = dir.path().to_path_buf();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_proxy_client_capabilities(false);
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.proxy_client_capabilities = false;
     let mut disabled_harness = TestHarness::spawn_with_config(config, move |req| {
         *seen_disabled_overrides_clone.lock().expect("lock") =
             req.tool_overrides.iter().map(|t| t.spec().name).collect();

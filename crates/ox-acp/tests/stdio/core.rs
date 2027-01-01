@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use insta::assert_json_snapshot;
-use ox_acp::{AcpServerConfig, AcpSession, serve_stdio};
+use ox_acp::{AcpSession, SessionHost, SessionHostConfig};
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::client::{ClientError, ResponseEvent, StopReason, Wire};
 use ox_core::config::{AttachmentsConfig, CompactionConfig};
@@ -21,9 +21,9 @@ use tempfile::TempDir;
 use tokio::io::duplex;
 
 use super::support::{
-    BlockingTool, BlockingWire, ChannelWire, NotifyingBlockingWire, StubReadTool, TestHarness,
-    assert_session_id, compaction_wire, make_agent, permission_option_ids, redact_session_id,
-    redact_workdir, session_end_marker_hooks,
+    BlockingTool, BlockingWire, ChannelWire, FnSessionFactory, NotifyingBlockingWire, StubReadTool,
+    TestHarness, assert_session_id, compaction_wire, make_agent, permission_option_ids,
+    redact_session_id, redact_workdir, session_end_marker_hooks,
 };
 
 #[tokio::test]
@@ -1063,23 +1063,17 @@ async fn cancel_drains_session_end_hook_and_closed_stdout_exits_cleanly() -> Res
     let (mut client_tx, server_rx) = duplex(16 * 1024);
     let (server_tx, client_rx) = duplex(16 * 1024);
     let cwd = dir.path().to_path_buf();
-    let server_task = tokio::spawn(async move {
-        serve_stdio(
-            server_rx,
-            server_tx,
-            AcpServerConfig::new(AttachmentsConfig::default().max_bytes),
-            move |_| {
-                let cwd = cwd.clone();
-                async move {
-                    Ok(AcpSession::new(make_agent(
-                        Arc::new(ScriptedWire::from_turns([text_turn("ignored")])),
-                        cwd,
-                    )))
-                }
-            },
-        )
-        .await
-    });
+    let host = SessionHost::new(
+        SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes),
+        Arc::new(FnSessionFactory::new(move |_| {
+            Ok(AcpSession::new(make_agent(
+                Arc::new(ScriptedWire::from_turns([text_turn("ignored")])),
+                cwd.clone(),
+            )))
+        })),
+    );
+    let server_task =
+        tokio::spawn(async move { host.serve_connection(server_rx, server_tx, None).await });
     drop(client_rx);
     ox_jsonrpc::write_message(
         &mut client_tx,
