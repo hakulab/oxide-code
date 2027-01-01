@@ -2903,18 +2903,92 @@ fn gc_orphan_blobs_preserves_blobs_referenced_only_from_message_display() {
 }
 
 #[test]
-fn open_readonly_requires_migration_for_early_v2_database_and_reads_after_open() {
-    let dir = tempdir().expect("tempdir");
-    let db_path = dir.path().join("legacy-v2.sqlite");
-    seed_legacy_v2_db_without_display(&db_path);
+fn open_readonly_requires_migration_for_incomplete_v2_schema_and_reads_after_open() {
+    let cases = [
+        (
+            "sessions.cost_micros",
+            "ALTER TABLE sessions DROP COLUMN cost_micros;",
+        ),
+        (
+            "messages.display",
+            "ALTER TABLE messages DROP COLUMN display;",
+        ),
+        (
+            "compactions.read_files",
+            "ALTER TABLE compactions DROP COLUMN read_files;",
+        ),
+        ("file_snapshots", "DROP TABLE file_snapshots;"),
+    ];
 
-    let err = SessionStore::open_readonly(&db_path)
-        .expect_err("early v2 db without display column requires migration");
+    for (label, drop_ddl) in cases {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("incomplete-v2.sqlite");
+
+        let store = SessionStore::open(&db_path).expect("seed current v2 db");
+        store
+            .create_session("s1", "Session", TEST_MODEL, "/work")
+            .expect("create session");
+        store
+            .append_message("s1", &Message::user("hello"))
+            .expect("append message");
+        drop(store);
+
+        let conn = Connection::open(&db_path).expect("open sqlite directly");
+        conn.execute_batch(drop_ddl)
+            .unwrap_or_else(|err| panic!("{label}: apply drop DDL: {err}"));
+        drop(conn);
+
+        let err = SessionStore::open_readonly(&db_path)
+            .expect_err("incomplete v2 db must require migration");
+        assert!(
+            matches!(
+                err,
+                SessionError::SchemaMigrationRequired {
+                    version: CURRENT_SCHEMA_VERSION,
+                    required: CURRENT_SCHEMA_VERSION,
+                }
+            ),
+            "{label}: unexpected error: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("ox sessions list"),
+            "{label}: expected migration hint in error message: {err}"
+        );
+
+        drop(SessionStore::open(&db_path).expect("migrate incomplete v2 db"));
+
+        let ro = SessionStore::open_readonly(&db_path)
+            .unwrap_or_else(|err| panic!("{label}: open migrated v2 db readonly: {err}"));
+        let session = ro
+            .get_session("s1")
+            .expect("get_session")
+            .expect("migrated session exists");
+        assert_eq!(session.cost_micros, None, "{label}");
+        assert_eq!(
+            ro.load_messages("s1").expect("load_messages").len(),
+            1,
+            "{label}"
+        );
+        assert_eq!(
+            ro.list_file_snapshots("s1").expect("list_file_snapshots"),
+            Vec::new(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn open_readonly_requires_migration_for_v1_database_and_reads_after_open() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("legacy-v1.sqlite");
+    seed_legacy_v1_db(&db_path);
+
+    let err = SessionStore::open_readonly(&db_path).expect_err("v1 db requires migration");
     assert!(
         matches!(
             err,
             SessionError::SchemaMigrationRequired {
-                version: 2,
+                version: 1,
                 required: CURRENT_SCHEMA_VERSION,
             }
         ),
@@ -2925,55 +2999,37 @@ fn open_readonly_requires_migration_for_early_v2_database_and_reads_after_open()
         "expected migration hint in error message: {err}"
     );
 
-    drop(SessionStore::open(&db_path).expect("migrate early v2 db"));
+    drop(SessionStore::open(&db_path).expect("migrate v1 db"));
 
-    let ro = SessionStore::open_readonly(&db_path).expect("open migrated early v2 db readonly");
+    let ro = SessionStore::open_readonly(&db_path).expect("open migrated v1 db readonly");
     let session = ro
         .get_session("s1")
         .expect("get_session")
-        .expect("migrated session exists");
+        .expect("migrated v1 session exists");
     assert_eq!(session.cost_micros, None);
-    let loaded = ro.load_messages("s1").expect("load_messages");
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].message.display, None);
-    drop(ro);
+    assert_eq!(ro.load_messages("s1").expect("load_messages").len(), 2);
 
-    // Dropping file_snapshots on an otherwise-current v2 database also triggers migration check.
-    let conn = Connection::open(&db_path).expect("open sqlite directly");
-    conn.execute_batch("DROP TABLE file_snapshots;")
-        .expect("drop file_snapshots table");
-    drop(conn);
+    let latest = ro
+        .latest_compaction("s1")
+        .expect("latest_compaction")
+        .expect("compaction exists");
+    assert_eq!(latest.up_to_seq, 0);
+    assert_eq!(latest.summary, "Prior summary");
 
-    let missing_table_err = SessionStore::open_readonly(&db_path)
-        .expect_err("v2 db missing file_snapshots requires migration");
-    assert!(
-        matches!(
-            missing_table_err,
-            SessionError::SchemaMigrationRequired {
-                version: 2,
-                required: CURRENT_SCHEMA_VERSION,
-            }
-        ),
-        "unexpected error: {missing_table_err:?}"
-    );
-    drop(SessionStore::open(&db_path).expect("recreate file_snapshots via open"));
-    let ro = SessionStore::open_readonly(&db_path).expect("open readonly after recreating table");
-    assert_eq!(
-        ro.list_file_snapshots("s1")
-            .expect("list_file_snapshots after migration"),
-        Vec::new()
-    );
+    let active = ro.load_active_messages("s1").expect("load_active_messages");
+    assert_eq!(active.len(), 2);
+    assert_single_compaction_summary_wrapper(&active[0], "Prior summary");
 }
 
-fn seed_legacy_v2_db_without_display(db_path: &Path) {
-    let conn = rusqlite::Connection::open(db_path).expect("create db");
-    conn.execute_batch(&formatdoc! {r#"
+fn seed_legacy_v1_db(db_path: &Path) {
+    let conn = Connection::open(db_path).expect("create v1 db");
+    conn.execute_batch(indoc! {r#"
         CREATE TABLE sessions (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             model TEXT NOT NULL,
             working_dir TEXT NOT NULL,
-            parent_session_id TEXT,
+            parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
             forked_from_seq INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
@@ -2981,28 +3037,12 @@ fn seed_legacy_v2_db_without_display(db_path: &Path) {
         );
         CREATE TABLE messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
             seq INTEGER NOT NULL,
             role TEXT NOT NULL,
             content TEXT NOT NULL,
-            loaded_skills TEXT NOT NULL DEFAULT '[]',
             created_at INTEGER NOT NULL,
             UNIQUE (session_id, seq)
-        );
-        CREATE TABLE compactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            up_to_seq INTEGER NOT NULL,
-            summary TEXT NOT NULL,
-            trigger TEXT NOT NULL,
-            active_skills TEXT NOT NULL DEFAULT '[]',
-            archived_start_seq INTEGER,
-            archived_end_seq INTEGER,
-            active_skills_block TEXT,
-            subagent_outputs TEXT NOT NULL DEFAULT '[]',
-            modified_files TEXT NOT NULL DEFAULT '[]',
-            read_files TEXT NOT NULL DEFAULT '[]',
-            created_at INTEGER NOT NULL
         );
         CREATE TABLE blobs (
             sha256 TEXT PRIMARY KEY,
@@ -3011,29 +3051,37 @@ fn seed_legacy_v2_db_without_display(db_path: &Path) {
             data BLOB NOT NULL,
             created_at INTEGER NOT NULL
         );
-        CREATE TABLE file_snapshots (
+        CREATE TABLE compactions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            turn_seq INTEGER,
-            tool_call_id TEXT NOT NULL,
-            path TEXT NOT NULL,
-            existed INTEGER NOT NULL,
-            pre_blob_sha256 TEXT,
-            pre_size_bytes INTEGER,
-            pre_mode INTEGER,
-            oversized INTEGER NOT NULL DEFAULT 0,
-            post_sha256 TEXT NOT NULL,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            up_to_seq INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            trigger TEXT NOT NULL,
             created_at INTEGER NOT NULL
         );
-        INSERT INTO blobs (sha256, media_type, size_bytes, data, created_at)
-        VALUES ('deadbeef', 'image/png', 4, X'01020304', 1);
         INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-        VALUES ('s1', 'Legacy', '{TEST_MODEL}', '/work', 1, 1);
-        INSERT INTO messages (session_id, seq, role, content, loaded_skills, created_at)
-        VALUES ('s1', 0, 'user', '[{{"type":"text","text":"hello"}}]', '[]', 1);
-        PRAGMA user_version = 2;
+        VALUES ('s1', 'Legacy v1', 'test-model', '/work', 1000, 1000);
+        INSERT INTO messages (session_id, seq, role, content, created_at)
+        VALUES
+            ('s1', 0, 'user', '[{"type":"text","text":"older"}]', 1000),
+            ('s1', 1, 'user', '[{"type":"text","text":"newer"}]', 1001);
+        INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+        VALUES ('s1', 0, '<compaction-summary>Prior summary</compaction-summary>', 'manual', 1001);
+        PRAGMA user_version = 1;
     "#})
-        .expect("seed legacy v2 db");
+        .expect("seed v1 db");
+}
+
+fn assert_single_compaction_summary_wrapper(message: &Message, expected_body: &str) {
+    let ContentBlock::Text { text } = &message.content[0] else {
+        panic!("expected text compaction summary, got {message:?}");
+    };
+    assert!(text.contains(expected_body), "missing summary body: {text}");
+    assert_eq!(
+        text.matches("<compaction-summary>").count(),
+        1,
+        "legacy v1 compaction summary must not be double-wrapped: {text}"
+    );
 }
 
 #[test]
@@ -3453,117 +3501,6 @@ fn list_root_sessions_page_filters_before_limit_and_paginates_roots_only() {
 }
 
 #[test]
-fn open_readonly_requires_migration_for_v1_database_and_reads_after_open() {
-    let dir = tempdir().expect("tempdir");
-    let db_path = dir.path().join("legacy-v1.sqlite");
-    seed_legacy_v1_db_with_blob(&db_path);
-
-    let err = SessionStore::open_readonly(&db_path).expect_err("v1 db requires migration");
-    assert!(
-        matches!(
-            err,
-            SessionError::SchemaMigrationRequired {
-                version: 1,
-                required: CURRENT_SCHEMA_VERSION,
-            }
-        ),
-        "unexpected error: {err:?}"
-    );
-    assert!(
-        err.to_string().contains("ox sessions list"),
-        "expected migration hint in error message: {err}"
-    );
-
-    drop(SessionStore::open(&db_path).expect("migrate v1 db"));
-
-    let ro = SessionStore::open_readonly(&db_path).expect("open migrated v1 db readonly");
-    let session = ro
-        .get_session("s1")
-        .expect("get_session")
-        .expect("migrated v1 session exists");
-    assert_eq!(session.cost_micros, None);
-    assert_eq!(ro.load_messages("s1").expect("load_messages").len(), 2);
-
-    let latest = ro
-        .latest_compaction("s1")
-        .expect("latest_compaction")
-        .expect("compaction exists");
-    assert_eq!(latest.up_to_seq, 0);
-    assert_eq!(latest.summary, "Prior summary");
-
-    let active = ro.load_active_messages("s1").expect("load_active_messages");
-    assert_eq!(active.len(), 2);
-    assert_single_compaction_summary_wrapper(&active[0], "Prior summary");
-}
-
-fn seed_legacy_v1_db_with_blob(db_path: &Path) {
-    let conn = Connection::open(db_path).expect("create v1 db");
-    conn.execute_batch(indoc! {r#"
-        CREATE TABLE sessions (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            model TEXT NOT NULL,
-            working_dir TEXT NOT NULL,
-            parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-            forked_from_seq INTEGER,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            archived_at INTEGER
-        );
-        CREATE TABLE messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-            seq INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            UNIQUE (session_id, seq)
-        );
-        CREATE TABLE blobs (
-            sha256 TEXT PRIMARY KEY,
-            media_type TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            data BLOB NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        CREATE TABLE compactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-            up_to_seq INTEGER NOT NULL,
-            summary TEXT NOT NULL,
-            trigger TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-        VALUES ('s1', 'Legacy v1', 'test-model', '/work', 1000, 1000);
-        INSERT INTO blobs (sha256, media_type, size_bytes, data, created_at)
-        VALUES
-            ('ref-blob', 'image/png', 4, X'89504E47', 1000),
-            ('orphan-blob', 'image/png', 3, X'010203', 1000);
-        INSERT INTO messages (session_id, seq, role, content, created_at)
-        VALUES
-            ('s1', 0, 'user', '[{"type":"text","text":"older"}]', 1000),
-            ('s1', 1, 'user', '[{"type":"attachment","media_type":"image/png","source":{"kind":"blob_ref","sha256":"ref-blob","size_bytes":4}}]', 1001);
-        INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-        VALUES ('s1', 0, '<compaction-summary>Prior summary</compaction-summary>', 'manual', 1001);
-        PRAGMA user_version = 1;
-    "#})
-    .expect("seed v1 db");
-}
-
-fn assert_single_compaction_summary_wrapper(message: &Message, expected_body: &str) {
-    let ContentBlock::Text { text } = &message.content[0] else {
-        panic!("expected text compaction summary, got {message:?}");
-    };
-    assert!(text.contains(expected_body), "missing summary body: {text}");
-    assert_eq!(
-        text.matches("<compaction-summary>").count(),
-        1,
-        "legacy v1 compaction summary must not be double-wrapped: {text}"
-    );
-}
-
-#[test]
 fn add_session_cost_micros_saturates_at_i64_max() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
@@ -3717,50 +3654,6 @@ fn migrates_pre_archived_at_databases_and_supports_writes() {
             "v{user_version}"
         );
     }
-}
-
-#[test]
-fn open_readonly_requires_migration_for_pre_archived_at_database_and_reads_after_open() {
-    let dir = tempdir().expect("create tempdir");
-    let db_path = dir.path().join("sessions.db");
-    seed_pre_archived_at_db(&db_path, 2);
-
-    let err = SessionStore::open_readonly(&db_path)
-        .expect_err("pre-archived_at v2 db requires migration");
-    assert!(
-        matches!(
-            err,
-            SessionError::SchemaMigrationRequired {
-                version: 2,
-                required: CURRENT_SCHEMA_VERSION,
-            }
-        ),
-        "unexpected error: {err:?}"
-    );
-    assert!(
-        err.to_string().contains("ox sessions list"),
-        "expected migration hint in error message: {err}"
-    );
-
-    drop(SessionStore::open(&db_path).expect("migrate pre-archived_at db"));
-
-    let ro = SessionStore::open_readonly(&db_path).expect("open migrated pre-archived_at db");
-    let active = ro
-        .list_sessions(SessionArchiveFilter::Active)
-        .expect("list_sessions Active");
-    assert_eq!(active.len(), 2);
-    assert!(active.iter().all(|s| s.archived_at.is_none()));
-    assert_eq!(
-        ro.list_child_sessions("parent")
-            .expect("list_child_sessions")
-            .len(),
-        1
-    );
-    assert_eq!(
-        ro.archived_ancestor_id("child")
-            .expect("archived_ancestor_id"),
-        None
-    );
 }
 
 fn seed_pre_archived_at_db(db_path: &Path, user_version: u32) {

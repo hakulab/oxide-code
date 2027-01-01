@@ -39,6 +39,12 @@ const COMPACTION_V2_COLUMNS: &[ColumnUpgrade] = &[
     ("read_files", "TEXT NOT NULL DEFAULT '[]'"),
 ];
 
+const V2_TABLE_COLUMNS: &[(&str, &[ColumnUpgrade])] = &[
+    ("sessions", SESSION_V2_COLUMNS),
+    ("messages", MESSAGE_V2_COLUMNS),
+    ("compactions", COMPACTION_V2_COLUMNS),
+];
+
 const FRESH_V2_CORE_DDL: &str = indoc! {"
     CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
@@ -144,9 +150,9 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     if version == 0 {
         tx.execute_batch(FRESH_V2_CORE_DDL)?;
     } else {
-        ensure_table_columns(&tx, "sessions", SESSION_V2_COLUMNS)?;
-        ensure_table_columns(&tx, "messages", MESSAGE_V2_COLUMNS)?;
-        ensure_table_columns(&tx, "compactions", COMPACTION_V2_COLUMNS)?;
+        for &(table, columns) in V2_TABLE_COLUMNS {
+            ensure_table_columns(&tx, table, columns)?;
+        }
         if version < 2 {
             unwrap_v1_compaction_summaries(&tx)?;
         }
@@ -160,44 +166,14 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
 }
 
 pub(super) fn has_current_schema(conn: &Connection) -> Result<bool, SessionError> {
-    let session_cols = table_columns(conn, "sessions")?;
-    let message_cols = table_columns(conn, "messages")?;
-    let compaction_cols = table_columns(conn, "compactions")?;
-
-    Ok(SESSION_V2_COLUMNS
-        .iter()
-        .all(|&(col, _)| session_cols.contains(col))
-        && MESSAGE_V2_COLUMNS
-            .iter()
-            .all(|&(col, _)| message_cols.contains(col))
-        && COMPACTION_V2_COLUMNS
-            .iter()
-            .all(|&(col, _)| compaction_cols.contains(col))
-        && has_table(conn, "file_snapshots")?)
-}
-
-fn unwrap_compaction_summary_tags(summary: &str) -> Option<&str> {
-    summary
-        .trim()
-        .strip_prefix(SUMMARY_OPEN_TAG)
-        .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
-        .map(str::trim)
-}
-
-fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionError> {
-    let mut select = tx.prepare("SELECT id, summary FROM compactions")?;
-    let rows: Vec<(i64, String)> = select
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    drop(select);
-
-    let mut update = tx.prepare("UPDATE compactions SET summary = ?1 WHERE id = ?2")?;
-    for (id, summary) in rows {
-        if let Some(inner) = unwrap_compaction_summary_tags(&summary) {
-            update.execute(params![inner, id])?;
+    for &(table, columns) in V2_TABLE_COLUMNS {
+        let existing = table_columns(conn, table)?;
+        if !columns.iter().all(|&(col, _)| existing.contains(col)) {
+            return Ok(false);
         }
     }
-    Ok(())
+
+    has_table(conn, "file_snapshots")
 }
 
 fn ensure_table_columns(
@@ -216,6 +192,30 @@ fn ensure_table_columns(
     }
 
     Ok(())
+}
+
+fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionError> {
+    let mut select = tx.prepare("SELECT id, summary FROM compactions")?;
+    let rows: Vec<(i64, String)> = select
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    drop(select);
+
+    let mut update = tx.prepare("UPDATE compactions SET summary = ?1 WHERE id = ?2")?;
+    for (id, summary) in rows {
+        if let Some(inner) = unwrap_compaction_summary_tags(&summary) {
+            update.execute(params![inner, id])?;
+        }
+    }
+    Ok(())
+}
+
+fn unwrap_compaction_summary_tags(summary: &str) -> Option<&str> {
+    summary
+        .trim()
+        .strip_prefix(SUMMARY_OPEN_TAG)
+        .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
+        .map(str::trim)
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, SessionError> {

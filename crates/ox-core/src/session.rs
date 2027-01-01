@@ -71,11 +71,12 @@ pub enum SessionError {
         /// Highest schema version supported by this build.
         max_supported: u32,
     },
-    /// Database schema is older than or missing columns required by this build and cannot be
-    /// migrated in read-only mode.
+    /// Database schema is older than or missing columns or tables required by the current layout
+    /// and cannot be migrated in read-only mode.
     #[error(
-        "session database schema version {version} requires migration to version {required}, \
-         run a normal `ox` command (such as `ox sessions list`) first"
+        "session database schema requires migration to the current v{required} layout \
+         (found user_version {version}), run a normal `ox` command \
+         (such as `ox sessions list`) first"
     )]
     SchemaMigrationRequired {
         /// Schema version read from `PRAGMA user_version`.
@@ -1134,7 +1135,8 @@ impl SessionStore {
     }
 
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
-        load_active_history_conn(&self.conn, session_id)
+        let (active, latest) = load_active_history_with_compaction(&self.conn, session_id)?;
+        Ok((active, latest.is_some()))
     }
 }
 
@@ -1512,14 +1514,6 @@ fn sync_active_messages_tx(
     }
 
     Ok((latest_compaction, false))
-}
-
-fn load_active_history_conn(
-    conn: &Connection,
-    session_id: &str,
-) -> Result<(Vec<Message>, bool), SessionError> {
-    let (active, latest) = load_active_history_with_compaction(conn, session_id)?;
-    Ok((active, latest.is_some()))
 }
 
 fn load_active_history_with_compaction(

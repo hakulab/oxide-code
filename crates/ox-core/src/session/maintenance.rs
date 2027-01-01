@@ -317,6 +317,7 @@ fn find_orphan_blobs(
             collect_blob_refs(&blocks, &mut referenced);
         }
     }
+
     {
         let mut stmt = tx.prepare(indoc! {r#"
             SELECT session_id, display
@@ -340,6 +341,7 @@ fn find_orphan_blobs(
             }
         }
     }
+
     {
         let mut stmt = tx.prepare(indoc! {"
             SELECT session_id, pre_blob_sha256
