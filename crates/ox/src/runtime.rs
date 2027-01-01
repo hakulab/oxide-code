@@ -321,16 +321,6 @@ pub(crate) fn load_session_model_catalog(
     Ok(catalog)
 }
 
-pub(crate) fn resolve_reasoning_effort(
-    catalog: &ModelCatalog,
-    model_id: &str,
-    cli_effort: Option<ReasoningEffort>,
-    runtime_effort: Option<ReasoningEffort>,
-) -> Option<ReasoningEffort> {
-    let requested = cli_effort.or(runtime_effort)?;
-    catalog.clamp_reasoning_effort(model_id, Some(requested))
-}
-
 pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
     ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(CONFIG_FILENAME))
 }
@@ -749,8 +739,8 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, load_model_catalog,
-        resolve_provider, resolve_reasoning_effort, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, resolve_provider,
+        resolve_workdir,
     };
 
     #[test]
@@ -772,54 +762,6 @@ mod tests {
         let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
             .expect_err("nonexistent directory must fail");
         assert!(err.to_string().contains("does not exist"));
-    }
-
-    #[test]
-    fn resolve_reasoning_effort_prefers_cli_and_clamps_to_project_catalog() {
-        let project_dir = TempDir::new().expect("project tempdir");
-        let project_ox = project_dir.path().join(".ox");
-        std::fs::create_dir_all(&project_ox).expect("create .ox");
-        std::fs::write(
-            project_ox.join("models.toml"),
-            indoc! {r#"
-                [[models]]
-                id = "bounded-model"
-                provider_wire = "openai"
-                context_window = 64000
-                max_output_tokens = 4096
-                supports_reasoning = true
-                supported_efforts = ["low", "medium"]
-            "#},
-        )
-        .expect("write project models.toml");
-
-        let catalog =
-            load_model_catalog(None, Some(project_dir.path())).expect("load project catalog");
-        catalog
-            .validate_model_configs(&BTreeMap::new())
-            .expect("validate empty model configs");
-        assert_eq!(
-            resolve_reasoning_effort(&catalog, "bounded-model", None, None),
-            None
-        );
-        assert_eq!(
-            resolve_reasoning_effort(
-                &catalog,
-                "bounded-model",
-                None,
-                Some(ReasoningEffort::Xhigh),
-            ),
-            Some(ReasoningEffort::Medium)
-        );
-        assert_eq!(
-            resolve_reasoning_effort(
-                &catalog,
-                "bounded-model",
-                Some(ReasoningEffort::Low),
-                Some(ReasoningEffort::Xhigh),
-            ),
-            Some(ReasoningEffort::Low)
-        );
     }
 
     #[tokio::test]

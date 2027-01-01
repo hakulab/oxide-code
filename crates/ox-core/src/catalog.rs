@@ -1523,23 +1523,26 @@ mod tests {
             extends: Some("base-reasoning".to_owned()),
             context_window: Some(150_000),
             max_output_tokens: None,
-            reasoning_effort: Some(ReasoningEffort::Low),
+            reasoning_effort: Some(ReasoningEffort::Xhigh),
             pricing: Some(override_pricing),
         };
 
-        let overridden = catalog.resolve_metadata_for_config(&cfg, Some(ReasoningEffort::High));
+        let overridden = catalog.resolve_metadata_for_config(&cfg, Some(ReasoningEffort::Low));
         assert_eq!(overridden.display_name.as_deref(), Some("Base Reasoning"));
         assert_eq!(overridden.pricing, Some(override_pricing));
         assert_eq!(overridden.context_window, Some(150_000));
         assert_eq!(overridden.max_output_tokens, Some(32_768));
-        assert_eq!(overridden.reasoning_effort, Some(ReasoningEffort::Medium));
+        assert_eq!(overridden.reasoning_effort, Some(ReasoningEffort::Low));
         assert_eq!(
             overridden.catalog_model.as_ref().map(|m| m.id.as_str()),
             Some("base-reasoning")
         );
 
         let fallback_effort = catalog.resolve_metadata_for_config(&cfg, None);
-        assert_eq!(fallback_effort.reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(
+            fallback_effort.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
 
         let uncataloged_cfg = ModelConfig {
             provider: "local".to_owned(),
@@ -1551,12 +1554,17 @@ mod tests {
             pricing: None,
         };
         let uncataloged = catalog.resolve_metadata_for_config(&uncataloged_cfg, None);
-        assert_eq!(uncataloged.display_name, None);
-        assert_eq!(uncataloged.pricing, None);
-        assert_eq!(uncataloged.context_window, Some(64_000));
-        assert_eq!(uncataloged.max_output_tokens, Some(4_096));
-        assert_eq!(uncataloged.reasoning_effort, Some(ReasoningEffort::High));
-        assert_eq!(uncataloged.catalog_model, None);
+        assert_eq!(
+            uncataloged,
+            ResolvedModelMetadata {
+                display_name: None,
+                pricing: None,
+                context_window: Some(64_000),
+                max_output_tokens: Some(4_096),
+                reasoning_effort: Some(ReasoningEffort::High),
+                catalog_model: None,
+            }
+        );
     }
 
     #[test]
