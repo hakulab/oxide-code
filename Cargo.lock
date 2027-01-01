@@ -2116,6 +2116,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.28",
  "tokio",
+ "tokio-util",
  "toml",
  "tracing",
 ]
