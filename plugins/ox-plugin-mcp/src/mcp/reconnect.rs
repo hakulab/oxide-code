@@ -362,9 +362,9 @@ fn analyze_streamable_http_error(err: &StreamableHttpError<reqwest::Error>) -> M
         },
         StreamableHttpError::Client(reqwest_err) => analyze_reqwest_error(reqwest_err),
         StreamableHttpError::Io(io_err) => {
-            let (is_tls, is_proxy, _) = scan_source_chain(Some(io_err));
+            let (is_tls, is_proxy, io_retry) = scan_source_chain(Some(io_err));
             McpErrorAnalysis {
-                retry: classify_io_error(io_err),
+                retry: io_retry.unwrap_or(RetryDecision::FailFast),
                 is_tls,
                 is_proxy,
                 http_status: None,

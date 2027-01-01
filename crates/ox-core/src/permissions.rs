@@ -379,7 +379,7 @@ async fn run_permission_stage(
     }
     let perm_input = build_permission_hook_input(ctx, request, stage);
     ctx.hooks
-        .evaluate_permission_cancellable(&perm_input, Some(stage), ctx.cancel)
+        .evaluate_permission(&perm_input, Some(stage), ctx.cancel)
         .await
 }
 

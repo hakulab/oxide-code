@@ -400,11 +400,20 @@ struct SecondarySegment {
 
 struct RenderedSegment {
     style: Style,
-    semantic_bg: Option<Color>,
+    accent_style: Option<Style>,
     override_style: Option<Style>,
     ansi_spans: Vec<StyledSpan>,
     secondary: Option<SecondarySegment>,
     is_plain: bool,
+}
+
+impl RenderedSegment {
+    const fn semantic_bg(&self) -> Option<Color> {
+        match self.accent_style {
+            Some(style) => style.fg,
+            None => None,
+        }
+    }
 }
 
 enum ContextUsage {
@@ -665,10 +674,11 @@ fn render_text_segment(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
+    context_ascii_prefix: &str,
 ) -> Option<(String, Option<String>, RenderedSegment)> {
     let override_style = resolved_segment_override(segment, theme);
     let mut compact_label = None;
-    let (label, default_style, ansi_spans, semantic_bg, is_plain) = match &segment.kind {
+    let (label, default_style, ansi_spans, accent_style, is_plain) = match &segment.kind {
         StatusSegmentKind::Model => {
             let mut style = Style::default().add_effect(Effects::BOLD);
             if let Some(fg) = theme.border_focused.fg.or(theme.status_bar.fg) {
@@ -678,7 +688,7 @@ fn render_text_segment(
                 ctx.model_display.to_owned(),
                 style,
                 Vec::new(),
-                theme.selected.bg,
+                theme.selected.bg.map(|bg| Style::default().fg(bg)),
                 false,
             )
         }
@@ -693,7 +703,7 @@ fn render_text_segment(
             } else {
                 base
             };
-            (label, style, Vec::new(), accent.and_then(|s| s.fg), false)
+            (label, style, Vec::new(), accent, false)
         }
 
         StatusSegmentKind::Dir => {
@@ -707,17 +717,17 @@ fn render_text_segment(
             let spans = if has_explicit_color(override_style) {
                 Vec::new()
             } else {
-                formatted.into_styled_spans(theme, None)
+                formatted.into_styled_spans(theme)
             };
             (label, theme.success, spans, None, false)
         }
 
         StatusSegmentKind::Context => {
             let usage = resolve_context_usage(config.context_thresholds, ctx, theme);
-            let label = format_context_label(&usage, ctx, "Ctx: ");
+            let label = format_context_label(&usage, ctx, context_ascii_prefix);
             match usage {
                 ContextUsage::Percent { tier_style, .. } => {
-                    (label, tier_style, Vec::new(), tier_style.fg, false)
+                    (label, tier_style, Vec::new(), Some(tier_style), false)
                 }
                 ContextUsage::Tokens(_) => (label, theme.status_bar, Vec::new(), None, false),
             }
@@ -730,14 +740,14 @@ fn render_text_segment(
         }
 
         StatusSegmentKind::Expanded => {
-            let (label, style, semantic_bg, plain) =
+            let (label, style, accent_style, plain) =
                 render_text_expanded(config.expanded, ctx, theme)?;
-            (label, style, Vec::new(), semantic_bg, plain)
+            (label, style, Vec::new(), accent_style, plain)
         }
 
         StatusSegmentKind::Status => {
             let (label, style) = render_text_status(ctx.status, theme)?;
-            (label, style, Vec::new(), style.fg, false)
+            (label, style, Vec::new(), Some(style), false)
         }
 
         StatusSegmentKind::Command(cmd) => {
@@ -763,7 +773,7 @@ fn render_text_segment(
         compact_label,
         RenderedSegment {
             style,
-            semantic_bg,
+            accent_style,
             override_style,
             ansi_spans,
             secondary,
@@ -776,7 +786,7 @@ fn render_text_expanded(
     config: ExpandedConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Option<(String, Style, Option<Color>, bool)> {
+) -> Option<(String, Style, Option<Style>, bool)> {
     match ctx.transcript_view {
         TranscriptViewMode::Normal => {
             let label = format_view_hint(config, ctx)?;
@@ -786,7 +796,7 @@ fn render_text_expanded(
         TranscriptViewMode::Focus => Some((
             "FOCUS".to_owned(),
             theme.border_focused,
-            theme.border_focused.fg,
+            Some(theme.border_focused),
             false,
         )),
     }
@@ -916,16 +926,11 @@ impl FormattedGit {
         label
     }
 
-    fn into_styled_spans(self, theme: &ResolvedTheme, bg: Option<Color>) -> Vec<StyledSpan> {
-        let with_bg = |style: Style| match bg {
-            Some(color) => style.bg(color),
-            None => style,
-        };
-        let space_style = with_bg(Style::default());
+    fn into_styled_spans(self, theme: &ResolvedTheme) -> Vec<StyledSpan> {
         let mut spans = Vec::with_capacity(self.parts.len() * 2);
         for part in self.parts {
             if part.leading_space {
-                spans.push(StyledSpan::styled(" ", space_style));
+                spans.push(StyledSpan::styled(" ", Style::default()));
             }
             let style = match part.kind {
                 GitPartKind::Branch => theme.success,
@@ -933,7 +938,7 @@ impl FormattedGit {
                 GitPartKind::Changes => theme.tool_running,
                 GitPartKind::AheadBehind => theme.border_focused,
             };
-            spans.push(StyledSpan::styled(part.text, with_bg(style)));
+            spans.push(StyledSpan::styled(part.text, style));
         }
         spans
     }

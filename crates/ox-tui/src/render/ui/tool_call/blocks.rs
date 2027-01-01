@@ -563,11 +563,11 @@ fn render_diff_hunks(
     let total_lines: usize = hunks.iter().map(|h| h.lines.len()).sum();
     let tail_start = (inline_bounded && total_lines > INLINE_MAX_BODY_LINES)
         .then(|| total_lines - INLINE_TAIL_LINES);
+    let max_lines = max_lines.filter(|_| tail_start.is_none());
 
     let mut global_idx = 0usize;
     let mut emitted = 0usize;
     let mut last_emitted_hunk: Option<usize> = None;
-    let mut active_hunk: Option<usize> = None;
     let mut highlighter = clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
@@ -575,8 +575,7 @@ fn render_diff_hunks(
             let include = tail_start
                 .is_none_or(|start| global_idx < INLINE_HEAD_LINES || global_idx >= start);
             if include {
-                if tail_start.is_none()
-                    && let Some(limit) = max_lines
+                if let Some(limit) = max_lines
                     && out.len() >= limit
                 {
                     return total_lines.saturating_sub(emitted);
@@ -585,17 +584,15 @@ fn render_diff_hunks(
                     && tail_start != Some(global_idx)
                 {
                     push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
-                    if tail_start.is_none()
-                        && let Some(limit) = max_lines
+                    if let Some(limit) = max_lines
                         && out.len() >= limit
                     {
                         return total_lines.saturating_sub(emitted);
                     }
                 }
-                if active_hunk != Some(hunk_idx) {
+                if last_emitted_hunk != Some(hunk_idx) {
                     highlighter =
                         clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
-                    active_hunk = Some(hunk_idx);
                 }
                 push_diff_line(
                     out,

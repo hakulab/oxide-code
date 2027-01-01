@@ -327,7 +327,7 @@ impl HookRunner {
     /// matches `stage`. The flag records whether a classifier ran, even if it returned no
     /// decision. When `cancel` fires, terminates any active command-hook process group, sends
     /// `$/cancelRequest` to any active plugin hook, and aborts cleanly without a warning.
-    pub(crate) async fn evaluate_permission_cancellable(
+    pub(crate) async fn evaluate_permission(
         &self,
         input: &HookInput,
         stage: Option<PermissionHookStage>,

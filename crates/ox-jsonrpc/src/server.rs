@@ -343,14 +343,19 @@ impl RequestKey {
     }
 }
 
+#[derive(Debug, Default)]
+struct InFlightState {
+    entries: HashMap<RequestKey, (u64, CancellationToken)>,
+    next_generation: u64,
+}
+
 /// Generation-guarded registry of in-flight JSON-RPC requests keyed by wire ID.
 ///
 /// Tracks active [`CancellationToken`]s for `$/cancelRequest` routing without letting a finishing
 /// older request evict a newer request that reused the same ID.
 #[derive(Debug, Default, Clone)]
 pub struct InFlightRequests {
-    entries: Arc<StdMutex<HashMap<RequestKey, (u64, CancellationToken)>>>,
-    next_generation: Arc<AtomicU64>,
+    state: Arc<StdMutex<InFlightState>>,
 }
 
 impl InFlightRequests {
@@ -367,10 +372,12 @@ impl InFlightRequests {
     #[must_use]
     pub fn track(&self, id: &Value, cancel: CancellationToken) -> Option<InFlightGuard> {
         let key = RequestKey::from_value(id)?;
-        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-        _ = lock_unpoisoned(&self.entries).insert(key.clone(), (generation, cancel));
+        let mut state = lock_unpoisoned(&self.state);
+        let generation = state.next_generation;
+        state.next_generation = state.next_generation.wrapping_add(1);
+        _ = state.entries.insert(key.clone(), (generation, cancel));
         Some(InFlightGuard {
-            entries: Arc::clone(&self.entries),
+            state: Arc::clone(&self.state),
             key,
             generation,
         })
@@ -381,7 +388,8 @@ impl InFlightRequests {
         let Some(key) = RequestKey::from_value(id) else {
             return false;
         };
-        let token = lock_unpoisoned(&self.entries)
+        let token = lock_unpoisoned(&self.state)
+            .entries
             .get(&key)
             .map(|(_, token)| token.clone());
         let Some(token) = token else {
@@ -403,19 +411,20 @@ impl InFlightRequests {
 /// drop.
 #[derive(Debug)]
 pub struct InFlightGuard {
-    entries: Arc<StdMutex<HashMap<RequestKey, (u64, CancellationToken)>>>,
+    state: Arc<StdMutex<InFlightState>>,
     key: RequestKey,
     generation: u64,
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        let mut map = lock_unpoisoned(&self.entries);
-        if map
+        let mut state = lock_unpoisoned(&self.state);
+        if state
+            .entries
             .get(&self.key)
             .is_some_and(|(entry_gen, _)| *entry_gen == self.generation)
         {
-            _ = map.remove(&self.key);
+            _ = state.entries.remove(&self.key);
         }
     }
 }
@@ -724,8 +733,8 @@ mod tests {
     use tokio::io::{AsyncWriteExt as _, BufReader};
 
     use super::{
-        ConcurrentAction, DispatchAction, serve_ndjson, serve_ndjson_bidirectional,
-        serve_ndjson_concurrent,
+        ConcurrentAction, DispatchAction, InFlightRequests, serve_ndjson,
+        serve_ndjson_bidirectional, serve_ndjson_concurrent,
     };
     use crate::{
         CANCEL_REQUEST_METHOD, Notification, PARSE_ERROR, REQUEST_CANCELLED, Request, Response,
@@ -1604,5 +1613,54 @@ mod tests {
     async fn read_response<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Response {
         let line = read_line(reader).await.expect("read").expect("line");
         serde_json::from_str(&line).expect("parse response")
+    }
+
+    #[test]
+    fn in_flight_requests_tracks_ids_handles_invalid_inputs_and_guards_generations() {
+        let in_flight = InFlightRequests::new();
+
+        // Non-integer/non-string IDs are ignored by track and cancel_id.
+        for unsupported in [Value::Null, json!(true), json!(1.5), json!({}), json!([])] {
+            assert!(
+                in_flight
+                    .track(&unsupported, tokio_util::sync::CancellationToken::new())
+                    .is_none(),
+                "unsupported id {unsupported} should not be tracked"
+            );
+            assert!(!in_flight.cancel_id(&unsupported));
+        }
+
+        // Unknown IDs and malformed cancel params return false.
+        assert!(!in_flight.cancel_id(&json!(99)));
+        assert!(!in_flight.cancel_from_params(json!({ "wrong": 99 })));
+        assert!(!in_flight.cancel_from_params(Value::Null));
+
+        // Negative i64 IDs are tracked and cancelled via cancel_from_params.
+        let signed_token = tokio_util::sync::CancellationToken::new();
+        let signed_guard = in_flight
+            .track(&json!(-7), signed_token.clone())
+            .expect("negative i64 id should be tracked");
+        assert!(in_flight.cancel_from_params(json!({ "id": -7 })));
+        assert!(signed_token.is_cancelled());
+        drop(signed_guard);
+        assert!(!in_flight.cancel_id(&json!(-7)));
+
+        // Dropping an older guard does not evict a newer request that reused the same ID.
+        let first_token = tokio_util::sync::CancellationToken::new();
+        let second_token = tokio_util::sync::CancellationToken::new();
+        let first_guard = in_flight
+            .track(&json!("req-1"), first_token.clone())
+            .expect("first string id");
+        let second_guard = in_flight
+            .track(&json!("req-1"), second_token.clone())
+            .expect("reused string id");
+
+        drop(first_guard);
+        assert!(in_flight.cancel_id(&json!("req-1")));
+        assert!(!first_token.is_cancelled());
+        assert!(second_token.is_cancelled());
+
+        drop(second_guard);
+        assert!(!in_flight.cancel_id(&json!("req-1")));
     }
 }

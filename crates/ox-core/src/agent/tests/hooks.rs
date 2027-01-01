@@ -469,7 +469,7 @@ async fn pre_compact_hook_returns_compaction_guidance() {
     .with_hooks(compact_hooks);
     let session_id = agent.runtime.session_id();
     assert_eq!(
-        super::super::compaction::run_pre_compact_hooks_inner(
+        super::super::compaction::run_pre_compact_hooks(
             &agent.runtime.hooks,
             &agent.runtime.tool_ctx.cwd,
             agent.runtime.tool_ctx.trusted,

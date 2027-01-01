@@ -809,7 +809,7 @@ async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
 
     for (label, hooks, expected) in cases {
         let actual = HookRunner::new(hooks)
-            .evaluate_permission_cancellable(&input, input.permission_stage, None)
+            .evaluate_permission(&input, input.permission_stage, None)
             .await
             .0;
         match expected {
@@ -906,7 +906,7 @@ async fn runner_plugin_permission_request_outcomes() {
 
         let outcome = HookRunner::new(Vec::new())
             .with_plugins(plugins)
-            .evaluate_permission_cancellable(&input, input.permission_stage, None)
+            .evaluate_permission(&input, input.permission_stage, None)
             .await
             .0;
 
@@ -1195,7 +1195,7 @@ fn runner_emits_structured_tracing_events_by_severity() {
             )]);
             assert_eq!(
                 deny_runner
-                    .evaluate_permission_cancellable(&perm, perm.permission_stage, None)
+                    .evaluate_permission(&perm, perm.permission_stage, None)
                     .await
                     .0
                     .map(|o| o.decision),
@@ -1445,9 +1445,7 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
 
     let dir = tempdir().unwrap();
     let input = HookInput::permission_request(dir.path(), "mcp__docs__search", json!({}), None);
-    let (decision, matched) = sub_runner
-        .evaluate_permission_cancellable(&input, None, None)
-        .await;
+    let (decision, matched) = sub_runner.evaluate_permission(&input, None, None).await;
     assert!(decision.is_none());
     assert!(!matched);
 

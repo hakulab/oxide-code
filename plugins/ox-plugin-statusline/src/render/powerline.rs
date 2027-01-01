@@ -39,7 +39,8 @@ pub(super) fn render_powerline_bar(
         ctx,
         layout,
         |segment| {
-            let (label, compact_label, payload) = render_text_segment(segment, config, ctx, theme)?;
+            let (label, compact_label, payload) =
+                render_text_segment(segment, config, ctx, theme, "Ctx: ")?;
             let base_overhead = if payload.is_plain { 1 } else { 3 };
             let secondary_overhead = payload
                 .secondary
@@ -179,7 +180,7 @@ fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -
         .payload
         .override_style
         .and_then(|s| s.bg)
-        .or(slot.payload.semantic_bg)
+        .or_else(|| slot.payload.semantic_bg())
         .or(theme.border.fg)
     {
         pill = pill.bg(bg);
@@ -213,7 +214,7 @@ fn resolve_powerline_content_style(
     };
     let explicit_foreground = payload.override_style.is_some_and(|s| s.fg.is_some());
     let custom_background =
-        payload.override_style.is_some_and(|s| s.bg.is_some()) || payload.semantic_bg.is_some();
+        payload.override_style.is_some_and(|s| s.bg.is_some()) || payload.semantic_bg().is_some();
     if !explicit_foreground && let Some(bg) = pill_style.bg {
         let preferred = if custom_background {
             theme.selected.fg

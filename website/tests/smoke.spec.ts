@@ -10,8 +10,15 @@ test.describe('oxide-code docs smoke tests', () => {
 
     const heroVideo = page.locator('video.hero-demo');
     await expect(heroVideo).toBeVisible();
+    await expect(heroVideo).not.toHaveAttribute('autoplay', /.*/);
     await expect(heroVideo).toHaveAttribute('poster', '/assets/demo/ox-demo-poster.webp');
     await expect(heroVideo.locator('source')).toHaveAttribute('src', '/assets/demo/ox-demo.mp4');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await expect(heroVideo).toBeVisible();
+    expect(await heroVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     const mp4Response = await page.request.get('/assets/demo/ox-demo.mp4');
     expect(mp4Response.status()).toBe(200);

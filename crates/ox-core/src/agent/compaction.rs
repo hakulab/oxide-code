@@ -422,7 +422,7 @@ async fn run_compaction(
     focus: Option<&str>,
 ) -> Result<CompactOutput, CompactionError> {
     let session_id = runtime.session_id();
-    let hook_guidance = run_pre_compact_hooks_inner(
+    let hook_guidance = run_pre_compact_hooks(
         &runtime.hooks,
         &runtime.tool_ctx.cwd,
         runtime.tool_ctx.trusted,
@@ -462,7 +462,7 @@ fn refresh_system_prompt(
     }
 }
 
-pub(super) async fn run_pre_compact_hooks_inner(
+pub(super) async fn run_pre_compact_hooks(
     hooks: &HookRunner,
     cwd: &Path,
     trusted: Option<bool>,

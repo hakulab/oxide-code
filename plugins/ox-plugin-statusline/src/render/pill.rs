@@ -98,7 +98,8 @@ fn render_pill_segment(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> Option<(String, Option<String>, PillPayload)> {
-    let (raw_label, compact_label, rendered) = render_text_segment(segment, config, ctx, theme)?;
+    let (raw_label, compact_label, mut rendered) =
+        render_text_segment(segment, config, ctx, theme, "")?;
     let label = format_pill_label(&segment.kind, raw_label, ctx);
 
     let (default_bg, default_style) = if rendered.is_plain {
@@ -110,10 +111,10 @@ fn render_pill_segment(
             true,
             transparent_bar_style(theme),
         )
-    } else if let Some(bg) = rendered.semantic_bg {
+    } else if let Some(accent) = rendered.accent_style {
         let bold = matches!(segment.kind, StatusSegmentKind::Mode)
             && ctx.session_mode == Some(SessionMode::Yolo);
-        pill_body_style(Some(bg), theme.selected.fg, bold, rendered.style)
+        pill_body_style(accent.fg, theme.selected.fg, bold, accent)
     } else {
         neutral_pill_style(theme)
     };
@@ -129,6 +130,14 @@ fn render_pill_segment(
         }
         None => (default_bg, default_style),
     };
+
+    if matches!(segment.kind, StatusSegmentKind::Git)
+        && let Some(bg) = pill_bg
+    {
+        for span in &mut rendered.ansi_spans {
+            span.style = span.style.bg(bg);
+        }
+    }
 
     let secondary = rendered.secondary.map(|sec| {
         let (sec_bg, sec_style) = neutral_pill_style(theme);
@@ -156,10 +165,6 @@ fn render_pill_segment(
 
 fn format_pill_label(kind: &StatusSegmentKind, label: String, ctx: &RenderContext<'_>) -> String {
     match kind {
-        StatusSegmentKind::Context if ctx.ascii => label
-            .strip_prefix("Ctx: ")
-            .map(str::to_owned)
-            .unwrap_or(label),
         StatusSegmentKind::Status if !ctx.ascii => match ctx.status {
             ParsedStatus::Thinking => format!("◌ {label}"),
             ParsedStatus::Streaming => format!("▸ {label}"),
