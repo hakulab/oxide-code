@@ -149,20 +149,15 @@ fn parse_payload<T: DeserializeOwned>(
     stop_reason: Option<&str>,
     label: &str,
 ) -> Result<T> {
-    let options = LlmJsonOptions {
-        strict_truncation: is_max_tokens(stop_reason),
-    };
-    parse_llm_json_with_options(raw, options).map_err(|err| match err {
-        LlmJsonError::Empty => format_empty_failure(label, stop_reason),
-        LlmJsonError::ThinkingOnly => format_thinking_only_failure(label, raw, stop_reason),
-        LlmJsonError::NoValidJson { cleaned } => {
-            format_parse_failure(label, raw, &cleaned, stop_reason)
+    parse_llm_json_with_options(raw, LlmJsonOptions::for_stop_reason(stop_reason)).map_err(|err| {
+        match err {
+            LlmJsonError::Empty => format_empty_failure(label, stop_reason),
+            LlmJsonError::ThinkingOnly => format_thinking_only_failure(label, raw, stop_reason),
+            LlmJsonError::NoValidJson { cleaned } => {
+                format_parse_failure(label, raw, &cleaned, stop_reason)
+            }
         }
     })
-}
-
-fn is_max_tokens(stop_reason: Option<&str>) -> bool {
-    stop_reason.is_some_and(|reason| reason.trim().eq_ignore_ascii_case("max_tokens"))
 }
 
 fn trim_non_empty(value: Option<String>) -> Option<String> {

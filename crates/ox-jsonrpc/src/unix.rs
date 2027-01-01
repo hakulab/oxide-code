@@ -100,6 +100,13 @@ pub fn lock_path_for(socket_path: &Path) -> PathBuf {
 /// Returns `io::ErrorKind::AddrInUse` if another live listener holds the companion lock, and
 /// `io::ErrorKind::AlreadyExists` if `path` is a non-socket file.
 pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, SocketGuard)> {
+    bind_private_unix_listener_with_hook(path, |_| {})
+}
+
+fn bind_private_unix_listener_with_hook(
+    path: &Path,
+    mut on_lock_opened: impl FnMut(&Path),
+) -> io::Result<(UnixListener, SocketGuard)> {
     if let Some(parent) = socket_parent_dir(path) {
         if parent != Path::new(".") {
             DirBuilder::new()
@@ -121,30 +128,27 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
             .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
             .open(&lock_path)?;
 
+        on_lock_opened(&lock_path);
+
         match candidate.try_lock() {
             Ok(()) => {}
 
             Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    format!("Unix socket is already in use: {}", path.display()),
-                ));
+                if lock_path_matches_fd(&lock_path, &candidate)? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!("Unix socket is already in use: {}", path.display()),
+                    ));
+                }
+                continue;
             }
 
             Err(TryLockError::Error(err)) => return Err(err),
         }
 
         let candidate = LockGuard(candidate);
-        let fd_meta = candidate.0.metadata()?;
-        match std::fs::symlink_metadata(&lock_path) {
-            Ok(path_meta)
-                if path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino() =>
-            {
-                break candidate;
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
+        if lock_path_matches_fd(&lock_path, &candidate.0)? {
+            break candidate;
         }
     };
     lock_file.0.set_permissions(Permissions::from_mode(0o600))?;
@@ -227,6 +231,15 @@ fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn lock_path_matches_fd(lock_path: &Path, file: &File) -> io::Result<bool> {
+    let fd_meta = file.metadata()?;
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(path_meta) => Ok(path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// Connects to the Unix domain socket at `path` and verifies that the peer belongs to the current
@@ -721,6 +734,36 @@ mod tests {
         let file_err = bind_private_unix_listener(&file_sock)
             .expect_err("regular file parent directory must be rejected");
         assert_eq!(file_err.kind(), ErrorKind::AlreadyExists);
+    }
+
+    #[tokio::test]
+    async fn bind_private_unix_listener_retries_when_contended_lock_is_unlinked() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("race.sock");
+        let lock_path = lock_path_for(&sock_path);
+
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("create lock");
+        held.try_lock().expect("lock");
+
+        // Unlink the held lock file right after `open` and before `try_lock`, forcing the first
+        // iteration to observe `WouldBlock` on an unlinked inode and retry on a fresh inode.
+        let mut attempts = 0usize;
+        let (_listener, _guard) = super::bind_private_unix_listener_with_hook(&sock_path, |lp| {
+            attempts += 1;
+            if attempts == 1 {
+                std::fs::remove_file(lp).expect("unlink lock between open and try_lock");
+            }
+        })
+        .expect("bind should retry after contended lock is unlinked");
+
+        assert_eq!(attempts, 2, "must hit WouldBlock once and succeed on retry");
+        drop(held);
     }
 
     #[test]

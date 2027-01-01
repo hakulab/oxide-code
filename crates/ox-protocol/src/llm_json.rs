@@ -43,6 +43,18 @@ pub struct LlmJsonOptions {
     pub strict_truncation: bool,
 }
 
+impl LlmJsonOptions {
+    /// Builds options from a completion's `stop_reason`, enabling `strict_truncation` when
+    /// `stop_reason` is `"max_tokens"` (trimmed, case-insensitive).
+    #[must_use]
+    pub fn for_stop_reason(stop_reason: Option<&str>) -> Self {
+        Self {
+            strict_truncation: stop_reason
+                .is_some_and(|reason| reason.trim().eq_ignore_ascii_case("max_tokens")),
+        }
+    }
+}
+
 /// Parses a JSON value `T` from an LLM response wrapped in thinking tags, Markdown fences, or
 /// surrounding prose.
 pub fn parse_llm_json<T: DeserializeOwned>(raw: &str) -> Result<T, LlmJsonError> {

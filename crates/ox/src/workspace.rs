@@ -1099,6 +1099,10 @@ mod tests {
         Arc<ox_core::plugin::PluginClient>,
     ) {
         let updated_dyn_manifest = PluginManifest {
+            capabilities: ox_core::plugin::PluginCapabilities {
+                dynamic_prompt_sections: true,
+                ..ox_core::plugin::PluginCapabilities::default()
+            },
             tools: vec![ToolSpec {
                 name: "dyn_tool".to_owned(),
                 description: "Dynamically refreshed tool".to_owned(),

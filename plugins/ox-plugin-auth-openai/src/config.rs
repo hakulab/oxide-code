@@ -111,6 +111,13 @@ impl PluginConfig {
                 "`client_id` must not be empty".to_owned(),
             ));
         }
+        if let Some(account_id) = &self.account_id
+            && account_id.trim().is_empty()
+        {
+            return Err(ConfigError::InvalidField(
+                "`account_id` must not be empty".to_owned(),
+            ));
+        }
         if !self.callback_path.starts_with('/') {
             return Err(ConfigError::InvalidField(
                 "`callback_path` must start with `/`".to_owned(),
@@ -248,6 +255,14 @@ mod tests {
             ..PluginConfig::default()
         };
         assert!(bad_path.validate().is_err());
+
+        for blank in ["", "   \t\n"] {
+            let bad_account = PluginConfig {
+                account_id: Some(blank.to_owned()),
+                ..PluginConfig::default()
+            };
+            assert!(bad_account.validate().is_err());
+        }
     }
 
     #[test]

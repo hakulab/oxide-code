@@ -487,6 +487,51 @@ async fn invoke_command_updates_cached_manifest_when_output_carries_manifest() {
 }
 
 #[tokio::test]
+async fn manifest_refresh_renegotiates_protocol_and_rejects_incompatible_version() {
+    let mut refreshed_ok = test_manifest("mcp");
+    refreshed_ok.capabilities.cancellation = true;
+    refreshed_ok.capabilities.service_restart = true;
+
+    let mut refreshed_bad = test_manifest("mcp");
+    refreshed_bad.protocol_version = Some(999);
+
+    let client = ScriptedPlugin::new(test_manifest("mcp"))
+        .on_request("command/invoke", move |params| {
+            let arg = params["args"].as_str().unwrap_or_default();
+            let manifest = if arg == "bad" {
+                refreshed_bad.clone()
+            } else {
+                refreshed_ok.clone()
+            };
+            ScriptedReply::Result(json!({
+                "content": "ok",
+                "mode": "markdown",
+                "manifest": manifest,
+            }))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    assert!(!client.negotiated_protocol().capabilities.cancellation);
+
+    _ = client
+        .invoke_command("mcp", "good", &PluginCommandContext::default(), None)
+        .await
+        .expect("compatible manifest refresh should succeed");
+    assert!(client.negotiated_protocol().capabilities.cancellation);
+    assert!(client.negotiated_protocol().capabilities.service_restart);
+
+    let err = client
+        .invoke_command("mcp", "bad", &PluginCommandContext::default(), None)
+        .await
+        .expect_err("incompatible protocol version must fail");
+    assert!(matches!(err, PluginError::IncompatibleProtocol(_)));
+    assert_eq!(client.manifest().protocol_version, Some(PROTOCOL_VERSION));
+    assert!(client.negotiated_protocol().capabilities.cancellation);
+}
+
+#[tokio::test]
 async fn invoke_command_forwards_session_context_render_and_opaque_view() {
     let expected_view = json!({
         "title": "Usage Stats",

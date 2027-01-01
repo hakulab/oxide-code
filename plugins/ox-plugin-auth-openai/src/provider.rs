@@ -7,7 +7,7 @@ use ox_protocol::plugin::{
     AuthResolveResult, AuthStatusResult, ProviderWireHints,
 };
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{ConfigError, ORIGINATOR, PluginConfig, build_http_client, plugin_user_agent};
@@ -68,8 +68,9 @@ pub(crate) struct AuthProvider {
 
 impl AuthProvider {
     /// Validates `config`, constructs the hardened HTTP client, and initializes the token store.
-    pub(crate) fn new(config: PluginConfig) -> Result<Self, ProviderError> {
+    pub(crate) fn new(mut config: PluginConfig) -> Result<Self, ProviderError> {
         config.validate()?;
+        config.account_id = config.account_id.map(|id| id.trim().to_owned());
         let store_path = config.resolve_store_path()?;
         let http_client = build_http_client()?;
         Ok(Self {
@@ -105,11 +106,7 @@ impl AuthProvider {
             None
         };
 
-        let _refresh_guard = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            guard = self.refresh_lock.lock() => guard,
-        };
+        let _refresh_guard = self.lock_refresh(cancel).await?;
 
         let now = unix_now_secs();
         let rejected_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
@@ -295,8 +292,8 @@ impl AuthProvider {
         let stored = build_stored_token(&self.config, token_resp)?;
         let key = account_key(params.account.as_deref());
         {
-            let _refresh_guard = self.refresh_lock.lock().await;
-            self.store.save(&key, stored.clone()).await?;
+            let _refresh_guard = self.lock_refresh(cancel).await?;
+            self.store.save(&key, stored.clone(), cancel).await?;
         }
 
         let account_label =
@@ -364,9 +361,13 @@ impl AuthProvider {
     pub(crate) async fn status(
         &self,
         params: &AuthAccountParams,
+        cancel: &CancellationToken,
     ) -> Result<AuthStatusResult, ProviderError> {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
         let key = account_key(params.account.as_deref());
-        let Some(token) = self.store.load(&key).await? else {
+        let Some(token) = self.store.load(&key, cancel).await? else {
             return Ok(AuthStatusResult {
                 authenticated: false,
                 account_id: None,
@@ -408,11 +409,15 @@ impl AuthProvider {
     pub(crate) async fn logout(
         &self,
         params: &AuthAccountParams,
+        cancel: &CancellationToken,
     ) -> Result<AuthLogoutResult, ProviderError> {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
         let key = account_key(params.account.as_deref());
         let removed = {
-            let _refresh_guard = self.refresh_lock.lock().await;
-            self.store.delete(&key).await?
+            let _refresh_guard = self.lock_refresh(cancel).await?;
+            self.store.delete(&key, cancel).await?
         };
         let message = if removed {
             "Signed out of OpenAI."
@@ -423,6 +428,17 @@ impl AuthProvider {
             logged_out: removed,
             message: Some(message.to_owned()),
         })
+    }
+
+    async fn lock_refresh(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<MutexGuard<'_, ()>, ProviderError> {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(ProviderError::Cancelled),
+            guard = self.refresh_lock.lock() => Ok(guard),
+        }
     }
 
     fn build_resolve_result(&self, token: &StoredToken) -> AuthResolveResult {
@@ -661,6 +677,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
+        let cancel = CancellationToken::new();
         let near_expiry = unix_now_secs() + 60;
         store
             .save(
@@ -672,6 +689,7 @@ mod tests {
                     &server.uri(),
                     "acct_1",
                 ),
+                &cancel,
             )
             .await
             .expect("save");
@@ -685,13 +703,13 @@ mod tests {
         .expect("provider");
 
         let resolved = provider
-            .resolve(&resolve_params(false, None), &CancellationToken::new())
+            .resolve(&resolve_params(false, None), &cancel)
             .await
             .expect("proactive refresh");
         assert_eq!(resolved.token.as_deref(), Some("refreshed-access"));
 
         let persisted = store
-            .load("default")
+            .load("default", &cancel)
             .await
             .expect("load")
             .expect("token persisted");
@@ -712,6 +730,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
+        let cancel = CancellationToken::new();
         store
             .save(
                 "default",
@@ -722,6 +741,7 @@ mod tests {
                     &server.uri(),
                     "acct_500",
                 ),
+                &cancel,
             )
             .await
             .expect("save");
@@ -735,12 +755,16 @@ mod tests {
         .expect("provider");
 
         let err = provider
-            .resolve(&resolve_params(false, None), &CancellationToken::new())
+            .resolve(&resolve_params(false, None), &cancel)
             .await
             .expect_err("500 should fail");
         assert!(matches!(err, ProviderError::OAuth(_)));
         assert!(
-            store.load("default").await.expect("load").is_some(),
+            store
+                .load("default", &cancel)
+                .await
+                .expect("load")
+                .is_some(),
             "transient 500 must not delete stored credentials"
         );
     }
@@ -750,6 +774,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
+        let cancel = CancellationToken::new();
         let provider = AuthProvider::new(PluginConfig {
             issuer: "https://auth.openai.com".to_owned(),
             store_path: Some(store_path),
@@ -768,11 +793,12 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_no_refresh",
                 ),
+                &cancel,
             )
             .await
             .expect("save");
         let resolved = provider
-            .resolve(&resolve_params(false, None), &CancellationToken::new())
+            .resolve(&resolve_params(false, None), &cancel)
             .await
             .expect("valid non-refreshable token should resolve");
         assert_eq!(resolved.token.as_deref(), Some("short-lived"));
@@ -788,18 +814,16 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_expired",
                 ),
+                &cancel,
             )
             .await
             .expect("save expired");
         let err = provider
-            .resolve(
-                &resolve_params(false, Some("expired")),
-                &CancellationToken::new(),
-            )
+            .resolve(&resolve_params(false, Some("expired")), &cancel)
             .await
             .expect_err("expired non-refreshable token must fail");
         assert!(matches!(err, ProviderError::AuthRequired(_)));
-        assert_eq!(store.load("expired").await.expect("load"), None);
+        assert_eq!(store.load("expired", &cancel).await.expect("load"), None);
     }
 
     #[tokio::test]
@@ -823,6 +847,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
+        let cancel = CancellationToken::new();
         store
             .save(
                 "default",
@@ -833,6 +858,7 @@ mod tests {
                     &server.uri(),
                     "acct_conc",
                 ),
+                &cancel,
             )
             .await
             .expect("save");
@@ -848,13 +874,12 @@ mod tests {
         );
 
         let initial = provider
-            .resolve(&resolve_params(false, None), &CancellationToken::new())
+            .resolve(&resolve_params(false, None), &cancel)
             .await
             .expect("initial resolve");
         assert_eq!(initial.token.as_deref(), Some("initial-tok"));
 
         let params = resolve_params(true, None);
-        let cancel = CancellationToken::new();
         let (r1, r2) = tokio::join!(
             provider.resolve(&params, &cancel),
             provider.resolve(&params, &cancel),
@@ -868,15 +893,16 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
+        let cancel = CancellationToken::new();
         let provider = AuthProvider::new(PluginConfig {
-            account_id: Some("acct_override".to_owned()),
+            account_id: Some("  acct_override  ".to_owned()),
             store_path: Some(store_path),
             ..PluginConfig::default()
         })
         .expect("provider");
 
         let empty = provider
-            .status(&AuthAccountParams::default())
+            .status(&AuthAccountParams::default(), &cancel)
             .await
             .expect("empty status");
         assert!(!empty.authenticated);
@@ -891,14 +917,18 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_work",
                 ),
+                &cancel,
             )
             .await
             .expect("save work");
         let work_status = provider
-            .status(&AuthAccountParams {
-                provider: None,
-                account: Some("work".to_owned()),
-            })
+            .status(
+                &AuthAccountParams {
+                    provider: None,
+                    account: Some("work".to_owned()),
+                },
+                &cancel,
+            )
             .await
             .expect("work status");
         assert!(work_status.authenticated);
@@ -920,14 +950,18 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_dead",
                 ),
+                &cancel,
             )
             .await
             .expect("save dead");
         let dead_status = provider
-            .status(&AuthAccountParams {
-                provider: None,
-                account: Some("dead".to_owned()),
-            })
+            .status(
+                &AuthAccountParams {
+                    provider: None,
+                    account: Some("dead".to_owned()),
+                },
+                &cancel,
+            )
             .await
             .expect("dead status");
         assert!(!dead_status.authenticated);
@@ -953,6 +987,7 @@ mod tests {
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
 
+        let cancel = CancellationToken::new();
         let initial = stored_token(
             "token-v1",
             Some("refresh-v1"),
@@ -960,7 +995,10 @@ mod tests {
             &server.uri(),
             "acct_peer",
         );
-        store.save("default", initial.clone()).await.expect("save");
+        store
+            .save("default", initial.clone(), &cancel)
+            .await
+            .expect("save");
 
         let provider = Arc::new(
             AuthProvider::new(PluginConfig {
@@ -971,7 +1009,6 @@ mod tests {
             })
             .expect("provider"),
         );
-        let cancel = CancellationToken::new();
 
         let first = provider
             .resolve(&resolve_params(false, None), &cancel)
@@ -1045,6 +1082,7 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_a",
                 ),
+                &cancel,
             )
             .await
             .expect("save account a");
@@ -1070,6 +1108,7 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_b",
                 ),
+                &cancel,
             )
             .await
             .expect("save account b");
@@ -1110,6 +1149,7 @@ mod tests {
                     "https://auth.openai.com",
                     "acct_a",
                 ),
+                &cancel,
             )
             .await
             .expect("save account a");
@@ -1121,7 +1161,7 @@ mod tests {
         assert_eq!(resolved.token.as_deref(), Some("token-account-a"));
 
         let logout = provider_b
-            .logout(&AuthAccountParams::default())
+            .logout(&AuthAccountParams::default(), &cancel)
             .await
             .expect("logout");
         assert!(logout.logged_out);
@@ -1162,6 +1202,7 @@ mod tests {
         let provider_a = AuthProvider::new(config.clone()).expect("provider a");
         let provider_b = AuthProvider::new(config).expect("provider b");
 
+        let cancel = CancellationToken::new();
         provider_a
             .store
             .save(
@@ -1173,12 +1214,12 @@ mod tests {
                     &server.uri(),
                     "acct_cross",
                 ),
+                &cancel,
             )
             .await
             .expect("save");
 
         let params = resolve_params(true, None);
-        let cancel = CancellationToken::new();
         let (r1, r2) = tokio::join!(
             provider_a.resolve(&params, &cancel),
             provider_b.resolve(&params, &cancel),
@@ -1485,6 +1526,7 @@ mod tests {
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
 
+        let cancel = CancellationToken::new();
         let expired = stored_token(
             &make_jwt("acct_revoked", "user@example.com", "plus"),
             Some("revoked-refresh"),
@@ -1492,7 +1534,10 @@ mod tests {
             &server.uri(),
             "acct_revoked",
         );
-        store.save("default", expired).await.expect("save expired");
+        store
+            .save("default", expired, &cancel)
+            .await
+            .expect("save expired");
 
         let provider = AuthProvider::new(PluginConfig {
             issuer: server.uri(),
@@ -1503,13 +1548,13 @@ mod tests {
         .expect("provider");
 
         let err = provider
-            .resolve(&resolve_params(false, None), &CancellationToken::new())
+            .resolve(&resolve_params(false, None), &cancel)
             .await
             .expect_err("invalid_grant must return AuthRequired");
         assert!(matches!(err, ProviderError::AuthRequired(_)));
         assert_eq!(
             store
-                .load("default")
+                .load("default", &cancel)
                 .await
                 .expect("load after invalid_grant"),
             None,
@@ -1592,6 +1637,68 @@ mod tests {
             .expect("cancelled resolve timed out")
             .expect("join resolve")
             .expect_err("cancelled resolve must return error");
+        assert!(matches!(err, ProviderError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn status_honors_cancellation_while_waiting_on_store_lock() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let store = TokenStore::new(store_path.clone());
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: "https://auth.openai.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
+
+        let _store_held = store
+            .lock(&CancellationToken::new())
+            .await
+            .expect("hold store lock");
+
+        let cancel = CancellationToken::new();
+        let params = AuthAccountParams::default();
+        let mut status_fut = Box::pin(provider.status(&params, &cancel));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            status_fut.as_mut().poll(&mut cx).is_pending(),
+            "status should park while store lock is held"
+        );
+
+        cancel.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(2), status_fut)
+            .await
+            .expect("cancelled status timed out")
+            .expect_err("cancelled status must fail");
+        assert!(matches!(err, ProviderError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn logout_honors_cancellation_while_waiting_on_refresh_lock() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: "https://auth.openai.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
+
+        let _refresh_held = provider.refresh_lock.lock().await;
+        let cancel = CancellationToken::new();
+        let params = AuthAccountParams::default();
+        let mut logout_fut = Box::pin(provider.logout(&params, &cancel));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            logout_fut.as_mut().poll(&mut cx).is_pending(),
+            "logout should park while refresh_lock is held"
+        );
+
+        cancel.cancel();
+        let err = logout_fut.await.expect_err("cancelled logout must fail");
         assert!(matches!(err, ProviderError::Cancelled));
     }
 }

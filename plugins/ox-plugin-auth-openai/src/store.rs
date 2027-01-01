@@ -210,23 +210,33 @@ impl TokenStore {
     }
 
     /// Loads the stored token for `key` under an exclusive lock.
-    pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
-        let cancel = CancellationToken::new();
-        let guard = self.lock(&cancel).await?;
+    pub(crate) async fn load(
+        &self,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<StoredToken>, TokenStoreError> {
+        let guard = self.lock(cancel).await?;
         guard.get(key)
     }
 
     /// Persists `token` under `key` with an exclusive lock and atomic `0600` write.
-    pub(crate) async fn save(&self, key: &str, token: StoredToken) -> Result<(), TokenStoreError> {
-        let cancel = CancellationToken::new();
-        let guard = self.lock(&cancel).await?;
+    pub(crate) async fn save(
+        &self,
+        key: &str,
+        token: StoredToken,
+        cancel: &CancellationToken,
+    ) -> Result<(), TokenStoreError> {
+        let guard = self.lock(cancel).await?;
         guard.set(key.to_owned(), token)
     }
 
     /// Removes any stored token for `key` under an exclusive lock.
-    pub(crate) async fn delete(&self, key: &str) -> Result<bool, TokenStoreError> {
-        let cancel = CancellationToken::new();
-        let guard = self.lock(&cancel).await?;
+    pub(crate) async fn delete(
+        &self,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, TokenStoreError> {
+        let guard = self.lock(cancel).await?;
         guard.remove(key)
     }
 }
@@ -312,17 +322,24 @@ mod tests {
         let store = TokenStore::new(path.clone());
         let token = sample_token();
 
-        store.save("default", token.clone()).await.expect("save");
+        let cancel = CancellationToken::new();
+        store
+            .save("default", token.clone(), &cancel)
+            .await
+            .expect("save");
 
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "token store file must have 0600 permissions");
 
-        let loaded = store.load("default").await.expect("load");
+        let loaded = store.load("default", &cancel).await.expect("load");
         assert_eq!(loaded, Some(token));
 
-        assert!(store.delete("default").await.expect("delete"));
+        assert!(store.delete("default", &cancel).await.expect("delete"));
         assert_eq!(
-            store.load("default").await.expect("load after delete"),
+            store
+                .load("default", &cancel)
+                .await
+                .expect("load after delete"),
             None
         );
     }
@@ -333,10 +350,14 @@ mod tests {
         let path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(path);
         let token = sample_token();
+        let cancel = CancellationToken::new();
 
         assert_eq!(store.read_unlocked("default").expect("missing file"), None);
 
-        store.save("default", token.clone()).await.expect("save");
+        store
+            .save("default", token.clone(), &cancel)
+            .await
+            .expect("save");
         assert_eq!(store.read_unlocked("other").expect("missing key"), None);
 
         let _guard = store

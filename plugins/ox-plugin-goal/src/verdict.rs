@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use anyhow::{Result, bail};
 use indoc::{formatdoc, indoc};
 use ox_protocol::budget::truncate_chars_with_marker;
-use ox_protocol::llm_json::{LlmJsonError, parse_llm_json};
+use ox_protocol::llm_json::{LlmJsonError, LlmJsonOptions, parse_llm_json_with_options};
 use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
 use ox_protocol::prompt::neutralize_delimiter_tags;
 use serde::de::{Deserializer, Error as _};
@@ -141,8 +141,14 @@ where
 }
 
 /// Parses a [`GoalVerdict`] from raw JSON, markdown-fenced JSON, or prose containing a JSON object.
-pub fn parse_verdict(raw: &str) -> Result<GoalVerdict> {
-    match parse_llm_json::<GoalVerdict>(raw) {
+///
+/// When `stop_reason` is `"max_tokens"` (trimmed, case-insensitive), enables strict truncation
+/// mode so truncated prose or decoy JSON fragments are rejected.
+pub fn parse_verdict(raw: &str, stop_reason: Option<&str>) -> Result<GoalVerdict> {
+    match parse_llm_json_with_options::<GoalVerdict>(
+        raw,
+        LlmJsonOptions::for_stop_reason(stop_reason),
+    ) {
         Ok(verdict) => Ok(normalize_verdict(verdict)),
         Err(LlmJsonError::Empty) => bail!("verifier returned an empty response"),
         Err(LlmJsonError::ThinkingOnly) => {
@@ -394,7 +400,7 @@ mod tests {
         ];
 
         for (raw, expected) in cases {
-            assert_eq!(parse_verdict(raw).expect("parse verdict"), expected);
+            assert_eq!(parse_verdict(raw, None).expect("parse verdict"), expected);
         }
     }
 
@@ -407,7 +413,7 @@ mod tests {
             {"verdict": "continue", "reason": "Clippy still warns.", "next_step": "Run cargo clippy and fix warnings."}
             ```
         "#};
-        let parsed = parse_verdict(fenced).expect("parse fenced");
+        let parsed = parse_verdict(fenced, None).expect("parse fenced");
         assert_eq!(parsed.verdict, VerdictKind::Continue);
         assert_eq!(
             parsed.effective_next_step(),
@@ -420,12 +426,12 @@ mod tests {
             ~~~
         "#};
         assert_eq!(
-            parse_verdict(tilde).expect("parse tilde").verdict,
+            parse_verdict(tilde, None).expect("parse tilde").verdict,
             VerdictKind::Completed
         );
 
         let prose = r#"Earlier example {"verdict": "completed"} was hypothetical. Final: {"verdict": "blocked", "reason": "Needs token"}."#;
-        let inline = parse_verdict(prose).expect("parse inline prose");
+        let inline = parse_verdict(prose, None).expect("parse inline prose");
         assert_eq!(inline.verdict, VerdictKind::Blocked);
         assert_eq!(inline.reason, "Needs token");
     }
@@ -441,8 +447,38 @@ mod tests {
             r#"{"reason": "missing verdict"}"#,
             r#"{"verdict": 123}"#,
         ] {
-            assert!(parse_verdict(raw).is_err(), "expected error for `{raw}`");
+            assert!(
+                parse_verdict(raw, None).is_err(),
+                "expected error for `{raw}`"
+            );
         }
+    }
+
+    #[test]
+    fn max_tokens_enforces_strict_truncation() {
+        let direct = r#"{"verdict": "completed", "reason": "All checks passed."}"#;
+        assert_eq!(
+            parse_verdict(direct, Some("max_tokens"))
+                .expect("direct complete JSON should succeed")
+                .verdict,
+            VerdictKind::Completed
+        );
+
+        let prose_with_decoy = r#"Considering example {"verdict": "completed", "reason": "ok"} before final verdict..."#;
+        assert_eq!(
+            parse_verdict(prose_with_decoy, None)
+                .expect("non-truncated prose JSON should parse")
+                .verdict,
+            VerdictKind::Completed
+        );
+        assert!(
+            parse_verdict(prose_with_decoy, Some("max_tokens")).is_err(),
+            "max_tokens must reject prose-embedded decoy JSON"
+        );
+        assert!(
+            parse_verdict(prose_with_decoy, Some(" MAX_TOKENS ")).is_err(),
+            "stop_reason check must be trimmed and case-insensitive"
+        );
     }
 
     #[test]
