@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result, bail};
@@ -278,6 +279,7 @@ struct SessionAssembly {
     skills: Arc<SkillRegistry>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
     session_mode: Arc<RwLock<SessionMode>>,
+    max_parallel_tool_calls: Arc<AtomicUsize>,
     permission_handler: Arc<dyn PermissionHandler>,
     subagent_permission_handler: Arc<dyn PermissionHandler>,
     model_resolver: Arc<dyn ModelResolver>,
@@ -422,6 +424,9 @@ impl AcpSessionBuilder<'_> {
             skills,
             profiles,
             session_mode,
+            max_parallel_tool_calls: Agent::new_max_parallel_tool_calls_handle(
+                agent_cfg.max_parallel_tool_calls,
+            ),
             permission_handler: req.permission_handler,
             subagent_permission_handler: req.subagent_permission_handler,
             model_resolver,
@@ -440,26 +445,13 @@ impl AcpSessionBuilder<'_> {
             default_target.catalog_model,
         );
 
-        let plugin_refresher =
-            self.ws
-                .acp_session_plugin_refresher(AcpSessionPluginRefresherInputs {
-                    session_id: req.session_id.clone(),
-                    workdir: assembly.workdir,
-                    trust: assembly.trust,
-                    skills: assembly.skills,
-                    profiles: assembly.profiles,
-                    session_mode: assembly.session_mode,
-                    permission_handler: Arc::clone(&assembly.subagent_permission_handler),
-                    model_resolver: assembly.model_resolver,
-                    mailbox: Some(assembly.mailbox),
-                    team: Some(Arc::clone(&assembly.team)),
-                    session_store: self.options.session_store.cloned(),
-                    host_callbacks: host_callbacks.clone(),
-                    clients: self.plugins.clients.clone(),
-                    cached_sections: prompt_sections_by_plugin,
-                    session_overlay,
-                    explicit_system: self.options.explicit_system.map(str::to_owned),
-                });
+        let plugin_refresher = self.build_session_plugin_refresher(
+            &req.session_id,
+            &assembly,
+            &host_callbacks,
+            prompt_sections_by_plugin,
+            session_overlay,
+        );
 
         Ok(self.wrap_acp_session(WrapSessionInputs {
             agent,
@@ -681,6 +673,7 @@ impl AcpSessionBuilder<'_> {
                 max_turns: agent_cfg.max_turns,
                 max_stop_blocks: agent_cfg.max_stop_blocks,
                 max_parallel_tool_calls: agent_cfg.max_parallel_tool_calls,
+                max_parallel_tool_calls_handle: Some(Arc::clone(&assembly.max_parallel_tool_calls)),
                 trusted: Some(is_trusted),
                 hooks: &self.plugins.hook_runner,
                 model_resolver: Arc::clone(&assembly.model_resolver),
@@ -736,7 +729,37 @@ impl AcpSessionBuilder<'_> {
                 attachment_resolver,
             })
             .with_session_mode_handle(Arc::clone(&assembly.session_mode))
+            .with_max_parallel_tool_calls_handle(Arc::clone(&assembly.max_parallel_tool_calls))
             .with_permission_handler(Arc::clone(&assembly.permission_handler))
+    }
+
+    fn build_session_plugin_refresher(
+        &self,
+        session_id: &str,
+        assembly: &SessionAssembly,
+        host_callbacks: &SessionCallbackSet,
+        cached_sections: BTreeMap<String, Vec<PromptSection>>,
+        session_overlay: SessionToolOverlay,
+    ) -> AcpSessionPluginRefresher {
+        self.ws
+            .acp_session_plugin_refresher(AcpSessionPluginRefresherInputs {
+                session_id: session_id.to_owned(),
+                workdir: assembly.workdir.clone(),
+                trust: assembly.trust,
+                skills: Arc::clone(&assembly.skills),
+                profiles: Arc::clone(&assembly.profiles),
+                session_mode: Arc::clone(&assembly.session_mode),
+                permission_handler: Arc::clone(&assembly.subagent_permission_handler),
+                model_resolver: Arc::clone(&assembly.model_resolver),
+                mailbox: Some(Arc::clone(&assembly.mailbox)),
+                team: Some(Arc::clone(&assembly.team)),
+                session_store: self.options.session_store.cloned(),
+                host_callbacks: host_callbacks.clone(),
+                clients: self.plugins.clients.clone(),
+                cached_sections,
+                session_overlay,
+                explicit_system: self.options.explicit_system.map(str::to_owned),
+            })
     }
 
     fn wrap_acp_session(&self, inputs: WrapSessionInputs) -> AcpSession {

@@ -37,6 +37,40 @@ pub use self::sandbox::{LinuxSandboxBackend, SandboxConfig};
 pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =
     "Model switching is unavailable in this session";
 
+/// Canonical string representation for unbounded parallel tool concurrency.
+pub const CONCURRENCY_UNLIMITED: &str = "unlimited";
+
+/// Default preset limits advertised for runtime parallel tool concurrency controls.
+pub const CONCURRENCY_PRESETS: &[usize] = &[1, 2, 4, 8, 16];
+
+/// Parses a runtime parallel tool concurrency value (`"unlimited"` or a positive integer).
+pub fn parse_max_parallel_tool_calls(raw: &str) -> Result<Option<usize>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "invalid concurrency value: expected a positive integer or `{CONCURRENCY_UNLIMITED}`"
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case(CONCURRENCY_UNLIMITED) {
+        return Ok(None);
+    }
+    match trimmed.parse::<std::num::NonZeroUsize>() {
+        Ok(limit) => Ok(Some(limit.get())),
+        Err(_) => Err(format!(
+            "invalid concurrency value `{trimmed}`: expected a positive integer (>= 1) or `{CONCURRENCY_UNLIMITED}`"
+        )),
+    }
+}
+
+/// Formats an optional parallel tool concurrency limit (`None` as `"unlimited"`).
+#[must_use]
+pub fn format_max_parallel_tool_calls(limit: Option<usize>) -> String {
+    match limit {
+        Some(n) => n.max(1).to_string(),
+        None => CONCURRENCY_UNLIMITED.to_owned(),
+    }
+}
+
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -624,5 +658,33 @@ mod tests {
                 .contains("max_parallel_tool_calls must be at least 1"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn parse_and_format_max_parallel_tool_calls_cover_valid_and_invalid_inputs() {
+        assert_eq!(parse_max_parallel_tool_calls("unlimited"), Ok(None));
+        assert_eq!(parse_max_parallel_tool_calls("  UNLIMITED  "), Ok(None));
+        assert_eq!(parse_max_parallel_tool_calls("1"), Ok(Some(1)));
+        assert_eq!(parse_max_parallel_tool_calls(" 4 "), Ok(Some(4)));
+        assert_eq!(parse_max_parallel_tool_calls("16"), Ok(Some(16)));
+
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "-1",
+            "abc",
+            "2.5",
+            "999999999999999999999999999999",
+        ] {
+            assert!(
+                parse_max_parallel_tool_calls(invalid).is_err(),
+                "expected `{invalid}` to be rejected"
+            );
+        }
+
+        assert_eq!(format_max_parallel_tool_calls(None), CONCURRENCY_UNLIMITED);
+        assert_eq!(format_max_parallel_tool_calls(Some(0)), "1");
+        assert_eq!(format_max_parallel_tool_calls(Some(4)), "4");
     }
 }

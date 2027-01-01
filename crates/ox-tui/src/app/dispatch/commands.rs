@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use ox_core::client::{ReasoningEffort, format_reasoning_effort_unsupported};
-use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
+use ox_core::config::{MODEL_SWITCHING_UNAVAILABLE_MESSAGE, format_max_parallel_tool_calls};
 use ox_core::context::format_context_breakdown_markdown;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
@@ -15,8 +15,8 @@ use crate::app::{
     MODEL_SWITCH_NOTICE_KEY, OverlayKind, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
-    CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, LocalEffect, MouseCaptureCmd,
-    PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, ConcurrencyCmd, DiffPaneCmd, HistoryCmd, LocalEffect,
+    MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
@@ -135,6 +135,8 @@ impl App {
             CommandEffect::Effort(level) => {
                 self.guard_writable(|this| this.apply_effort_command(level))
             }
+
+            CommandEffect::Concurrency(cmd) => self.apply_concurrency_command(cmd),
 
             CommandEffect::SetSessionMode(mode) => {
                 self.guard_writable(|this| this.request_session_mode(mode))
@@ -671,6 +673,19 @@ impl App {
         );
     }
 
+    fn apply_concurrency_command(&mut self, cmd: ConcurrencyCmd) -> Option<AppAction> {
+        match cmd {
+            ConcurrencyCmd::Show => {
+                let formatted = format_max_parallel_tool_calls(self.max_parallel_tool_calls());
+                self.push_system_message(format!("Parallel tool concurrency: {formatted}"));
+                None
+            }
+            ConcurrencyCmd::Set(limit) => {
+                self.guard_writable(|_| Some(AppAction::SetMaxParallelToolCalls(limit)))
+            }
+        }
+    }
+
     pub(super) fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {
         if mode == SessionMode::Auto && !self.active_session().meta.has_permission_classifier {
             self.notify_auto_mode_requires_classifier();
@@ -726,6 +741,7 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
         | CommandEffect::Recap
         | CommandEffect::Model(_)
         | CommandEffect::Effort(_)
+        | CommandEffect::Concurrency(_)
         | CommandEffect::SetSessionMode(_)
         | CommandEffect::InvokePluginCommand { .. } => false,
     }

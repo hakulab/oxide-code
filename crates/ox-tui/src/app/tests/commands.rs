@@ -2412,3 +2412,76 @@ fn skill_command_submits_compact_display_content() {
         }])
     );
 }
+
+#[test]
+fn concurrency_command_shows_value_sets_action_and_respects_read_only() {
+    let mut app = test_app().with_max_parallel_tool_calls(Some(4));
+    app.set_input("/concurrency".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Parallel tool concurrency: 4".into()
+        ))
+    );
+
+    app.set_input("/concurrency unlimited".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMaxParallelToolCalls(None))
+    );
+
+    app.set_input("/concurrency 8".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMaxParallelToolCalls(Some(8)))
+    );
+
+    let mut ro = test_app()
+        .with_read_only(true)
+        .with_max_parallel_tool_calls(None);
+    ro.set_input("/concurrency".into());
+    assert_eq!(ro.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        ro.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Parallel tool concurrency: unlimited".into()
+        ))
+    );
+
+    ro.set_input("/concurrency 2".into());
+    assert_eq!(ro.handle_key(key(KeyCode::Enter)), None);
+    assert!(
+        ro.notices()
+            .get(crate::app::BUSY_COMMAND_NOTICE_KEY)
+            .is_some_and(|n| n.message.contains("read-only"))
+    );
+}
+
+#[test]
+fn concurrency_arg_trigger_tab_completes_and_enter_submits() {
+    let mut app = test_app();
+    type_text(&mut app, "/concurrency u");
+    assert!(
+        app.active_trigger()
+            .is_some_and(|t| t.candidates[0].label == "unlimited")
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+    assert_eq!(app.input(), "/concurrency unlimited ");
+    assert!(app.active_trigger().is_none());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMaxParallelToolCalls(None))
+    );
+
+    type_text(&mut app, "/concurrency 4");
+    assert!(
+        app.active_trigger()
+            .is_some_and(|t| t.candidates[0].label == "4")
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMaxParallelToolCalls(Some(4)))
+    );
+    assert!(app.active_trigger().is_none());
+}

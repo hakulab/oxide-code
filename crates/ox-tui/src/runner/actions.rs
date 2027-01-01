@@ -10,6 +10,7 @@ mod turns;
 use std::time::Duration;
 
 use anyhow::Result;
+use ox_core::config::format_max_parallel_tool_calls;
 use ox_core::message::Message;
 use ox_core::session::with_session_store;
 use ratatui::backend::Backend;
@@ -71,7 +72,9 @@ use super::{
     EditorOutcome, LoopContext, LoopControl, RunnerHost, flush_pending_injected_shells,
     prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{AppAction, BackgroundTaskRecord, TaskId, TaskKind};
+use crate::app::{
+    AppAction, BackgroundTaskRecord, CONCURRENCY_SWITCH_NOTICE_KEY, TaskId, TaskKind,
+};
 use crate::notices::{Notice, NoticeSeverity};
 
 pub(super) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
@@ -173,6 +176,7 @@ where
         AppAction::CancelAuthLogin => handle_cancel_auth_login(ctx),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
+        AppAction::SetMaxParallelToolCalls(limit) => handle_set_max_parallel_tool_calls(ctx, limit),
         AppAction::SetSessionMode(mode) => handle_set_session_mode(ctx, mode),
         AppAction::SetMouseCapture(enabled) => handle_set_mouse_capture(ctx, enabled),
         AppAction::DetachRunningTask => handle_detach_running_task(ctx),
@@ -194,6 +198,22 @@ fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B,
         }
     }
     Ok(())
+}
+
+fn handle_set_max_parallel_tool_calls<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    limit: Option<usize>,
+) {
+    ctx.host.set_max_parallel_tool_calls(limit);
+    ctx.app.set_max_parallel_tool_calls(limit);
+    let formatted = format_max_parallel_tool_calls(ctx.app.max_parallel_tool_calls());
+    ctx.app.notify_session_only_switch(
+        CONCURRENCY_SWITCH_NOTICE_KEY,
+        NoticeSeverity::Info,
+        format!("Parallel tool concurrency: {formatted}"),
+        None,
+        None,
+    );
 }
 
 fn handle_set_session_mode<B: Backend, H: RunnerHost<B>>(

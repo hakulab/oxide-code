@@ -20,9 +20,9 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /clear         Clear the transcript and start a new session                         │
 │    /clear-screen  Hide earlier turns while keeping history                             │
 │    /compact       Compact conversation history ([focus])                               │
-│    /context       Show current context window token breakdown                          │
+│    /concurrency   Show or set max parallel tool calls                                  │
 │                                                                                        │
-╰ ↑/↓ select · Enter run · Esc cancel ─────────────────────────────────────────── ↓ 1/76 ╯
+╰ ↑/↓ select · Enter run · Esc cancel ─────────────────────────────────────────── ↓ 1/77 ╯
 
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

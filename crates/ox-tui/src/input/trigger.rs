@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
+use ox_core::config::{CONCURRENCY_PRESETS, CONCURRENCY_UNLIMITED};
 use ox_core::message::ContentBlock;
 use ox_core::skills::SkillRegistry;
 use unicode_general_category::{GeneralCategory, get_general_category};
@@ -194,7 +195,7 @@ impl TriggerRouter {
     ) -> Option<ActiveTrigger> {
         let Some(token) = self.active_token(text, cursor) else {
             *cached_files = None;
-            return None;
+            return self.detect_concurrency_arg(text, cursor);
         };
         let prefix = token.prefix;
         let query = &text[token.start_byte + prefix.len_utf8()..token.end_byte];
@@ -330,6 +331,38 @@ impl TriggerRouter {
         None
     }
 
+    fn detect_concurrency_arg(&self, text: &str, cursor: usize) -> Option<ActiveTrigger> {
+        let end = text.floor_char_boundary(cursor);
+        let before_cursor = &text[..end];
+        if before_cursor.ends_with(char::is_whitespace) {
+            return None;
+        }
+        let after_prefix = before_cursor
+            .trim_start()
+            .strip_prefix(self.config.command)?;
+        let after_cmd = after_prefix.strip_prefix("concurrency")?;
+        if !after_cmd.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let arg = after_cmd.trim_start();
+        if arg.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let candidates = concurrency_arg_candidates(arg);
+        if candidates.is_empty() {
+            return None;
+        }
+        Some(ActiveTrigger {
+            prefix: self.config.command,
+            start_byte: end - arg.len(),
+            end_byte: end,
+            query: arg.to_owned(),
+            candidates,
+            selected: 0,
+            scroll_offset: Cell::new(0),
+        })
+    }
+
     const fn sources(&self) -> [(TriggerSource, TriggerScope, char); 3] {
         [
             (
@@ -345,6 +378,36 @@ impl TriggerRouter {
             (TriggerSource::File, TriggerScope::Inline, self.config.file),
         ]
     }
+}
+
+fn concurrency_arg_candidates(query: &str) -> Vec<TriggerCandidate> {
+    let needle = query.to_ascii_lowercase();
+    let mut candidates = Vec::new();
+    if CONCURRENCY_UNLIMITED.starts_with(&needle) {
+        candidates.push(TriggerCandidate {
+            label: CONCURRENCY_UNLIMITED.to_owned(),
+            insert_text: CONCURRENCY_UNLIMITED.to_owned(),
+            description: "Run all parallel-safe tool calls concurrently".to_owned(),
+            source_tag: "[arg]",
+        });
+    }
+    for &limit in CONCURRENCY_PRESETS {
+        let value = limit.to_string();
+        if value.starts_with(&needle) {
+            let description = if limit == 1 {
+                "Run at most 1 parallel tool call at a time".to_owned()
+            } else {
+                format!("Run at most {limit} parallel tool calls")
+            };
+            candidates.push(TriggerCandidate {
+                label: value.clone(),
+                insert_text: value,
+                description,
+                source_tag: "[arg]",
+            });
+        }
+    }
+    candidates
 }
 
 fn command_candidates(
@@ -1449,6 +1512,65 @@ mod tests {
                 inject: true,
             })
         );
+    }
+
+    #[test]
+    fn concurrency_arg_trigger_matches_presets_without_hijacking_empty_arg() {
+        let commands = CommandRegistry::with_builtins();
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: None,
+            cwd: None,
+        };
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+
+        assert!(
+            router
+                .detect("/concurrency ", "/concurrency ".len(), &ctx)
+                .is_none()
+        );
+        assert!(
+            router
+                .detect("/concurrency 4 ", "/concurrency 4 ".len(), &ctx)
+                .is_none()
+        );
+        assert!(
+            router
+                .detect("/concurrency 4 extra", "/concurrency 4 extra".len(), &ctx)
+                .is_none()
+        );
+        assert!(
+            router
+                .detect("/concurrency xyz", "/concurrency xyz".len(), &ctx)
+                .is_none()
+        );
+
+        let u = router
+            .detect("/concurrency u", "/concurrency u".len(), &ctx)
+            .expect("unlimited candidate");
+        assert_eq!(u.start_byte, "/concurrency ".len());
+        assert_eq!(u.end_byte, "/concurrency u".len());
+        assert_eq!(u.query, "u");
+        assert_eq!(u.candidates.len(), 1);
+        assert_eq!(u.candidates[0].label, "unlimited");
+        assert_eq!(u.candidates[0].insert_text, "unlimited");
+        assert_eq!(u.candidates[0].source_tag, "[arg]");
+
+        let one = router
+            .detect("/concurrency 1", "/concurrency 1".len(), &ctx)
+            .expect("1 and 16 candidates");
+        let labels: Vec<&str> = one.candidates.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["1", "16"]);
+
+        let custom = TriggerRouter::from_config(&TuiTriggerConfig {
+            command: ':',
+            ..TuiTriggerConfig::default()
+        });
+        let four = custom
+            .detect(":concurrency 4", ":concurrency 4".len(), &ctx)
+            .expect("custom command prefix candidate");
+        assert_eq!(four.candidates.len(), 1);
+        assert_eq!(four.candidates[0].label, "4");
     }
 
     fn sample_skills(root: &std::path::Path) -> SkillRegistry {

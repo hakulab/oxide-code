@@ -8,7 +8,7 @@ mod tool;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use indoc::{formatdoc, indoc};
@@ -113,6 +113,7 @@ pub struct AgentSpawner {
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     session_mode: Option<Arc<RwLock<SessionMode>>>,
+    max_parallel_tool_calls_handle: Option<Arc<AtomicUsize>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_id: Option<String>,
     trusted: Option<bool>,
@@ -149,6 +150,7 @@ impl AgentSpawner {
             attachment_resolver: None,
             permission_handler: None,
             session_mode: None,
+            max_parallel_tool_calls_handle: None,
             session_store: None,
             session_id: None,
             trusted: None,
@@ -183,6 +185,7 @@ impl AgentSpawner {
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
         spawner.permission_handler = agent.permission_handler().cloned();
         spawner.session_mode = Some(agent.session_mode_handle());
+        spawner.max_parallel_tool_calls_handle = Some(agent.max_parallel_tool_calls_handle());
         spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
         spawner.session_id = agent
             .session()
@@ -196,6 +199,14 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_session_mode_handle(mut self, handle: Arc<RwLock<SessionMode>>) -> Self {
         self.session_mode = Some(handle);
+        self
+    }
+
+    /// Attaches a shared parallel tool concurrency handle (`0` = unlimited, `>= 1` = cap)
+    /// propagated into spawned subagents.
+    #[must_use]
+    pub fn with_max_parallel_tool_calls_handle(mut self, handle: Arc<AtomicUsize>) -> Self {
+        self.max_parallel_tool_calls_handle = Some(handle);
         self
     }
 
@@ -545,6 +556,9 @@ impl AgentSpawner {
         }
         if let Some(handle) = &self.session_mode {
             agent = agent.with_session_mode_handle(Arc::clone(handle));
+        }
+        if let Some(handle) = &self.max_parallel_tool_calls_handle {
+            agent = agent.with_max_parallel_tool_calls_handle(Arc::clone(handle));
         }
         if spec.fire_hooks {
             agent = agent.with_hooks(self.hooks.clone());

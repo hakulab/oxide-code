@@ -66,6 +66,12 @@ pub enum PluginCmd {
     Reload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConcurrencyCmd {
+    Show,
+    Set(Option<usize>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalEffect {
     UnarchiveSession,
@@ -124,6 +130,7 @@ pub enum CommandEffect {
     Theme(Option<String>),
     /// `Some(level)` sets directly, and `None` opens the effort picker.
     Effort(Option<ReasoningEffort>),
+    Concurrency(ConcurrencyCmd),
     SetSessionMode(SessionMode),
     CopyToClipboard(String),
     WriteFile {

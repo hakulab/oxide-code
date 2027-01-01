@@ -116,6 +116,7 @@ use crate::style::theme::Theme;
 
 pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
 pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
+pub(crate) const CONCURRENCY_SWITCH_NOTICE_KEY: &str = "session.concurrency";
 pub(crate) const AUTH_LOGIN_NOTICE_KEY: &str = "auth.login";
 pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
@@ -1088,6 +1089,12 @@ impl App {
         self
     }
 
+    #[must_use]
+    pub fn with_max_parallel_tool_calls(mut self, limit: Option<usize>) -> Self {
+        self.active_session_mut().meta.max_parallel_tool_calls = limit.map(|n| n.max(1));
+        self
+    }
+
     pub fn set_context_metadata(&mut self, metadata: AgentContextMetadata) {
         if self.sessions.root().usage.context_metadata != metadata {
             self.sessions.root_mut().usage.context_metadata = metadata;
@@ -1140,6 +1147,11 @@ impl App {
     }
 
     #[must_use]
+    pub fn max_parallel_tool_calls(&self) -> Option<usize> {
+        self.active_session().meta.max_parallel_tool_calls
+    }
+
+    #[must_use]
     pub fn active_model_key(&self) -> Option<&str> {
         self.active_session().meta.active_model_key.as_deref()
     }
@@ -1179,6 +1191,10 @@ impl App {
     pub fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
         self.sessions.root_mut().meta.reasoning_effort = effort;
         self.sync_live_overlay();
+    }
+
+    pub fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        self.sessions.root_mut().meta.max_parallel_tool_calls = limit.map(|n| n.max(1));
     }
 
     pub fn session_id(&self) -> Option<&str> {

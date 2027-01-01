@@ -547,6 +547,7 @@ pub enum AppAction {
     CancelAuthLogin,
     SwitchModel(String),
     SetReasoningEffort(ReasoningEffort),
+    SetMaxParallelToolCalls(Option<usize>),
     SetSessionMode(SessionMode),
     SetMouseCapture(bool),
     DetachRunningTask,

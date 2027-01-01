@@ -10,7 +10,7 @@ mod turn;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::task::{Context, Poll};
 
@@ -522,6 +522,7 @@ pub(super) struct AgentRuntime {
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
+    pub(super) max_parallel_tool_calls: Arc<AtomicUsize>,
     pub(super) session_close_count: Arc<AtomicU64>,
     pub(super) closing: Arc<AtomicBool>,
     auto_compaction_state: Arc<Mutex<AutoCompactionState>>,
@@ -631,12 +632,16 @@ impl Agent {
         wire: Arc<dyn Wire>,
         tools: Arc<ToolRegistry>,
         mut tool_ctx: ToolContext,
-        config: AgentConfig,
+        mut config: AgentConfig,
     ) -> Self {
         if tool_ctx.agent_id.is_none() {
             tool_ctx.agent_id = Some(ROOT_AGENT_ID.to_owned());
         }
         let session_mode = Arc::new(RwLock::new(config.session_mode));
+        let normalized_concurrency = config.max_parallel_tool_calls.map(|n| n.max(1));
+        config.max_parallel_tool_calls = normalized_concurrency;
+        let max_parallel_tool_calls =
+            Self::new_max_parallel_tool_calls_handle(normalized_concurrency);
         Self {
             runtime: AgentRuntime {
                 wire,
@@ -657,6 +662,7 @@ impl Agent {
                 persist_steering_messages: true,
                 shared_session_id: None,
                 session_mode,
+                max_parallel_tool_calls,
                 session_close_count: Arc::new(AtomicU64::new(0)),
                 closing: Arc::new(AtomicBool::new(false)),
                 auto_compaction_state: Arc::default(),
@@ -726,6 +732,15 @@ impl Agent {
         let current = *read_unpoisoned(&handle);
         self.config.session_mode = current;
         self.runtime.session_mode = handle;
+        self
+    }
+
+    /// Attaches a shared parallel tool concurrency handle (`0` = unlimited, `>= 1` = cap) so this
+    /// agent observes live concurrency updates from its parent or host.
+    #[must_use]
+    pub fn with_max_parallel_tool_calls_handle(mut self, handle: Arc<AtomicUsize>) -> Self {
+        self.config.max_parallel_tool_calls = decode_concurrency(handle.load(Ordering::Acquire));
+        self.runtime.max_parallel_tool_calls = handle;
         self
     }
 
@@ -962,6 +977,37 @@ impl Agent {
         Arc::clone(&self.runtime.session_mode)
     }
 
+    /// Returns the active parallel tool concurrency limit (`None` means unlimited).
+    #[must_use]
+    pub fn max_parallel_tool_calls(&self) -> Option<usize> {
+        decode_concurrency(self.runtime.max_parallel_tool_calls.load(Ordering::Acquire))
+    }
+
+    /// Updates the active parallel tool concurrency limit (`None` means unlimited).
+    ///
+    /// Takes effect on the next parallel tool wave, including waves within an in-flight run.
+    pub fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        let normalized = limit.map(|n| n.max(1));
+        self.config.max_parallel_tool_calls = normalized;
+        self.runtime
+            .max_parallel_tool_calls
+            .store(encode_concurrency(normalized), Ordering::Release);
+    }
+
+    /// Creates a shared atomic handle (`0` = unlimited, `>= 1` = cap) initialized from `limit`,
+    /// normalizing `Some(0)` to `Some(1)`.
+    #[must_use]
+    pub fn new_max_parallel_tool_calls_handle(limit: Option<usize>) -> Arc<AtomicUsize> {
+        Arc::new(AtomicUsize::new(encode_concurrency(limit)))
+    }
+
+    /// Returns a shared atomic handle (`0` = unlimited, `>= 1` = cap) tracking live parallel tool
+    /// concurrency for spawned subagents.
+    #[must_use]
+    pub fn max_parallel_tool_calls_handle(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.runtime.max_parallel_tool_calls)
+    }
+
     pub(crate) fn active_tool_specs(&self) -> (Vec<ToolSpec>, u64) {
         let tools = self.runtime.build_active_tool_specs(self.session_mode());
         (tools.specs, tools.registered)
@@ -1167,6 +1213,18 @@ impl RunContext {
     pub(super) fn set_session_mode(&self, mode: SessionMode) {
         *write_unpoisoned(&self.runtime.session_mode) = mode;
     }
+
+    pub(super) fn max_parallel_tool_calls(&self) -> Option<usize> {
+        decode_concurrency(self.runtime.max_parallel_tool_calls.load(Ordering::Acquire))
+    }
+}
+
+fn encode_concurrency(limit: Option<usize>) -> usize {
+    limit.map_or(0, |n| n.max(1))
+}
+
+const fn decode_concurrency(raw: usize) -> Option<usize> {
+    if raw > 0 { Some(raw) } else { None }
 }
 
 struct ReceiverStream(mpsc::UnboundedReceiver<AgentEvent>);
@@ -1510,7 +1568,6 @@ impl LoopState {
                 user_prompt: self.latest_user_prompt.as_deref(),
                 model: Some(self.config.model.as_str()),
                 provider: self.config.provider.as_deref(),
-                max_parallel_tool_calls: self.config.max_parallel_tool_calls,
                 cancel,
                 detach: self.detach.as_ref(),
             },

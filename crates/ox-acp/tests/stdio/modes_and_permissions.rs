@@ -69,7 +69,7 @@ async fn session_new_and_load_advertise_modes_and_config_options_with_and_withou
     let config_options = created["result"]["configOptions"]
         .as_array()
         .expect("configOptions");
-    assert_eq!(config_options.len(), 3);
+    assert_eq!(config_options.len(), 4);
     assert_eq!(config_options[0]["id"], "mode");
     assert_eq!(config_options[0]["category"], "mode");
     assert_eq!(config_options[0]["currentValue"], "manual");
@@ -79,6 +79,9 @@ async fn session_new_and_load_advertise_modes_and_config_options_with_and_withou
     assert_eq!(config_options[2]["id"], "thought_level");
     assert_eq!(config_options[2]["category"], "thought_level");
     assert_eq!(config_options[2]["currentValue"], "default");
+    assert_eq!(config_options[3]["id"], "max_parallel_tool_calls");
+    assert_eq!(config_options[3]["category"], "other");
+    assert_eq!(config_options[3]["currentValue"], "unlimited");
     plain_harness.finish().await?;
 
     let wire_classifier = Arc::new(ScriptedWire::from_turns([]));
@@ -280,8 +283,9 @@ async fn session_set_config_option_updates_mode_model_and_thought_level_with_val
     let updated_options = switched_resp["result"]["configOptions"]
         .as_array()
         .expect("configOptions");
-    assert_eq!(updated_options.len(), 2);
+    assert_eq!(updated_options.len(), 3);
     assert_eq!(updated_options[1]["currentValue"], "plain");
+    assert_eq!(updated_options[2]["id"], "max_parallel_tool_calls");
 
     harness.send_prompt(6, &session_id, json!("turn 2")).await?;
     _ = harness.read().await?;
@@ -879,6 +883,66 @@ async fn edit_and_write_tools_emit_diff_content_and_locations() -> Result<()> {
         "updated files"
     );
     assert_eq!(harness.read().await?["id"], 2);
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_set_config_option_updates_max_parallel_tool_calls_with_validation() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let cwd = dir.path().to_path_buf();
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let agent = make_agent(Arc::clone(&wire), req.cwd.unwrap_or_else(|| cwd.clone()));
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_set_config_option(2, &session_id, "max_parallel_tool_calls", "4")
+        .await?;
+    let cfg_update = harness.read().await?;
+    assert_eq!(
+        cfg_update["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let resp = harness.read().await?;
+    assert_eq!(resp["id"], 2);
+    let opt = resp["result"]["configOptions"]
+        .as_array()
+        .expect("configOptions")
+        .iter()
+        .find(|item| item["id"] == "max_parallel_tool_calls")
+        .expect("max_parallel_tool_calls option");
+    assert_eq!(opt["currentValue"], "4");
+
+    harness
+        .send_set_config_option(3, &session_id, "max_parallel_tool_calls", "unlimited")
+        .await?;
+    assert_eq!(
+        harness.read().await?["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    let resp = harness.read().await?;
+    assert_eq!(resp["id"], 3);
+    let opt = resp["result"]["configOptions"]
+        .as_array()
+        .expect("configOptions")
+        .iter()
+        .find(|item| item["id"] == "max_parallel_tool_calls")
+        .expect("max_parallel_tool_calls option");
+    assert_eq!(opt["currentValue"], "unlimited");
+
+    harness
+        .send_set_config_option(4, &session_id, "max_parallel_tool_calls", "0")
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+
+    harness
+        .send_set_config_option(5, &session_id, "max_parallel_tool_calls", "abc")
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
 
     harness.finish().await
 }

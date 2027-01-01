@@ -17,6 +17,7 @@ use ox_core::agent::{
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{CompactionError, CompactionTrigger};
+use ox_core::config::format_max_parallel_tool_calls;
 use ox_core::context::AgentContextMetadata;
 use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::HookInput;
@@ -39,7 +40,7 @@ use tokio::task::JoinHandle;
 
 use self::handshake::{apply_initial_session_options, perform_startup_session};
 use self::pump::{DaemonPump, DaemonPumpInit};
-pub(crate) use self::translate::{DaemonConfigUpdate, EffortUpdate};
+pub(crate) use self::translate::{ConcurrencyUpdate, DaemonConfigUpdate, EffortUpdate};
 use super::actions::copy_to_system_clipboard;
 use super::host::{
     CompactPrepared, DaemonPluginCommandRequest, DetachedCompactFuture, EditorOutcome,
@@ -58,6 +59,7 @@ use crate::permissions::PendingPermissionRequest;
 
 const ACP_CONFIG_ID_MODEL: &str = "model";
 const ACP_CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
+const ACP_CONFIG_ID_MAX_PARALLEL_TOOL_CALLS: &str = "max_parallel_tool_calls";
 const ACP_CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 const DETACH_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_ONLY_ERROR: &str = "Session is attached in read-only observer mode.";
@@ -1032,6 +1034,20 @@ where
             });
         }
         Some(requested)
+    }
+
+    fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        if self.read_only {
+            return;
+        }
+        if let Some(session_id) = self.current_session_id() {
+            let value = format_max_parallel_tool_calls(limit);
+            _ = self.cmd_tx.send(DaemonCommand::SetConfigOption {
+                session_id,
+                config_id: ACP_CONFIG_ID_MAX_PARALLEL_TOOL_CALLS.to_owned(),
+                value: Value::String(value),
+            });
+        }
     }
 
     fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
