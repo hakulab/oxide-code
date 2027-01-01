@@ -502,6 +502,32 @@ impl ModelCatalog {
             .or_else(|| self.get(&model_cfg.model))
     }
 
+    /// Resolves merged model metadata for `model_cfg`, layering explicit config overrides over
+    /// the matched catalog entry and clamping the effective reasoning effort.
+    #[must_use]
+    pub fn resolve_metadata_for_config(
+        &self,
+        model_cfg: &ModelConfig,
+        requested_effort: Option<ReasoningEffort>,
+    ) -> ResolvedModelMetadata {
+        merge_catalog_metadata(
+            self.resolve_for_config(model_cfg),
+            Some(model_cfg),
+            requested_effort,
+        )
+    }
+
+    /// Resolves model metadata directly from `model_id` in this catalog, clamping
+    /// `requested_effort` when an entry matches and passing it through for unknown models.
+    #[must_use]
+    pub fn resolve_metadata_for_id(
+        &self,
+        model_id: &str,
+        requested_effort: Option<ReasoningEffort>,
+    ) -> ResolvedModelMetadata {
+        merge_catalog_metadata(self.get(model_id), None, requested_effort)
+    }
+
     /// Resolves the catalog display name and secondary picker description for `[models.<key>]`,
     /// omitting the model label or provider when already implied by `key`.
     #[must_use]
@@ -579,6 +605,54 @@ impl ModelCatalog {
     /// Iterates over all models in deterministic ID order.
     pub fn models(&self) -> impl Iterator<Item = &CatalogModel> {
         self.models.values()
+    }
+}
+
+/// Merged model metadata resolved from a [`ModelCatalog`] and optional [`ModelConfig`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedModelMetadata {
+    /// Human-readable display name from the catalog, when matched.
+    pub display_name: Option<String>,
+    /// Effective token pricing rates after applying config overrides.
+    pub pricing: Option<ModelPricing>,
+    /// Effective context window in tokens after applying config overrides.
+    pub context_window: Option<u64>,
+    /// Effective maximum output tokens per turn after applying config overrides.
+    pub max_output_tokens: Option<u32>,
+    /// Effective reasoning effort clamped against the matched catalog model.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Matched [`CatalogModel`] entry, when present in the catalog.
+    pub catalog_model: Option<CatalogModel>,
+}
+
+fn merge_catalog_metadata(
+    catalog_entry: Option<&CatalogModel>,
+    model_cfg: Option<&ModelConfig>,
+    requested_effort: Option<ReasoningEffort>,
+) -> ResolvedModelMetadata {
+    let display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
+    let pricing = model_cfg
+        .and_then(|cfg| cfg.pricing)
+        .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
+    let context_window = model_cfg
+        .and_then(|cfg| cfg.context_window.map(u64::from))
+        .or_else(|| catalog_entry.map(|entry| u64::from(entry.context_window)));
+    let max_output_tokens = model_cfg
+        .and_then(|cfg| cfg.max_output_tokens)
+        .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
+    let reasoning_effort = requested_effort
+        .or_else(|| model_cfg.and_then(|cfg| cfg.reasoning_effort))
+        .and_then(|effort| {
+            catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
+        });
+
+    ResolvedModelMetadata {
+        display_name,
+        pricing,
+        context_window,
+        max_output_tokens,
+        reasoning_effort,
+        catalog_model: catalog_entry.cloned(),
     }
 }
 
@@ -1417,5 +1491,130 @@ mod tests {
         assert_eq!(catalog.get("relay//base-model"), None);
         assert_eq!(catalog.get("/"), None);
         assert_eq!(catalog.get(""), None);
+    }
+
+    #[test]
+    fn resolve_metadata_for_config_merges_overrides_extends_and_clamps_effort() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "base-reasoning"
+            name = "Base Reasoning"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["low", "medium"]
+
+            [models.pricing]
+            input = 3.0
+            output = 15.0
+        "#})
+        .unwrap();
+
+        let override_pricing = ModelPricing {
+            input: 1.5,
+            output: 6.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let cfg = ModelConfig {
+            provider: "relay".to_owned(),
+            model: "corp/custom-alias".to_owned(),
+            extends: Some("base-reasoning".to_owned()),
+            context_window: Some(150_000),
+            max_output_tokens: None,
+            reasoning_effort: Some(ReasoningEffort::Xhigh),
+            pricing: Some(override_pricing),
+        };
+
+        let overridden = catalog.resolve_metadata_for_config(&cfg, Some(ReasoningEffort::Low));
+        assert_eq!(overridden.display_name.as_deref(), Some("Base Reasoning"));
+        assert_eq!(overridden.pricing, Some(override_pricing));
+        assert_eq!(overridden.context_window, Some(150_000));
+        assert_eq!(overridden.max_output_tokens, Some(32_768));
+        assert_eq!(overridden.reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(
+            overridden.catalog_model.as_ref().map(|m| m.id.as_str()),
+            Some("base-reasoning")
+        );
+
+        let fallback_effort = catalog.resolve_metadata_for_config(&cfg, None);
+        assert_eq!(
+            fallback_effort.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
+
+        let uncataloged_cfg = ModelConfig {
+            provider: "local".to_owned(),
+            model: "unknown-local-model".to_owned(),
+            extends: None,
+            context_window: Some(64_000),
+            max_output_tokens: Some(4_096),
+            reasoning_effort: Some(ReasoningEffort::High),
+            pricing: None,
+        };
+        let uncataloged = catalog.resolve_metadata_for_config(&uncataloged_cfg, None);
+        assert_eq!(
+            uncataloged,
+            ResolvedModelMetadata {
+                display_name: None,
+                pricing: None,
+                context_window: Some(64_000),
+                max_output_tokens: Some(4_096),
+                reasoning_effort: Some(ReasoningEffort::High),
+                catalog_model: None,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_metadata_for_id_resolves_catalog_and_passes_through_unknown() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "bounded-model"
+            name = "Bounded Model"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 16384
+            supports_reasoning = true
+            supported_efforts = ["low", "medium"]
+
+            [models.pricing]
+            input = 2.0
+            output = 8.0
+        "#})
+        .unwrap();
+
+        let known = catalog.resolve_metadata_for_id("bounded-model", Some(ReasoningEffort::Max));
+        assert_eq!(known.display_name.as_deref(), Some("Bounded Model"));
+        assert_eq!(
+            known.pricing,
+            Some(ModelPricing {
+                input: 2.0,
+                output: 8.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            })
+        );
+        assert_eq!(known.context_window, Some(128_000));
+        assert_eq!(known.max_output_tokens, Some(16_384));
+        assert_eq!(known.reasoning_effort, Some(ReasoningEffort::Medium));
+        assert_eq!(
+            known.catalog_model.as_ref().map(|m| m.id.as_str()),
+            Some("bounded-model")
+        );
+
+        let unknown = catalog.resolve_metadata_for_id("unknown-model", Some(ReasoningEffort::Max));
+        assert_eq!(
+            unknown,
+            ResolvedModelMetadata {
+                display_name: None,
+                pricing: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: Some(ReasoningEffort::Max),
+                catalog_model: None,
+            }
+        );
     }
 }

@@ -286,17 +286,24 @@ impl ConfigModelResolver {
             let guard = read_unpoisoned(&self.default_target);
             (guard.target.clone(), guard.model_key.clone())
         };
-        let catalog_entry = self.catalog_model_for(model_key.as_deref(), &target.model);
         if target.catalog_model.is_none() {
-            target.catalog_model = catalog_entry.cloned();
+            target.catalog_model = self
+                .catalog_model_for(model_key.as_deref(), &target.model)
+                .cloned();
         }
         if target.display_name.is_none() {
-            target.display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
+            target.display_name = target
+                .catalog_model
+                .as_ref()
+                .map(|entry| entry.display_name().to_owned());
         }
         if let Some(requested) = reasoning_effort {
-            target.reasoning_effort = catalog_entry.map_or(Some(requested), |entry| {
-                entry.clamp_reasoning_effort(requested)
-            });
+            target.reasoning_effort = target
+                .catalog_model
+                .as_ref()
+                .map_or(Some(requested), |entry| {
+                    entry.clamp_reasoning_effort(requested)
+                });
         }
         target.resolution = ModelResolution::Inherited;
         target
@@ -330,34 +337,20 @@ impl ConfigModelResolver {
                 })?;
 
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
-        let catalog_entry = self.catalog.resolve_for_config(model_cfg);
-        let display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
-        let context_window = model_cfg
-            .context_window
-            .map(u64::from)
-            .or_else(|| catalog_entry.map(|entry| u64::from(entry.context_window)));
-        let max_output_tokens = model_cfg
-            .max_output_tokens
-            .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
-        let pricing = model_cfg
-            .pricing
-            .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
-        let reasoning_effort = reasoning_effort
-            .or(model_cfg.reasoning_effort)
-            .and_then(|effort| {
-                catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
-            });
+        let metadata = self
+            .catalog
+            .resolve_metadata_for_config(model_cfg, reasoning_effort);
 
         Ok(ResolvedModelTarget {
             wire,
             model: model_cfg.model.clone(),
             provider: Some(provider_cfg.wire.as_str().to_owned()),
-            pricing,
-            display_name,
-            context_window,
-            max_output_tokens,
-            reasoning_effort,
-            catalog_model: catalog_entry.cloned(),
+            pricing: metadata.pricing,
+            display_name: metadata.display_name,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            catalog_model: metadata.catalog_model,
             resolution: ModelResolution::ConfiguredKey {
                 key: model_key.to_owned(),
                 provider_alias: model_cfg.provider.clone(),
@@ -396,7 +389,9 @@ impl ConfigModelResolver {
         wire_model: &str,
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
-        let catalog_entry = self.catalog.get(wire_model);
+        let metadata = self
+            .catalog
+            .resolve_metadata_for_id(wire_model, reasoning_effort);
         let (wire, provider, session_provider_alias) = {
             let guard = read_unpoisoned(&self.default_target);
             (
@@ -416,14 +411,12 @@ impl ConfigModelResolver {
             wire,
             model: wire_model.to_owned(),
             provider,
-            pricing: catalog_entry.and_then(|entry| entry.pricing),
-            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
-            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
-            reasoning_effort: self
-                .catalog
-                .clamp_reasoning_effort(wire_model, reasoning_effort),
-            catalog_model: catalog_entry.cloned(),
+            pricing: metadata.pricing,
+            display_name: metadata.display_name,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            catalog_model: metadata.catalog_model,
             resolution: ModelResolution::RawFallback {
                 requested: wire_model.to_owned(),
                 session_provider_alias,

@@ -31,10 +31,7 @@ use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
 use crate::doctor::DoctorArgs;
-use crate::runtime::{
-    load_session_model_catalog, resolve_default_config_path, resolve_reasoning_effort,
-    resolve_workdir,
-};
+use crate::runtime::{load_session_model_catalog, resolve_default_config_path, resolve_workdir};
 use crate::sessions::open_shared_session_store;
 use crate::workspace::{
     AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, GlobalPluginMode,
@@ -374,8 +371,7 @@ impl AcpSessionBuilder<'_> {
         let profiles = Arc::new(self.ws.runtime.subagent.profiles_for_workdir(project_root));
 
         let catalog = load_session_model_catalog(project_root, &self.ws.runtime.subagent.models)?;
-        let reasoning_effort = self.resolve_session_reasoning_effort(&catalog);
-        let default_target = self.resolve_session_default_target(&catalog, reasoning_effort);
+        let default_target = self.resolve_session_default_target(&catalog);
         let config_model_resolver = self.ws.runtime.build_config_model_resolver_with_profiles(
             Arc::clone(&self.ws.wire),
             default_target.clone(),
@@ -387,8 +383,7 @@ impl AcpSessionBuilder<'_> {
         let default_mode = self.resolve_session_mode()?;
         let session_mode = Arc::new(RwLock::new(default_mode));
 
-        let agent_cfg =
-            self.build_session_agent_config(&default_target, reasoning_effort, default_mode);
+        let agent_cfg = self.build_session_agent_config(&default_target, default_mode);
 
         let prompt_sections_by_plugin =
             collect_plugin_prompt_sections_by_plugin(&self.plugins.clients, &workdir, trust).await;
@@ -465,30 +460,7 @@ impl AcpSessionBuilder<'_> {
         Ok(resolved.noninteractive_mode())
     }
 
-    fn resolve_session_reasoning_effort(&self, catalog: &ModelCatalog) -> Option<ReasoningEffort> {
-        let active_model_id = self
-            .ws
-            .runtime
-            .model
-            .config_key
-            .as_deref()
-            .and_then(|key| self.ws.runtime.subagent.models.get(key))
-            .and_then(|cfg| cfg.extends.as_deref())
-            .unwrap_or(&self.ws.runtime.model.wire_model);
-
-        resolve_reasoning_effort(
-            catalog,
-            active_model_id,
-            self.options.cli_reasoning_effort,
-            self.ws.runtime.model.reasoning_effort,
-        )
-    }
-
-    fn resolve_session_default_target(
-        &self,
-        catalog: &ModelCatalog,
-        reasoning_effort: Option<ReasoningEffort>,
-    ) -> ResolvedModelTarget {
+    fn resolve_session_default_target(&self, catalog: &ModelCatalog) -> ResolvedModelTarget {
         let model_cfg = self
             .ws
             .runtime
@@ -496,31 +468,25 @@ impl AcpSessionBuilder<'_> {
             .config_key
             .as_deref()
             .and_then(|key| self.ws.runtime.subagent.models.get(key));
-        let catalog_entry = match model_cfg {
-            Some(cfg) => catalog.resolve_for_config(cfg),
-            None => catalog.get(&self.ws.runtime.model.wire_model),
+        let requested_effort =
+            self.options
+                .cli_reasoning_effort
+                .or(self.ws.runtime.model.reasoning_effort);
+        let metadata = match model_cfg {
+            Some(cfg) => catalog.resolve_metadata_for_config(cfg, requested_effort),
+            None => {
+                catalog.resolve_metadata_for_id(&self.ws.runtime.model.wire_model, requested_effort)
+            }
         };
 
         let (display_name, pricing, context_window, max_output_tokens, catalog_model) =
-            if let Some(entry) = catalog_entry {
+            if metadata.catalog_model.is_some() || self.ws.runtime.model.catalog_model.is_some() {
                 (
-                    Some(entry.display_name().to_owned()),
-                    model_cfg.and_then(|cfg| cfg.pricing).or(entry.pricing),
-                    model_cfg
-                        .and_then(|cfg| cfg.context_window.map(u64::from))
-                        .or(Some(u64::from(entry.context_window))),
-                    model_cfg
-                        .and_then(|cfg| cfg.max_output_tokens)
-                        .or(Some(entry.max_output_tokens)),
-                    Some(entry.clone()),
-                )
-            } else if self.ws.runtime.model.catalog_model.is_some() {
-                (
-                    None,
-                    model_cfg.and_then(|cfg| cfg.pricing),
-                    model_cfg.and_then(|cfg| cfg.context_window.map(u64::from)),
-                    model_cfg.and_then(|cfg| cfg.max_output_tokens),
-                    None,
+                    metadata.display_name,
+                    metadata.pricing,
+                    metadata.context_window,
+                    metadata.max_output_tokens,
+                    metadata.catalog_model,
                 )
             } else {
                 (
@@ -540,7 +506,7 @@ impl AcpSessionBuilder<'_> {
             display_name,
             context_window,
             max_output_tokens,
-            reasoning_effort,
+            reasoning_effort: metadata.reasoning_effort,
             catalog_model,
             resolution: ox_core::subagent::ModelResolution::Inherited,
         }
@@ -549,7 +515,6 @@ impl AcpSessionBuilder<'_> {
     fn build_session_agent_config(
         &self,
         default_target: &ResolvedModelTarget,
-        reasoning_effort: Option<ReasoningEffort>,
         default_mode: SessionMode,
     ) -> AgentConfig {
         let mut agent_cfg = self.ws.runtime.agent_config(
@@ -559,7 +524,7 @@ impl AcpSessionBuilder<'_> {
         agent_cfg.pricing = default_target.pricing;
         agent_cfg.context_window = default_target.context_window;
         agent_cfg.max_output_tokens = default_target.max_output_tokens;
-        agent_cfg.reasoning_effort = reasoning_effort;
+        agent_cfg.reasoning_effort = default_target.reasoning_effort;
         agent_cfg.session_mode = default_mode;
         agent_cfg
     }

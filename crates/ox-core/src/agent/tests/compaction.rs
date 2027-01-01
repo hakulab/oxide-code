@@ -1433,7 +1433,7 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&target, None);
+    agent.apply_model_target(&target);
 
     assert_eq!(
         agent.config.system.as_deref(),
@@ -1444,7 +1444,7 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
         vec![TEST_MODEL_ALT]
     );
 
-    agent.apply_model_target(&target, None);
+    agent.apply_model_target(&target);
 
     assert_eq!(
         *seen_models.lock().expect("lock seen models"),

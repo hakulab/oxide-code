@@ -321,16 +321,6 @@ pub(crate) fn load_session_model_catalog(
     Ok(catalog)
 }
 
-pub(crate) fn resolve_reasoning_effort(
-    catalog: &ModelCatalog,
-    model_id: &str,
-    cli_effort: Option<ReasoningEffort>,
-    runtime_effort: Option<ReasoningEffort>,
-) -> Option<ReasoningEffort> {
-    let requested = cli_effort.or(runtime_effort)?;
-    catalog.clamp_reasoning_effort(model_id, Some(requested))
-}
-
 pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
     ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(CONFIG_FILENAME))
 }
@@ -368,13 +358,12 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         })
         .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
-    let catalog_entry = catalog.get(&model);
     let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
         active_profile
             .as_ref()
             .and_then(|active| active.profile.reasoning_effort)
     });
-    let reasoning_effort = catalog.clamp_reasoning_effort(&model, requested_effort);
+    let metadata = catalog.resolve_metadata_for_id(&model, requested_effort);
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -396,12 +385,12 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
                 retry_base_delay_ms: None,
             },
             wire_model: model,
-            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            pricing: catalog_entry.and_then(|entry| entry.pricing),
-            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
-            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
-            reasoning_effort,
-            catalog_model: catalog_entry.cloned(),
+            display_name: metadata.display_name,
+            pricing: metadata.pricing,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            catalog_model: metadata.catalog_model,
         },
         active_profile,
         extensions,
@@ -496,28 +485,12 @@ fn resolve_runtime_from_config(
         .clone();
     apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
 
-    let catalog_entry = catalog.resolve_for_config(model_cfg);
-    let max_output_tokens = model_cfg
-        .max_output_tokens
-        .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
-    let context_window = model_cfg
-        .context_window
-        .map(u64::from)
-        .or_else(|| catalog_entry.map(|entry| u64::from(entry.context_window)));
-    let pricing = model_cfg
-        .pricing
-        .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
-    let requested_effort = lookup
-        .reasoning_effort_arg
-        .or_else(|| {
-            active_profile
-                .as_ref()
-                .and_then(|active| active.profile.reasoning_effort)
-        })
-        .or(model_cfg.reasoning_effort);
-    let reasoning_effort = requested_effort.and_then(|effort| {
-        catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
+    let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
+        active_profile
+            .as_ref()
+            .and_then(|active| active.profile.reasoning_effort)
     });
+    let metadata = catalog.resolve_metadata_for_config(model_cfg, requested_effort);
     let wire_model = model_cfg.model.clone();
 
     Ok(ResolvedRuntime {
@@ -525,12 +498,12 @@ fn resolve_runtime_from_config(
             config_key: Some(model_key.to_owned()),
             provider: provider_cfg,
             wire_model,
-            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            pricing,
-            context_window,
-            max_output_tokens,
-            reasoning_effort,
-            catalog_model: catalog_entry.cloned(),
+            display_name: metadata.display_name,
+            pricing: metadata.pricing,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            catalog_model: metadata.catalog_model,
         },
         active_profile,
         extensions,
@@ -766,8 +739,8 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, load_model_catalog,
-        resolve_provider, resolve_reasoning_effort, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, resolve_provider,
+        resolve_workdir,
     };
 
     #[test]
@@ -789,54 +762,6 @@ mod tests {
         let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
             .expect_err("nonexistent directory must fail");
         assert!(err.to_string().contains("does not exist"));
-    }
-
-    #[test]
-    fn resolve_reasoning_effort_prefers_cli_and_clamps_to_project_catalog() {
-        let project_dir = TempDir::new().expect("project tempdir");
-        let project_ox = project_dir.path().join(".ox");
-        std::fs::create_dir_all(&project_ox).expect("create .ox");
-        std::fs::write(
-            project_ox.join("models.toml"),
-            indoc! {r#"
-                [[models]]
-                id = "bounded-model"
-                provider_wire = "openai"
-                context_window = 64000
-                max_output_tokens = 4096
-                supports_reasoning = true
-                supported_efforts = ["low", "medium"]
-            "#},
-        )
-        .expect("write project models.toml");
-
-        let catalog =
-            load_model_catalog(None, Some(project_dir.path())).expect("load project catalog");
-        catalog
-            .validate_model_configs(&BTreeMap::new())
-            .expect("validate empty model configs");
-        assert_eq!(
-            resolve_reasoning_effort(&catalog, "bounded-model", None, None),
-            None
-        );
-        assert_eq!(
-            resolve_reasoning_effort(
-                &catalog,
-                "bounded-model",
-                None,
-                Some(ReasoningEffort::Xhigh),
-            ),
-            Some(ReasoningEffort::Medium)
-        );
-        assert_eq!(
-            resolve_reasoning_effort(
-                &catalog,
-                "bounded-model",
-                Some(ReasoningEffort::Low),
-                Some(ReasoningEffort::Xhigh),
-            ),
-            Some(ReasoningEffort::Low)
-        );
     }
 
     #[tokio::test]

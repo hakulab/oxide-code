@@ -31,7 +31,7 @@ use self::tools::{
 };
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
-use crate::catalog::{CatalogModel, ModelPricing};
+use crate::catalog::ModelPricing;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
@@ -1050,13 +1050,9 @@ impl Agent {
     }
 
     /// Replaces the active wire and model parameters from a resolved target, refreshing or
-    /// clearing any attached [`AttachmentResolver`] to match `catalog_model` and refreshing the
-    /// system prompt when the wire model identifier changes.
-    pub fn apply_model_target(
-        &mut self,
-        target: &ResolvedModelTarget,
-        catalog_model: Option<&CatalogModel>,
-    ) {
+    /// clearing any attached [`AttachmentResolver`] to match `target.catalog_model` and refreshing
+    /// the system prompt when the wire model identifier changes.
+    pub fn apply_model_target(&mut self, target: &ResolvedModelTarget) {
         let resolver = self.runtime.attachments_config.as_ref().and_then(|config| {
             let plugins = self.runtime.plugins.clone().or_else(|| {
                 self.runtime
@@ -1064,7 +1060,7 @@ impl Agent {
                     .as_ref()
                     .and_then(|resolver| resolver.plugins().cloned())
             });
-            AttachmentResolver::from_optional_model(config.clone(), catalog_model.cloned())
+            AttachmentResolver::from_optional_model(config.clone(), target.catalog_model.clone())
                 .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
         });
         self.apply_model_target_with_resolver(target, resolver);

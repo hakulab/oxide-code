@@ -2239,10 +2239,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
 
     let (cheap_target, resolver) =
         build_two_tier_pricing_resolver(Arc::clone(worker.session.agent().wire()));
-    worker
-        .session
-        .agent_mut()
-        .apply_model_target(&cheap_target, None);
+    worker.session.agent_mut().apply_model_target(&cheap_target);
     worker.session = worker
         .session
         .with_model_resolver(resolver)
