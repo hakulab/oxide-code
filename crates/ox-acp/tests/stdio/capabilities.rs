@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_acp::{AcpMcpServer, AcpServerConfig, AcpSession, AcpSessionRequest};
+use ox_acp::{AcpMcpServer, AcpSession, AcpSessionRequest, SessionHostConfig};
 use ox_core::agent::{ASK_USER_TOOL_NAME, AskUserTool, SessionMode};
 use ox_core::client::Wire;
 use ox_core::config::AttachmentsConfig;
@@ -232,7 +232,7 @@ async fn drive_fs_prompt(
 async fn partial_capabilities_and_proxy_disabled_fallback_behave_cleanly() -> Result<()> {
     let dir = TempDir::new()?;
 
-    // 1. Partial capabilities: only fs.readTextFile -> only `read` is overridden (no write / edit).
+    // Partial capabilities: only fs.readTextFile -> only `read` is overridden (no write / edit).
     let wire_partial = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
     let seen_partial = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_partial_clone = Arc::clone(&seen_partial);
@@ -263,8 +263,8 @@ async fn partial_capabilities_and_proxy_disabled_fallback_behave_cleanly() -> Re
     assert_eq!(*seen_partial.lock().expect("lock"), vec!["read"]);
     partial_harness.shutdown(3).await?;
 
-    // 2. proxy_client_capabilities = false -> no fs / terminal overrides even when client
-    //    advertises all of them, while elicitation still remains enabled.
+    // proxy_client_capabilities = false -> no fs / terminal overrides even when client
+    // advertises all of them, while elicitation still remains enabled.
     let wire_disabled = Arc::new(ScriptedWire::from_turns([
         tool_call_turn("c1", "read", json!({ "path": "a.txt" })),
         text_turn("used local"),
@@ -274,8 +274,8 @@ async fn partial_capabilities_and_proxy_disabled_fallback_behave_cleanly() -> Re
     let seen_disabled_overrides_clone = Arc::clone(&seen_disabled_overrides);
     let seen_disabled_elicit_clone = Arc::clone(&seen_disabled_elicit);
     let cwd = dir.path().to_path_buf();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_proxy_client_capabilities(false);
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.proxy_client_capabilities = false;
     let mut disabled_harness = TestHarness::spawn_with_config(config, move |req| {
         *seen_disabled_overrides_clone.lock().expect("lock") =
             req.tool_overrides.iter().map(|t| t.spec().name).collect();

@@ -1,7 +1,5 @@
-//! Permission request routing, pending-permission state, and detached-policy transitions for
-//! [`AttachedClientRouter`].
+//! Permission request routing and pending-permission payloads for [`AttachedClientRouter`].
 
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -14,53 +12,32 @@ use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use super::pending::RegisterOutcome;
 use super::{
-    AttachMode, AttachedClientRouter, BroadcastKind, DetachedPermissionPolicy,
-    collect_delivered_writers, send_cancel_notifications,
+    AttachMode, AttachedClient, AttachedClientRouter, BroadcastKind, send_cancel_notifications,
 };
 use crate::event_bus::ClientId;
 use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
 use crate::session_worker::{PermissionOption, permission_options_for};
 use crate::updates::extract_tool_locations;
-use crate::writer::OutboundWriter;
 
 /// Prefix applied to all server-originated permission request IDs.
 pub(crate) const PERMISSION_RPC_ID_PREFIX: &str = "ox-perm-";
 
-pub(super) struct PendingPermissionEntry {
-    pending: PendingAcpPermission,
+pub(super) struct PermissionPayload {
+    pub(super) pending: PendingAcpPermission,
     offered_options: &'static [PermissionOption],
-    request: RpcRequest,
-    delivered_to: HashSet<ClientId>,
     session_scoped: bool,
-    timeout_task: Option<JoinHandle<()>>,
-}
-
-impl PendingPermissionEntry {
-    pub(super) fn remove_client(&mut self, client_id: ClientId) {
-        self.delivered_to.remove(&client_id);
-    }
-
-    pub(super) fn broadcast_parts_mut(
-        &mut self,
-    ) -> (&mut HashSet<ClientId>, &mut Option<JoinHandle<()>>) {
-        (&mut self.delivered_to, &mut self.timeout_task)
-    }
-
-    fn cancel_timeout(&mut self) {
-        if let Some(handle) = self.timeout_task.take() {
-            handle.abort();
-        }
-    }
 }
 
 impl AttachedClientRouter {
     /// Broadcasts a tool permission request to all attached interactive clients, or parks or denies
-    /// according to [`DetachedPermissionPolicy`] when zero interactive clients are attached.
+    /// according to [`DetachedPermissionPolicy`](super::DetachedPermissionPolicy) when zero
+    /// interactive clients are attached.
     ///
     /// Returns `Ok(Some(req_id))` when the request is registered and awaiting a response,
-    /// `Ok(None)` when resolved immediately (cancelled, cached, or denied while detached), or
-    /// `Err(())` when all single-connection writers are closed in `Deny` mode.
+    /// `Ok(None)` when resolved immediately (cancelled or cached), or `Err(())` when denied while
+    /// detached or when all writers fail in `Deny` mode.
     pub async fn request_permission(
         self: &Arc<Self>,
         pending: PendingAcpPermission,
@@ -120,77 +97,38 @@ impl AttachedClientRouter {
             }),
         );
 
-        let targets: Vec<(ClientId, OutboundWriter)> = {
+        let outcome = {
             let mut guard = lock_unpoisoned(&self.state);
-            let interactive: Vec<(ClientId, OutboundWriter)> = guard
-                .clients
-                .iter()
-                .filter(|(_, c)| c.mode == AttachMode::Interactive && !c.writer.is_closed())
-                .map(|(&id, c)| (id, c.writer.clone()))
-                .collect();
-
-            if interactive.is_empty() {
-                match self.detached_policy {
-                    DetachedPermissionPolicy::Deny => {
-                        drop(guard);
-                        pending.respond(PermissionDecision::Deny);
-                        return Err(());
-                    }
-                    DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                        let timeout_task = timeout.filter(|d| !d.is_zero()).map(|dur| {
-                            spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur)
-                        });
-                        guard.pending_permissions.insert(
-                            req_id.clone(),
-                            PendingPermissionEntry {
-                                pending,
-                                offered_options,
-                                request: rpc_req,
-                                delivered_to: HashSet::new(),
-                                session_scoped,
-                                timeout_task,
-                            },
-                        );
-                        return Ok(Some(req_id));
-                    }
-                }
-            }
-
-            let delivered_to: HashSet<ClientId> = interactive.iter().map(|(id, _)| *id).collect();
-            guard.pending_permissions.insert(
+            let state = &mut *guard;
+            let router = Arc::clone(self);
+            let timeout_req_id = req_id.clone();
+            state.pending_permissions.register(
                 req_id.clone(),
-                PendingPermissionEntry {
+                rpc_req.clone(),
+                PermissionPayload {
                     pending,
                     offered_options,
-                    request: rpc_req.clone(),
-                    delivered_to,
                     session_scoped,
-                    timeout_task: None,
                 },
-            );
-            interactive
+                &state.clients,
+                is_permission_eligible,
+                move |dur| spawn_permission_timeout(router, timeout_req_id, dur),
+            )
         };
 
-        self.broadcast_permission_request(req_id, rpc_req, targets)
-            .await
-    }
-
-    async fn broadcast_permission_request(
-        self: &Arc<Self>,
-        req_id: String,
-        rpc_req: RpcRequest,
-        targets: Vec<(ClientId, OutboundWriter)>,
-    ) -> Result<Option<String>, ()> {
-        let pending = self
-            .broadcast_and_reconcile(
-                BroadcastKind::Permission,
-                &req_id,
-                &rpc_req,
-                targets,
-                |dur| spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur),
-            )
-            .await;
-        pending.then_some(Some(req_id)).ok_or(())
+        match outcome {
+            RegisterOutcome::DeniedDetached(payload) => {
+                payload.pending.respond(PermissionDecision::Deny);
+                Err(())
+            }
+            RegisterOutcome::Parked => Ok(Some(req_id)),
+            RegisterOutcome::Broadcast(targets) => {
+                let pending = self
+                    .broadcast_and_reconcile(BroadcastKind::Permission, &req_id, &rpc_req, targets)
+                    .await;
+                pending.then_some(Some(req_id)).ok_or(())
+            }
+        }
     }
 
     /// Resolves a pending permission from `responding_client` if still open, sending
@@ -206,42 +144,26 @@ impl AttachedClientRouter {
             return false;
         };
 
-        let (entry, cancel_targets) = {
+        let Some((payload, cancel_targets)) = ({
             let mut guard = lock_unpoisoned(&self.state);
-            let is_interactive = guard
-                .clients
-                .get(&responding_client)
-                .is_some_and(|c| c.mode == AttachMode::Interactive);
-            let was_delivered = guard
+            let state = &mut *guard;
+            state
                 .pending_permissions
-                .get(id_str)
-                .is_some_and(|e| e.delivered_to.contains(&responding_client));
-            if !is_interactive || !was_delivered {
-                return false;
-            }
-            let Some(mut entry) = guard.pending_permissions.remove(id_str) else {
-                return false;
-            };
-            entry.cancel_timeout();
-            let cancel_targets: Vec<OutboundWriter> = entry
-                .delivered_to
-                .iter()
-                .filter(|&&cid| cid != responding_client)
-                .filter_map(|cid| guard.clients.get(cid).map(|c| c.writer.clone()))
-                .collect();
-            (entry, cancel_targets)
+                .take_response(id_str, responding_client, &state.clients)
+        }) else {
+            return false;
         };
 
         let (decision, scope) = parse_permission_decision(resp, |option_id| {
-            entry
+            payload
                 .offered_options
                 .iter()
                 .any(|opt| opt.id() == option_id)
         });
         if scope == PermissionDecisionScope::Session {
-            entry.pending.record_session_decision(decision);
+            payload.pending.record_session_decision(decision);
         }
-        entry.pending.respond(decision);
+        payload.pending.respond(decision);
 
         send_cancel_notifications(id_str, &cancel_targets, self.drop_on_full).await;
         true
@@ -259,100 +181,35 @@ impl AttachedClientRouter {
 
     /// Denies only session-scoped pending permissions (used by `session/cancel` and cleanup).
     pub async fn deny_session_scoped_permissions(&self) {
-        self.deny_matching_permissions(|_, entry| entry.session_scoped)
+        self.deny_matching_permissions(|_, payload| payload.session_scoped)
             .await;
     }
 
     async fn deny_matching_permissions(
         &self,
-        predicate: impl Fn(&str, &PendingPermissionEntry) -> bool,
+        predicate: impl Fn(&str, &PermissionPayload) -> bool,
     ) {
         let to_deny = {
             let mut guard = lock_unpoisoned(&self.state);
-            let ids: Vec<String> = guard
-                .pending_permissions
-                .iter()
-                .filter(|(id, entry)| predicate(id, entry))
-                .map(|(id, _)| id.clone())
-                .collect();
-            let mut out = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(mut entry) = guard.pending_permissions.remove(&id) {
-                    entry.cancel_timeout();
-                    let cancel_targets = if self.emit_cancel_on_deny {
-                        collect_delivered_writers(&guard, &entry.delivered_to)
-                    } else {
-                        Vec::new()
-                    };
-                    out.push((id, entry, cancel_targets));
-                }
-            }
-            out
+            let state = &mut *guard;
+            state.pending_permissions.drain_matching(
+                &state.clients,
+                self.emit_cancel_on_deny,
+                predicate,
+            )
         };
-        for (id, entry, cancel_targets) in to_deny {
-            entry.pending.respond(PermissionDecision::Deny);
+        for (id, payload, cancel_targets) in to_deny {
+            payload.pending.respond(PermissionDecision::Deny);
             send_cancel_notifications(&id, &cancel_targets, self.drop_on_full).await;
         }
     }
-
-    pub(super) fn apply_detached_permission_policy(
-        self: &Arc<Self>,
-        pending_permissions: &mut HashMap<String, PendingPermissionEntry>,
-        has_interactive: bool,
-    ) -> Vec<PendingAcpPermission> {
-        if has_interactive {
-            return Vec::new();
-        }
-        let mut denied_perms = Vec::new();
-        match self.detached_policy {
-            DetachedPermissionPolicy::Deny => {
-                for (_, mut entry) in pending_permissions.drain() {
-                    entry.cancel_timeout();
-                    denied_perms.push(entry.pending);
-                }
-            }
-            DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                if let Some(dur) = timeout.filter(|d| !d.is_zero()) {
-                    for (req_id, entry) in pending_permissions {
-                        if entry.timeout_task.is_none() {
-                            entry.timeout_task = Some(spawn_permission_timeout(
-                                Arc::clone(self),
-                                req_id.clone(),
-                                dur,
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        denied_perms
-    }
 }
 
-pub(super) fn reconcile_client_permissions(
-    pending_permissions: &mut HashMap<String, PendingPermissionEntry>,
-    client_id: ClientId,
-    mode: AttachMode,
-    to_send: &mut Vec<RpcRequest>,
-    cancel_ids: &mut Vec<String>,
-) {
-    if mode == AttachMode::Interactive {
-        for entry in pending_permissions.values_mut() {
-            entry.cancel_timeout();
-            if entry.delivered_to.insert(client_id) {
-                to_send.push(entry.request.clone());
-            }
-        }
-    } else {
-        for (req_id, entry) in pending_permissions {
-            if entry.delivered_to.remove(&client_id) {
-                cancel_ids.push(req_id.clone());
-            }
-        }
-    }
+pub(super) fn is_permission_eligible(client: &AttachedClient, _: &PermissionPayload) -> bool {
+    client.mode == AttachMode::Interactive && !client.writer.is_closed()
 }
 
-fn spawn_permission_timeout(
+pub(super) fn spawn_permission_timeout(
     router: Arc<AttachedClientRouter>,
     req_id: String,
     timeout: Duration,

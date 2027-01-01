@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use async_trait::async_trait;
 use futures_util::stream;
-use ox_acp::{AcpServerConfig, AcpSession};
+use ox_acp::{AcpSession, SessionHostConfig};
 use ox_core::agent::AgentConfig;
 use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use ox_core::config::{AttachmentsConfig, CompactionConfig};
@@ -38,8 +38,8 @@ async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_erro
         text_turn("reply 2"),
     ]));
     let cwd = dir.path().to_path_buf();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
 
     let mut harness = TestHarness::spawn_with_config(config, move |req| {
         let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
@@ -140,8 +140,8 @@ async fn session_rewind_modes_and_conflict_policy() -> Result<()> {
         text_turn("reply 2"),
     ]));
     let cwd = dir.path().to_path_buf();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
 
     let mut harness = TestHarness::spawn_with_config(config, move |req| {
         let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
@@ -362,8 +362,8 @@ async fn session_btw_streams_tagged_updates_without_persisting_to_sqlite() -> Re
         text_turn("btw answer"),
     ]));
     let cwd = dir.path().to_path_buf();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
 
     let mut harness = TestHarness::spawn_with_config(config, move |req| {
         let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
@@ -624,8 +624,8 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
     ]));
     let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
     let cwd = dir.path().to_path_buf();
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
 
     let mut harness = TestHarness::spawn_with_config(config, move |req| {
         let mut cfg = AgentConfig::new(TEST_MODEL);

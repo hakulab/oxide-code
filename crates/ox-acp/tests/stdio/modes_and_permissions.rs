@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use indoc::indoc;
-use ox_acp::{AcpServerConfig, AcpSession};
+use ox_acp::{AcpSession, SessionHostConfig};
 use ox_core::agent::AgentConfig;
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
@@ -35,8 +35,8 @@ async fn session_new_and_load_advertise_modes_and_config_options_with_and_withou
     let wire_plain = Arc::new(ScriptedWire::from_turns([]));
     let wire_plain_dyn: Arc<dyn Wire> = wire_plain.clone();
     let cwd = dir.path().to_path_buf();
-    let plain_cfg = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut plain_cfg = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    plain_cfg.session_store = Some(Arc::clone(&store));
     let mut plain_harness = TestHarness::spawn_with_config(plain_cfg, move |req| {
         let resolver = make_test_model_resolver(Arc::clone(&wire_plain_dyn));
         let agent = make_agent(
@@ -87,8 +87,8 @@ async fn session_new_and_load_advertise_modes_and_config_options_with_and_withou
     let wire_classifier = Arc::new(ScriptedWire::from_turns([]));
     let wire_classifier_dyn: Arc<dyn Wire> = wire_classifier.clone();
     let cwd2 = dir.path().to_path_buf();
-    let classifier_cfg = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut classifier_cfg = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    classifier_cfg.session_store = Some(Arc::clone(&store));
     let mut classifier_harness = TestHarness::spawn_with_config(classifier_cfg, move |req| {
         let hooks = HookRunner::new(vec![HookConfig {
             event: HookEvent::PermissionRequest,

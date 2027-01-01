@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
-use ox_acp::{AcpServerConfig, AcpSession};
+use ox_acp::{AcpSession, SessionHostConfig};
 use ox_core::client::{ClientError, ResponseEvent, StopReason, Wire};
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::Message;
@@ -205,20 +205,18 @@ async fn session_load_interoperates_with_preexisting_session_store_session() -> 
     let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
     let default_cwd = dir.path().to_path_buf();
 
-    let mut harness = TestHarness::spawn_with_config(
-        AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-            .with_session_store(Arc::clone(&store)),
-        move |req| {
-            seen_dirs_clone
-                .lock()
-                .expect("lock dirs")
-                .push(req.cwd.clone());
-            Ok(AcpSession::new(make_agent(
-                Arc::clone(&wire_dyn),
-                req.cwd.unwrap_or_else(|| default_cwd.clone()),
-            )))
-        },
-    );
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
+    let mut harness = TestHarness::spawn_with_config(config, move |req| {
+        seen_dirs_clone
+            .lock()
+            .expect("lock dirs")
+            .push(req.cwd.clone());
+        Ok(AcpSession::new(make_agent(
+            Arc::clone(&wire_dyn),
+            req.cwd.unwrap_or_else(|| default_cwd.clone()),
+        )))
+    });
 
     harness
         .send_rpc(
@@ -938,8 +936,8 @@ async fn assert_fork_rolls_back_on_factory_error(
         .expect("lock store")
         .list_sessions(active)?
         .len();
-    let failing_config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(store));
+    let mut failing_config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    failing_config.session_store = Some(Arc::clone(store));
     let mut failing_harness =
         TestHarness::spawn_with_config(failing_config, |_req| Err(anyhow!("factory unavailable")));
     failing_harness
@@ -974,8 +972,8 @@ async fn session_close_idle_runs_session_end_hook_evicts_and_keeps_db() -> Resul
     ]));
     let wire_clone = Arc::clone(&wire) as Arc<dyn Wire>;
 
-    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
-        .with_session_store(Arc::clone(&store));
+    let mut config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
+    config.session_store = Some(Arc::clone(&store));
     let mut harness = TestHarness::spawn_with_config(config, move |req| {
         let hooks = session_end_marker_hooks(&marker_for_hook);
         Ok(AcpSession::new(

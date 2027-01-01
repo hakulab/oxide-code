@@ -1,7 +1,6 @@
-//! Elicitation request routing, pending-elicitation state, and detached-policy transitions for
-//! [`AttachedClientRouter`].
+//! Elicitation request routing and pending-elicitation payloads for [`AttachedClientRouter`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -18,41 +17,19 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use super::pending::RegisterOutcome;
 use super::{
-    AttachMode, AttachedClientRouter, BroadcastKind, DetachedPermissionPolicy,
-    collect_delivered_writers, send_cancel_notifications,
+    AttachMode, AttachedClient, AttachedClientRouter, BroadcastKind, send_cancel_notifications,
 };
 use crate::event_bus::ClientId;
 use crate::server::protocol::AcpClientCapabilities;
-use crate::writer::OutboundWriter;
 
 /// Prefix applied to all server-originated elicitation request IDs.
 pub(crate) const ELICITATION_RPC_ID_PREFIX: &str = "ox-elicit-";
 
-pub(super) struct PendingElicitationEntry {
+pub(super) struct ElicitationPayload {
     mode: ElicitationKind,
-    request: RpcRequest,
-    delivered_to: HashSet<ClientId>,
-    reply_tx: oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>,
-    timeout_task: Option<JoinHandle<()>>,
-}
-
-impl PendingElicitationEntry {
-    pub(super) fn remove_client(&mut self, client_id: ClientId) {
-        self.delivered_to.remove(&client_id);
-    }
-
-    pub(super) fn broadcast_parts_mut(
-        &mut self,
-    ) -> (&mut HashSet<ClientId>, &mut Option<JoinHandle<()>>) {
-        (&mut self.delivered_to, &mut self.timeout_task)
-    }
-
-    fn cancel_timeout(&mut self) {
-        if let Some(handle) = self.timeout_task.take() {
-            handle.abort();
-        }
-    }
+    pub(super) reply_tx: oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,12 +92,35 @@ impl AttachedClientRouter {
         let rpc_req = RpcRequest::new(req_id.clone(), "elicitation/create", params);
         let (reply_tx, mut reply_rx) = oneshot::channel();
 
-        let targets = self.register_elicitation(&req_id, kind, &rpc_req, reply_tx)?;
-        if !self
-            .broadcast_elicitation_targets(&req_id, &rpc_req, targets)
-            .await
-        {
-            return Err(ElicitationError::Cancelled);
+        let outcome = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let state = &mut *guard;
+            let router = Arc::clone(self);
+            let timeout_req_id = req_id.clone();
+            state.pending_elicitations.register(
+                req_id.clone(),
+                rpc_req.clone(),
+                ElicitationPayload {
+                    mode: kind,
+                    reply_tx,
+                },
+                &state.clients,
+                is_elicitation_eligible,
+                move |dur| spawn_elicitation_timeout(router, timeout_req_id, dur),
+            )
+        };
+
+        match outcome {
+            RegisterOutcome::DeniedDetached(_) => return Err(ElicitationError::Cancelled),
+            RegisterOutcome::Parked => {}
+            RegisterOutcome::Broadcast(targets) => {
+                if !self
+                    .broadcast_and_reconcile(BroadcastKind::Elicitation, &req_id, &rpc_req, targets)
+                    .await
+                {
+                    return Err(ElicitationError::Cancelled);
+                }
+            }
         }
 
         tokio::select! {
@@ -131,80 +131,6 @@ impl AttachedClientRouter {
             }
             res = &mut reply_rx => res.unwrap_or(Err(ElicitationError::Cancelled)),
         }
-    }
-
-    fn register_elicitation(
-        self: &Arc<Self>,
-        req_id: &str,
-        kind: ElicitationKind,
-        rpc_req: &RpcRequest,
-        reply_tx: oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>,
-    ) -> Result<Vec<(ClientId, OutboundWriter)>, ElicitationError> {
-        let mut guard = lock_unpoisoned(&self.state);
-        let capable: Vec<(ClientId, OutboundWriter)> = guard
-            .clients
-            .iter()
-            .filter(|(_, c)| {
-                c.mode == AttachMode::Interactive
-                    && !c.writer.is_closed()
-                    && kind.is_supported_by(c.caps)
-            })
-            .map(|(&id, c)| (id, c.writer.clone()))
-            .collect();
-
-        if capable.is_empty() {
-            match self.detached_policy {
-                DetachedPermissionPolicy::Deny => Err(ElicitationError::Cancelled),
-                DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                    let timeout_task = timeout.filter(|d| !d.is_zero()).map(|dur| {
-                        spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur)
-                    });
-                    guard.pending_elicitations.insert(
-                        req_id.to_owned(),
-                        PendingElicitationEntry {
-                            mode: kind,
-                            request: rpc_req.clone(),
-                            delivered_to: HashSet::new(),
-                            reply_tx,
-                            timeout_task,
-                        },
-                    );
-                    Ok(Vec::new())
-                }
-            }
-        } else {
-            let delivered_to: HashSet<ClientId> = capable.iter().map(|(id, _)| *id).collect();
-            guard.pending_elicitations.insert(
-                req_id.to_owned(),
-                PendingElicitationEntry {
-                    mode: kind,
-                    request: rpc_req.clone(),
-                    delivered_to,
-                    reply_tx,
-                    timeout_task: None,
-                },
-            );
-            Ok(capable)
-        }
-    }
-
-    async fn broadcast_elicitation_targets(
-        self: &Arc<Self>,
-        req_id: &str,
-        rpc_req: &RpcRequest,
-        targets: Vec<(ClientId, OutboundWriter)>,
-    ) -> bool {
-        if targets.is_empty() {
-            return true;
-        }
-        self.broadcast_and_reconcile(
-            BroadcastKind::Elicitation,
-            req_id,
-            rpc_req,
-            targets,
-            |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
-        )
-        .await
     }
 
     /// Resolves a pending elicitation from `responding_client`, sending `$/cancel_request` to all
@@ -218,37 +144,21 @@ impl AttachedClientRouter {
             return false;
         };
 
-        let (entry, cancel_targets) = {
+        let Some((payload, cancel_targets)) = ({
             let mut guard = lock_unpoisoned(&self.state);
-            let is_interactive = guard
-                .clients
-                .get(&responding_client)
-                .is_some_and(|c| c.mode == AttachMode::Interactive);
-            let was_delivered = guard
+            let state = &mut *guard;
+            state
                 .pending_elicitations
-                .get(id_str)
-                .is_some_and(|e| e.delivered_to.contains(&responding_client));
-            if !is_interactive || !was_delivered {
-                return false;
-            }
-            let Some(mut entry) = guard.pending_elicitations.remove(id_str) else {
-                return false;
-            };
-            entry.cancel_timeout();
-            let cancel_targets: Vec<OutboundWriter> = entry
-                .delivered_to
-                .iter()
-                .filter(|&&cid| cid != responding_client)
-                .filter_map(|cid| guard.clients.get(cid).map(|c| c.writer.clone()))
-                .collect();
-            (entry, cancel_targets)
+                .take_response(id_str, responding_client, &state.clients)
+        }) else {
+            return false;
         };
 
         let outcome = match &resp.error {
             Some(err) => Err(ElicitationError::Rejected(err.message.clone())),
             None => parse_elicitation_outcome(resp.result.as_ref().unwrap_or(&Value::Null)),
         };
-        _ = entry.reply_tx.send(outcome);
+        _ = payload.reply_tx.send(outcome);
 
         send_cancel_notifications(id_str, &cancel_targets, self.drop_on_full).await;
         true
@@ -267,68 +177,15 @@ impl AttachedClientRouter {
     async fn cancel_matching_elicitations(&self, predicate: impl Fn(&str) -> bool) {
         let to_cancel = {
             let mut guard = lock_unpoisoned(&self.state);
-            let ids: Vec<String> = guard
+            let state = &mut *guard;
+            state
                 .pending_elicitations
-                .keys()
-                .filter(|id| predicate(id))
-                .cloned()
-                .collect();
-            let mut out = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(mut entry) = guard.pending_elicitations.remove(&id) {
-                    entry.cancel_timeout();
-                    let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
-                    out.push((id, entry, cancel_targets));
-                }
-            }
-            out
+                .drain_matching(&state.clients, true, |id, _| predicate(id))
         };
-        for (id, entry, targets) in to_cancel {
-            _ = entry.reply_tx.send(Err(ElicitationError::Cancelled));
+        for (id, payload, targets) in to_cancel {
+            _ = payload.reply_tx.send(Err(ElicitationError::Cancelled));
             send_cancel_notifications(&id, &targets, self.drop_on_full).await;
         }
-    }
-
-    pub(super) fn apply_detached_elicitation_policy(
-        self: &Arc<Self>,
-        pending_elicitations: &mut HashMap<String, PendingElicitationEntry>,
-        has_form_client: bool,
-        has_url_client: bool,
-    ) -> Vec<oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>> {
-        let mut elicit_ids_to_cancel = Vec::new();
-        for (req_id, entry) in pending_elicitations.iter_mut() {
-            let has_capable = match entry.mode {
-                ElicitationKind::Form => has_form_client,
-                ElicitationKind::Url => has_url_client,
-            };
-            if has_capable {
-                continue;
-            }
-            match self.detached_policy {
-                DetachedPermissionPolicy::Deny => {
-                    elicit_ids_to_cancel.push(req_id.clone());
-                }
-                DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                    if let Some(dur) = timeout.filter(|d| !d.is_zero())
-                        && entry.timeout_task.is_none()
-                    {
-                        entry.timeout_task = Some(spawn_elicitation_timeout(
-                            Arc::clone(self),
-                            req_id.clone(),
-                            dur,
-                        ));
-                    }
-                }
-            }
-        }
-        let mut cancelled_elicits = Vec::with_capacity(elicit_ids_to_cancel.len());
-        for req_id in elicit_ids_to_cancel {
-            if let Some(mut entry) = pending_elicitations.remove(&req_id) {
-                entry.cancel_timeout();
-                cancelled_elicits.push(entry.reply_tx);
-            }
-        }
-        cancelled_elicits
     }
 }
 
@@ -382,28 +239,16 @@ impl ElicitationHandler for SessionElicitationHandler {
     }
 }
 
-pub(super) fn reconcile_client_elicitations(
-    pending_elicitations: &mut HashMap<String, PendingElicitationEntry>,
-    client_id: ClientId,
-    mode: AttachMode,
-    caps: AcpClientCapabilities,
-    to_send: &mut Vec<RpcRequest>,
-    cancel_ids: &mut Vec<String>,
-) {
-    for (req_id, entry) in pending_elicitations {
-        let capable = mode == AttachMode::Interactive && entry.mode.is_supported_by(caps);
-        if capable {
-            entry.cancel_timeout();
-            if entry.delivered_to.insert(client_id) {
-                to_send.push(entry.request.clone());
-            }
-        } else if entry.delivered_to.remove(&client_id) {
-            cancel_ids.push(req_id.clone());
-        }
-    }
+pub(super) fn is_elicitation_eligible(
+    client: &AttachedClient,
+    payload: &ElicitationPayload,
+) -> bool {
+    client.mode == AttachMode::Interactive
+        && !client.writer.is_closed()
+        && payload.mode.is_supported_by(client.caps)
 }
 
-fn spawn_elicitation_timeout(
+pub(super) fn spawn_elicitation_timeout(
     router: Arc<AttachedClientRouter>,
     req_id: String,
     timeout: Duration,
