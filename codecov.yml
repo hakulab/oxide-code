@@ -8,3 +8,9 @@ coverage:
       default:
         target: 85%
         threshold: 1%
+
+ignore:
+  - '**/benches/**'
+  - 'crates/ox-tui-previews/**'
+  - 'crates/ox/src/main.rs'
+  - 'plugins/*/src/main.rs'
