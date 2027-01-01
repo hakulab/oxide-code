@@ -106,6 +106,10 @@ pub(super) async fn run_daemon_foreground(
     );
 
     if let Err(err) = pooled_plugins.start_global_plugins(&base_ws).await {
+        tracing::error!(
+            error = %format_args!("{err:#}"),
+            "ox daemon failed to start global plugins"
+        );
         host.shutdown_all().await;
         pooled_plugins.shutdown().await;
         return Err(err);

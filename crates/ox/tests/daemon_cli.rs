@@ -209,6 +209,73 @@ async fn daemon_stop_waits_until_daemon_and_slow_plugin_exit() {
 }
 
 #[tokio::test]
+async fn daemon_start_and_stop_logs_lifecycle_and_exits_global_plugins_cleanly() {
+    ensure_global_plugins_built();
+
+    let dir = TempDir::new().expect("tempdir");
+    let extra_toml = indoc! {r#"
+        [providers.openai_sub]
+        wire = "openai"
+        auth_plugin = "auth-openai"
+    "#};
+    let config_path = write_mock_config(dir.path(), "anthropic", "http://127.0.0.1:1", extra_toml);
+    let socket_path = dir.path().join("lifecycle.sock");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    start_isolated_daemon(dir.path(), &socket_path, &config_path, &["--no-session"]).await;
+
+    let status = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(status["running"], json!(true));
+
+    stop_isolated_daemon_gracefully(dir.path(), &socket_path).await;
+
+    let ox_log_path = dir.path().join("xdg_state/ox/logs/ox.log");
+    let ox_log = std::fs::read_to_string(&ox_log_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", ox_log_path.display()));
+
+    assert!(
+        ox_log.lines().any(|line| {
+            line.contains("ox daemon started") && line.contains("pid=") && line.contains("socket=")
+        }),
+        "expected structured `ox daemon started` log with pid= and socket=, got:\n{ox_log}"
+    );
+    assert!(
+        ox_log.lines().any(|line| {
+            line.contains("ox daemon shutting down")
+                && (line.contains("reason=rpc") || line.contains(r#"reason="rpc""#))
+        }),
+        "expected structured `ox daemon shutting down` log with reason=rpc, got:\n{ox_log}"
+    );
+    assert!(
+        ox_log.contains("ox daemon stopped"),
+        "expected `ox daemon stopped` log, got:\n{ox_log}"
+    );
+    assert!(
+        !ox_log.contains("plugin exited with non-zero status during shutdown"),
+        "global plugins must exit cleanly without non-zero shutdown warnings:\n{ox_log}"
+    );
+    assert!(
+        !ox_log.contains("SIGTERM"),
+        "global plugins must exit cleanly without SIGTERM fallback:\n{ox_log}"
+    );
+
+    let daemon_log_path = dir.path().join("xdg_state/ox/daemon.log");
+    assert!(
+        daemon_log_path.exists(),
+        "expected {} to exist",
+        daemon_log_path.display()
+    );
+    let daemon_log = std::fs::read_to_string(&daemon_log_path).expect("read daemon.log");
+    assert!(
+        daemon_log.is_empty(),
+        "expected daemon.log to be 0 bytes on clean startup/shutdown, got:\n{daemon_log}"
+    );
+}
+
+#[tokio::test]
 async fn ox_run_daemon_transparently_autostarts_daemon() {
     let dir = TempDir::new().expect("tempdir");
     let server = MockServer::start().await;
@@ -1230,6 +1297,20 @@ async fn run_acp_rpc_roundtrip(workdir: &Path, args: &[&str], requests: Vec<Valu
     })
     .await
     .expect("acp roundtrip task ok")
+}
+
+fn ensure_global_plugins_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| {
+        for name in [
+            "ox-plugin-compaction",
+            "ox-plugin-schedule",
+            "ox-plugin-stats",
+            "ox-plugin-auth-openai",
+        ] {
+            build_sibling_plugin(name);
+        }
+    });
 }
 
 fn ensure_goal_plugin_built() {

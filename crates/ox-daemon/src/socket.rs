@@ -81,8 +81,12 @@ pub fn resolve_socket_path_from(
         .join("d.sock"))
 }
 
-/// Returns the default log file path (`$XDG_STATE_HOME/ox/daemon.log`) for background and
+/// Returns the default stderr log file path (`$XDG_STATE_HOME/ox/daemon.log`) for background and
 /// auto-started daemons.
+///
+/// Captures detached stderr output (panics and early startup errors) and remains 0 bytes on clean
+/// runs unless `OX_LOG_STDERR=1` is set. Structured daemon lifecycle logs go to
+/// `$XDG_STATE_HOME/ox/logs/ox.log`.
 #[must_use]
 pub fn default_log_path() -> Option<PathBuf> {
     default_log_path_from(xdg::state_home().as_deref())

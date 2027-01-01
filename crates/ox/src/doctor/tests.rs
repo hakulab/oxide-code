@@ -2342,6 +2342,7 @@ async fn check_daemon_with_reports_stopped_listening_env_and_invalid_config() {
     assert!(joined.contains("mode: auto"), "{joined}");
     assert!(joined.contains("OX_NO_DAEMON is set"), "{joined}");
     assert!(joined.contains("CI detected"), "{joined}");
+    assert!(joined.contains("stderr log:"), "{joined}");
     assert!(joined.contains("status: stopped"), "{joined}");
 
     let (_listener, _guard) = bind_private_unix_listener(&sock).expect("bind mock daemon socket");

@@ -46,7 +46,7 @@ Under `[daemon].enabled = "auto"`, passing any flag below falls back to standalo
 
 If the resolved XDG path exceeds the 100-byte Unix `sun_path` limit, `ox` falls back to `/tmp/ox-<uid>-<hash>/d.sock`. The listener binds with private `0600` permissions and verifies peer credentials on every accepted connection.
 
-Background (`ox daemon start`) and auto-started daemons redirect stderr logs to `$XDG_STATE_HOME/ox/daemon.log`.
+Structured daemon lifecycle logs go to `$XDG_STATE_HOME/ox/logs/ox.log`. Background (`ox daemon start`) and auto-started daemons redirect detached stderr (panics and early startup errors) to `$XDG_STATE_HOME/ox/daemon.log`, which stays 0 bytes on clean runs unless `OX_LOG_STDERR=1` is set.
 
 ## Common Workflows
 
