@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/nix.yml@v12
+    uses: hakulab/devkit/.github/workflows/nix.yml@v13
     with:
       macos: non-pr
     secrets: inherit
@@ -57,7 +57,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/rust.yml@v12
+    uses: hakulab/devkit/.github/workflows/rust.yml@v13
     with:
       macos: non-pr
 
@@ -72,4 +72,4 @@ jobs:
 
     steps:
       - name: Check results
-        uses: hakulab/devkit/.github/actions/ci-result@v12
+        uses: hakulab/devkit/.github/actions/ci-result@v13
