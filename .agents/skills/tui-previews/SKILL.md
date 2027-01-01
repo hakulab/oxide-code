@@ -15,9 +15,8 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
 - `docs/assets/plugins/*.webp`: plugin feature previews
 - `docs/assets/themes/*.webp`: static theme previews
 - `docs/assets/tui/*.webp`: static and animated TUI interaction previews
-- `docs/assets/demo/ox-demo.mp4`: 4K-class (`3456×2392`, zoom 4) H.264 hero demo for the website
+- `docs/assets/demo/ox-demo.mp4`: 4K-class (`3456×2392`, zoom 4) H.264 hero demo for the website and `README.md`
 - `docs/assets/demo/ox-demo-poster.webp`: lossless 2x poster frame for the website `<video>` element
-- `docs/assets/demo/ox-demo.webp`: compact 2x (`1728×1196`) animated WebP hero demo for `README.md`
 - `crates/ox-tui-previews/tests/previews.sha256`: static preview SVG checksums
 - `crates/ox-tui-previews/tests/animated-previews.sha256`: animated preview frame SVG checksums
 
@@ -51,5 +50,7 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
    ```
 
 6. **Run a live `tmux` verification pass** when changing interactive rendering, overlays, composer modes, or keybindings. Launch the built `ox` binary in a detached `tmux` pane at `104x30`, drive keystrokes across the welcome screen, affected overlays, shell composer mode, keybindings, and quit with `tmux send-keys`, and inspect `tmux capture-pane` output alongside the rendered `.webp` previews (see [`docs/testing.md`][testing-tmux]).
+
+7. **Refresh the `README.md` hero video** whenever `docs/assets/demo/ox-demo.mp4` changes by re-uploading the updated file to GitHub user-attachments and replacing the video URL in `README.md`.
 
 [testing-tmux]: ../../../docs/testing.md#live-interactive-tui-verification-tmux

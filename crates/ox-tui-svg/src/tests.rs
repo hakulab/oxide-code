@@ -2,7 +2,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::{CanvasPalette, SvgOptions, render_buffer_to_svg};
+use super::{CanvasPalette, InputOverlay, SvgOptions, render_buffer_to_svg};
 
 const TEST_CANVAS: CanvasPalette = CanvasPalette {
     bg: "#141218",
@@ -339,17 +339,216 @@ fn cursor_out_of_bounds_is_skipped() {
     }
 }
 
+#[test]
+fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
+    // Canvas width = 40*8 + 32 = 352.0, height = 34 + 12*18 + 24 = 274.
+    // badge_y = 274 - 122 = 152.0; single 1-char key uses KEYCAP_MIN_W (26.0) =>
+    // badge_w = 20.0 + 26.0 = 46.0, centered badge_x = (352.0 - 46.0) / 2.0 = 153.0.
+    let buf = Buffer::empty(Rect::new(0, 0, 40, 12));
+    let single = render_with_overlay(&buf, "key", Some(InputOverlay::key("↓")));
+    assert!(
+        single.contains(
+            r##"<rect x="153.0" y="152.0" width="46.0" height="34.0" rx="10" ry="10" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.2"/>"##
+        ),
+        "expected centered floating pill rect:\n{single}"
+    );
+    assert!(
+        single.contains(
+            r##"<rect x="163.0" y="157.5" width="26.0" height="22.0" rx="5" ry="5" fill="#313244" stroke="#7f849c" stroke-width="1"/>"##
+        ),
+        "expected min-width keycap rect:\n{single}"
+    );
+    assert!(single.contains(">↓</text>"), "{single}");
+    assert!(
+        !single.contains("<filter"),
+        "overlay must not emit SVG filters"
+    );
+    assert_eq!(
+        render_with_overlay(&buf, "key", Some(InputOverlay::key("↓").with_label(""))),
+        single,
+        "empty label must match label: None"
+    );
+
+    // Chord: "Ctrl" (4*7.6 + 16 = 46.4) + sep (14.0) + "O" (min 26.0) = 86.4;
+    // label "Expand" (6*7.6 = 45.6) + gap (9.0) = 54.6; badge_w = 20.0 + 86.4 + 54.6 = 161.0;
+    // badge_x = (352.0 - 161.0) / 2.0 = 95.5.
+    let chord = render_with_overlay(
+        &buf,
+        "chord",
+        Some(InputOverlay::chord(["Ctrl", "O"]).with_label("Expand")),
+    );
+    assert!(
+        chord.contains(r#"<rect x="95.5" y="152.0" width="161.0" height="34.0""#),
+        "expected exact centered chord pill geometry:\n{chord}"
+    );
+    assert!(chord.contains(">Ctrl</text>"), "{chord}");
+    assert!(
+        chord.contains(
+            r##"<text x="158.9" y="173.0" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
+        ),
+        "expected chord separator at x=158.9:\n{chord}"
+    );
+    assert!(
+        chord.contains(
+            r##"<text x="178.9" y="173.0" fill="#cdd6f4" font-size="12.5" font-weight="bold" text-anchor="middle">O</text>"##
+        ),
+        "expected second keycap text at x=178.9:\n{chord}"
+    );
+    assert!(
+        chord.contains(
+            r##"<text x="200.9" y="173.0" fill="#bac2de" font-size="12" text-anchor="start">Expand</text>"##
+        ),
+        "expected chord label at x=200.9:\n{chord}"
+    );
+
+    // XML escaping on both keycap text and label.
+    let escaped = render_with_overlay(
+        &buf,
+        "esc",
+        Some(InputOverlay::key("<Esc>&").with_label("Run <diff> & \"ok\"")),
+    );
+    assert!(escaped.contains(">&lt;Esc&gt;&amp;</text>"), "{escaped}");
+    assert!(
+        escaped.contains(">Run &lt;diff&gt; &amp; &quot;ok&quot;</text>"),
+        "{escaped}"
+    );
+
+    // Narrow/short buffer clamps badge_x to BADGE_MARGIN_X (12.0) and badge_y to min_y (42.0).
+    let narrow = Buffer::empty(Rect::new(0, 0, 8, 2));
+    let clamped = render_with_overlay(
+        &narrow,
+        "narrow",
+        Some(InputOverlay::chord(["Ctrl", "Shift", "P"]).with_label("Command palette")),
+    );
+    assert!(
+        clamped.contains(r#"<rect x="12.0" y="42.0""#),
+        "narrow/short buffer should clamp badge to (12.0, 42.0):\n{clamped}"
+    );
+
+    let empty = render_with_overlay(&buf, "empty", Some(InputOverlay::chord::<[&str; 0], _>([])));
+    assert_eq!(empty, render(&buf, "empty"));
+}
+
+#[test]
+fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
+    let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+    let no_label = render_with_overlay(&buf, "click", Some(InputOverlay::click(4, 2)));
+    // col 4: 16 + 4*8 + 4 = 52.0, row 2: 34 + 12 + 2*18 + 9 = 91.0
+    assert!(
+        no_label.contains(r#"<circle cx="52.0" cy="91.0" r="14.0""#),
+        "expected outer ripple at cell center (52.0, 91.0):\n{no_label}"
+    );
+    assert!(
+        no_label.contains(r#"<circle cx="52.0" cy="91.0" r="7.5""#),
+        "expected inner ripple at cell center (52.0, 91.0):\n{no_label}"
+    );
+    assert!(
+        no_label.contains(r#"transform="translate(52.0,91.0)""#),
+        "expected pointer cursor at cell center:\n{no_label}"
+    );
+    assert!(
+        !no_label.contains(r#"font-size="10.5""#),
+        "label: None must not emit a label pill:\n{no_label}"
+    );
+    assert_eq!(
+        render_with_overlay(
+            &buf,
+            "click",
+            Some(InputOverlay::click(4, 2).with_label("")),
+        ),
+        no_label,
+        "empty mouse click label must match label: None"
+    );
+
+    // Interior click places the label pill directly at (cx + 14.0, cy + 10.0) without clamping.
+    // Pill width = 5*6.5 + 14 = 46.5, pill_x = 52.0 + 14.0 = 66.0, pill_y = 91.0 + 10.0 = 101.0.
+    let interior = render_with_overlay(
+        &buf,
+        "interior-click",
+        Some(InputOverlay::click(4, 2).with_label("Click")),
+    );
+    assert!(
+        interior.contains(r#"<rect x="66.0" y="101.0" width="46.5" height="20.0""#),
+        "expected unclamped interior label pill at (66.0, 101.0):\n{interior}"
+    );
+
+    let escaped = render_with_overlay(
+        &buf,
+        "click-esc",
+        Some(InputOverlay::click(4, 2).with_label("Open <tab> & 'go'")),
+    );
+    assert!(
+        escaped.contains(">Open &lt;tab&gt; &amp; &#39;go&#39;</text>"),
+        "{escaped}"
+    );
+
+    // Click near bottom-right corner should clamp the label pill inside canvas bounds.
+    let corner = render_with_overlay(
+        &buf,
+        "corner-click",
+        Some(InputOverlay::click(19, 5).with_label("Context Tab")),
+    );
+    assert!(corner.contains(">Context Tab</text>"), "{corner}");
+    // Canvas width = 20*8 + 32 = 192.0, height = 34 + 6*18 + 24 = 166.
+    // Pill width = 11*6.5 + 14 = 85.5 => max_x = 192.0 - 85.5 - 8.0 = 98.5.
+    // Pill height = 20.0 => max_y = 166 - 20 - 6 = 140.0.
+    assert!(
+        corner.contains(r#"<rect x="98.5" y="140.0" width="85.5" height="20.0""#),
+        "expected clamped label pill at (98.5, 140.0):\n{corner}"
+    );
+
+    // Narrow buffer with a wider label clamps pill_x to CLICK_PILL_MARGIN_X (8.0).
+    let narrow = Buffer::empty(Rect::new(0, 0, 8, 2));
+    let narrow_click = render_with_overlay(
+        &narrow,
+        "narrow-click",
+        Some(InputOverlay::click(4, 1).with_label("Long click label")),
+    );
+    assert!(
+        narrow_click.contains(r#"<rect x="8.0""#),
+        "expected narrow-buffer label pill clamped to x=8.0:\n{narrow_click}"
+    );
+}
+
+#[test]
+fn overlay_mouse_click_out_of_bounds_is_skipped() {
+    let buf = Buffer::empty(Rect::new(0, 0, 10, 4));
+    let baseline = render(&buf, "oob-click");
+
+    for (col, row) in [(10, 0), (0, 4), (10, 4), (99, 99)] {
+        let svg = render_with_overlay(&buf, "oob-click", Some(InputOverlay::click(col, row)));
+        assert_eq!(
+            svg, baseline,
+            "out-of-bounds click ({col}, {row}) should be skipped"
+        );
+    }
+}
+
 fn render(buf: &Buffer, title: &str) -> String {
-    render_with_cursor(buf, title, None)
+    render_with_options(buf, title, None, None)
 }
 
 fn render_with_cursor(buf: &Buffer, title: &str, cursor: Option<(u16, u16)>) -> String {
+    render_with_options(buf, title, cursor, None)
+}
+
+fn render_with_overlay(buf: &Buffer, title: &str, overlay: Option<InputOverlay>) -> String {
+    render_with_options(buf, title, None, overlay)
+}
+
+fn render_with_options(
+    buf: &Buffer,
+    title: &str,
+    cursor: Option<(u16, u16)>,
+    overlay: Option<InputOverlay>,
+) -> String {
     render_buffer_to_svg(
         buf,
         &SvgOptions {
             title: title.to_owned(),
             canvas: TEST_CANVAS,
             cursor,
+            overlay,
         },
     )
 }

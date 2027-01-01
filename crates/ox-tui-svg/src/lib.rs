@@ -1,6 +1,7 @@
 //! Deterministic [`ratatui::buffer::Buffer`] to SVG terminal window renderer.
 
 mod color;
+mod overlay;
 mod vector;
 
 use std::fmt::Write as _;
@@ -11,6 +12,8 @@ use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::color::{ResolvedColor, resolved_cell_bg, resolved_cell_fg};
+pub use self::overlay::InputOverlay;
+use self::overlay::write_input_overlay;
 use self::vector::{classify_vector_glyph, write_box_drawing};
 
 pub(crate) const CELL_W: f64 = 8.0;
@@ -22,7 +25,7 @@ pub(crate) const TITLE_BAR_H: u32 = 34;
 const FONT_SIZE: u32 = 13;
 const BASELINE_OFFSET: u32 = 13;
 
-const FONT_FAMILY: &str =
+pub(crate) const FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
 
 /// CSS hex colors for window chrome and default terminal foreground / background.
@@ -41,6 +44,8 @@ pub struct SvgOptions {
     pub canvas: CanvasPalette,
     /// `(col, row)` cursor position, rendered as a 2px vertical beam.
     pub cursor: Option<(u16, u16)>,
+    /// Optional input HUD overlay rendered on top of the terminal frame.
+    pub overlay: Option<InputOverlay>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +123,9 @@ pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
     write_box_drawing(&mut svg, buffer, canvas);
     write_text_rows(&mut svg, buffer, canvas);
     write_cursor(&mut svg, buffer, canvas, options.cursor);
+    if let Some(overlay) = options.overlay.as_ref() {
+        write_input_overlay(&mut svg, buffer, width, height, overlay);
+    }
 
     let border_w = width - 1.0;
     let border_h = height - 1;
@@ -311,7 +319,7 @@ fn write_cursor(
     );
 }
 
-fn write_escaped_xml(out: &mut String, input: &str) {
+pub(crate) fn write_escaped_xml(out: &mut String, input: &str) {
     for ch in input.chars() {
         match ch {
             '&' => out.push_str("&amp;"),

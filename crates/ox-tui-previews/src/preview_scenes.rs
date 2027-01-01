@@ -25,8 +25,9 @@ use ox_tui::preview_support::{
     HintContext, Overlay, TriggerCandidate, render, render_statusline,
 };
 use ox_tui::{App, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config};
-use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
+use ox_tui_svg::{CanvasPalette, InputOverlay, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -225,6 +226,17 @@ pub(crate) fn render_app_svg(
     title: &str,
     canvas: CanvasPalette,
 ) -> String {
+    render_app_frame(app, cols, rows, title, canvas, None).0
+}
+
+pub(crate) fn render_app_frame(
+    app: &mut App,
+    cols: u16,
+    rows: u16,
+    title: &str,
+    canvas: CanvasPalette,
+    overlay: Option<&InputOverlay>,
+) -> (String, Buffer) {
     populate_statusline(app, cols);
     let backend = CursorTrackingBackend::new(cols, rows);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
@@ -236,8 +248,11 @@ pub(crate) fn render_app_svg(
         title: title.to_owned(),
         canvas,
         cursor: terminal.backend().visible_cursor(),
+        overlay: overlay.cloned(),
     };
-    render_buffer_to_svg(terminal.backend().buffer(), &options)
+    let buffer = terminal.backend().buffer().clone();
+    let svg = render_buffer_to_svg(&buffer, &options);
+    (svg, buffer)
 }
 
 fn canvas_for_theme(name: &str) -> CanvasPalette {
@@ -540,6 +555,7 @@ fn build_statusline_styles_svg() -> String {
         title: "ox - statusline styles".to_owned(),
         canvas: mocha_canvas(),
         cursor: terminal.backend().visible_cursor(),
+        overlay: None,
     };
     render_buffer_to_svg(terminal.backend().buffer(), &options)
 }

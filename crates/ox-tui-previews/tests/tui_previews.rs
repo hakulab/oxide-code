@@ -1,4 +1,4 @@
-//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` WebP previews.
+//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` previews.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ fn static_webp_previews_are_up_to_date() {
 }
 
 #[test]
-fn animated_webp_previews_are_up_to_date() {
+fn animated_previews_are_up_to_date() {
     let assets_dir = workspace_root().join("docs/assets");
     let animated_previews = animated::render_animated_previews();
 
@@ -40,29 +40,14 @@ fn animated_webp_previews_are_up_to_date() {
     );
 
     for preview in &animated_previews.previews {
-        let webp_path = assets_dir.join(format!("{}.webp", preview.rel_stem));
-        assert!(
-            webp_path.is_file(),
-            "missing rendered animated WebP preview at {}. Run `./scripts/render-previews.nu`",
-            webp_path.display()
-        );
-    }
-
-    for extra in ["demo/ox-demo.mp4", "demo/ox-demo-poster.webp"] {
-        let path = assets_dir.join(extra);
-        let len = fs::metadata(&path)
-            .unwrap_or_else(|err| {
-                panic!(
-                    "missing rendered demo asset at {} ({err}). Run `./scripts/render-previews.nu`",
-                    path.display()
-                )
-            })
-            .len();
-        assert!(
-            len > 0,
-            "rendered demo asset at {} must be non-empty. Run `./scripts/render-previews.nu`",
-            path.display()
-        );
+        assert_non_empty_asset(&assets_dir.join(preview.output_path()), "animated preview");
+        if preview.poster_frame.is_some() {
+            let stem = &preview.rel_stem;
+            assert_non_empty_asset(
+                &assets_dir.join(format!("{stem}-poster.webp")),
+                "poster asset",
+            );
+        }
     }
 }
 
@@ -80,16 +65,27 @@ fn assert_checksum(path: &Path, actual: &str) {
     let expected = fs::read_to_string(path).unwrap_or_else(|err| {
         panic!(
             "missing preview checksum at {path_display} ({err}). Run \
-             `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
+             `./scripts/render-previews.nu` to regenerate previews and checksums together"
         )
     });
     assert_eq!(
         actual, expected,
         "preview intermediate-SVG checksum out of date at {path_display}. Run \
-         `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
+         `./scripts/render-previews.nu` to regenerate previews and checksums together"
     );
 }
 
 fn tests_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
+fn assert_non_empty_asset(path: &Path, kind: &str) {
+    let display = path.display();
+    let meta = fs::metadata(path).unwrap_or_else(|err| {
+        panic!("missing rendered {kind} at {display} ({err}). Run `./scripts/render-previews.nu`")
+    });
+    assert!(
+        meta.is_file() && meta.len() > 0,
+        "rendered {kind} at {display} must be a non-empty file. Run `./scripts/render-previews.nu`"
+    );
 }

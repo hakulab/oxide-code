@@ -1,4 +1,4 @@
-//! Shared deterministic multi-frame SVG generator for animated `ox-tui` WebP previews.
+//! Shared deterministic multi-frame SVG generator for animated `ox-tui` previews.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -15,14 +15,16 @@ use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_protocol::plugin::TaskStartedParams;
 use ox_tui::preview_support::{Notice, NoticeAction, NoticeSeverity};
 use ox_tui::{App, DoctorCheck, DoctorCheckStatus, DoctorReport};
-use ox_tui_svg::CanvasPalette;
+use ox_tui_svg::{CanvasPalette, InputOverlay};
+use ratatui::buffer::Buffer;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::demo_frames;
 use crate::preview_scenes::{
     CONTEXT_TOKENS_26_PCT, PREVIEW_COLS, apply_completed_turn, base_app, mocha_canvas, mocha_theme,
-    render_app_svg, sha256_hex,
+    render_app_frame, sha256_hex,
 };
 use crate::{
     SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
@@ -32,7 +34,8 @@ pub(crate) const FEATURE_ANIMATED_ZOOM: u8 = 2;
 pub(crate) const SPINNER_FRAME_MS: u32 = 120;
 
 pub struct AnimatedPreview {
-    /// Relative output path under `docs/assets/`, without `.webp` (for example `"tui/notice-bar"`).
+    /// Relative output path under `docs/assets/`, without file extension (for example
+    /// `"tui/notice-bar"`).
     pub rel_stem: String,
     /// Rasterization zoom factor passed to `resvg`.
     pub zoom: u8,
@@ -45,6 +48,18 @@ pub struct AnimatedPreview {
 }
 
 impl AnimatedPreview {
+    /// Relative output file path under `docs/assets/` (`.mp4` for video demos, `.webp` otherwise).
+    #[must_use]
+    pub fn output_path(&self) -> String {
+        let stem = &self.rel_stem;
+        let ext = if self.poster_frame.is_some() {
+            "mp4"
+        } else {
+            "webp"
+        };
+        format!("{stem}.{ext}")
+    }
+
     /// SHA-256 hex digest over `zoom`, `poster_frame`, `manifest`, and all `frames`.
     #[must_use]
     pub fn sha256_hex(&self) -> String {
@@ -69,7 +84,7 @@ impl AnimatedPreview {
 }
 
 pub struct AnimatedPreviews {
-    /// Sorted by `rel_stem`.
+    /// Sorted by `output_path()`.
     pub previews: Vec<AnimatedPreview>,
 }
 
@@ -79,8 +94,8 @@ impl AnimatedPreviews {
         let mut out = String::new();
         for preview in &self.previews {
             let hex = preview.sha256_hex();
-            writeln!(out, "{hex}  {}.webp", preview.rel_stem)
-                .expect("manifest line write cannot fail");
+            let output_path = preview.output_path();
+            writeln!(out, "{hex}  {output_path}").expect("manifest line write cannot fail");
         }
         out
     }
@@ -104,6 +119,7 @@ pub(crate) struct FrameRecorder {
     frames: Vec<(String, String)>,
     poster_frame: Option<usize>,
     manifest: String,
+    last_buffer: Option<Buffer>,
 }
 
 impl FrameRecorder {
@@ -121,15 +137,77 @@ impl FrameRecorder {
             frames: Vec::new(),
             poster_frame: None,
             manifest: String::new(),
+            last_buffer: None,
         }
     }
 
     pub(crate) fn capture(&mut self, app: &mut App, duration_ms: u32) {
-        let index = self.frames.len() + 1;
-        let filename = format!("frame_{index:03}.svg");
-        let svg = render_app_svg(app, self.cols, self.rows, &self.title, self.canvas);
-        writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
-        self.frames.push((filename, svg));
+        self.capture_inner(app, duration_ms, None);
+    }
+
+    pub(crate) fn capture_with_overlay(
+        &mut self,
+        app: &mut App,
+        duration_ms: u32,
+        overlay: &InputOverlay,
+    ) {
+        self.capture_inner(app, duration_ms, Some(overlay));
+    }
+
+    pub(crate) fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
+        self.capture_animated_inner(app, total_ms, elapsed_ms, None);
+    }
+
+    pub(crate) fn capture_animated_with_overlay(
+        &mut self,
+        app: &mut App,
+        total_ms: u32,
+        elapsed_ms: &mut u32,
+        overlay: &InputOverlay,
+    ) {
+        self.capture_animated_inner(app, total_ms, elapsed_ms, Some(overlay));
+    }
+
+    pub(crate) fn capture_spinner_ticks(&mut self, app: &mut App, ticks: usize, frame_ms: u32) {
+        for _ in 0..ticks {
+            self.capture(app, frame_ms);
+            app.tick_spinner();
+        }
+    }
+
+    pub(crate) fn find_text_center(&self, needle: &str) -> Option<(u16, u16)> {
+        let buffer = self.last_buffer.as_ref()?;
+        if needle.is_empty() {
+            return None;
+        }
+        let area = buffer.area;
+        for row in 0..area.height {
+            let mut row_text = String::with_capacity(usize::from(area.width));
+            let mut byte_to_col: Vec<(usize, u16, u16)> =
+                Vec::with_capacity(usize::from(area.width));
+            let mut col = 0;
+            while col < area.width {
+                let symbol = buffer[(area.x + col, area.y + row)].symbol();
+                let cell_cols = u16::try_from(symbol.width()).unwrap_or(1).max(1);
+                byte_to_col.push((row_text.len(), col, col.saturating_add(cell_cols - 1)));
+                row_text.push_str(symbol);
+                col = col.saturating_add(cell_cols);
+            }
+            if let Some(start_byte) = row_text.find(needle) {
+                let end_byte = start_byte + needle.len();
+                let start_col = byte_to_col
+                    .iter()
+                    .rfind(|(byte, _, _)| *byte <= start_byte)
+                    .map_or(0, |(_, start, _)| *start);
+                let end_col = byte_to_col
+                    .iter()
+                    .rfind(|(byte, _, _)| *byte < end_byte)
+                    .map_or(start_col, |(_, _, end)| *end);
+                let center_col = start_col + (end_col.saturating_sub(start_col)) / 2;
+                return Some((center_col, row));
+            }
+        }
+        None
     }
 
     pub(crate) fn mark_poster(&mut self) {
@@ -139,30 +217,6 @@ impl FrameRecorder {
             .checked_sub(1)
             .expect("mark_poster must be called after capturing at least one frame");
         self.poster_frame = Some(idx);
-    }
-
-    pub(crate) fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
-        assert_eq!(
-            total_ms % SPINNER_FRAME_MS,
-            0,
-            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
-        );
-        let mut remaining = total_ms;
-        while remaining > 0 {
-            let step = remaining.min(SPINNER_FRAME_MS);
-            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
-            self.capture(app, step);
-            app.tick_spinner();
-            *elapsed_ms += step;
-            remaining -= step;
-        }
-    }
-
-    pub(crate) fn capture_spinner_ticks(&mut self, app: &mut App, ticks: usize, frame_ms: u32) {
-        for _ in 0..ticks {
-            self.capture(app, frame_ms);
-            app.tick_spinner();
-        }
     }
 
     pub(crate) fn finish(mut self, rel_stem: impl Into<String>, zoom: u8) -> AnimatedPreview {
@@ -176,6 +230,39 @@ impl FrameRecorder {
             frames: self.frames,
             poster_frame: self.poster_frame,
             manifest: self.manifest,
+        }
+    }
+
+    fn capture_inner(&mut self, app: &mut App, duration_ms: u32, overlay: Option<&InputOverlay>) {
+        let index = self.frames.len() + 1;
+        let filename = format!("frame_{index:03}.svg");
+        let (svg, buffer) =
+            render_app_frame(app, self.cols, self.rows, &self.title, self.canvas, overlay);
+        writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
+        self.frames.push((filename, svg));
+        self.last_buffer = Some(buffer);
+    }
+
+    fn capture_animated_inner(
+        &mut self,
+        app: &mut App,
+        total_ms: u32,
+        elapsed_ms: &mut u32,
+        overlay: Option<&InputOverlay>,
+    ) {
+        assert_eq!(
+            total_ms % SPINNER_FRAME_MS,
+            0,
+            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
+        );
+        let mut remaining = total_ms;
+        while remaining > 0 {
+            let step = remaining.min(SPINNER_FRAME_MS);
+            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
+            self.capture_inner(app, step, overlay);
+            app.tick_spinner();
+            *elapsed_ms += step;
+            remaining -= step;
         }
     }
 }
@@ -221,7 +308,7 @@ pub fn render_animated_previews() -> AnimatedPreviews {
             preview
         })
         .collect();
-    previews.sort_by(|a, b| format!("{}.webp", a.rel_stem).cmp(&format!("{}.webp", b.rel_stem)));
+    previews.sort_by_key(AnimatedPreview::output_path);
     AnimatedPreviews { previews }
 }
 
@@ -708,4 +795,34 @@ fn seed_tester_task(app: &mut App, model: &str, started_at: Instant) {
         },
         started_at,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+
+    use super::*;
+
+    #[test]
+    fn find_text_center_handles_empty_missing_ascii_and_wide_prefixes() {
+        let mut recorder = FrameRecorder::new(40, 4, "test", mocha_canvas());
+        assert_eq!(recorder.find_text_center("Context"), None);
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 4));
+        buf.set_string(2, 1, "1 Overview  7 Context", Style::default());
+        buf.set_string(0, 2, "日本語 · Context", Style::default());
+        recorder.last_buffer = Some(buf);
+
+        assert_eq!(recorder.find_text_center(""), None);
+        assert_eq!(recorder.find_text_center("Missing"), None);
+
+        // Row 1: "1 Overview  7 " is 14 cols => "Context" spans cols 16..=22, center = 19.
+        assert_eq!(recorder.find_text_center("Context"), Some((19, 1)));
+
+        // Row 2: "日本語" spans cols 0..=5 (center = 2), and "· Context" spans cols 7..=15 (center = 11).
+        assert_eq!(recorder.find_text_center("日本語"), Some((2, 2)));
+        assert_eq!(recorder.find_text_center("· Context"), Some((11, 2)));
+    }
 }
