@@ -7,19 +7,20 @@ use unicode_width::UnicodeWidthStr as _;
 
 use crate::{CELL_H, CELL_W, FONT_FAMILY, PAD_X, PAD_Y, TITLE_BAR_H, write_escaped_xml};
 
-const KEYCAP_CHAR_W: f64 = 6.8;
-const KEYCAP_INNER_PAD_X: f64 = 6.0;
-const KEYCAP_MIN_W: f64 = 22.0;
-const KEYCAP_H: f64 = 16.0;
-const KEYCAP_Y: f64 = 9.0;
-const KEYCAP_BEVEL_Y: f64 = 10.5;
-const KEYCAP_TEXT_Y: f64 = 20.5;
-const CHORD_SEP_W: f64 = 12.0;
-const BADGE_PAD_X: f64 = 7.0;
-const BADGE_Y: f64 = 5.0;
-const BADGE_H: f64 = 24.0;
-const BADGE_RIGHT_MARGIN: f64 = 12.0;
-const LABEL_GAP: f64 = 7.0;
+const KEYCAP_CHAR_W: f64 = 7.6;
+const KEYCAP_INNER_PAD_X: f64 = 8.0;
+const KEYCAP_MIN_W: f64 = 26.0;
+const KEYCAP_H: f64 = 22.0;
+const KEYCAP_OFFSET_Y: f64 = 5.5;
+const KEYCAP_BEVEL_OFFSET_Y: f64 = 7.5;
+const KEYCAP_TEXT_OFFSET_Y: f64 = 21.0;
+const CHORD_SEP_W: f64 = 14.0;
+const BADGE_PAD_X: f64 = 10.0;
+const BADGE_H: f64 = 34.0;
+const BADGE_MARGIN_X: f64 = 12.0;
+const BADGE_BOTTOM_OFFSET: f64 = 122.0;
+const BADGE_MIN_TOP_GAP: f64 = 8.0;
+const LABEL_GAP: f64 = 9.0;
 
 const CLICK_PILL_CHAR_W: f64 = 6.5;
 const CLICK_PILL_PAD_X: f64 = 7.0;
@@ -33,7 +34,7 @@ const POINTER_PATH: &str = "M 0 0 L 0 15 L 3.8 11.6 L 6.6 17.5 L 8.8 16.5 L 6.0 
 /// Optional input HUD overlay rendered on top of an SVG terminal frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputOverlay {
-    /// Keycap or chord badge rendered on the right side of the window title bar.
+    /// Floating keycap or chord pill rendered at bottom-center above the input box.
     Keycap {
         keys: Vec<String>,
         label: Option<String>,
@@ -95,7 +96,7 @@ pub(crate) fn write_input_overlay(
 ) {
     match overlay {
         InputOverlay::Keycap { keys, label } => {
-            write_keycap_badge(svg, width, keys, label.as_deref());
+            write_keycap_badge(svg, width, height, keys, label.as_deref());
         }
         InputOverlay::MouseClick { col, row, label } => {
             write_mouse_click(svg, buffer, width, height, *col, *row, label.as_deref());
@@ -103,7 +104,13 @@ pub(crate) fn write_input_overlay(
     }
 }
 
-fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Option<&str>) {
+fn write_keycap_badge(
+    svg: &mut String,
+    width: f64,
+    height: u32,
+    keys: &[String],
+    label: Option<&str>,
+) {
     if keys.is_empty() {
         return;
     }
@@ -123,12 +130,22 @@ fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Opti
         LABEL_GAP + display_width_f64(text) * KEYCAP_CHAR_W
     });
     let badge_w = BADGE_PAD_X * 2.0 + keys_total_w + label_w;
-    let badge_x = (width - BADGE_RIGHT_MARGIN - badge_w).max(BADGE_RIGHT_MARGIN);
+    let badge_x = ((width - badge_w) / 2.0).max(BADGE_MARGIN_X);
+    let min_y = f64::from(TITLE_BAR_H) + BADGE_MIN_TOP_GAP;
+    let badge_y = (f64::from(height) - BADGE_BOTTOM_OFFSET).max(min_y);
+    let shadow_y = badge_y + 3.0;
+    let keycap_y = badge_y + KEYCAP_OFFSET_Y;
+    let bevel_y = badge_y + KEYCAP_BEVEL_OFFSET_Y;
+    let text_y = badge_y + KEYCAP_TEXT_OFFSET_Y;
 
     _ = writeln!(svg, r#"    <g font-family="{FONT_FAMILY}">"#);
     _ = writeln!(
         svg,
-        r##"      <rect x="{badge_x:.1}" y="{BADGE_Y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="6" ry="6" fill="#313244" stroke="#585b70" stroke-width="1"/>"##
+        r##"      <rect x="{badge_x:.1}" y="{shadow_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="10" ry="10" fill="#11111b" fill-opacity="0.48"/>"##
+    );
+    _ = writeln!(
+        svg,
+        r##"      <rect x="{badge_x:.1}" y="{badge_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="10" ry="10" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.2"/>"##
     );
 
     let mut cursor_x = badge_x + BADGE_PAD_X;
@@ -138,25 +155,25 @@ fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Opti
             let sep_x = cursor_x + CHORD_SEP_W / 2.0;
             _ = writeln!(
                 svg,
-                r##"      <text x="{sep_x:.1}" y="{KEYCAP_TEXT_Y:.1}" fill="#a6adc8" font-size="11" text-anchor="middle">+</text>"##
+                r##"      <text x="{sep_x:.1}" y="{text_y:.1}" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
             );
             cursor_x += CHORD_SEP_W;
         }
 
         _ = writeln!(
             svg,
-            r##"      <rect x="{cursor_x:.1}" y="{KEYCAP_BEVEL_Y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="3.5" ry="3.5" fill="#11111b"/>"##
+            r##"      <rect x="{cursor_x:.1}" y="{bevel_y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="5" ry="5" fill="#11111b"/>"##
         );
         _ = writeln!(
             svg,
-            r##"      <rect x="{cursor_x:.1}" y="{KEYCAP_Y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="3.5" ry="3.5" fill="#1e1e2e" stroke="#6c7086" stroke-width="0.9"/>"##
+            r##"      <rect x="{cursor_x:.1}" y="{keycap_y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="5" ry="5" fill="#313244" stroke="#7f849c" stroke-width="1"/>"##
         );
         let text_x = cursor_x + cap_w / 2.0;
         escaped.clear();
         write_escaped_xml(&mut escaped, key);
         _ = writeln!(
             svg,
-            r##"      <text x="{text_x:.1}" y="{KEYCAP_TEXT_Y:.1}" fill="#cdd6f4" font-size="11" font-weight="bold" text-anchor="middle">{escaped}</text>"##
+            r##"      <text x="{text_x:.1}" y="{text_y:.1}" fill="#cdd6f4" font-size="12.5" font-weight="bold" text-anchor="middle">{escaped}</text>"##
         );
         cursor_x += cap_w;
     }
@@ -167,7 +184,7 @@ fn write_keycap_badge(svg: &mut String, width: f64, keys: &[String], label: Opti
         write_escaped_xml(&mut escaped, label);
         _ = writeln!(
             svg,
-            r##"      <text x="{label_x:.1}" y="{KEYCAP_TEXT_Y:.1}" fill="#bac2de" font-size="11" text-anchor="start">{escaped}</text>"##
+            r##"      <text x="{label_x:.1}" y="{text_y:.1}" fill="#bac2de" font-size="12" text-anchor="start">{escaped}</text>"##
         );
     }
 

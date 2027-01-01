@@ -341,20 +341,20 @@ fn cursor_out_of_bounds_is_skipped() {
 
 #[test]
 fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
-    // Canvas width = 40*8 + 32 = 352.0.
-    // Single 1-char key uses KEYCAP_MIN_W (22.0) => badge_w = 14.0 + 22.0 = 36.0,
-    // badge_x = 352.0 - 12.0 - 36.0 = 304.0.
-    let buf = Buffer::empty(Rect::new(0, 0, 40, 4));
+    // Canvas width = 40*8 + 32 = 352.0, height = 34 + 12*18 + 24 = 274.
+    // badge_y = 274 - 122 = 152.0; single 1-char key uses KEYCAP_MIN_W (26.0) =>
+    // badge_w = 20.0 + 26.0 = 46.0, centered badge_x = (352.0 - 46.0) / 2.0 = 153.0.
+    let buf = Buffer::empty(Rect::new(0, 0, 40, 12));
     let single = render_with_overlay(&buf, "key", Some(InputOverlay::key("↓")));
     assert!(
         single.contains(
-            r##"<rect x="304.0" y="5.0" width="36.0" height="24.0" rx="6" ry="6" fill="#313244" stroke="#585b70" stroke-width="1"/>"##
+            r##"<rect x="153.0" y="152.0" width="46.0" height="34.0" rx="10" ry="10" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.2"/>"##
         ),
-        "expected exact badge rect:\n{single}"
+        "expected centered floating pill rect:\n{single}"
     );
     assert!(
         single.contains(
-            r##"<rect x="311.0" y="9.0" width="22.0" height="16.0" rx="3.5" ry="3.5" fill="#1e1e2e" stroke="#6c7086" stroke-width="0.9"/>"##
+            r##"<rect x="163.0" y="157.5" width="26.0" height="22.0" rx="5" ry="5" fill="#313244" stroke="#7f849c" stroke-width="1"/>"##
         ),
         "expected min-width keycap rect:\n{single}"
     );
@@ -369,17 +369,17 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "empty label must match label: None"
     );
 
-    // Chord: "Ctrl" (4*6.8 + 12 = 39.2) + sep (12.0) + "O" (min 22.0) = 73.2;
-    // label "Expand" (6*6.8 = 40.8) + gap (7.0) = 47.8; badge_w = 14.0 + 73.2 + 47.8 = 135.0;
-    // badge_x = 352.0 - 12.0 - 135.0 = 205.0.
+    // Chord: "Ctrl" (4*7.6 + 16 = 46.4) + sep (14.0) + "O" (min 26.0) = 86.4;
+    // label "Expand" (6*7.6 = 45.6) + gap (9.0) = 54.6; badge_w = 20.0 + 86.4 + 54.6 = 161.0;
+    // badge_x = (352.0 - 161.0) / 2.0 = 95.5.
     let chord = render_with_overlay(
         &buf,
         "chord",
         Some(InputOverlay::chord(["Ctrl", "O"]).with_label("Expand")),
     );
     assert!(
-        chord.contains(r#"<rect x="205.0" y="5.0" width="135.0" height="24.0""#),
-        "expected exact chord badge geometry:\n{chord}"
+        chord.contains(r#"<rect x="95.5" y="152.0" width="161.0" height="34.0""#),
+        "expected exact centered chord pill geometry:\n{chord}"
     );
     assert!(chord.contains(">Ctrl</text>"), "{chord}");
     assert!(chord.contains(">+</text>"), "{chord}");
@@ -398,7 +398,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "{escaped}"
     );
 
-    // Narrow buffer clamps badge_x to BADGE_RIGHT_MARGIN (12.0).
+    // Narrow/short buffer clamps badge_x to BADGE_MARGIN_X (12.0) and badge_y to min_y (42.0).
     let narrow = Buffer::empty(Rect::new(0, 0, 8, 2));
     let clamped = render_with_overlay(
         &narrow,
@@ -406,8 +406,8 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         Some(InputOverlay::chord(["Ctrl", "Shift", "P"]).with_label("Command palette")),
     );
     assert!(
-        clamped.contains(r#"<rect x="12.0" y="5.0""#),
-        "narrow buffer should clamp badge_x to 12.0:\n{clamped}"
+        clamped.contains(r#"<rect x="12.0" y="42.0""#),
+        "narrow/short buffer should clamp badge to (12.0, 42.0):\n{clamped}"
     );
 
     let empty = render_with_overlay(&buf, "empty", Some(InputOverlay::chord::<[&str; 0], _>([])));
