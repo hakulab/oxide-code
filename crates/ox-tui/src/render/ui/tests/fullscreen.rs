@@ -405,7 +405,7 @@ fn render_fullscreen_resume_semantic_title_badges_and_full_row_selection() {
     ]);
 
     let buf = render_buffer(&app, 110, 16);
-    let theme = app.theme();
+    let theme = app.theme().clone();
 
     let selected_row_text = row_text(&buf, 2);
     assert!(
@@ -420,6 +420,18 @@ fn render_fullscreen_resume_semantic_title_badges_and_full_row_selection() {
             "selected row",
         );
     }
+    assert_ne!(
+        Some(buf[(49, 2)].bg),
+        theme.overlay.selected.bg,
+        "gutter cell before vertical divider should not be highlighted"
+    );
+
+    assert_cell_style(
+        &buf[(0, 0)],
+        theme.chrome.border_focused,
+        "resume",
+        "search icon",
+    );
 
     let bold_item = theme
         .overlay
@@ -429,33 +441,46 @@ fn render_fullscreen_resume_semantic_title_badges_and_full_row_selection() {
         .tool
         .running
         .add_modifier(ratatui::style::Modifier::BOLD);
-    let (run_col, run_row) = find_text(&buf, "Running Row");
+    for (needle, expected, label) in [
+        ("Running Row", bold_item, "unselected title"),
+        ("running", theme.tool.running, "running badge"),
+        ("permission", bold_running, "waiting badge"),
+        ("live", theme.tool.ok, "live badge"),
+    ] {
+        let (col, row) = find_text(&buf, needle);
+        assert_cell_style(&buf[(col, row)], expected, "resume", label);
+    }
+
+    type_text(&mut app, "Row");
+    let query_buf = render_buffer(&app, 110, 16);
+    let (query_col, query_row) = find_text(&query_buf, "Row");
     assert_cell_style(
-        &buf[(run_col, run_row)],
-        bold_item,
+        &query_buf[(query_col, query_row)],
+        theme.overlay.item,
         "resume",
-        "unselected title",
+        "non-empty search query",
     );
-    let (run_badge_col, run_badge_row) = find_text(&buf, "running");
+}
+
+#[test]
+fn render_fullscreen_task_preview_running_header_uses_running_style() {
+    let mut app = test_app();
+    app.apply_plugin_task_event(plugin_task_started(
+        "plug-a",
+        "job-1",
+        "build",
+        "Build Job",
+        None,
+    ));
+    assert!(app.open_task_preview(0));
+
+    let buf = render_buffer(&app, 100, 12);
+    let (col, row) = find_text(&buf, "Build Job");
     assert_cell_style(
-        &buf[(run_badge_col, run_badge_row)],
-        theme.tool.running,
-        "resume",
-        "running badge",
-    );
-    let (wait_badge_col, wait_badge_row) = find_text(&buf, "permission");
-    assert_cell_style(
-        &buf[(wait_badge_col, wait_badge_row)],
-        bold_running,
-        "resume",
-        "waiting badge",
-    );
-    let (live_badge_col, live_badge_row) = find_text(&buf, "live");
-    assert_cell_style(
-        &buf[(live_badge_col, live_badge_row)],
-        theme.tool.ok,
-        "resume",
-        "live badge",
+        &buf[(col, row)],
+        app.theme().tool.running,
+        "task_preview",
+        "running header",
     );
 }
 

@@ -1,6 +1,6 @@
 //! Fullscreen searchable `/resume` session picker rendering.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 
 use ox_core::session::{SessionArchiveFilter, SessionEpoch, SessionSummary};
 use ratatui::Frame;
@@ -641,10 +641,10 @@ fn build_session_meta_line(
     let age = format_relative_age(layout.now, summary.updated_at);
     let msg_count = summary.message_count;
     let msg_word = crate::pluralize(msg_count, "msg", "msgs");
-    let working_dir = crate::sanitize_body_line(&summary.working_dir);
+    let dir_key = normalize_working_dir(&summary.working_dir);
 
     let mut parts = vec![age];
-    if let Some(dir_label) = layout.dir_labels.get(working_dir.as_ref()) {
+    if let Some(dir_label) = layout.dir_labels.get(&dir_key) {
         parts.push(dir_label.clone());
     }
     parts.push(format!("{msg_count} {msg_word}"));
@@ -1077,48 +1077,57 @@ fn render_resume_delete_prompt(
     frame.render_widget(Paragraph::new(line), inner);
 }
 
-fn resolve_session_dir_labels(rows: &[ResumeRow<'_>]) -> HashMap<String, String> {
-    let distinct_dirs: BTreeSet<String> = rows
-        .iter()
-        .filter_map(|row| match row {
-            ResumeRow::Session { summary, .. } => {
-                Some(crate::sanitize_body_line(&summary.working_dir).into_owned())
-            }
-            ResumeRow::Epoch { .. } => None,
-        })
+fn normalize_working_dir(raw: &str) -> String {
+    let clean = crate::sanitize_body_line(raw);
+    let parts: Vec<&str> = clean
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
         .collect();
+    if parts.is_empty() {
+        if clean.is_empty() {
+            ".".to_owned()
+        } else {
+            "/".to_owned()
+        }
+    } else {
+        parts.join("/")
+    }
+}
+
+fn resolve_session_dir_labels(rows: &[ResumeRow<'_>]) -> HashMap<String, String> {
+    resolve_dir_labels(rows.iter().filter_map(|row| match row {
+        ResumeRow::Session { summary, .. } => Some(summary.working_dir.as_str()),
+        ResumeRow::Epoch { .. } => None,
+    }))
+}
+
+fn resolve_dir_labels<'a>(dirs: impl IntoIterator<Item = &'a str>) -> HashMap<String, String> {
+    let distinct_dirs: HashSet<String> = dirs.into_iter().map(normalize_working_dir).collect();
     if distinct_dirs.len() <= 1 {
         return HashMap::new();
     }
 
     let mut labels = HashMap::with_capacity(distinct_dirs.len());
-    let mut pending: Vec<(String, Vec<&str>)> = distinct_dirs
-        .iter()
-        .map(|dir| {
-            let parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
-            (dir.clone(), parts)
-        })
-        .collect();
+    let mut pending: Vec<&str> = distinct_dirs.iter().map(String::as_str).collect();
 
     let mut depth = 1usize;
     while !pending.is_empty() {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let candidates: Vec<(String, bool)> = pending
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let candidates: Vec<(&str, bool)> = pending
             .iter()
-            .map(|(dir, parts)| {
-                let label = trailing_path_components(dir, parts, depth);
-                let exhausted = depth >= parts.len();
-                *counts.entry(label.clone()).or_insert(0) += 1;
+            .map(|dir| {
+                let (label, exhausted) = trailing_path_suffix(dir, depth);
+                *counts.entry(label).or_insert(0) += 1;
                 (label, exhausted)
             })
             .collect();
 
         let mut next_pending = Vec::new();
-        for ((dir, parts), (label, exhausted)) in pending.into_iter().zip(candidates) {
-            if counts[&label] == 1 || exhausted {
-                labels.insert(dir, label);
+        for (dir, (label, exhausted)) in pending.into_iter().zip(candidates) {
+            if counts[label] == 1 || exhausted {
+                labels.insert(dir.to_owned(), label.to_owned());
             } else {
-                next_pending.push((dir, parts));
+                next_pending.push(dir);
             }
         }
         pending = next_pending;
@@ -1128,14 +1137,80 @@ fn resolve_session_dir_labels(rows: &[ResumeRow<'_>]) -> HashMap<String, String>
     labels
 }
 
-fn trailing_path_components(dir: &str, parts: &[&str], depth: usize) -> String {
-    if parts.is_empty() {
-        return if dir.is_empty() {
-            ".".to_owned()
-        } else {
-            dir.to_owned()
-        };
+fn trailing_path_suffix(dir: &str, depth: usize) -> (&str, bool) {
+    if dir == "/" || dir == "." {
+        return (dir, true);
     }
-    let start = parts.len().saturating_sub(depth);
-    parts[start..].join("/")
+    let mut slashes_seen = 0usize;
+    for (idx, ch) in dir.char_indices().rev() {
+        if ch == '/' {
+            slashes_seen += 1;
+            if slashes_seen == depth {
+                return (&dir[idx + 1..], false);
+            }
+        }
+    }
+    (dir, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_working_dir, resolve_dir_labels};
+
+    #[test]
+    fn resolve_dir_labels_collapses_trailing_slashes_into_single_dir() {
+        let labels = resolve_dir_labels(["/home/u/app", "/home/u/app/"]);
+        assert!(
+            labels.is_empty(),
+            "trailing slash variant must collapse into one directory: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_dir_labels_handles_windows_backslashes_and_disambiguates() {
+        let labels = resolve_dir_labels([r"C:\Users\alice\app", r"C:\Users\bob\app\"]);
+        assert_eq!(
+            labels
+                .get(&normalize_working_dir(r"C:\Users\alice\app"))
+                .map(String::as_str),
+            Some("alice/app")
+        );
+        assert_eq!(
+            labels
+                .get(&normalize_working_dir(r"C:\Users\bob\app\"))
+                .map(String::as_str),
+            Some("bob/app")
+        );
+    }
+
+    #[test]
+    fn resolve_dir_labels_handles_depth_exhaustion_collision_and_root_or_empty() {
+        let depth_labels = resolve_dir_labels(["/app", "/work/app"]);
+        assert_eq!(
+            depth_labels
+                .get(&normalize_working_dir("/app"))
+                .map(String::as_str),
+            Some("app")
+        );
+        assert_eq!(
+            depth_labels
+                .get(&normalize_working_dir("/work/app"))
+                .map(String::as_str),
+            Some("work/app")
+        );
+
+        let root_labels = resolve_dir_labels(["/", ""]);
+        assert_eq!(
+            root_labels
+                .get(&normalize_working_dir("/"))
+                .map(String::as_str),
+            Some("/")
+        );
+        assert_eq!(
+            root_labels
+                .get(&normalize_working_dir(""))
+                .map(String::as_str),
+            Some(".")
+        );
+    }
 }

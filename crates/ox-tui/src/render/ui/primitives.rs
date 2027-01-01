@@ -563,6 +563,11 @@ mod tests {
         let exact = highlight_selected_row(Line::from(Span::raw("12345")), 5, selected);
         assert_eq!(exact.spans.len(), 1);
         assert_eq!(exact.spans[0].style, selected);
+
+        let overflow = highlight_selected_row(Line::from(Span::raw("1234567")), 5, selected);
+        assert_eq!(overflow.spans.len(), 1);
+        assert_eq!(overflow.spans[0].style, selected);
+        assert_eq!(overflow.width(), 7);
     }
 
     #[test]

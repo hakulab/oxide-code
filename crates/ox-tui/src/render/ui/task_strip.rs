@@ -182,11 +182,6 @@ fn build_task_strip_item_line(
     style: TaskStripItemStyle<'_>,
 ) -> (Line<'static>, HitTarget) {
     let prefix = list_item_prefix(style.selected, 2, style.ascii);
-    let ellipsis_style = if style.selected {
-        style.ctx.theme.overlay.selected
-    } else {
-        style.ctx.theme.chrome.muted
-    };
     let (row_spans, hit_target) = match item {
         TaskStripItem::Task(record_idx) => {
             let task = &tasks[record_idx];
@@ -213,7 +208,6 @@ fn build_task_strip_item_line(
                 running_glyph: style.running_glyph,
                 now: style.now,
                 row_width: style.width,
-                ellipsis_style,
                 focus_cue: style.focus_cue,
                 is_focused_subagent,
                 has_pending_perm,
@@ -241,8 +235,12 @@ fn build_task_strip_item_line(
             (spans, HitTarget::TaskFinishedToggle)
         }
     };
-    let rendered_spans =
-        truncate_spans_to_width(row_spans, style.width, style.ascii, ellipsis_style);
+    let rendered_spans = truncate_spans_to_width(
+        row_spans,
+        style.width,
+        style.ascii,
+        style.ctx.theme.chrome.muted,
+    );
     let line = Line::from(rendered_spans);
     let line = if style.selected {
         highlight_selected_row(line, style.width, style.ctx.theme.overlay.selected)
@@ -264,7 +262,6 @@ struct TaskRowView<'a> {
     running_glyph: &'a str,
     now: std::time::Instant,
     row_width: usize,
-    ellipsis_style: ratatui::style::Style,
     focus_cue: Option<&'static str>,
     is_focused_subagent: bool,
     has_pending_perm: bool,
@@ -437,7 +434,7 @@ fn append_elapsed_and_cue(spans: &mut Vec<Span<'static>>, elapsed: String, view:
             std::mem::take(spans),
             view.row_width - right_reserved,
             view.ascii,
-            view.ellipsis_style,
+            muted,
         );
     }
     let gap = view.row_width - spans.iter().map(Span::width).sum::<usize>() - right_text.width();
