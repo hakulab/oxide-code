@@ -2,10 +2,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ox_oauth::pkce::s256_challenge;
+use ox_oauth::token::unix_now_secs;
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{body_string_contains, method, path};
@@ -18,10 +17,7 @@ use super::discovery::{
 };
 use super::provider::needs_refresh;
 use super::token::{AuthCodeExchange, exchange_authorization_code};
-use super::{
-    OAuthError, OAuthTokenProvider, constant_time_eq, generate_pkce_pair,
-    run_interactive_auth_with_options, unix_now_secs,
-};
+use super::{OAuthError, OAuthTokenProvider, run_interactive_auth_with_options};
 use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
 use crate::config::OAuthConfig;
 use crate::mcp::McpError;
@@ -300,21 +296,6 @@ async fn token_exchange_treats_zero_expires_in_as_immediately_expired() {
         scopes: None,
     };
     assert!(needs_refresh(&stored, after));
-}
-
-#[test]
-fn pkce_and_constant_time_eq_work_as_expected() {
-    let pair = generate_pkce_pair().expect("pkce");
-    assert_eq!(pair.verifier.len(), 43);
-    assert_eq!(pair.challenge.len(), 43);
-    assert_eq!(
-        pair.challenge,
-        URL_SAFE_NO_PAD.encode(Sha256::digest(pair.verifier.as_bytes()))
-    );
-
-    assert!(constant_time_eq(b"abc123", b"abc123"));
-    assert!(!constant_time_eq(b"abc123", b"abc124"));
-    assert!(!constant_time_eq(b"abc", b"abcd"));
 }
 
 #[test]
@@ -861,7 +842,7 @@ fn assert_pkce_token_request(
     ))
     .expect("parse form body");
     let verifier = query_param(&form, "code_verifier");
-    let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let computed = s256_challenge(&verifier);
     let expected = captured_challenge
         .lock()
         .expect("lock challenge")

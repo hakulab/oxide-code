@@ -1,10 +1,11 @@
 //! OAuth 2.1 token endpoint code exchange and refresh token requests.
 
+use ox_oauth::token::{encode_form_urlencoded, unix_now_secs};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::discovery::validate_oauth_endpoint_url;
-use super::{OAUTH_HTTP_TIMEOUT, OAuthError, send_with_cancel, unix_now_secs};
+use super::{OAUTH_HTTP_TIMEOUT, OAuthError, send_with_cancel};
 
 #[derive(Deserialize)]
 struct TokenEndpointResponse {
@@ -157,10 +158,4 @@ async fn post_token_endpoint(
         ttl_secs,
         scopes,
     })
-}
-
-fn encode_form_urlencoded(pairs: &[(&str, &str)]) -> String {
-    let mut url = reqwest::Url::parse("http://localhost").expect("static URL is valid");
-    url.query_pairs_mut().extend_pairs(pairs.iter().copied());
-    url.query().unwrap_or_default().to_owned()
 }

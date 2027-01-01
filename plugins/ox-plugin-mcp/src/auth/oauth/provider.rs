@@ -1,19 +1,18 @@
 //! Non-interactive OAuth 2.1 bearer token provider with file-locked silent refresh.
 
+use ox_oauth::StoreError;
+use ox_oauth::token::{MAX_PROACTIVE_REFRESH_WINDOW_SECS, unix_now_secs};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::discovery::{allows_loopback_http, discover_endpoints};
 use super::token::refresh_access_token;
-use super::{OAuthError, resolve_client_secret, unix_now_secs};
+use super::{OAuthError, resolve_client_secret};
 use crate::auth::token_store::{
     StoredToken, TokenStore, TokenStoreError, TokenStoreGuard, token_store_key,
 };
 use crate::config::OAuthConfig;
 use crate::mcp::{McpError, auth_required_message};
-
-const MAX_PROACTIVE_REFRESH_WINDOW_SECS: i64 = 60;
-const MIN_PROACTIVE_REFRESH_WINDOW_SECS: i64 = 1;
 
 /// Cached in-process token state paired with a monotonic generation counter for single-flight 401
 /// refresh deduplication.
@@ -180,7 +179,8 @@ impl OAuthTokenProvider {
                 })
             }
             Err(OAuthRefreshOutcome::Other(
-                OAuthError::Cancelled | OAuthError::TokenStore(TokenStoreError::Cancelled),
+                OAuthError::Cancelled
+                | OAuthError::TokenStore(TokenStoreError::Store(StoreError::Cancelled)),
             )) => Err(McpError::Cancelled),
             Err(OAuthRefreshOutcome::Other(err)) => Err(McpError::AuthCommand {
                 reason: err.to_string(),
@@ -287,23 +287,18 @@ impl From<TokenStoreError> for OAuthRefreshOutcome {
     }
 }
 
-pub(super) fn needs_refresh(token: &StoredToken, now: i64) -> bool {
-    let Some(expires_at) = token.expires_at else {
-        return false;
-    };
-    if token.refresh_token.is_none() {
-        return expires_at <= now;
+impl From<StoreError> for OAuthRefreshOutcome {
+    fn from(err: StoreError) -> Self {
+        Self::Other(OAuthError::TokenStore(TokenStoreError::from(err)))
     }
-    let window = proactive_refresh_window_secs(token.ttl_secs);
-    expires_at <= now.saturating_add(window)
 }
 
-fn proactive_refresh_window_secs(ttl_secs: Option<u64>) -> i64 {
-    match ttl_secs.and_then(|secs| i64::try_from(secs).ok()) {
-        Some(ttl) if ttl > 0 => (ttl / 2).clamp(
-            MIN_PROACTIVE_REFRESH_WINDOW_SECS,
-            MAX_PROACTIVE_REFRESH_WINDOW_SECS,
-        ),
-        _ => MAX_PROACTIVE_REFRESH_WINDOW_SECS,
-    }
+pub(super) fn needs_refresh(token: &StoredToken, now: i64) -> bool {
+    ox_oauth::token::needs_refresh(
+        token.expires_at,
+        token.ttl_secs,
+        token.refresh_token.is_some(),
+        now,
+        MAX_PROACTIVE_REFRESH_WINDOW_SECS,
+    )
 }

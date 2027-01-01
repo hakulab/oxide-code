@@ -1,7 +1,9 @@
 //! Token lifecycle, proactive refresh, cross-process lock double-check, and auth RPC logic.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 
+use ox_oauth::token::unix_now_secs;
 use ox_protocol::plugin::{
     AuthAccountParams, AuthLoginParams, AuthLoginResult, AuthLogoutResult, AuthResolveParams,
     AuthResolveResult, AuthStatusResult, ProviderWireHints,
@@ -15,13 +17,12 @@ use crate::device::{DEFAULT_DEVICE_TIMEOUT, run_device_login};
 use crate::jwt::{JwtClaims, JwtError, extract_claims, format_account_label};
 use crate::oauth::{
     ChallengeEmitter, DEFAULT_CALLBACK_TIMEOUT, OAuthError, TokenResponse, open_browser_url,
-    refresh_access_token, run_pkce_login, unix_now_secs,
+    refresh_access_token, run_pkce_login,
 };
-use crate::store::{StoredToken, TokenStore, TokenStoreError, TokenStoreGuard};
+use crate::store::{StoredToken, TokenStore, TokenStoreError, TokenStoreGuard, open_token_store};
 
 const DEFAULT_ACCOUNT_KEY: &str = "default";
 const MAX_PROACTIVE_REFRESH_WINDOW_SECS: i64 = 300;
-const MIN_PROACTIVE_REFRESH_WINDOW_SECS: i64 = 1;
 
 /// Errors returned by [`AuthProvider`] operations.
 #[derive(Debug, Error)]
@@ -76,7 +77,7 @@ impl AuthProvider {
         Ok(Self {
             config,
             http_client,
-            store: TokenStore::new(store_path),
+            store: open_token_store(store_path),
             refresh_lock: Mutex::new(()),
         })
     }
@@ -226,7 +227,7 @@ impl AuthProvider {
         .await
     }
 
-    async fn login_with_hooks<F>(
+    async fn login_with_hooks<F, Fut>(
         &self,
         params: &AuthLoginParams,
         emitter: &ChallengeEmitter,
@@ -235,7 +236,8 @@ impl AuthProvider {
         open_browser: F,
     ) -> Result<AuthLoginResult, ProviderError>
     where
-        F: FnOnce(&str) -> Result<(), String> + Send + 'static,
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<(), String>>,
     {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -307,7 +309,7 @@ impl AuthProvider {
         })
     }
 
-    async fn run_auto_login<F>(
+    async fn run_auto_login<F, Fut>(
         &self,
         no_browser: bool,
         headless: bool,
@@ -316,7 +318,8 @@ impl AuthProvider {
         open_browser: F,
     ) -> Result<TokenResponse, ProviderError>
     where
-        F: FnOnce(&str) -> Result<(), String> + Send + 'static,
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<(), String>>,
     {
         if !no_browser && headless {
             return run_device_login(
@@ -491,23 +494,11 @@ fn can_reuse_token(
 }
 
 fn needs_refresh(token: &StoredToken, now_secs: i64) -> bool {
-    let Some(expires_at) = token.expires_at else {
-        return false;
-    };
-    if token.refresh_token.is_none() {
-        return now_secs >= expires_at;
-    }
-    let window = proactive_refresh_window_secs(token.ttl_secs);
-    now_secs >= expires_at.saturating_sub(window)
-}
-
-fn proactive_refresh_window_secs(ttl_secs: Option<u64>) -> i64 {
-    let Some(ttl) = ttl_secs else {
-        return MAX_PROACTIVE_REFRESH_WINDOW_SECS;
-    };
-    let half = i64::try_from(ttl / 2).unwrap_or(MAX_PROACTIVE_REFRESH_WINDOW_SECS);
-    half.clamp(
-        MIN_PROACTIVE_REFRESH_WINDOW_SECS,
+    ox_oauth::token::needs_refresh(
+        token.expires_at,
+        token.ttl_secs,
+        token.refresh_token.is_some(),
+        now_secs,
         MAX_PROACTIVE_REFRESH_WINDOW_SECS,
     )
 }
@@ -614,6 +605,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use ox_oauth::token::unix_now_secs;
     use ox_protocol::plugin::{AuthAccountParams, AuthLoginParams, AuthResolveParams};
     use serde_json::json;
     use tempfile::TempDir;
@@ -623,8 +615,8 @@ mod tests {
 
     use super::{AuthProvider, ProviderError, prefer_device_login_with};
     use crate::config::PluginConfig;
-    use crate::oauth::{OAuthError, unix_now_secs};
-    use crate::store::{StoredToken, TokenStore};
+    use crate::oauth::OAuthError;
+    use crate::store::{StoredToken, open_token_store};
     use crate::test_support::{make_jwt, recording_emitter};
 
     fn resolve_params(force_refresh: bool, account: Option<&str>) -> AuthResolveParams {
@@ -676,7 +668,7 @@ mod tests {
 
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let cancel = CancellationToken::new();
         let near_expiry = unix_now_secs() + 60;
         store
@@ -729,7 +721,7 @@ mod tests {
 
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let cancel = CancellationToken::new();
         store
             .save(
@@ -773,7 +765,7 @@ mod tests {
     async fn non_refreshable_token_is_used_until_exact_expiry_then_cleared() {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let cancel = CancellationToken::new();
         let provider = AuthProvider::new(PluginConfig {
             issuer: "https://auth.openai.com".to_owned(),
@@ -846,7 +838,7 @@ mod tests {
 
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let cancel = CancellationToken::new();
         store
             .save(
@@ -892,7 +884,7 @@ mod tests {
     async fn status_named_accounts_and_account_id_override() {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let cancel = CancellationToken::new();
         let provider = AuthProvider::new(PluginConfig {
             account_id: Some("  acct_override  ".to_owned()),
@@ -985,7 +977,7 @@ mod tests {
 
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
 
         let cancel = CancellationToken::new();
         let initial = stored_token(
@@ -1374,7 +1366,7 @@ mod tests {
                 &browser_emitter,
                 &CancellationToken::new(),
                 false,
-                |_| Err("xdg-open missing".to_owned()),
+                |_| async { Err("xdg-open missing".to_owned()) },
             )
             .await
             .expect_err("explicit browser mode must surface launch error");
@@ -1402,7 +1394,7 @@ mod tests {
                 &auto_emitter,
                 &CancellationToken::new(),
                 false,
-                |_| Err("xdg-open missing".to_owned()),
+                |_| async { Err("xdg-open missing".to_owned()) },
             )
             .await
             .expect("auto mode should fall back to device login");
@@ -1450,7 +1442,7 @@ mod tests {
                 &emitter,
                 &CancellationToken::new(),
                 true,
-                |_| panic!("headless auto mode must not open browser"),
+                |_| async { panic!("headless auto mode must not open browser") },
             )
             .await
             .expect("headless auto mode should complete via device login");
@@ -1500,7 +1492,7 @@ mod tests {
                 &pkce_emitter,
                 &CancellationToken::new(),
                 true,
-                |_| panic!("no_browser must not open browser"),
+                |_| async { panic!("no_browser must not open browser") },
             )
             .await
             .expect("headless auto with no_browser should complete via PKCE");
@@ -1524,7 +1516,7 @@ mod tests {
 
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
 
         let cancel = CancellationToken::new();
         let expired = stored_token(
@@ -1595,7 +1587,7 @@ mod tests {
     async fn resolve_honors_cancel_while_waiting_on_store_lock() {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let provider = Arc::new(
             AuthProvider::new(PluginConfig {
                 issuer: "https://auth.openai.com".to_owned(),
@@ -1644,7 +1636,7 @@ mod tests {
     async fn status_honors_cancellation_while_waiting_on_store_lock() {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
-        let store = TokenStore::new(store_path.clone());
+        let store = open_token_store(store_path.clone());
         let provider = AuthProvider::new(PluginConfig {
             issuer: "https://auth.openai.com".to_owned(),
             client_id: "app_test".to_owned(),
