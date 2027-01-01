@@ -2903,58 +2903,65 @@ fn gc_orphan_blobs_preserves_blobs_referenced_only_from_message_display() {
 }
 
 #[test]
-fn open_readonly_reads_legacy_v2_database_without_display_column() {
-    let dir = tempfile::TempDir::new().expect("tempdir");
+fn open_readonly_requires_migration_for_early_v2_database_and_reads_after_open() {
+    let dir = tempdir().expect("tempdir");
     let db_path = dir.path().join("legacy-v2.sqlite");
     seed_legacy_v2_db_without_display(&db_path);
 
-    let ro = SessionStore::open_readonly(&db_path).expect("open readonly");
+    let err = SessionStore::open_readonly(&db_path)
+        .expect_err("early v2 db without display column requires migration");
+    assert!(
+        matches!(
+            err,
+            SessionError::SchemaMigrationRequired {
+                version: 2,
+                required: CURRENT_SCHEMA_VERSION,
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("ox sessions list"),
+        "expected migration hint in error message: {err}"
+    );
+
+    drop(SessionStore::open(&db_path).expect("migrate early v2 db"));
+
+    let ro = SessionStore::open_readonly(&db_path).expect("open migrated early v2 db readonly");
     let session = ro
         .get_session("s1")
         .expect("get_session")
-        .expect("legacy session exists");
+        .expect("migrated session exists");
     assert_eq!(session.cost_micros, None);
-    let listed = ro
-        .list_sessions(SessionArchiveFilter::All)
-        .expect("list_sessions");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].cost_micros, None);
-    let page = ro
-        .list_sessions_page(None, None, 10, SessionArchiveFilter::All)
-        .expect("list_sessions_page");
-    assert_eq!(page.sessions.len(), 1);
-    assert_eq!(page.sessions[0].cost_micros, None);
     let loaded = ro.load_messages("s1").expect("load_messages");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].message.display, None);
-    assert_eq!(
-        ro.load_active_messages("s1")
-            .expect("load_active_messages")
-            .len(),
-        1
+    drop(ro);
+
+    // Dropping file_snapshots on an otherwise-current v2 database also triggers migration check.
+    let conn = Connection::open(&db_path).expect("open sqlite directly");
+    conn.execute_batch("DROP TABLE file_snapshots;")
+        .expect("drop file_snapshots table");
+    drop(conn);
+
+    let missing_table_err = SessionStore::open_readonly(&db_path)
+        .expect_err("v2 db missing file_snapshots requires migration");
+    assert!(
+        matches!(
+            missing_table_err,
+            SessionError::SchemaMigrationRequired {
+                version: 2,
+                required: CURRENT_SCHEMA_VERSION,
+            }
+        ),
+        "unexpected error: {missing_table_err:?}"
     );
+    drop(SessionStore::open(&db_path).expect("recreate file_snapshots via open"));
+    let ro = SessionStore::open_readonly(&db_path).expect("open readonly after recreating table");
     assert_eq!(
-        ro.load_recent_messages("s1", 5)
-            .expect("load_recent_messages")
-            .0
-            .len(),
-        1
-    );
-    assert_eq!(
-        ro.load_epoch_messages("s1", 0, 0)
-            .expect("load_epoch_messages")
-            .len(),
-        1
-    );
-    assert_eq!(
-        ro.prune_sessions(&PrunePolicy {
-            keep_latest: Some(0),
-            dry_run: true,
-            ..Default::default()
-        })
-        .expect("dry-run prune on legacy v2 db")
-        .pruned_blobs,
-        1
+        ro.list_file_snapshots("s1")
+            .expect("list_file_snapshots after migration"),
+        Vec::new()
     );
 }
 
@@ -3446,28 +3453,36 @@ fn list_root_sessions_page_filters_before_limit_and_paginates_roots_only() {
 }
 
 #[test]
-fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
+fn open_readonly_requires_migration_for_v1_database_and_reads_after_open() {
     let dir = tempdir().expect("tempdir");
     let db_path = dir.path().join("legacy-v1.sqlite");
     seed_legacy_v1_db_with_blob(&db_path);
 
-    let ro = SessionStore::open_readonly(&db_path).expect("open v1 readonly");
+    let err = SessionStore::open_readonly(&db_path).expect_err("v1 db requires migration");
+    assert!(
+        matches!(
+            err,
+            SessionError::SchemaMigrationRequired {
+                version: 1,
+                required: CURRENT_SCHEMA_VERSION,
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("ox sessions list"),
+        "expected migration hint in error message: {err}"
+    );
+
+    drop(SessionStore::open(&db_path).expect("migrate v1 db"));
+
+    let ro = SessionStore::open_readonly(&db_path).expect("open migrated v1 db readonly");
     let session = ro
         .get_session("s1")
         .expect("get_session")
-        .expect("legacy v1 session exists");
+        .expect("migrated v1 session exists");
     assert_eq!(session.cost_micros, None);
-    assert_eq!(
-        ro.list_sessions(SessionArchiveFilter::All)
-            .expect("list_sessions")
-            .len(),
-        1
-    );
-
-    let loaded = ro.load_messages("s1").expect("load_messages");
-    assert_eq!(loaded.len(), 2);
-    assert_eq!(loaded[0].message.loaded_skills, Vec::<String>::new());
-    assert_eq!(loaded[0].message.display, None);
+    assert_eq!(ro.load_messages("s1").expect("load_messages").len(), 2);
 
     let latest = ro
         .latest_compaction("s1")
@@ -3475,64 +3490,10 @@ fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
         .expect("compaction exists");
     assert_eq!(latest.up_to_seq, 0);
     assert_eq!(latest.summary, "Prior summary");
-    assert_eq!(latest.active_skills, Vec::<String>::new());
-    assert_eq!(latest.archived_start_seq, None);
-    assert_eq!(latest.modified_files, Vec::<String>::new());
-
-    let epochs = ro.list_session_epochs("s1").expect("list_session_epochs");
-    assert_eq!(epochs.len(), 2);
-    assert!(!epochs[0].is_current);
-    assert!(epochs[1].is_current);
 
     let active = ro.load_active_messages("s1").expect("load_active_messages");
     assert_eq!(active.len(), 2);
     assert_single_compaction_summary_wrapper(&active[0], "Prior summary");
-
-    let (recent, _) = ro
-        .load_recent_messages("s1", 5)
-        .expect("load_recent_messages");
-    assert_eq!(recent.len(), 2);
-    assert_single_compaction_summary_wrapper(&recent[0], "Prior summary");
-    assert_eq!(
-        ro.load_epoch_messages("s1", 0, 1)
-            .expect("load_epoch_messages")
-            .len(),
-        2
-    );
-    assert_eq!(
-        ro.list_file_snapshots("s1")
-            .expect("list_file_snapshots on v1"),
-        Vec::new()
-    );
-    assert_eq!(
-        ro.active_turn_file_change_counts("s1")
-            .expect("active_turn_file_change_counts on v1"),
-        ActiveTurnFileCounts {
-            per_turn: vec![0],
-            cumulative_from: vec![0],
-            unlinked_count: 0,
-        }
-    );
-    assert_eq!(
-        ro.plan_file_restore("s1", RewindTarget::BeforeActiveUserTurn(0))
-            .expect("plan_file_restore on v1"),
-        FileRestorePlan::default()
-    );
-    assert_eq!(
-        ro.plan_file_restore_for_unpersisted_turn("s1")
-            .expect("plan_file_restore_for_unpersisted_turn on v1"),
-        FileRestorePlan::default()
-    );
-
-    let report = ro
-        .prune_sessions(&PrunePolicy {
-            keep_latest: Some(0),
-            dry_run: true,
-            ..Default::default()
-        })
-        .expect("dry-run prune on legacy v1 db with blobs");
-    assert_eq!(report.pruned_sessions.len(), 1);
-    assert_eq!(report.pruned_blobs, 2);
 }
 
 fn seed_legacy_v1_db_with_blob(db_path: &Path) {
@@ -3759,87 +3720,47 @@ fn migrates_pre_archived_at_databases_and_supports_writes() {
 }
 
 #[test]
-fn open_readonly_supports_pre_archived_at_database() {
+fn open_readonly_requires_migration_for_pre_archived_at_database_and_reads_after_open() {
     let dir = tempdir().expect("create tempdir");
     let db_path = dir.path().join("sessions.db");
     seed_pre_archived_at_db(&db_path, 2);
 
-    let ro = SessionStore::open_readonly(&db_path).expect("open_readonly pre-archived_at db");
+    let err = SessionStore::open_readonly(&db_path)
+        .expect_err("pre-archived_at v2 db requires migration");
+    assert!(
+        matches!(
+            err,
+            SessionError::SchemaMigrationRequired {
+                version: 2,
+                required: CURRENT_SCHEMA_VERSION,
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("ox sessions list"),
+        "expected migration hint in error message: {err}"
+    );
 
-    let session = ro
-        .get_session("parent")
-        .expect("get_session")
-        .expect("session exists");
-    assert_eq!(session.archived_at, None);
+    drop(SessionStore::open(&db_path).expect("migrate pre-archived_at db"));
 
+    let ro = SessionStore::open_readonly(&db_path).expect("open migrated pre-archived_at db");
     let active = ro
         .list_sessions(SessionArchiveFilter::Active)
         .expect("list_sessions Active");
     assert_eq!(active.len(), 2);
     assert!(active.iter().all(|s| s.archived_at.is_none()));
-
-    let archived = ro
-        .list_sessions(SessionArchiveFilter::Archived)
-        .expect("list_sessions Archived");
-    assert_eq!(archived, Vec::new());
-
-    let all = ro
-        .list_sessions(SessionArchiveFilter::All)
-        .expect("list_sessions All");
-    assert_eq!(all.len(), 2);
-
-    let page = ro
-        .list_sessions_page(None, None, 10, SessionArchiveFilter::Active)
-        .expect("list_sessions_page Active");
-    assert_eq!(page.sessions.len(), 2);
-
-    let active_summaries = ro
-        .list_session_summaries(SessionArchiveFilter::Active)
-        .expect("list_session_summaries Active");
-    assert_eq!(active_summaries.len(), 2);
-    assert!(active_summaries.iter().all(|s| s.archived_at.is_none()));
-
-    let archived_summaries = ro
-        .list_session_summaries(SessionArchiveFilter::Archived)
-        .expect("list_session_summaries Archived");
-    assert_eq!(archived_summaries, Vec::new());
-
-    let children = ro
-        .list_child_sessions("parent")
-        .expect("list_child_sessions");
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0].id, "child");
-    assert_eq!(children[0].archived_at, None);
-
+    assert_eq!(
+        ro.list_child_sessions("parent")
+            .expect("list_child_sessions")
+            .len(),
+        1
+    );
     assert_eq!(
         ro.archived_ancestor_id("child")
             .expect("archived_ancestor_id"),
         None
     );
-
-    let dry_all = ro
-        .prune_sessions(&PrunePolicy {
-            keep_latest: Some(0),
-            dry_run: true,
-            ..Default::default()
-        })
-        .expect("dry-run prune all on pre-archived_at db");
-    assert_eq!(dry_all.pruned_sessions.len(), 2);
-    assert!(
-        dry_all
-            .pruned_sessions
-            .iter()
-            .all(|s| !s.effectively_archived && s.archived_at.is_none())
-    );
-
-    let dry_archived = ro
-        .prune_sessions(&PrunePolicy {
-            archived_only: true,
-            dry_run: true,
-            ..Default::default()
-        })
-        .expect("dry-run prune archived_only on pre-archived_at db");
-    assert_eq!(dry_archived.pruned_sessions, Vec::new());
 }
 
 fn seed_pre_archived_at_db(db_path: &Path, user_version: u32) {

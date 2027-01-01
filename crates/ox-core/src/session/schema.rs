@@ -1,6 +1,5 @@
 //! SQLite schema migrations and content-addressed blob storage for sessions.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -18,134 +17,26 @@ use crate::sqlite;
 /// Highest SQLite schema version supported by [`super::SessionStore`].
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
-const FULL_COMPACTION_SELECT_COLUMNS: &str = "\
-    id, session_id, up_to_seq, summary, trigger, active_skills, \
-    archived_start_seq, archived_end_seq, active_skills_block, \
-    subagent_outputs, modified_files, read_files, created_at";
+/// Column definition tuple `(column_name, alter_table_definition)` used for schema migration and
+/// validation.
+type ColumnUpgrade = (&'static str, &'static str);
 
-/// Probed SQLite schema capabilities allowing read-only opens of legacy `v1` or early `v2`
-/// databases to project literal defaults for missing columns and skip absent tables.
-#[derive(Debug, Clone)]
-pub(super) struct SchemaCaps {
-    pub(super) is_legacy_v1: bool,
-    pub(super) has_message_display: bool,
-    pub(super) has_file_snapshots: bool,
-    message_loaded_skills_expr: &'static str,
-    message_display_expr: &'static str,
-    session_archived_at_expr: &'static str,
-    session_cost_expr: &'static str,
-    compaction_select_columns: Cow<'static, str>,
-}
-
-impl SchemaCaps {
-    pub(super) const fn full_v2() -> Self {
-        Self {
-            is_legacy_v1: false,
-            has_message_display: true,
-            has_file_snapshots: true,
-            message_loaded_skills_expr: "loaded_skills",
-            message_display_expr: "display",
-            session_archived_at_expr: "archived_at",
-            session_cost_expr: "cost_micros",
-            compaction_select_columns: Cow::Borrowed(FULL_COMPACTION_SELECT_COLUMNS),
-        }
-    }
-
-    pub(super) fn probe(conn: &Connection, schema_version: u32) -> Result<Self, SessionError> {
-        let message_cols = table_columns(conn, "messages")?;
-        let session_cols = table_columns(conn, "sessions")?;
-        let compaction_cols = table_columns(conn, "compactions")?;
-        let has_file_snapshots = has_table(conn, "file_snapshots")?;
-
-        let has_message_display = message_cols.contains("display");
-        let message_loaded_skills_expr =
-            column_or_default(&message_cols, MESSAGE_V2_COLUMNS, "loaded_skills");
-        let message_display_expr = column_or_default(&message_cols, MESSAGE_V2_COLUMNS, "display");
-        let session_archived_at_expr =
-            column_or_default(&session_cols, SESSION_V2_COLUMNS, "archived_at");
-        let session_cost_expr = column_or_default(&session_cols, SESSION_V2_COLUMNS, "cost_micros");
-
-        let compaction_select_columns = if COMPACTION_V2_COLUMNS
-            .iter()
-            .all(|(col, _, _)| compaction_cols.contains(*col))
-        {
-            Cow::Borrowed(FULL_COMPACTION_SELECT_COLUMNS)
-        } else {
-            let mut parts = vec!["id", "session_id", "up_to_seq", "summary", "trigger"];
-            for &(col, _, default_expr) in COMPACTION_V2_COLUMNS {
-                parts.push(if compaction_cols.contains(col) {
-                    col
-                } else {
-                    default_expr
-                });
-            }
-            parts.push("created_at");
-            Cow::Owned(parts.join(", "))
-        };
-
-        Ok(Self {
-            is_legacy_v1: schema_version < 2,
-            has_message_display,
-            has_file_snapshots,
-            message_loaded_skills_expr,
-            message_display_expr,
-            session_archived_at_expr,
-            session_cost_expr,
-            compaction_select_columns,
-        })
-    }
-
-    pub(super) const fn loaded_skills_expr(&self) -> &'static str {
-        self.message_loaded_skills_expr
-    }
-
-    pub(super) const fn display_expr(&self) -> &'static str {
-        self.message_display_expr
-    }
-
-    pub(super) fn has_archived_at(&self) -> bool {
-        self.session_archived_at_expr == "archived_at"
-    }
-
-    pub(super) fn archived_at_expr(&self, qualified: bool) -> &'static str {
-        match (self.has_archived_at(), qualified) {
-            (true, true) => "s.archived_at",
-            (true, false) => "archived_at",
-            (false, _) => "NULL",
-        }
-    }
-
-    pub(super) const fn cost_expr(&self) -> &'static str {
-        self.session_cost_expr
-    }
-
-    pub(super) fn compaction_select_columns(&self) -> &str {
-        &self.compaction_select_columns
-    }
-}
-
-/// Column definition tuple `(column_name, alter_table_definition, readonly_fallback_expr)` shared
-/// between schema migration and read-only probing.
-type ColumnUpgrade = (&'static str, &'static str, &'static str);
-
-const SESSION_V2_COLUMNS: &[ColumnUpgrade] = &[
-    ("archived_at", "INTEGER", "NULL"),
-    ("cost_micros", "INTEGER", "NULL"),
-];
+const SESSION_V2_COLUMNS: &[ColumnUpgrade] =
+    &[("archived_at", "INTEGER"), ("cost_micros", "INTEGER")];
 
 const MESSAGE_V2_COLUMNS: &[ColumnUpgrade] = &[
-    ("loaded_skills", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
-    ("display", "TEXT", "NULL"),
+    ("loaded_skills", "TEXT NOT NULL DEFAULT '[]'"),
+    ("display", "TEXT"),
 ];
 
 const COMPACTION_V2_COLUMNS: &[ColumnUpgrade] = &[
-    ("active_skills", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
-    ("archived_start_seq", "INTEGER", "NULL"),
-    ("archived_end_seq", "INTEGER", "NULL"),
-    ("active_skills_block", "TEXT", "NULL"),
-    ("subagent_outputs", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
-    ("modified_files", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
-    ("read_files", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
+    ("active_skills", "TEXT NOT NULL DEFAULT '[]'"),
+    ("archived_start_seq", "INTEGER"),
+    ("archived_end_seq", "INTEGER"),
+    ("active_skills_block", "TEXT"),
+    ("subagent_outputs", "TEXT NOT NULL DEFAULT '[]'"),
+    ("modified_files", "TEXT NOT NULL DEFAULT '[]'"),
+    ("read_files", "TEXT NOT NULL DEFAULT '[]'"),
 ];
 
 const FRESH_V2_CORE_DDL: &str = indoc! {"
@@ -268,7 +159,24 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     Ok(())
 }
 
-pub(super) fn unwrap_compaction_summary_tags(summary: &str) -> Option<&str> {
+pub(super) fn has_current_schema(conn: &Connection) -> Result<bool, SessionError> {
+    let session_cols = table_columns(conn, "sessions")?;
+    let message_cols = table_columns(conn, "messages")?;
+    let compaction_cols = table_columns(conn, "compactions")?;
+
+    Ok(SESSION_V2_COLUMNS
+        .iter()
+        .all(|&(col, _)| session_cols.contains(col))
+        && MESSAGE_V2_COLUMNS
+            .iter()
+            .all(|&(col, _)| message_cols.contains(col))
+        && COMPACTION_V2_COLUMNS
+            .iter()
+            .all(|&(col, _)| compaction_cols.contains(col))
+        && has_table(conn, "file_snapshots")?)
+}
+
+fn unwrap_compaction_summary_tags(summary: &str) -> Option<&str> {
     summary
         .trim()
         .strip_prefix(SUMMARY_OPEN_TAG)
@@ -299,7 +207,7 @@ fn ensure_table_columns(
 ) -> Result<(), SessionError> {
     let existing = table_columns(tx, table)?;
 
-    for &(name, definition, _) in columns {
+    for &(name, definition) in columns {
         if !existing.contains(name) {
             tx.execute_batch(&format!(
                 "ALTER TABLE {table} ADD COLUMN {name} {definition};"
@@ -308,23 +216,6 @@ fn ensure_table_columns(
     }
 
     Ok(())
-}
-
-fn column_or_default(
-    existing: &HashSet<String>,
-    columns: &[ColumnUpgrade],
-    name: &'static str,
-) -> &'static str {
-    let (_, _, default_expr) = columns
-        .iter()
-        .copied()
-        .find(|&(col, _, _)| col == name)
-        .expect("probed column must be listed in v2 column upgrades");
-    if existing.contains(name) {
-        name
-    } else {
-        default_expr
-    }
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, SessionError> {

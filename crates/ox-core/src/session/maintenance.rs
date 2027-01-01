@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use indoc::{formatdoc, indoc};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::schema::SchemaCaps;
 use super::{
     EFFECTIVE_ARCHIVED_CTE, SessionArchiveFilter, SessionError, SessionStore,
     decode_message_display, delete_session_tx,
@@ -139,7 +138,7 @@ impl SessionStore {
         };
         let tx = Transaction::new_unchecked(&self.conn, behavior)?;
 
-        let scoped_sessions = load_scoped_sessions(&tx, policy.archived_only, &self.schema)?;
+        let scoped_sessions = load_scoped_sessions(&tx, policy.archived_only)?;
         let skip_latest = policy.keep_latest.unwrap_or(0);
         let mut candidates = Vec::new();
         let mut skipped_excluded = 0usize;
@@ -164,11 +163,11 @@ impl SessionStore {
         candidates.reverse();
 
         let candidate_ids: HashSet<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
-        let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids, &self.schema)?;
+        let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids)?;
 
         if !policy.dry_run {
             for session in &candidates {
-                _ = delete_session_tx(&tx, &session.id, &self.schema)?;
+                _ = delete_session_tx(&tx, &session.id)?;
             }
             {
                 let mut delete_blob = tx.prepare("DELETE FROM blobs WHERE sha256 = ?1")?;
@@ -200,7 +199,7 @@ impl SessionStore {
     pub fn gc_orphan_blobs(&self) -> Result<BlobGcReport, SessionError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let empty: HashSet<&str> = HashSet::new();
-        let orphan_blobs = find_orphan_blobs(&tx, &empty, &self.schema)?;
+        let orphan_blobs = find_orphan_blobs(&tx, &empty)?;
 
         {
             let mut delete_blob = tx.prepare("DELETE FROM blobs WHERE sha256 = ?1")?;
@@ -248,30 +247,17 @@ impl SessionStore {
 fn load_scoped_sessions(
     tx: &Transaction<'_>,
     archived_only: bool,
-    schema: &SchemaCaps,
 ) -> Result<Vec<PrunedSession>, SessionError> {
-    let has_archived_at = schema.has_archived_at();
-    let cte = if has_archived_at {
-        EFFECTIVE_ARCHIVED_CTE
-    } else {
-        ""
-    };
     let filter = if archived_only {
         SessionArchiveFilter::Archived
     } else {
         SessionArchiveFilter::All
     };
-    let predicate = filter.sql_predicate_for(true, has_archived_at);
-    let archived_at_expr = schema.archived_at_expr(true);
-    let effectively_archived_expr = if has_archived_at {
-        "s.id IN (SELECT id FROM effective_archived)"
-    } else {
-        "0"
-    };
+    let predicate = filter.sql_predicate(true);
     let sql = formatdoc! {"
-        {cte}SELECT s.id, s.title, s.updated_at, {archived_at_expr},
+        {EFFECTIVE_ARCHIVED_CTE}SELECT s.id, s.title, s.updated_at, s.archived_at,
                (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
-               {effectively_archived_expr}
+               s.id IN (SELECT id FROM effective_archived)
         FROM sessions s
         WHERE {predicate}
         ORDER BY s.updated_at DESC, s.id ASC
@@ -297,7 +283,6 @@ fn load_scoped_sessions(
 fn find_orphan_blobs(
     tx: &Transaction<'_>,
     pruned_session_ids: &HashSet<&str>,
-    schema: &SchemaCaps,
 ) -> Result<Vec<(String, u64)>, SessionError> {
     let blobs: Vec<(String, u64)> = {
         let mut stmt = tx.prepare("SELECT sha256, size_bytes FROM blobs ORDER BY sha256 ASC")?;
@@ -332,7 +317,7 @@ fn find_orphan_blobs(
             collect_blob_refs(&blocks, &mut referenced);
         }
     }
-    if schema.has_message_display {
+    {
         let mut stmt = tx.prepare(indoc! {r#"
             SELECT session_id, display
             FROM messages
@@ -355,7 +340,7 @@ fn find_orphan_blobs(
             }
         }
     }
-    if schema.has_file_snapshots {
+    {
         let mut stmt = tx.prepare(indoc! {"
             SELECT session_id, pre_blob_sha256
             FROM file_snapshots

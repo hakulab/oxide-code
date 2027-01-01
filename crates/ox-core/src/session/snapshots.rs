@@ -369,9 +369,6 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<FileSnapshotRecord>, SessionError> {
-        if !self.schema.has_file_snapshots {
-            return Ok(Vec::new());
-        }
         let sql = formatdoc! {"
             SELECT {SNAPSHOT_SELECT_COLUMNS}
             FROM file_snapshots
@@ -394,14 +391,6 @@ impl SessionStore {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let user_turn_sequences = list_user_turn_sequences(&tx, session_id, true)?;
         let turn_count = user_turn_sequences.len();
-        if !self.schema.has_file_snapshots {
-            tx.commit()?;
-            return Ok(ActiveTurnFileCounts {
-                per_turn: vec![0; turn_count],
-                cumulative_from: vec![0; turn_count],
-                unlinked_count: 0,
-            });
-        }
 
         let first_turn_seq = user_turn_sequences.first().copied();
         let mut snap_stmt = tx.prepare(indoc! {"
@@ -460,11 +449,7 @@ impl SessionStore {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let (target_seq, delete_target) = resolve_rewind_target(&tx, session_id, target)?;
 
-        let snapshots = if self.schema.has_file_snapshots {
-            load_snapshots_in_range(&tx, session_id, target_seq, delete_target)?
-        } else {
-            Vec::new()
-        };
+        let snapshots = load_snapshots_in_range(&tx, session_id, target_seq, delete_target)?;
         let bash_commands =
             load_bash_commands_in_range(&tx, session_id, target_seq, delete_target)?;
         tx.commit()?;
@@ -482,9 +467,6 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<FileRestorePlan, SessionError> {
-        if !self.schema.has_file_snapshots {
-            return Ok(FileRestorePlan::default());
-        }
         let sql = formatdoc! {"
             SELECT {SNAPSHOT_SELECT_COLUMNS}
             FROM file_snapshots
