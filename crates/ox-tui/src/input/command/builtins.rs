@@ -33,6 +33,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "btw",
         "Ask an ephemeral read-only side question without changing history",
         Some("<question>"),
+        true,
         CommandExecution::Immediate,
         handle_btw_command,
     );
@@ -41,6 +42,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "clear",
         "Clear the transcript and start a new session",
         None,
+        false,
         CommandExecution::Queued,
         |_, _| CommandEffect::ClearTranscript,
     );
@@ -49,6 +51,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "clear-screen",
         "Hide earlier turns while keeping history",
         Some("[turns]"),
+        false,
         CommandExecution::Immediate,
         handle_clear_screen_command,
     );
@@ -63,6 +66,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "copy",
         "Copy last assistant message or a code block to clipboard",
         Some("[code [n]]"),
+        false,
         CommandExecution::Immediate,
         handle_copy_command,
     );
@@ -71,6 +75,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "export",
         "Export conversation transcript to a Markdown file",
         Some("[path]"),
+        false,
         CommandExecution::Immediate,
         handle_export_command,
     );
@@ -79,6 +84,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "help",
         "Search slash commands, skills, and keybindings",
         Some("[query]"),
+        false,
         CommandExecution::Immediate,
         |args, _| {
             CommandEffect::Local(LocalEffect::OpenHelp(
@@ -91,6 +97,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "history",
         "Search or clear prompt history",
         Some("[clear [--all]]"),
+        false,
         CommandExecution::Immediate,
         handle_history_command,
     );
@@ -99,6 +106,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "recap",
         "Show a read-only recap card of the current session without changing history",
         None,
+        false,
         CommandExecution::Immediate,
         |_, _| CommandEffect::Recap,
     );
@@ -110,6 +118,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "archive",
         "Archive the current session and start a new session",
         None,
+        false,
         CommandExecution::Queued,
         |_, _| CommandEffect::ArchiveSession,
     );
@@ -118,6 +127,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "concurrency",
         "Show or set max parallel tool calls",
         Some("[N | unlimited]"),
+        false,
         CommandExecution::Immediate,
         handle_concurrency_command,
     );
@@ -126,6 +136,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "detach",
         "Detach from the daemon session without stopping it",
         None,
+        false,
         CommandExecution::Immediate,
         |_, _| CommandEffect::Detach,
     );
@@ -135,6 +146,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "fork",
         "Fork the active session (optionally up to a 1-based user turn)",
         Some("[turn]"),
+        false,
         CommandExecution::Queued,
         handle_fork_command,
     );
@@ -143,6 +155,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "login",
         "Authenticate a configured provider via its auth plugin",
         Some("[provider] [--device] [--no-browser]"),
+        false,
         CommandExecution::Immediate,
         handle_login_command,
     );
@@ -163,6 +176,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "resume",
         "Resume a session or open the session picker",
         Some("[id]"),
+        false,
         CommandExecution::Queued,
         handle_resume_command,
     );
@@ -171,6 +185,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "rewind",
         "Rewind conversation to an earlier user turn",
         Some("[--no-prefill]"),
+        false,
         CommandExecution::Queued,
         handle_rewind_command,
     );
@@ -179,6 +194,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "unarchive",
         "Unarchive the current session",
         None,
+        false,
         CommandExecution::Queued,
         |_, _| CommandEffect::Local(LocalEffect::UnarchiveSession),
     );
@@ -190,6 +206,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "diff",
         "Toggle the right-hand git diff sidebar",
         Some("[close | refresh]"),
+        false,
         CommandExecution::Immediate,
         handle_diff_command,
     );
@@ -199,6 +216,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "mouse",
         "Toggle or set terminal mouse capture for this session",
         Some("[on | off | toggle]"),
+        false,
         CommandExecution::Immediate,
         handle_mouse_command,
     );
@@ -207,6 +225,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "palette",
         "Open searchable command palette",
         None,
+        false,
         CommandExecution::Immediate,
         |_, _| CommandEffect::Local(LocalEffect::OpenPalette),
     );
@@ -215,6 +234,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "peers",
         "List active in-process peers and other running ox sessions",
         None,
+        false,
         CommandExecution::Immediate,
         |_, _| CommandEffect::ListPeers,
     );
@@ -223,6 +243,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "plugin",
         "Show plugin status overlay or reload active plugins",
         Some("[reload]"),
+        false,
         CommandExecution::Immediate,
         handle_plugin_command,
     );
@@ -231,6 +252,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "quit",
         "Exit the TUI",
         None,
+        false,
         CommandExecution::Immediate,
         |_, _| CommandEffect::Quit,
     );
@@ -241,6 +263,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "side",
         "Open, list, or close the concurrent side-chat pane",
         Some("[topic | list | close]"),
+        false,
         CommandExecution::Immediate,
         handle_side_command,
     );
@@ -249,6 +272,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "theme",
         "Preview and switch TUI theme for this session",
         Some("[name]"),
+        false,
         CommandExecution::Immediate,
         handle_theme_command,
     );
@@ -279,6 +303,7 @@ fn register_spec<F>(
     name: &str,
     description: &str,
     usage: Option<&str>,
+    requires_args: bool,
     execution: CommandExecution,
     handler: F,
 ) where
@@ -289,6 +314,7 @@ fn register_spec<F>(
             name: name.into(),
             description: description.into(),
             usage: usage.map(str::to_owned),
+            requires_args,
             source: CommandSource::BuiltIn,
             execution,
         },

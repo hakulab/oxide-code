@@ -13,6 +13,7 @@ use ox_core::config::{ModelConfig, ProviderConfig, ProviderWire};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
+use ox_core::plugin::{PluginCommand, PluginCommandArg};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{
@@ -28,7 +29,7 @@ use super::super::{
     App, AppAction, DaemonModelOption, FullscreenMode, PluginLoadKind, TranscriptEntry,
 };
 use super::{alt, ctrl, key, test_app, type_text};
-use crate::input::command::DaemonCommandSpec;
+use crate::input::command::{DaemonCommandSpec, PluginCommandTarget};
 use crate::input::keymap::{CommandId, KeyChord, KeySequence};
 use crate::input::overlay::Overlay;
 use crate::notices::{NoticeLifetime, NoticeSeverity};
@@ -106,6 +107,7 @@ fn with_skills_in_daemon_mode_preserves_skill_count_without_shadowing_daemon_com
         name: "review".to_owned(),
         description: "Daemon review".to_owned(),
         usage: None,
+        requires_args: false,
         plugin_target: None,
     }]);
 
@@ -2484,4 +2486,110 @@ fn concurrency_arg_trigger_tab_completes_and_enter_submits() {
         Some(AppAction::SetMaxParallelToolCalls(Some(4)))
     );
     assert!(app.active_trigger().is_none());
+}
+
+#[tokio::test]
+async fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_standalone_mode() {
+    let plugin = mock_plugin(
+        "deploy",
+        vec![
+            PluginCommand {
+                name: "release".to_owned(),
+                description: "Deploy target".to_owned(),
+                default_keybinding: None,
+                arguments: vec![
+                    PluginCommandArg {
+                        name: "flag".to_owned(),
+                        description: None,
+                        required: false,
+                    },
+                    PluginCommandArg {
+                        name: "target".to_owned(),
+                        description: None,
+                        required: true,
+                    },
+                ],
+            },
+            PluginCommand {
+                name: "status".to_owned(),
+                description: "Show status".to_owned(),
+                default_keybinding: None,
+                arguments: vec![PluginCommandArg {
+                    name: "flag".to_owned(),
+                    description: None,
+                    required: false,
+                }],
+            },
+        ],
+    )
+    .await;
+
+    let mut app = test_app().with_plugins(vec![plugin]);
+
+    app.open_palette();
+    type_text(&mut app, "/deploy:release");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "/deploy:release ");
+
+    app.set_input(String::new());
+    app.open_palette();
+    type_text(&mut app, "/deploy:status");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "deploy".to_owned(),
+            command: "status".to_owned(),
+            args: String::new(),
+        })
+    );
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "");
+}
+
+#[test]
+fn palette_prefills_optional_then_required_args_and_runs_optional_only_in_daemon_mode() {
+    let mut app = test_app().with_daemon_mode(true);
+    app.set_daemon_commands(vec![
+        DaemonCommandSpec {
+            name: "deploy:release".to_owned(),
+            description: "Deploy target".to_owned(),
+            usage: Some("[flag] <target>".to_owned()),
+            requires_args: true,
+            plugin_target: Some(PluginCommandTarget {
+                plugin: "deploy".to_owned(),
+                command: "release".to_owned(),
+            }),
+        },
+        DaemonCommandSpec {
+            name: "deploy:status".to_owned(),
+            description: "Show status".to_owned(),
+            usage: Some("[flag]".to_owned()),
+            requires_args: false,
+            plugin_target: Some(PluginCommandTarget {
+                plugin: "deploy".to_owned(),
+                command: "status".to_owned(),
+            }),
+        },
+    ]);
+
+    app.open_palette();
+    type_text(&mut app, "/deploy:release");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "/deploy:release ");
+
+    app.set_input(String::new());
+    app.open_palette();
+    type_text(&mut app, "/deploy:status");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "deploy".to_owned(),
+            command: "status".to_owned(),
+            args: String::new(),
+        })
+    );
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "");
 }

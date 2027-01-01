@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr as _;
+use std::sync::Arc;
 
 use crate::permissions::SessionMode;
-use crate::plugin::{PluginCommand, PluginCommandArg, PluginManager};
+use crate::plugin::{PluginClient, PluginCommand, PluginCommandArg, PluginManager};
 use crate::skills::SkillRegistry;
 
 /// Scheduling class for a slash command when a turn is already in flight.
@@ -17,13 +18,20 @@ pub enum CommandExecution {
     Queued,
 }
 
+/// Authoritative invocation target for a plugin-backed slash command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginCommandTarget {
+    pub plugin: String,
+    pub command: String,
+}
+
 /// Origin of a registered slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandSource {
     BuiltIn,
     Skill,
-    /// Carries the owning plugin name.
-    Plugin(String),
+    /// Carries the owning plugin and command invocation target.
+    Plugin(PluginCommandTarget),
 }
 
 /// Declarative specification for a slash command shared across frontends.
@@ -33,8 +41,20 @@ pub struct CommandSpec {
     pub name: String,
     pub description: String,
     pub usage: Option<String>,
+    pub requires_args: bool,
     pub source: CommandSource,
     pub execution: CommandExecution,
+}
+
+impl CommandSpec {
+    /// Returns the owning plugin target when this command is plugin-backed.
+    #[must_use]
+    pub const fn plugin_target(&self) -> Option<&PluginCommandTarget> {
+        match &self.source {
+            CommandSource::Plugin(target) => Some(target),
+            CommandSource::BuiltIn | CommandSource::Skill => None,
+        }
+    }
 }
 
 /// Static definition of a built-in command supported by both TUI and headless frontends.
@@ -43,6 +63,7 @@ pub struct BuiltinCommandMeta {
     pub name: &'static str,
     pub description: &'static str,
     pub usage: Option<&'static str>,
+    pub requires_args: bool,
     pub execution: CommandExecution,
 }
 
@@ -54,6 +75,7 @@ impl BuiltinCommandMeta {
             name: self.name.to_owned(),
             description: self.description.to_owned(),
             usage: self.usage.map(str::to_owned),
+            requires_args: self.requires_args,
             source: CommandSource::BuiltIn,
             execution: self.execution,
         }
@@ -74,6 +96,7 @@ pub const BUILTIN_COMPACT: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "compact",
     description: "Compact conversation history ([focus])",
     usage: Some("[focus]"),
+    requires_args: false,
     execution: CommandExecution::Queued,
 };
 
@@ -82,6 +105,7 @@ pub const BUILTIN_CONTEXT: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "context",
     description: "Show current context window token breakdown",
     usage: None,
+    requires_args: false,
     execution: CommandExecution::Immediate,
 };
 
@@ -90,6 +114,7 @@ pub const BUILTIN_DOCTOR: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "doctor",
     description: "Run offline environment, config, and plugin diagnostics",
     usage: None,
+    requires_args: false,
     execution: CommandExecution::Immediate,
 };
 
@@ -98,6 +123,7 @@ pub const BUILTIN_EFFORT: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "effort",
     description: "Select or set reasoning effort level",
     usage: Some("[level]"),
+    requires_args: false,
     execution: CommandExecution::Immediate,
 };
 
@@ -106,6 +132,7 @@ pub const BUILTIN_MODE: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "mode",
     description: "Switch or inspect the active session mode",
     usage: Some("[auto|plan|manual|yolo]"),
+    requires_args: false,
     execution: CommandExecution::Immediate,
 };
 
@@ -114,6 +141,7 @@ pub const BUILTIN_MODEL: BuiltinCommandMeta = BuiltinCommandMeta {
     name: "model",
     description: "Switch or inspect the active model",
     usage: Some("[name]"),
+    requires_args: false,
     execution: CommandExecution::Immediate,
 };
 
@@ -195,10 +223,10 @@ impl HeadlessCommandAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QualifiedPluginCommand {
     pub qualified_name: String,
-    pub plugin_name: String,
-    pub command_name: String,
+    pub target: PluginCommandTarget,
     pub description: String,
     pub usage: Option<String>,
+    pub requires_args: bool,
 }
 
 /// Outcome of resolving an unqualified plugin command suffix (`<name>` after `:`).
@@ -255,10 +283,13 @@ pub fn collect_qualified_plugin_commands(
             }
             qualified_all.push(QualifiedPluginCommand {
                 qualified_name: qualified,
-                plugin_name: plugin_name.clone(),
-                command_name: cmd.name.clone(),
+                target: PluginCommandTarget {
+                    plugin: plugin_name.clone(),
+                    command: cmd.name.clone(),
+                },
                 description: cmd.description.clone(),
                 usage: format_command_usage(&cmd.arguments),
+                requires_args: cmd.arguments.iter().any(|arg| arg.required),
             });
         }
     }
@@ -309,13 +340,8 @@ pub fn format_ambiguous_command_error(prefix: char, name: &str, matches: &[&str]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CatalogEntryKind {
     BuiltIn(HeadlessBuiltin),
-    Skill {
-        name: String,
-    },
-    Plugin {
-        plugin_name: String,
-        command_name: String,
-    },
+    Skill { name: String },
+    Plugin(PluginCommandTarget),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +393,7 @@ impl HeadlessCommandCatalog {
                             name: skill.name.clone(),
                             description: skill.description.clone(),
                             usage: None,
+                            requires_args: false,
                             source: CommandSource::Skill,
                             execution: CommandExecution::Queued,
                         },
@@ -389,13 +416,11 @@ impl HeadlessCommandCatalog {
                         name: cmd.qualified_name,
                         description: cmd.description,
                         usage: cmd.usage,
-                        source: CommandSource::Plugin(cmd.plugin_name.clone()),
+                        requires_args: cmd.requires_args,
+                        source: CommandSource::Plugin(cmd.target.clone()),
                         execution: CommandExecution::Immediate,
                     },
-                    kind: CatalogEntryKind::Plugin {
-                        plugin_name: cmd.plugin_name,
-                        command_name: cmd.command_name,
-                    },
+                    kind: CatalogEntryKind::Plugin(cmd.target),
                 },
             );
         }
@@ -407,25 +432,6 @@ impl HeadlessCommandCatalog {
     #[must_use]
     pub fn specs(&self) -> Vec<&CommandSpec> {
         self.entries.values().map(|entry| &entry.spec).collect()
-    }
-
-    /// Returns `(spec, plugin_target)` pairs in deterministic alphabetical order, where
-    /// `plugin_target` is `Some((plugin_name, command_name))` for plugin-backed commands.
-    #[must_use]
-    pub fn entries_with_plugin_targets(&self) -> Vec<(&CommandSpec, Option<(&str, &str)>)> {
-        self.entries
-            .values()
-            .map(|entry| {
-                let target = match &entry.kind {
-                    CatalogEntryKind::Plugin {
-                        plugin_name,
-                        command_name,
-                    } => Some((plugin_name.as_str(), command_name.as_str())),
-                    CatalogEntryKind::BuiltIn(_) | CatalogEntryKind::Skill { .. } => None,
-                };
-                (&entry.spec, target)
-            })
-            .collect()
     }
 
     fn resolve(&self, name: &str) -> Result<Option<&CatalogEntry>, String> {
@@ -510,12 +516,9 @@ pub fn parse_headless_command(
             args: args.to_owned(),
         }),
 
-        CatalogEntryKind::Plugin {
-            plugin_name,
-            command_name,
-        } => Ok(HeadlessCommandAction::Plugin {
-            plugin_name: plugin_name.clone(),
-            command_name: command_name.clone(),
+        CatalogEntryKind::Plugin(target) => Ok(HeadlessCommandAction::Plugin {
+            plugin_name: target.plugin.clone(),
+            command_name: target.command.clone(),
             args: args.to_owned(),
         }),
     })
@@ -524,8 +527,16 @@ pub fn parse_headless_command(
 /// Queries live commands from plugins in `plugins` that declare static commands or negotiate
 /// `dynamic_commands`, falling back to manifest declarations when `command/list` fails.
 pub async fn collect_plugin_commands(plugins: &PluginManager) -> Vec<(String, Vec<PluginCommand>)> {
-    let mut collected = Vec::with_capacity(plugins.plugins().len());
-    for client in plugins.plugins() {
+    collect_plugin_commands_from_clients(plugins.plugins()).await
+}
+
+/// Queries live commands from `plugins` that declare static commands or negotiate
+/// `dynamic_commands`, falling back to manifest declarations when `command/list` fails.
+pub async fn collect_plugin_commands_from_clients(
+    plugins: &[Arc<PluginClient>],
+) -> Vec<(String, Vec<PluginCommand>)> {
+    let mut collected = Vec::with_capacity(plugins.len());
+    for client in plugins {
         let manifest = client.manifest();
         if manifest.commands.is_empty()
             && !client.negotiated_protocol().capabilities.dynamic_commands
@@ -547,6 +558,20 @@ pub async fn collect_plugin_commands(plugins: &PluginManager) -> Vec<(String, Ve
         collected.push((name, commands));
     }
     collected
+}
+
+/// Collects static manifest-declared commands from `plugins` without performing RPC.
+#[must_use]
+pub fn collect_manifest_plugin_commands(
+    plugins: &[Arc<PluginClient>],
+) -> Vec<(String, Vec<PluginCommand>)> {
+    plugins
+        .iter()
+        .map(|client| {
+            let manifest = client.manifest();
+            (manifest.name.clone(), manifest.commands.clone())
+        })
+        .collect()
 }
 
 fn normalize_plugin_namespace(raw: &str) -> String {
@@ -614,7 +639,8 @@ mod tests {
 
     use super::{
         CommandExecution, CommandSource, HeadlessCommandAction, HeadlessCommandCatalog,
-        collect_plugin_commands, collect_qualified_plugin_commands, parse_headless_command,
+        PluginCommandTarget, collect_manifest_plugin_commands, collect_plugin_commands,
+        collect_qualified_plugin_commands, parse_headless_command,
     };
     use crate::permissions::SessionMode;
     use crate::plugin::{
@@ -718,9 +744,80 @@ mod tests {
             .into_iter()
             .find(|spec| spec.name == "stats:summary")
             .expect("plugin spec");
+        let expected_target = PluginCommandTarget {
+            plugin: "stats".into(),
+            command: "summary".into(),
+        };
         assert_eq!(plugin_spec.usage.as_deref(), Some("[range]"));
-        assert_eq!(plugin_spec.source, CommandSource::Plugin("stats".into()));
+        assert!(!plugin_spec.requires_args);
+        assert_eq!(plugin_spec.source, CommandSource::Plugin(expected_target));
         assert_eq!(plugin_spec.execution, CommandExecution::Immediate);
+    }
+
+    #[test]
+    fn catalog_and_qualification_preserve_requires_args_when_optional_precedes_required() {
+        let plugins = vec![(
+            "deploy".to_owned(),
+            vec![
+                plugin_cmd(
+                    "release",
+                    "Deploy with optional flag and required target",
+                    vec![
+                        PluginCommandArg {
+                            name: "flag".to_owned(),
+                            description: None,
+                            required: false,
+                        },
+                        PluginCommandArg {
+                            name: "target".to_owned(),
+                            description: None,
+                            required: true,
+                        },
+                    ],
+                ),
+                plugin_cmd(
+                    "status",
+                    "Show status with optional filter",
+                    vec![PluginCommandArg {
+                        name: "flag".to_owned(),
+                        description: None,
+                        required: false,
+                    }],
+                ),
+            ],
+        )];
+
+        let catalog = HeadlessCommandCatalog::build(false, None, &plugins);
+        let release = catalog
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "deploy:release")
+            .expect("deploy:release spec");
+        assert_eq!(release.usage.as_deref(), Some("[flag] <target>"));
+        assert!(release.requires_args);
+        assert_eq!(
+            release.plugin_target(),
+            Some(&PluginCommandTarget {
+                plugin: "deploy".into(),
+                command: "release".into(),
+            })
+        );
+
+        let status = catalog
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "deploy:status")
+            .expect("deploy:status spec");
+        assert_eq!(status.usage.as_deref(), Some("[flag]"));
+        assert!(!status.requires_args);
+
+        let context = catalog
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "context")
+            .expect("context spec");
+        assert!(!context.requires_args);
+        assert_eq!(context.plugin_target(), None);
     }
 
     #[test]
@@ -869,7 +966,13 @@ mod tests {
                     )],
                 )],
                 vec!["taken:cmd"],
-                vec![("my-plugin:run-check", "my plugin", Some("<target> [extra]"))],
+                vec![(
+                    "my-plugin:run-check",
+                    "my plugin",
+                    " /run check ",
+                    Some("<target> [extra]"),
+                    true,
+                )],
             ),
             (
                 "preserves pre-qualified commands and skips invalid or empty names",
@@ -891,7 +994,7 @@ mod tests {
                     ),
                 ],
                 vec![],
-                vec![("custom:run", "tools", None)],
+                vec![("custom:run", "tools", "custom:run", None, false)],
             ),
             (
                 "skips cross-plugin duplicates and taken collisions",
@@ -909,19 +1012,21 @@ mod tests {
                     ),
                 ],
                 vec!["taken:cmd"],
-                vec![("shared:op", "alpha", None)],
+                vec![("shared:op", "alpha", "shared:op", None, false)],
             ),
         ];
 
         for (label, input, taken, expected) in cases {
             let collected = collect_qualified_plugin_commands(&input, |name| taken.contains(&name));
-            let actual: Vec<(&str, &str, Option<&str>)> = collected
+            let actual: Vec<(&str, &str, &str, Option<&str>, bool)> = collected
                 .iter()
                 .map(|c| {
                     (
                         c.qualified_name.as_str(),
-                        c.plugin_name.as_str(),
+                        c.target.plugin.as_str(),
+                        c.target.command.as_str(),
                         c.usage.as_deref(),
+                        c.requires_args,
                     )
                 })
                 .collect();
@@ -986,6 +1091,25 @@ mod tests {
         assert_eq!(
             summary,
             vec![("dynamic", vec!["live"]), ("fallback", vec!["static"])]
+        );
+
+        let manifest_only = collect_manifest_plugin_commands(manager.plugins());
+        let manifest_summary: Vec<(&str, Vec<&str>)> = manifest_only
+            .iter()
+            .map(|(plugin, cmds)| {
+                (
+                    plugin.as_str(),
+                    cmds.iter().map(|c| c.name.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            manifest_summary,
+            vec![
+                ("silent", vec![]),
+                ("dynamic", vec![]),
+                ("fallback", vec!["static"]),
+            ]
         );
     }
 

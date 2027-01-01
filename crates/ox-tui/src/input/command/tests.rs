@@ -8,7 +8,8 @@ use tempfile::TempDir;
 
 use super::{
     CommandContext, CommandEffect, CommandExecution, CommandRegistry, CommandSource,
-    ConcurrencyCmd, DaemonCommandSpec, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
+    ConcurrencyCmd, DaemonCommandSpec, LocalEffect, MouseCaptureCmd, PluginCmd,
+    PluginCommandTarget, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::input::overlay::Overlay;
@@ -573,7 +574,10 @@ async fn register_plugin_commands_registers_canonical_names_and_protects_builtin
             .into_iter()
             .find(|spec| spec.name == "ox-stats:stats")
             .map(|spec| &spec.source),
-        Some(&CommandSource::Plugin("ox-stats".into()))
+        Some(&CommandSource::Plugin(PluginCommandTarget {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+        }))
     );
     assert_eq!(registry.aliases_for("ox-stats:stats"), [] as [&str; 0]);
     assert!(
@@ -956,22 +960,38 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
             name: "ox-plugin-stats:stats".to_owned(),
             description: "Show usage stats".to_owned(),
             usage: Some("[range]".to_owned()),
-            plugin_target: Some(("ox-plugin-stats".to_owned(), "stats".to_owned())),
+            requires_args: false,
+            plugin_target: Some(PluginCommandTarget {
+                plugin: "ox-plugin-stats".to_owned(),
+                command: "stats".to_owned(),
+            }),
+        },
+        DaemonCommandSpec {
+            name: "deploy:release".to_owned(),
+            description: "Deploy target".to_owned(),
+            usage: Some("[flag] <target>".to_owned()),
+            requires_args: true,
+            plugin_target: Some(PluginCommandTarget {
+                plugin: "deploy".to_owned(),
+                command: "release".to_owned(),
+            }),
         },
         DaemonCommandSpec {
             name: "review".to_owned(),
             description: "Review changes".to_owned(),
             usage: None,
+            requires_args: true,
             plugin_target: None,
         },
         DaemonCommandSpec {
             name: "ns:skill".to_owned(),
             description: "Colon-named skill without plugin metadata".to_owned(),
             usage: None,
+            requires_args: false,
             plugin_target: None,
         },
     ]);
-    assert_eq!(count, 3);
+    assert_eq!(count, 4);
 
     let stats_spec = registry
         .specs()
@@ -980,9 +1000,28 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
         .expect("stats spec");
     assert_eq!(
         stats_spec.source,
-        CommandSource::Plugin("ox-plugin-stats".to_owned())
+        CommandSource::Plugin(PluginCommandTarget {
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+        })
     );
+    assert!(!stats_spec.requires_args);
     assert_eq!(stats_spec.execution, CommandExecution::Immediate);
+
+    let deploy_spec = registry
+        .specs()
+        .into_iter()
+        .find(|spec| spec.name == "deploy:release")
+        .expect("deploy spec");
+    assert!(deploy_spec.requires_args);
+    assert_eq!(deploy_spec.usage.as_deref(), Some("[flag] <target>"));
+
+    let review_spec = registry
+        .specs()
+        .into_iter()
+        .find(|spec| spec.name == "review")
+        .expect("review spec");
+    assert!(review_spec.requires_args);
 
     let expected_stats = Some(CommandEffect::InvokePluginCommand {
         plugin: "ox-plugin-stats".to_owned(),
@@ -1011,6 +1050,18 @@ fn replace_daemon_commands_registers_plugin_commands_as_immediate_and_resolves_s
             display_text: None,
         })
     );
+}
+
+#[test]
+fn builtins_only_mark_btw_as_requires_args() {
+    let registry = CommandRegistry::with_builtins();
+    let requiring_args: Vec<&str> = registry
+        .specs()
+        .into_iter()
+        .filter(|spec| spec.requires_args)
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert_eq!(requiring_args, vec!["btw"]);
 }
 
 #[test]

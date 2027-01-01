@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ox_core::client::ReasoningEffort;
-pub use ox_core::commands::{CommandExecution, CommandSource, CommandSpec};
+pub use ox_core::commands::{CommandExecution, CommandSource, CommandSpec, PluginCommandTarget};
 use ox_core::commands::{
-    PluginSuffixMatch, collect_qualified_plugin_commands, format_ambiguous_command_error,
-    resolve_plugin_suffix,
+    PluginSuffixMatch, collect_manifest_plugin_commands, collect_qualified_plugin_commands,
+    format_ambiguous_command_error, resolve_plugin_suffix,
 };
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::PluginClient;
+use ox_core::plugin::{PluginClient, PluginCommand};
 use ox_core::skills::SkillRegistry;
 
 use crate::app::TranscriptEntry;
@@ -174,8 +174,9 @@ pub struct DaemonCommandSpec {
     pub name: String,
     pub description: String,
     pub usage: Option<String>,
-    /// Authoritative `(plugin, command)` target from `_meta` when backed by a daemon plugin.
-    pub plugin_target: Option<(String, String)>,
+    pub requires_args: bool,
+    /// Authoritative plugin invocation target from `_meta` when backed by a daemon plugin.
+    pub plugin_target: Option<PluginCommandTarget>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -204,6 +205,7 @@ impl CommandRegistry {
             name: name.into(),
             description: description.into(),
             usage: None,
+            requires_args: false,
             source: CommandSource::BuiltIn,
             execution: CommandExecution::Immediate,
         };
@@ -232,34 +234,30 @@ impl CommandRegistry {
     ///
     /// Invalid or duplicate declarations are logged and skipped.
     pub fn register_plugin_commands(&mut self, plugins: &[Arc<PluginClient>]) -> usize {
-        let plugin_commands: Vec<_> = plugins
-            .iter()
-            .map(|client| {
-                let manifest = client.manifest();
-                (manifest.name.clone(), manifest.commands.clone())
-            })
-            .collect();
-        let qualified = collect_qualified_plugin_commands(&plugin_commands, |name| {
+        let plugin_commands = collect_manifest_plugin_commands(plugins);
+        self.register_collected_plugin_commands(&plugin_commands)
+    }
+
+    /// Registers pre-collected `(plugin_name, commands)` pairs under `/<plugin>:<name>`, returning
+    /// the count added.
+    ///
+    /// Invalid or duplicate declarations are logged and skipped.
+    pub fn register_collected_plugin_commands(
+        &mut self,
+        plugin_commands: &[(String, Vec<PluginCommand>)],
+    ) -> usize {
+        let qualified = collect_qualified_plugin_commands(plugin_commands, |name| {
             self.commands.contains_key(name) || self.aliases.contains_key(name)
         });
         let registered = qualified.len();
 
         for cmd in qualified {
-            let plugin = cmd.plugin_name.clone();
-            let command = cmd.command_name;
-            self.register_with_context(
-                CommandSpec {
-                    name: cmd.qualified_name,
-                    description: cmd.description,
-                    usage: cmd.usage,
-                    source: CommandSource::Plugin(cmd.plugin_name),
-                    execution: CommandExecution::Immediate,
-                },
-                move |args, _| CommandEffect::InvokePluginCommand {
-                    plugin: plugin.clone(),
-                    command: command.clone(),
-                    args: args.to_owned(),
-                },
+            self.register_plugin_command(
+                cmd.qualified_name,
+                cmd.description,
+                cmd.usage,
+                cmd.requires_args,
+                cmd.target,
             );
         }
 
@@ -283,23 +281,16 @@ impl CommandRegistry {
             {
                 continue;
             }
-            if let Some((plugin, command)) = spec.plugin_target
-                && !plugin.is_empty()
-                && !command.is_empty()
+            if let Some(target) = spec.plugin_target
+                && !target.plugin.is_empty()
+                && !target.command.is_empty()
             {
-                self.register_with_context(
-                    CommandSpec {
-                        name: name.clone(),
-                        description: spec.description,
-                        usage: spec.usage,
-                        source: CommandSource::Plugin(plugin.clone()),
-                        execution: CommandExecution::Immediate,
-                    },
-                    move |args, _| CommandEffect::InvokePluginCommand {
-                        plugin: plugin.clone(),
-                        command: command.clone(),
-                        args: args.to_owned(),
-                    },
+                self.register_plugin_command(
+                    name.clone(),
+                    spec.description,
+                    spec.usage,
+                    spec.requires_args,
+                    target,
                 );
             } else {
                 let cmd_name = name.clone();
@@ -308,6 +299,7 @@ impl CommandRegistry {
                         name: name.clone(),
                         description: spec.description,
                         usage: spec.usage,
+                        requires_args: spec.requires_args,
                         source: CommandSource::Skill,
                         execution: CommandExecution::Queued,
                     },
@@ -329,6 +321,33 @@ impl CommandRegistry {
             registered += 1;
         }
         registered
+    }
+
+    fn register_plugin_command(
+        &mut self,
+        name: String,
+        description: String,
+        usage: Option<String>,
+        requires_args: bool,
+        target: PluginCommandTarget,
+    ) {
+        let plugin = target.plugin.clone();
+        let command = target.command.clone();
+        self.register_with_context(
+            CommandSpec {
+                name,
+                description,
+                usage,
+                requires_args,
+                source: CommandSource::Plugin(target),
+                execution: CommandExecution::Immediate,
+            },
+            move |args, _| CommandEffect::InvokePluginCommand {
+                plugin: plugin.clone(),
+                command: command.clone(),
+                args: args.to_owned(),
+            },
+        );
     }
 
     /// Removes all previously registered daemon-advertised slash commands.
@@ -354,6 +373,7 @@ impl CommandRegistry {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     usage: None,
+                    requires_args: false,
                     source: CommandSource::Skill,
                     execution: CommandExecution::Queued,
                 },
