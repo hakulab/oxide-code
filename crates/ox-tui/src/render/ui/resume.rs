@@ -1,9 +1,11 @@
 //! Fullscreen searchable `/resume` session picker rendering.
 
+use std::collections::{BTreeSet, HashMap};
+
 use ox_core::session::{SessionArchiveFilter, SessionEpoch, SessionSummary};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
@@ -13,15 +15,15 @@ use super::hint_bar::{
 };
 use super::primitives::{
     InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, disclosure_chevron,
-    format_relative_age, list_item_prefix, place_line_cursor, render_divider,
-    render_fullscreen_notice_footer, render_inline_draft_footer, render_notice_footer_message,
-    render_scrolled_lines, search_icon_prefix, slice_sanitized_input_window,
-    split_fullscreen_content, visible_window,
+    format_relative_age, highlight_selected_row, list_item_prefix, place_line_cursor,
+    render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
+    render_notice_footer_message, render_scrolled_lines, search_icon_prefix,
+    slice_sanitized_input_window, split_fullscreen_content, visible_window,
 };
 use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
-use crate::render::wrapping::{ellipsis_str, truncate_to_width, wrap_markdown_lines};
+use crate::render::wrapping::{truncate_to_width, wrap_markdown_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -174,13 +176,12 @@ fn render_search_bar(
     let archive_style = chip_style(view.state.archive_filter != SessionArchiveFilter::Active);
     let count_text = format!("({shown}/{total})");
     let icon_prefix = search_icon_prefix(&view.config.glyphs.search);
+    let icon_style = view.render.theme.chrome.border_focused;
     let icon_w = icon_prefix.width();
     if icon_w >= inner_width {
+        let icon = truncate_to_width(&view.config.glyphs.search, inner_width, ascii);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_to_width(&view.config.glyphs.search, inner_width, ascii),
-                view.render.theme.overlay.title,
-            ))),
+            Paragraph::new(Line::from(Span::styled(icon, icon_style))),
             area,
         );
         return;
@@ -190,7 +191,7 @@ fn render_search_bar(
     let query_style = if is_empty {
         view.render.theme.chrome.muted
     } else {
-        view.render.theme.overlay.title
+        view.render.theme.overlay.item
     };
     let after_icon = inner_width - icon_w;
     let both_cluster_w = scope_badge.width() + 1 + archive_badge.width() + 1 + count_text.width();
@@ -208,7 +209,7 @@ fn render_search_bar(
     };
 
     let min_query_w = if is_empty { "Search...".width() } else { 4 };
-    let mut spans = vec![Span::styled(icon_prefix, view.render.theme.overlay.title)];
+    let mut spans = vec![Span::styled(icon_prefix, icon_style)];
     let rel_cursor = fit_search_bar_content(
         SearchBarFit {
             area,
@@ -382,12 +383,14 @@ fn render_session_list(
     let sep = hint_separator(ascii);
     let gutter_width = search_icon_prefix(&view.config.glyphs.search).width();
     let meta_indent = list_item_prefix(false, gutter_width, ascii);
+    let dir_labels = resolve_session_dir_labels(rows);
     let layout = RowListLayout {
         now,
         gutter_width,
         meta_indent: &meta_indent,
         sep,
         inner_width,
+        dir_labels: &dir_labels,
     };
     let mut lines = Vec::with_capacity(range.len() * 2);
 
@@ -425,6 +428,7 @@ struct RowListLayout<'a> {
     meta_indent: &'a str,
     sep: &'a str,
     inner_width: usize,
+    dir_labels: &'a HashMap<String, String>,
 }
 
 fn render_resume_row(
@@ -557,12 +561,11 @@ fn build_session_title_line(
 
     let prefix = format!("{marker}{tree_prefix}{chevron}");
     let prefix_w = prefix.width();
-    let title_style = if layout.is_selected {
-        view.render.theme.overlay.selected
-    } else if layout.is_search_context {
+    let prefix_style = view.render.theme.chrome.muted;
+    let title_style = if layout.is_search_context {
         view.render.theme.chrome.muted
     } else {
-        view.render.theme.overlay.title
+        view.render.theme.overlay.item.add_modifier(Modifier::BOLD)
     };
 
     let live_badge = view.state.live_sessions.get(&session.id);
@@ -575,21 +578,21 @@ fn build_session_title_line(
     let show_badges = if layout.inner_width <= prefix_w {
         row1.push(Span::styled(
             truncate_to_width(&prefix, layout.inner_width, ascii),
-            title_style,
+            prefix_style,
         ));
         false
     } else if prefix_w + title.width() + badges_width <= layout.inner_width
         || prefix_w + badges_width + 4 <= layout.inner_width
     {
         let title_budget = layout.inner_width - prefix_w - badges_width;
-        row1.push(Span::styled(prefix, title_style));
+        row1.push(Span::styled(prefix, prefix_style));
         row1.push(Span::styled(
             truncate_to_width(title, title_budget, ascii),
             title_style,
         ));
         true
     } else {
-        row1.push(Span::styled(prefix, title_style));
+        row1.push(Span::styled(prefix, prefix_style));
         row1.push(Span::styled(
             truncate_to_width(title, layout.inner_width - prefix_w, ascii),
             title_style,
@@ -599,8 +602,10 @@ fn build_session_title_line(
     if show_badges {
         if let (Some(badge), Some(label)) = (live_badge, live_label) {
             let style = match badge.state.as_str() {
-                "waiting_permission" | "waiting_elicitation" => view.render.theme.tool.running,
-                "running" => view.render.theme.overlay.title,
+                "waiting_permission" | "waiting_elicitation" => {
+                    view.render.theme.tool.running.add_modifier(Modifier::BOLD)
+                }
+                "running" => view.render.theme.tool.running,
                 _ => view.render.theme.tool.ok,
             };
             row1.push(Span::styled(label, style));
@@ -615,7 +620,13 @@ fn build_session_title_line(
             row1.push(Span::styled(" [archived]", view.render.theme.chrome.muted));
         }
     }
-    (Line::from(row1), chevron_span)
+    let line = Line::from(row1);
+    let line = if layout.is_selected {
+        highlight_selected_row(line, layout.inner_width, view.render.theme.overlay.selected)
+    } else {
+        line
+    };
+    (line, chevron_span)
 }
 
 fn build_session_meta_line(
@@ -630,11 +641,13 @@ fn build_session_meta_line(
     let age = format_relative_age(layout.now, summary.updated_at);
     let msg_count = summary.message_count;
     let msg_word = crate::pluralize(msg_count, "msg", "msgs");
-    let model = crate::sanitize_body_line(&summary.model);
     let working_dir = crate::sanitize_body_line(&summary.working_dir);
-    let short_dir = shorten_path(&working_dir, ascii);
 
-    let mut parts = vec![age, model.into_owned(), format!("{msg_count} {msg_word}")];
+    let mut parts = vec![age];
+    if let Some(dir_label) = layout.dir_labels.get(working_dir.as_ref()) {
+        parts.push(dir_label.clone());
+    }
+    parts.push(format!("{msg_count} {msg_word}"));
     if descendant_count > 0 {
         let word = crate::pluralize(descendant_count, "branch", "branches");
         parts.push(format!("{descendant_count} {word}"));
@@ -644,7 +657,6 @@ fn build_session_meta_line(
         let word = crate::pluralize(count, "compaction", "compactions");
         parts.push(format!("{count} {word}"));
     }
-    parts.push(short_dir);
 
     let indent = layout.meta_indent;
     let joined = parts.join(sep);
@@ -674,15 +686,19 @@ fn build_epoch_lines(
         "{marker}{tree_prefix}{icon}Epoch {}{sep}{} {msg_word}",
         epoch.epoch_index, epoch.message_count
     );
-    let label_style = if is_selected {
-        view.render.theme.overlay.selected
-    } else {
-        view.render.theme.chrome.muted
-    };
     let line1 = Line::from(Span::styled(
         truncate_to_width(&label, layout.inner_width, ascii),
-        label_style,
+        view.render.theme.chrome.muted,
     ));
+    let line1 = if is_selected {
+        highlight_selected_row(
+            line1,
+            layout.inner_width,
+            view.render.theme.overlay.selected,
+        )
+    } else {
+        line1
+    };
 
     let tree_meta = tree_meta_prefix(depth, ancestor_continuations, is_last_sibling, ascii);
     let preview = epoch
@@ -1061,14 +1077,65 @@ fn render_resume_delete_prompt(
     frame.render_widget(Paragraph::new(line), inner);
 }
 
-fn shorten_path(path: &str, ascii: bool) -> String {
-    if path.is_empty() {
-        return ".".to_owned();
+fn resolve_session_dir_labels(rows: &[ResumeRow<'_>]) -> HashMap<String, String> {
+    let distinct_dirs: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| match row {
+            ResumeRow::Session { summary, .. } => {
+                Some(crate::sanitize_body_line(&summary.working_dir).into_owned())
+            }
+            ResumeRow::Epoch { .. } => None,
+        })
+        .collect();
+    if distinct_dirs.len() <= 1 {
+        return HashMap::new();
     }
-    let mut parts = path.split('/').filter(|part| !part.is_empty()).rev();
-    let (Some(last), Some(prev), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
-        return path.to_owned();
-    };
-    let ellipsis = ellipsis_str(ascii);
-    format!("{ellipsis}/{prev}/{last}")
+
+    let mut labels = HashMap::with_capacity(distinct_dirs.len());
+    let mut pending: Vec<(String, Vec<&str>)> = distinct_dirs
+        .iter()
+        .map(|dir| {
+            let parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
+            (dir.clone(), parts)
+        })
+        .collect();
+
+    let mut depth = 1usize;
+    while !pending.is_empty() {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let candidates: Vec<(String, bool)> = pending
+            .iter()
+            .map(|(dir, parts)| {
+                let label = trailing_path_components(dir, parts, depth);
+                let exhausted = depth >= parts.len();
+                *counts.entry(label.clone()).or_insert(0) += 1;
+                (label, exhausted)
+            })
+            .collect();
+
+        let mut next_pending = Vec::new();
+        for ((dir, parts), (label, exhausted)) in pending.into_iter().zip(candidates) {
+            if counts[&label] == 1 || exhausted {
+                labels.insert(dir, label);
+            } else {
+                next_pending.push((dir, parts));
+            }
+        }
+        pending = next_pending;
+        depth += 1;
+    }
+
+    labels
+}
+
+fn trailing_path_components(dir: &str, parts: &[&str], depth: usize) -> String {
+    if parts.is_empty() {
+        return if dir.is_empty() {
+            ".".to_owned()
+        } else {
+            dir.to_owned()
+        };
+    }
+    let start = parts.len().saturating_sub(depth);
+    parts[start..].join("/")
 }

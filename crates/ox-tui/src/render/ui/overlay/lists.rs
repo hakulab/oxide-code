@@ -15,8 +15,8 @@ use crate::input::overlay::{HelpAction, HelpEntry, PaletteEntry, PaletteTarget};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::ui::hint_bar::{join_hints, nav_vertical_key};
 use crate::render::ui::primitives::{
-    list_item_prefix, place_line_cursor, search_icon_prefix, slice_sanitized_input_window,
-    visible_window,
+    highlight_selected_row, list_item_prefix, place_line_cursor, search_icon_prefix,
+    slice_sanitized_input_window, visible_window,
 };
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
@@ -134,11 +134,6 @@ pub(super) fn render_select_overlay(
                     let is_selected = offset == local_selected;
                     let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
                     let prefix_w = prefix.width();
-                    let style = if is_selected {
-                        ctx.theme.overlay.selected
-                    } else {
-                        ctx.theme.overlay.item
-                    };
                     let row_text = if inner_width > prefix_w {
                         format!(
                             "{prefix}{}",
@@ -147,7 +142,12 @@ pub(super) fn render_select_overlay(
                     } else {
                         truncate_to_width(&prefix, inner_width, chrome.ascii)
                     };
-                    Line::from(Span::styled(row_text, style))
+                    let line = Line::from(Span::styled(row_text, ctx.theme.overlay.item));
+                    if is_selected {
+                        highlight_selected_row(line, inner_width, ctx.theme.overlay.selected)
+                    } else {
+                        line
+                    }
                 })
                 .collect()
         },
@@ -420,18 +420,15 @@ fn render_two_column_rows<T>(
             let is_selected = offset == local_selected;
             let prefix = list_item_prefix(is_selected, gutter_width, ascii);
             let style = TwoColumnStyle {
-                name: if is_selected {
-                    ctx.theme.overlay.selected
-                } else {
-                    ctx.theme.overlay.item
-                },
-                detail: if is_selected {
-                    ctx.theme.overlay.selected
-                } else {
-                    ctx.theme.chrome.muted
-                },
+                name: ctx.theme.overlay.item,
+                detail: ctx.theme.chrome.muted,
             };
-            fit_two_column_row(project(item), &prefix, layout, style)
+            let line = fit_two_column_row(project(item), &prefix, layout, style);
+            if is_selected {
+                highlight_selected_row(line, inner_width, ctx.theme.overlay.selected)
+            } else {
+                line
+            }
         })
         .collect()
 }

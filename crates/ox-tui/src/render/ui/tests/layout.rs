@@ -1126,7 +1126,7 @@ fn task_strip_three_tier_contrast_right_aligned_elapsed_and_narrow_degradation()
         let (summary_col, _) = find_text(&buf, "audit code");
         assert_cell_style(
             &buf[(name_col, row)],
-            theme.overlay.title,
+            theme.overlay.item,
             theme_name,
             "name",
         );

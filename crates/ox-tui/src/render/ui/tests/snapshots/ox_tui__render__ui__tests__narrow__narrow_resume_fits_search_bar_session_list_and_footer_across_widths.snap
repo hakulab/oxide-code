@@ -6,7 +6,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ⌕  Search sessions by title, id, model, or path...                    Current Folder   Active  (1/1)
 ─────────────────────────────────────────────┬──────────────────────────────────────────────────────
 ›  Implement narrow-width respons… [current] │ Implement narrow-width responsive TUI chrome fitting
-   just now · test-model · 1 msg · …/projec… │ across all surfaces  (session-long-1)
+   now · 1 msg                               │ across all surfaces  (session-long-1)
                                              │
                                              │ ❯ hello narrow world
                                              │
@@ -20,7 +20,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ⌕  Search...                                      Current Folder   Active  (1/1)
 ────────────────────────────────────────────────────────────────────────────────
 ›  Implement narrow-width responsive TUI chrome fitting across all su… [current]
-   just now · test-model · 1 msg · …/projects/oxide-code
+   now · 1 msg
 
 
 
@@ -34,7 +34,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ⌕  Search...                  Current Folder   Active  (1/1)
 ────────────────────────────────────────────────────────────
 ›  Implement narrow-width responsive TUI chrome f… [current]
-   just now · test-model · 1 msg · …/projects/oxide-code
+   now · 1 msg
 
 
 
@@ -48,7 +48,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ⌕  Search...        Current Folder   Active  (1/1)
 ──────────────────────────────────────────────────
 ›  Implement narrow-width responsive TU… [current]
-   just now · test-model · 1 msg · …/projects/oxi…
+   now · 1 msg
 
 
 
@@ -62,7 +62,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ⌕  Search...       Current Folder  (1/1)
 ────────────────────────────────────────
 ›  Implement narrow-width res… [current]
-   just now · test-model · 1 msg · …/pr…
+   now · 1 msg
 
 
 
@@ -76,7 +76,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ⌕  Search...   (1/1)
 ────────────────────
 ›  Implem… [current]
-   just now · test-…
+   now · 1 msg
 
 
 

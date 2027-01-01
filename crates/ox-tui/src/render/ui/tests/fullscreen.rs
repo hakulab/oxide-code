@@ -215,7 +215,7 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
             .or_else(|| title_row.find("Second Session"))
             .expect("session title")]
             .width();
-        let meta_col = meta_row[..meta_row.find("just now").expect("session metadata")].width();
+        let meta_col = meta_row[..meta_row.find("now").expect("session metadata")].width();
 
         assert_eq!(
             query_col, title_col,
@@ -297,6 +297,187 @@ fn render_fullscreen_resume_collapsible_tree_and_compacted_epochs() {
         ("expanded", expanded),
         ("epoch_selected", epoch_selected),
     ]));
+}
+
+#[test]
+fn render_fullscreen_resume_dir_labels_basename_disambiguation_and_single_dir_omission() {
+    let (mut single_app, _single_store) = test_app_with_sessions([
+        SessionSeed::new("s-one")
+            .title("First")
+            .working_dir("/home/u/src/alpha")
+            .message(Message::user("hi")),
+        SessionSeed::new("s-two")
+            .title("Second")
+            .working_dir("/home/u/src/alpha"),
+    ]);
+    single_app = single_app.with_cwd("/home/u/src/alpha");
+    type_text(&mut single_app, "/resume");
+    single_app.handle_key(key(KeyCode::Enter));
+
+    let single_screen = render_to_string(&single_app, 110, 14);
+    assert!(
+        single_screen.contains("now · 1 msg") && single_screen.contains("now · 0 msgs"),
+        "single-directory list should omit dir label and model:\n{single_screen}"
+    );
+    assert!(
+        !single_screen.contains("alpha") && !single_screen.contains(TEST_MODEL),
+        "single-directory list should not show directory name or model:\n{single_screen}"
+    );
+
+    let (mut multi_app, _multi_store) = test_app_with_sessions([
+        SessionSeed::new("s-a")
+            .title("Alpha One")
+            .working_dir("/home/u/team-a/app")
+            .message(Message::user("a")),
+        SessionSeed::new("s-b")
+            .title("Alpha Two")
+            .working_dir("/home/u/team-b/app")
+            .message(Message::user("b")),
+        SessionSeed::new("s-c")
+            .title("Unique Repo")
+            .working_dir("/home/u/projects/docs")
+            .message(Message::user("c")),
+    ]);
+    multi_app = multi_app.with_cwd("/home/u/team-a/app");
+    type_text(&mut multi_app, "/resume");
+    multi_app.handle_key(key(KeyCode::Enter));
+    multi_app.handle_key(key(KeyCode::Tab));
+
+    let multi_screen = render_to_string(&multi_app, 110, 16);
+    assert!(
+        multi_screen.contains("now · team-a/app · 1 msg"),
+        "colliding basename should disambiguate with parent component:\n{multi_screen}"
+    );
+    assert!(
+        multi_screen.contains("now · team-b/app · 1 msg"),
+        "second colliding basename should disambiguate with parent component:\n{multi_screen}"
+    );
+    assert!(
+        multi_screen.contains("now · docs · 1 msg"),
+        "non-colliding directory should show bare basename:\n{multi_screen}"
+    );
+    assert!(
+        !multi_screen.contains(TEST_MODEL),
+        "metadata row should omit model id:\n{multi_screen}"
+    );
+}
+
+#[test]
+fn render_fullscreen_resume_semantic_title_badges_and_full_row_selection() {
+    let dir = "/home/u/src/app";
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-idle")
+            .title("Idle Row")
+            .working_dir(dir)
+            .message(Message::user("hi")),
+        SessionSeed::new("s-waiting")
+            .title("Waiting Row")
+            .working_dir(dir)
+            .message(Message::user("hi")),
+        SessionSeed::new("s-running")
+            .title("Running Row")
+            .working_dir(dir)
+            .message(Message::user("hi")),
+        SessionSeed::new("s-selected")
+            .title("Selected Row")
+            .working_dir(dir)
+            .message(Message::user("hi")),
+    ]);
+    {
+        let guard = store.lock().unwrap();
+        for (idx, id) in ["s-selected", "s-running", "s-waiting", "s-idle"]
+            .iter()
+            .enumerate()
+        {
+            let offset = i64::try_from(idx).unwrap() * 60_000;
+            guard
+                .set_updated_at(id, TEST_WALL_CLOCK_MS - offset)
+                .unwrap();
+        }
+    }
+    app = app.with_cwd(dir).with_session_id("s-selected");
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+    app.merge_daemon_sessions(vec![
+        live_daemon_session("s-running", dir, "Running Row", "running", 1),
+        live_daemon_session("s-waiting", dir, "Waiting Row", "waiting_permission", 1),
+        live_daemon_session("s-idle", dir, "Idle Row", "idle", 0),
+    ]);
+
+    let buf = render_buffer(&app, 110, 16);
+    let theme = app.theme();
+
+    let selected_row_text = row_text(&buf, 2);
+    assert!(
+        selected_row_text.contains("Selected Row [current]"),
+        "expected selected session title and [current] badge on row 2:\n{selected_row_text}"
+    );
+    for col in 0..49 {
+        assert_cell_style(
+            &buf[(col, 2)],
+            theme.overlay.selected,
+            "resume",
+            "selected row",
+        );
+    }
+
+    let bold_item = theme
+        .overlay
+        .item
+        .add_modifier(ratatui::style::Modifier::BOLD);
+    let bold_running = theme
+        .tool
+        .running
+        .add_modifier(ratatui::style::Modifier::BOLD);
+    let (run_col, run_row) = find_text(&buf, "Running Row");
+    assert_cell_style(
+        &buf[(run_col, run_row)],
+        bold_item,
+        "resume",
+        "unselected title",
+    );
+    let (run_badge_col, run_badge_row) = find_text(&buf, "running");
+    assert_cell_style(
+        &buf[(run_badge_col, run_badge_row)],
+        theme.tool.running,
+        "resume",
+        "running badge",
+    );
+    let (wait_badge_col, wait_badge_row) = find_text(&buf, "permission");
+    assert_cell_style(
+        &buf[(wait_badge_col, wait_badge_row)],
+        bold_running,
+        "resume",
+        "waiting badge",
+    );
+    let (live_badge_col, live_badge_row) = find_text(&buf, "live");
+    assert_cell_style(
+        &buf[(live_badge_col, live_badge_row)],
+        theme.tool.ok,
+        "resume",
+        "live badge",
+    );
+}
+
+fn live_daemon_session(
+    id: &str,
+    dir: &str,
+    title: &str,
+    state: &str,
+    attached_clients: usize,
+) -> ox_daemon::DaemonSessionInfo {
+    ox_daemon::DaemonSessionInfo {
+        session_id: id.to_owned(),
+        cwd: dir.to_owned(),
+        title: Some(title.to_owned()),
+        model: TEST_MODEL.to_owned(),
+        mode: "auto".to_owned(),
+        state: state.to_owned(),
+        attached_clients,
+        latest_seq: 2,
+        created_at: None,
+        updated_at: None,
+    }
 }
 
 fn open_ascii_resume_app() -> (App, String) {
@@ -547,20 +728,30 @@ fn task_preview_sanitizes_untrusted_metadata_fields() {
 
 #[test]
 fn resume_picker_and_fullscreen_notice_sanitize_untrusted_fields() {
-    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-dirty")
-        .title("Title\x1b[31m\tClean\x1b[0m")
-        .working_dir("/a/b/\x1b]0;https://example.com/x\x07proj\tdir")
-        .messages([
-            Message::user("epoch\x1b[32m\tuser\x1b[0m"),
-            Message::assistant("reply"),
-            Message::user("active"),
-            Message::assistant("active reply"),
-        ])]);
-    store
-        .lock()
-        .unwrap()
-        .record_compaction("s-dirty", 1, "sum\x1b]0;osc\x07\tpreview", "manual")
-        .unwrap();
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-other")
+            .title("Other Repo")
+            .working_dir("/a/b/other"),
+        SessionSeed::new("s-dirty")
+            .title("Title\x1b[31m\tClean\x1b[0m")
+            .working_dir("/a/b/\x1b]0;https://example.com/x\x07proj\tdir")
+            .messages([
+                Message::user("epoch\x1b[32m\tuser\x1b[0m"),
+                Message::assistant("reply"),
+                Message::user("active"),
+                Message::assistant("active reply"),
+            ]),
+    ]);
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .record_compaction("s-dirty", 1, "sum\x1b]0;osc\x07\tpreview", "manual")
+            .unwrap();
+        guard.set_updated_at("s-dirty", TEST_WALL_CLOCK_MS).unwrap();
+        guard
+            .set_updated_at("s-other", TEST_WALL_CLOCK_MS - 60_000)
+            .unwrap();
+    }
     app = app.with_cwd("/a/b/proj").with_session_id("s-dirty");
 
     type_text(&mut app, "/resume");

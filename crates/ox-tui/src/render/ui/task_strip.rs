@@ -10,7 +10,9 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator, nav_vertical_key};
-use super::primitives::{disclosure_chevron, list_item_prefix, visible_window};
+use super::primitives::{
+    disclosure_chevron, highlight_selected_row, list_item_prefix, visible_window,
+};
 use crate::app::{
     App, BackgroundTaskRecord, FinishedTaskCounts, SessionTarget, TaskId, TaskState, TaskStripItem,
     format_elapsed_compact,
@@ -185,7 +187,7 @@ fn build_task_strip_item_line(
     } else {
         style.ctx.theme.chrome.muted
     };
-    let (mut row_spans, hit_target) = match item {
+    let (row_spans, hit_target) = match item {
         TaskStripItem::Task(record_idx) => {
             let task = &tasks[record_idx];
             let (is_focused_subagent, has_pending_perm) = match &task.id {
@@ -239,14 +241,15 @@ fn build_task_strip_item_line(
             (spans, HitTarget::TaskFinishedToggle)
         }
     };
-    if style.selected {
-        for span in &mut row_spans {
-            span.style = style.ctx.theme.overlay.selected;
-        }
-    }
     let rendered_spans =
         truncate_spans_to_width(row_spans, style.width, style.ascii, ellipsis_style);
-    (Line::from(rendered_spans), hit_target)
+    let line = Line::from(rendered_spans);
+    let line = if style.selected {
+        highlight_selected_row(line, style.width, style.ctx.theme.overlay.selected)
+    } else {
+        line
+    };
+    (line, hit_target)
 }
 
 const ELAPSED_MIN_GAP: usize = 2;
@@ -380,7 +383,7 @@ fn resolve_task_row_title_styles<'a>(
         TaskState::Running(_) => (
             running_glyph,
             ctx.theme.tool.running,
-            ctx.theme.overlay.title,
+            ctx.theme.overlay.item,
         ),
         TaskState::Waiting => ("", muted, muted),
         TaskState::Completed => (config.glyphs.tool_ok.as_str(), ctx.theme.tool.ok, muted),

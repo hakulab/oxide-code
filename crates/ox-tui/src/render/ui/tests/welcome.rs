@@ -334,7 +334,7 @@ fn welcome_screen_handles_blank_and_overlong_recent_session_titles() {
         .find(|line| line.contains("Investigate long-running"))
         .expect("long session row");
     assert!(
-        long_row.contains('…') && long_row.contains("1m ago"),
+        long_row.contains('…') && long_row.contains(" 1m"),
         "overlong title should truncate with ellipsis and keep right-aligned age: {long_row:?}"
     );
 }

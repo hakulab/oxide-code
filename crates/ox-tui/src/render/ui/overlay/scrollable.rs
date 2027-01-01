@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
@@ -19,7 +19,7 @@ use crate::input::inspector::{
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::ui::hint_bar::{hint_separator, join_hints, nav_vertical_key};
-use crate::render::ui::primitives::{disclosure_chevron, list_item_prefix};
+use crate::render::ui::primitives::{disclosure_chevron, highlight_selected_row, list_item_prefix};
 use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::RenderCtx;
@@ -466,28 +466,21 @@ fn render_inspector_item_row(
     let indent = format!("{gutter}{depth_indent}{chevron}");
     let (icon, icon_style) = inspector_status_icon(item.status, glyphs, ctx);
 
-    let (name_style, detail_style) = if is_selected {
-        (ctx.theme.overlay.selected, ctx.theme.overlay.selected)
+    let item_name_style = if item.depth == 0 {
+        ctx.theme.overlay.item.add_modifier(Modifier::BOLD)
     } else {
-        match item.status {
-            InspectorStatus::Error => (ctx.theme.tool.error, ctx.theme.tool.error),
-            InspectorStatus::Pending => (ctx.theme.overlay.title, ctx.theme.tool.running),
-            InspectorStatus::Warn if item.depth > 0 => {
-                (ctx.theme.tool.running, ctx.theme.chrome.muted)
-            }
-            InspectorStatus::Inactive => (ctx.theme.overlay.item, ctx.theme.chrome.muted),
-            InspectorStatus::Ok | InspectorStatus::Warn => {
-                let name = if item.depth == 0 {
-                    ctx.theme.overlay.title
-                } else {
-                    ctx.theme.overlay.item
-                };
-                (name, ctx.theme.chrome.muted)
-            }
+        ctx.theme.overlay.item
+    };
+    let (name_style, detail_style) = match item.status {
+        InspectorStatus::Error => (ctx.theme.tool.error, ctx.theme.tool.error),
+        InspectorStatus::Pending => (item_name_style, ctx.theme.tool.running),
+        InspectorStatus::Warn if item.depth > 0 => (ctx.theme.tool.running, ctx.theme.chrome.muted),
+        InspectorStatus::Inactive | InspectorStatus::Ok | InspectorStatus::Warn => {
+            (item_name_style, ctx.theme.chrome.muted)
         }
     };
 
-    fit_status_row(
+    let line = fit_status_row(
         &StatusRow {
             indent: &indent,
             icon,
@@ -500,7 +493,12 @@ fn render_inspector_item_row(
         },
         max_w,
         glyphs.ascii,
-    )
+    );
+    if is_selected {
+        highlight_selected_row(line, max_w, ctx.theme.overlay.selected)
+    } else {
+        line
+    }
 }
 
 fn push_inspector_detail_lines(

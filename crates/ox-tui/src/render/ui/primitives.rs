@@ -494,25 +494,87 @@ pub(super) fn render_notice_footer_message(
     frame.render_widget(Paragraph::new(line), area);
 }
 
+pub(super) fn highlight_selected_row(
+    mut line: Line<'static>,
+    width: usize,
+    selected_style: Style,
+) -> Line<'static> {
+    let mut used_width = 0usize;
+    for span in &mut line.spans {
+        span.style = selected_style;
+        used_width += span.width();
+    }
+    if let Some(pad) = width.checked_sub(used_width)
+        && pad > 0
+    {
+        line.spans
+            .push(Span::styled(" ".repeat(pad), selected_style));
+    }
+    line
+}
+
 pub(super) fn format_relative_age(now_ms: i64, updated_at_ms: i64) -> String {
     let diff_secs = now_ms.saturating_sub(updated_at_ms) / 1_000;
     if diff_secs < 60 {
-        "just now".to_owned()
+        "now".to_owned()
     } else if diff_secs < 3_600 {
         let mins = diff_secs / 60;
-        format!("{mins}m ago")
+        format!("{mins}m")
     } else if diff_secs < 86_400 {
         let hours = diff_secs / 3_600;
-        format!("{hours}h ago")
+        format!("{hours}h")
     } else {
         let days = diff_secs / 86_400;
-        format!("{days}d ago")
+        format!("{days}d")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::slice_horizontal_input_window;
+    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::text::{Line, Span};
+
+    use super::{format_relative_age, highlight_selected_row, slice_horizontal_input_window};
+
+    #[test]
+    fn highlight_selected_row_restyles_all_spans_and_pads_to_width() {
+        let selected = Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        let line = Line::from(vec![
+            Span::styled("› ", Style::default().fg(Color::DarkGray)),
+            Span::styled("Title", Style::default().fg(Color::White)),
+            Span::styled(" [current]", Style::default().fg(Color::Yellow)),
+        ]);
+
+        let highlighted = highlight_selected_row(line, 22, selected);
+
+        assert_eq!(highlighted.width(), 22);
+        assert!(
+            highlighted.spans.iter().all(|span| span.style == selected),
+            "every span including trailing pad must use selected style"
+        );
+        assert_eq!(
+            highlighted.spans.last().map(|span| span.content.as_ref()),
+            Some("     ")
+        );
+
+        let exact = highlight_selected_row(Line::from(Span::raw("12345")), 5, selected);
+        assert_eq!(exact.spans.len(), 1);
+        assert_eq!(exact.spans[0].style, selected);
+    }
+
+    #[test]
+    fn format_relative_age_uses_compact_units() {
+        let now = 10_000_000_000_i64;
+        assert_eq!(format_relative_age(now, now - 59_000), "now");
+        assert_eq!(format_relative_age(now, now - 60_000), "1m");
+        assert_eq!(format_relative_age(now, now - 3_599_000), "59m");
+        assert_eq!(format_relative_age(now, now - 3_600_000), "1h");
+        assert_eq!(format_relative_age(now, now - 86_400_000), "1d");
+        assert_eq!(format_relative_age(now, now - 3 * 86_400_000), "3d");
+    }
 
     #[test]
     fn slice_horizontal_input_window_handles_wide_chars_at_narrow_width() {
