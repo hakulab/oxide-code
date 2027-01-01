@@ -370,7 +370,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
     );
 
     // Chord: "Ctrl" (4*9.8 + 21.0 = 60.2) + sep (18.0) + "O" (min 34.0) = 112.2.
-    // Label "Expand" (6*9.8 = 58.8) + gap (12.0) = 70.8, giving badge_w = 26.0 + 112.2 + 70.8 = 209.0
+    // Label "Expand" (6*9.8 = 58.8) + gap (12.0) = 70.8, so badge_w = 26.0 + 112.2 + 70.8 = 209.0
     // and centered badge_x = (352.0 - 209.0) / 2.0 = 71.5.
     let chord = render_with_overlay(
         &buf,
@@ -475,11 +475,22 @@ fn overlay_opacity_controls_visibility_and_group_attribute() {
         "expected opacity=\"0.50\" on faded mouse click group:\n{half_click}"
     );
 
+    let default_key = render_with_overlay(&buf, "opacity", Some(InputOverlay::key("Enter")));
+    let default_click = render_with_overlay(&buf, "opacity", Some(InputOverlay::click(4, 2)));
+
     for full in [1.0, 1.5] {
         let full_key = render_with_overlay(
             &buf,
             "opacity",
             Some(InputOverlay::key("Enter").with_opacity(full)),
+        );
+        assert_eq!(
+            full_key, default_key,
+            "full opacity ({full}) keycap should match default rendering"
+        );
+        assert_ne!(
+            full_key, baseline,
+            "full opacity ({full}) keycap should render overlay"
         );
         assert!(
             !full_key.contains(r#" opacity=""#),
@@ -490,6 +501,14 @@ fn overlay_opacity_controls_visibility_and_group_attribute() {
             &buf,
             "opacity",
             Some(InputOverlay::click(4, 2).with_opacity(full)),
+        );
+        assert_eq!(
+            full_click, default_click,
+            "full opacity ({full}) mouse click should match default rendering"
+        );
+        assert_ne!(
+            full_click, baseline,
+            "full opacity ({full}) mouse click should render overlay"
         );
         assert!(
             !full_click.contains(r#"<g opacity=""#),
@@ -512,7 +531,7 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
         "expected dark pointer with crisp white stroke:\n{no_label}"
     );
     assert!(
-        !no_label.contains("<circle cx=\"52.0\""),
+        !no_label.contains(r#"<circle cx="52.0""#),
         "click without ripple_progress must not emit a ripple ring:\n{no_label}"
     );
     assert!(
@@ -610,22 +629,75 @@ fn overlay_mouse_pointer_fractional_pressed_and_ripple() {
         Some(InputOverlay::pointer(4.25, 2.5).with_ripple(0.5)),
     );
     assert!(
-        mid_ripple.contains(r#"<circle cx="54.0" cy="100.0" r="14.0""#),
-        "expected expanded ripple radius 14.0 at progress 0.5:\n{mid_ripple}"
+        mid_ripple.contains(
+            r##"<circle cx="54.0" cy="100.0" r="14.0" fill="#89b4fa" fill-opacity="0.11" stroke="#89b4fa" stroke-opacity="0.28" stroke-width="1.6"/>"##
+        ),
+        "expected expanded and faded ripple circle at progress 0.5:\n{mid_ripple}"
     );
     assert!(
         !mid_ripple.contains("scale(0.90)"),
         "unpressed pointer should omit scale(0.90):\n{mid_ripple}"
     );
 
+    let plain_pointer =
+        render_with_overlay(&buf, "ptr-done", Some(InputOverlay::pointer(4.25, 2.5)));
     let done_ripple = render_with_overlay(
         &buf,
         "ptr-done",
         Some(InputOverlay::pointer(4.25, 2.5).with_ripple(1.0)),
     );
-    assert!(
-        !done_ripple.contains(r#"<circle cx="54.0""#),
-        "completed ripple (progress 1.0) should be omitted:\n{done_ripple}"
+    assert_eq!(
+        done_ripple, plain_pointer,
+        "completed ripple (progress 1.0) should match pointer without ripple"
+    );
+
+    let start_ripple = render_with_overlay(
+        &buf,
+        "ptr-clamp",
+        Some(InputOverlay::pointer(4.25, 2.5).with_ripple(0.0)),
+    );
+    assert_eq!(
+        render_with_overlay(
+            &buf,
+            "ptr-clamp",
+            Some(InputOverlay::pointer(4.25, 2.5).with_ripple(-0.5)),
+        ),
+        start_ripple,
+        "negative ripple progress should clamp to 0.0"
+    );
+    assert_eq!(
+        render_with_overlay(
+            &buf,
+            "ptr-done",
+            Some(InputOverlay::pointer(4.25, 2.5).with_ripple(1.5)),
+        ),
+        done_ripple,
+        "ripple progress above 1.0 should clamp to 1.0"
+    );
+    assert_eq!(
+        render_with_overlay(
+            &buf,
+            "ptr-done",
+            Some(InputOverlay::pointer(4.25, 2.5).with_ripple(f32::NAN)),
+        ),
+        done_ripple,
+        "NaN ripple progress via with_ripple should fail closed"
+    );
+    assert_eq!(
+        render_with_overlay(
+            &buf,
+            "ptr-done",
+            Some(InputOverlay::MouseClick {
+                col: 4.25,
+                row: 2.5,
+                label: None,
+                pressed: false,
+                ripple_progress: Some(f32::NAN),
+                opacity: 1.0,
+            }),
+        ),
+        plain_pointer,
+        "NaN ripple_progress constructed directly should fail closed"
     );
 }
 

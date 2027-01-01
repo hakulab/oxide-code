@@ -141,82 +141,55 @@ impl FrameRecorder {
         }
     }
 
-    pub(crate) fn capture(&mut self, app: &mut App, duration_ms: u32) {
-        self.capture_inner(app, duration_ms, None);
-    }
-
-    pub(crate) fn capture_with_overlay(
+    pub(crate) fn capture(
         &mut self,
         app: &mut App,
         duration_ms: u32,
-        overlay: &InputOverlay,
+        overlay: Option<&InputOverlay>,
     ) {
-        self.capture_inner(app, duration_ms, Some(overlay));
+        let index = self.frames.len() + 1;
+        let filename = format!("frame_{index:03}.svg");
+        let (svg, buffer) =
+            render_app_frame(app, self.cols, self.rows, &self.title, self.canvas, overlay);
+        writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
+        self.frames.push((filename, svg));
+        self.last_buffer = Some(buffer);
     }
 
-    pub(crate) fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
-        self.capture_animated_inner(app, total_ms, elapsed_ms, None);
-    }
-
-    pub(crate) fn capture_animated_with_overlay(
+    pub(crate) fn capture_animated(
         &mut self,
         app: &mut App,
         total_ms: u32,
         elapsed_ms: &mut u32,
-        overlay: &InputOverlay,
+        overlay: Option<&InputOverlay>,
     ) {
-        self.capture_animated_inner(app, total_ms, elapsed_ms, Some(overlay));
-    }
-
-    pub(crate) fn capture_spinner_ticks(&mut self, app: &mut App, ticks: usize, frame_ms: u32) {
-        for _ in 0..ticks {
-            self.capture(app, frame_ms);
+        assert_eq!(
+            total_ms % SPINNER_FRAME_MS,
+            0,
+            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
+        );
+        let mut remaining = total_ms;
+        while remaining > 0 {
+            let step = remaining.min(SPINNER_FRAME_MS);
+            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
+            self.capture(app, step, overlay);
             app.tick_spinner();
+            *elapsed_ms += step;
+            remaining -= step;
         }
     }
 
-    pub(crate) fn capture_spinner_ticks_with_overlay(
+    pub(crate) fn capture_spinner_ticks(
         &mut self,
         app: &mut App,
         ticks: usize,
         frame_ms: u32,
-        overlay: &InputOverlay,
+        overlay: Option<&InputOverlay>,
     ) {
         for _ in 0..ticks {
-            self.capture_with_overlay(app, frame_ms, overlay);
+            self.capture(app, frame_ms, overlay);
             app.tick_spinner();
         }
-    }
-
-    pub(crate) fn capture_spinner_overlay_steps(
-        &mut self,
-        app: &mut App,
-        overlay: &InputOverlay,
-        opacities: &[f32],
-    ) {
-        let step_count = u32::try_from(opacities.len()).expect("fade step count fits in u32");
-        assert!(
-            step_count > 0 && SPINNER_FRAME_MS.is_multiple_of(step_count),
-            "fade step count {step_count} must evenly divide {SPINNER_FRAME_MS}ms"
-        );
-        let step_ms = SPINNER_FRAME_MS / step_count;
-        for &opacity in opacities {
-            let faded = overlay.clone().with_opacity(opacity);
-            self.capture_inner(app, step_ms, Some(&faded));
-        }
-        app.tick_spinner();
-    }
-
-    pub(crate) fn capture_animated_overlay_steps(
-        &mut self,
-        app: &mut App,
-        elapsed_ms: &mut u32,
-        overlay: &InputOverlay,
-        opacities: &[f32],
-    ) {
-        app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
-        self.capture_spinner_overlay_steps(app, overlay, opacities);
-        *elapsed_ms += SPINNER_FRAME_MS;
     }
 
     pub(crate) fn find_text_center(&self, needle: &str) -> Option<(u16, u16)> {
@@ -274,39 +247,6 @@ impl FrameRecorder {
             frames: self.frames,
             poster_frame: self.poster_frame,
             manifest: self.manifest,
-        }
-    }
-
-    fn capture_inner(&mut self, app: &mut App, duration_ms: u32, overlay: Option<&InputOverlay>) {
-        let index = self.frames.len() + 1;
-        let filename = format!("frame_{index:03}.svg");
-        let (svg, buffer) =
-            render_app_frame(app, self.cols, self.rows, &self.title, self.canvas, overlay);
-        writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
-        self.frames.push((filename, svg));
-        self.last_buffer = Some(buffer);
-    }
-
-    fn capture_animated_inner(
-        &mut self,
-        app: &mut App,
-        total_ms: u32,
-        elapsed_ms: &mut u32,
-        overlay: Option<&InputOverlay>,
-    ) {
-        assert_eq!(
-            total_ms % SPINNER_FRAME_MS,
-            0,
-            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
-        );
-        let mut remaining = total_ms;
-        while remaining > 0 {
-            let step = remaining.min(SPINNER_FRAME_MS);
-            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
-            self.capture_inner(app, step, overlay);
-            app.tick_spinner();
-            *elapsed_ms += step;
-            remaining -= step;
         }
     }
 }
@@ -390,15 +330,15 @@ fn build_compaction_card_preview() -> AnimatedPreview {
     }));
 
     // Collapsed by default with single-line preview and archival lookup hint.
-    recorder.capture(&mut app, 2_200);
+    recorder.capture(&mut app, 2_200, None);
 
     // Expand via Ctrl+O to inspect full structured summary.
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    recorder.capture(&mut app, 3_200);
+    recorder.capture(&mut app, 3_200, None);
 
     // Collapse back via Ctrl+O.
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    recorder.capture(&mut app, 1_400);
+    recorder.capture(&mut app, 1_400, None);
 
     recorder.finish("tui/compaction-card", FEATURE_ANIMATED_ZOOM)
 }
@@ -458,19 +398,19 @@ fn build_notice_bar_preview() -> AnimatedPreview {
     );
 
     let mut elapsed_ms = 4_000;
-    recorder.capture_animated(&mut app, 1_440, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 1_440, &mut elapsed_ms, None);
 
     let after_first = base_now + Duration::from_secs(5);
     _ = app.prune_expired_notices(after_first);
-    recorder.capture_animated(&mut app, 1_320, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 1_320, &mut elapsed_ms, None);
 
     let after_second = after_first + Duration::from_secs(5);
     _ = app.prune_expired_notices(after_second);
-    recorder.capture_animated(&mut app, 1_200, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 1_200, &mut elapsed_ms, None);
 
     let after_third = after_second + Duration::from_secs(5);
     _ = app.prune_expired_notices(after_third);
-    recorder.capture_animated(&mut app, 960, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 960, &mut elapsed_ms, None);
 
     let compact_at = after_third + Duration::from_secs(1);
     app.notices_mut().upsert_at(
@@ -482,10 +422,10 @@ fn build_notice_bar_preview() -> AnimatedPreview {
         .with_action_hint("Esc to cancel"),
         compact_at,
     );
-    recorder.capture_animated(&mut app, 1_800, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 1_800, &mut elapsed_ms, None);
 
     _ = app.notices_mut().remove_at("compact.queued", compact_at);
-    recorder.capture_animated(&mut app, 960, &mut elapsed_ms);
+    recorder.capture_animated(&mut app, 960, &mut elapsed_ms, None);
 
     recorder.finish("tui/notice-bar", FEATURE_ANIMATED_ZOOM)
 }
@@ -547,19 +487,19 @@ fn build_inspector_preview() -> AnimatedPreview {
     );
 
     // Auto-focused on the first warning (`plugins`), collapsed.
-    recorder.capture(&mut app, 1_400);
+    recorder.capture(&mut app, 1_400, None);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    recorder.capture(&mut app, 1_100);
+    recorder.capture(&mut app, 1_100, None);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    recorder.capture(&mut app, 2_200);
+    recorder.capture(&mut app, 2_200, None);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    recorder.capture(&mut app, 900);
+    recorder.capture(&mut app, 900, None);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    recorder.capture(&mut app, 2_200);
+    recorder.capture(&mut app, 2_200, None);
 
     recorder.finish("tui/inspector", FEATURE_ANIMATED_ZOOM)
 }
@@ -581,30 +521,30 @@ fn build_task_strip_preview() -> AnimatedPreview {
 
     seed_task_strip_tasks(&mut app);
 
-    recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS);
+    recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS, None);
 
     _ = app.focus_task_strip();
-    recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS);
+    recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS, None);
 
     for _ in 0..4 {
         _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS);
+        recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS, None);
     }
 
     for _ in 0..4 {
         _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-        recorder.capture_spinner_ticks(&mut app, 3, SPINNER_FRAME_MS);
+        recorder.capture_spinner_ticks(&mut app, 3, SPINNER_FRAME_MS, None);
     }
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    recorder.capture_spinner_ticks(&mut app, 12, SPINNER_FRAME_MS);
+    recorder.capture_spinner_ticks(&mut app, 12, SPINNER_FRAME_MS, None);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(
         !app.is_task_strip_focused(),
         "closing task detail view should leave the task strip unfocused"
     );
-    recorder.capture_spinner_ticks(&mut app, 6, SPINNER_FRAME_MS);
+    recorder.capture_spinner_ticks(&mut app, 6, SPINNER_FRAME_MS, None);
 
     assert_eq!(
         app.spinner_tick() % 6,

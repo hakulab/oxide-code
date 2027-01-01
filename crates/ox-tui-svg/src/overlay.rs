@@ -101,105 +101,43 @@ impl InputOverlay {
     }
 
     #[must_use]
-    pub fn with_label(self, label: impl Into<String>) -> Self {
-        let label = Some(label.into());
-        match self {
-            Self::Keycap { keys, opacity, .. } => Self::Keycap {
-                keys,
-                label,
-                opacity,
-            },
-            Self::MouseClick {
-                col,
-                row,
-                pressed,
-                ripple_progress,
-                opacity,
-                ..
-            } => Self::MouseClick {
-                col,
-                row,
-                label,
-                pressed,
-                ripple_progress,
-                opacity,
-            },
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        let new_label = Some(label.into());
+        match &mut self {
+            Self::Keycap { label, .. } | Self::MouseClick { label, .. } => *label = new_label,
         }
+        self
     }
 
     /// Sets the pressed state for a mouse pointer overlay.
     #[must_use]
-    pub fn with_pressed(self, pressed: bool) -> Self {
-        match self {
-            Self::Keycap { .. } => self,
-            Self::MouseClick {
-                col,
-                row,
-                label,
-                ripple_progress,
-                opacity,
-                ..
-            } => Self::MouseClick {
-                col,
-                row,
-                label,
-                pressed,
-                ripple_progress,
-                opacity,
-            },
+    pub fn with_pressed(mut self, pressed: bool) -> Self {
+        if let Self::MouseClick { pressed: field, .. } = &mut self {
+            *field = pressed;
         }
+        self
     }
 
     /// Sets the expanding click ripple progress, clamped to `0.0..=1.0`, for a mouse overlay.
     #[must_use]
-    pub fn with_ripple(self, progress: f32) -> Self {
-        let ripple_progress = Some(normalize_unit(progress));
-        match self {
-            Self::Keycap { .. } => self,
-            Self::MouseClick {
-                col,
-                row,
-                label,
-                pressed,
-                opacity,
-                ..
-            } => Self::MouseClick {
-                col,
-                row,
-                label,
-                pressed,
-                ripple_progress,
-                opacity,
-            },
+    pub fn with_ripple(mut self, progress: f32) -> Self {
+        if let Self::MouseClick {
+            ripple_progress, ..
+        } = &mut self
+        {
+            *ripple_progress = progress.is_finite().then(|| progress.clamp(0.0, 1.0));
         }
+        self
     }
 
     /// Sets the overlay opacity, clamped to `0.0..=1.0`.
     #[must_use]
-    pub fn with_opacity(self, opacity: f32) -> Self {
-        let opacity = normalize_unit(opacity);
-        match self {
-            Self::Keycap { keys, label, .. } => Self::Keycap {
-                keys,
-                label,
-                opacity,
-            },
-            Self::MouseClick {
-                col,
-                row,
-                label,
-                pressed,
-                ripple_progress,
-                ..
-            } => Self::MouseClick {
-                col,
-                row,
-                label,
-                pressed,
-                ripple_progress,
-                opacity,
-            },
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        let clamped = normalize_unit(opacity);
+        match &mut self {
+            Self::Keycap { opacity, .. } | Self::MouseClick { opacity, .. } => *opacity = clamped,
         }
+        self
     }
 }
 
@@ -244,7 +182,7 @@ pub(crate) fn write_input_overlay(
                     row: *row,
                     label: label.as_deref(),
                     pressed: *pressed,
-                    ripple_progress: ripple_progress.map(normalize_unit),
+                    ripple_progress: *ripple_progress,
                     opacity,
                 },
             );
@@ -298,12 +236,11 @@ fn write_keycap_badge(
     let keycap_y = badge_y + KEYCAP_OFFSET_Y;
     let bevel_y = badge_y + KEYCAP_BEVEL_OFFSET_Y;
     let text_y = badge_y + KEYCAP_TEXT_OFFSET_Y;
-    let group_open = format_group_open(Some(FONT_FAMILY), opacity);
 
+    write_group_open(svg, Some(FONT_FAMILY), opacity);
     _ = writedoc!(
         svg,
         r##"
-        {INDENT}{group_open}
         {INDENT}  <rect x="{badge_x:.1}" y="{shadow_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="12" ry="12" fill="#11111b" fill-opacity="0.48"/>
         {INDENT}  <rect x="{badge_x:.1}" y="{badge_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="12" ry="12" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.5"/>
         "##
@@ -378,13 +315,13 @@ fn write_mouse_click(
         row.mul_add(f64::from(CELL_H), f64::from(TITLE_BAR_H + PAD_Y)) + f64::from(CELL_H) / 2.0;
     let shadow_x = cx + 1.8;
     let shadow_y = cy + 2.4;
-    let group_open = format_group_open(None, opacity);
     let shadow_transform = format_pointer_transform(shadow_x, shadow_y, pressed);
     let pointer_transform = format_pointer_transform(cx, cy, pressed);
 
-    _ = writeln!(svg, "{INDENT}{group_open}");
+    write_group_open(svg, None, opacity);
 
-    if let Some(progress) = ripple_progress
+    if let Some(progress) =
+        ripple_progress.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 1.0)))
         && progress < 1.0
     {
         let radius = f64::from(progress).mul_add(RIPPLE_MAX_R - RIPPLE_MIN_R, RIPPLE_MIN_R);
@@ -432,25 +369,6 @@ fn write_mouse_click(
     _ = writeln!(svg, "{INDENT}</g>");
 }
 
-fn format_pointer_transform(x: f64, y: f64, pressed: bool) -> String {
-    if pressed {
-        format!("translate({x:.1},{y:.1}) scale(0.90)")
-    } else {
-        format!("translate({x:.1},{y:.1})")
-    }
-}
-
-fn format_group_open(font_family: Option<&str>, opacity: f32) -> String {
-    let mut parts = vec!["<g".to_owned()];
-    if let Some(family) = font_family {
-        parts.push(format!(r#"font-family="{family}""#));
-    }
-    if opacity < 1.0 {
-        parts.push(format!(r#"opacity="{opacity:.2}""#));
-    }
-    format!("{}>", parts.join(" "))
-}
-
 fn normalize_unit(value: f32) -> f32 {
     if value.is_nan() {
         0.0
@@ -461,4 +379,23 @@ fn normalize_unit(value: f32) -> f32 {
 
 fn display_width_f64(text: &str) -> f64 {
     f64::from(u32::try_from(text.width()).unwrap_or(u32::MAX))
+}
+
+fn write_group_open(svg: &mut String, font_family: Option<&str>, opacity: f32) {
+    _ = write!(svg, "{INDENT}<g");
+    if let Some(family) = font_family {
+        _ = write!(svg, r#" font-family="{family}""#);
+    }
+    if opacity < 1.0 {
+        _ = write!(svg, r#" opacity="{opacity:.2}""#);
+    }
+    _ = writeln!(svg, ">");
+}
+
+fn format_pointer_transform(x: f64, y: f64, pressed: bool) -> String {
+    if pressed {
+        format!("translate({x:.1},{y:.1}) scale(0.90)")
+    } else {
+        format!("translate({x:.1},{y:.1})")
+    }
 }
