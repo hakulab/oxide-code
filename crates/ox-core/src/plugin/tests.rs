@@ -1849,7 +1849,7 @@ async fn consecutive_restart_counter_escalates_within_window_and_resets_after_he
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS])
         .with_lifecycle_sender(lifecycle_tx);
 
-    // First restart starts at attempt 1; an immediate second restart escalates to attempt 2.
+    // First restart starts at attempt 1, and an immediate second restart escalates to attempt 2.
     _ = client
         .ensure_restarted(0, None)
         .await

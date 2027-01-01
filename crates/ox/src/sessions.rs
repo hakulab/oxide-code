@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use indoc::writedoc;
 use jiff::Timestamp;
 use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
@@ -680,24 +681,20 @@ pub(crate) fn run_sessions_vacuum(store: &SessionStore, mut stdout: impl Write) 
     let report = store
         .vacuum()
         .context("failed to vacuum session database")?;
-    writeln!(
+    let before_total = format_byte_size(report.before_total_bytes());
+    let after_total = format_byte_size(report.after_total_bytes());
+    let reclaimed = format_byte_size(report.reclaimed_bytes());
+    let before_db = format_byte_size(report.before_db_bytes);
+    let after_db = format_byte_size(report.after_db_bytes);
+    let before_wal = format_byte_size(report.before_wal_bytes);
+    let after_wal = format_byte_size(report.after_wal_bytes);
+    writedoc!(
         stdout,
-        "Vacuumed session database: {} -> {} (reclaimed {})",
-        format_byte_size(report.before_total_bytes()),
-        format_byte_size(report.after_total_bytes()),
-        format_byte_size(report.reclaimed_bytes()),
-    )?;
-    writeln!(
-        stdout,
-        "  db:  {} -> {}",
-        format_byte_size(report.before_db_bytes),
-        format_byte_size(report.after_db_bytes),
-    )?;
-    writeln!(
-        stdout,
-        "  wal: {} -> {}",
-        format_byte_size(report.before_wal_bytes),
-        format_byte_size(report.after_wal_bytes),
+        "
+        Vacuumed session database: {before_total} -> {after_total} (reclaimed {reclaimed})
+          db:  {before_db} -> {after_db}
+          wal: {before_wal} -> {after_wal}
+        "
     )?;
     Ok(())
 }
@@ -1744,9 +1741,26 @@ mod tests {
         let mut out = Vec::new();
         run_sessions_vacuum(&store, &mut out).expect("vacuum");
         let vacuum_text = String::from_utf8(out).expect("utf8");
-        assert!(vacuum_text.contains("Vacuumed session database:"));
-        assert!(vacuum_text.contains("db:"));
-        assert!(vacuum_text.contains("wal:"));
+        assert!(vacuum_text.ends_with('\n'), "text={vacuum_text:?}");
+        let lines: Vec<&str> = vacuum_text.lines().collect();
+        assert_eq!(lines.len(), 3, "text={vacuum_text:?}");
+        assert!(
+            lines[0].starts_with("Vacuumed session database: ")
+                && lines[0].contains(" -> ")
+                && lines[0].contains("(reclaimed "),
+            "line0={:?}",
+            lines[0]
+        );
+        assert!(
+            lines[1].starts_with("  db:  ") && lines[1].contains(" -> "),
+            "line1={:?}",
+            lines[1]
+        );
+        assert!(
+            lines[2].starts_with("  wal: ") && lines[2].contains(" -> "),
+            "line2={:?}",
+            lines[2]
+        );
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KiB (2048 B)");
     }

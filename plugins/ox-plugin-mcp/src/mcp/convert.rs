@@ -1,4 +1,4 @@
-//! Conversion from `rmcp` tool/prompt results to `ox-protocol` values and display blocks.
+//! Conversion from `rmcp` tool / prompt results to `ox-protocol` values and display blocks.
 
 use rmcp::model::{CallToolResult, ContentBlock, GetPromptResult, ResourceContents};
 use serde_json::Value;

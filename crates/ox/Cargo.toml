@@ -16,6 +16,7 @@ async-trait.workspace = true
 clap.workspace = true
 file-rotate.workspace = true
 futures-util.workspace = true
+indoc.workspace = true
 jiff.workspace = true
 ox-acp.workspace = true
 ox-core.workspace = true
@@ -34,7 +35,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 crossterm.workspace = true
-indoc.workspace = true
 insta.workspace = true
 ox-core = { workspace = true, features = ["test-support"] }
 ox-plugin-compaction.workspace = true

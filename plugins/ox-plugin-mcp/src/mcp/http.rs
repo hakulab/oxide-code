@@ -1,4 +1,4 @@
-//! Streamable HTTP MCP transport setup, headers, TLS/proxy config, and auth helpers.
+//! Streamable HTTP MCP transport setup, headers, TLS / proxy config, and auth helpers.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;

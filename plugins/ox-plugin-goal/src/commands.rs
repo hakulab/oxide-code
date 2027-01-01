@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail};
-use indoc::formatdoc;
+use indoc::{formatdoc, writedoc};
 use ox_protocol::plugin::{
     CommandInvokeParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
     PluginCommandOutputMode,
@@ -363,21 +363,23 @@ fn format_goal_status_sections(state: &GoalState, now_ms: i64, include_heading: 
 
     let mut out = String::new();
     if include_heading {
-        _ = writeln!(out, "## Goal Status");
-        _ = writeln!(out);
+        out.push_str("## Goal Status\n\n");
     }
-    _ = writeln!(out, "- **Status**: `{status}`");
-    _ = writeln!(out, "- **Objective**: {objective}");
-    _ = writeln!(out, "- **Rounds**: {rounds}");
-    _ = writeln!(out, "- **Elapsed**: {elapsed}");
-    _ = writeln!(out, "- **Cost**: {cost}");
+    _ = writedoc!(
+        out,
+        "
+        - **Status**: `{status}`
+        - **Objective**: {objective}
+        - **Rounds**: {rounds}
+        - **Elapsed**: {elapsed}
+        - **Cost**: {cost}
+        "
+    );
     if let Some(reason) = &state.last_verdict_reason {
         _ = writeln!(out, "- **Last verdict**: {reason}");
     }
     if !state.progress_notes.is_empty() {
-        _ = writeln!(out);
-        _ = writeln!(out, "### Progress Notes");
-        _ = writeln!(out);
+        out.push_str("\n### Progress Notes\n\n");
         for note in &state.progress_notes {
             _ = writeln!(out, "- {note}");
         }
@@ -461,6 +463,7 @@ fn parse_non_negative_f64(flag: &str, raw: &str) -> Result<f64> {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use ox_protocol::plugin::{CommandInvokeParams, PluginCommandContext, PluginCommandOutputMode};
     use tempfile::TempDir;
 
@@ -728,7 +731,22 @@ mod tests {
         assert!(status_out.content.contains("- **Elapsed**: 2m 5s"));
 
         let tool_markdown = format_goal_status(&state, 999_999_000);
-        assert!(tool_markdown.starts_with("## Goal Status\n\n- **Status**: `completed`"));
-        assert!(tool_markdown.contains("- **Elapsed**: 2m 5s"));
+        assert_eq!(
+            tool_markdown,
+            indoc! {"
+                ## Goal Status
+
+                - **Status**: `completed`
+                - **Objective**: Ship polish
+                - **Rounds**: 0
+                - **Elapsed**: 2m 5s
+                - **Cost**: $0.0000
+                - **Last verdict**: Verified
+
+                ### Progress Notes
+
+                - [completed] Verified"
+            }
+        );
     }
 }

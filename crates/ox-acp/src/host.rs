@@ -617,8 +617,8 @@ impl SessionHost {
                     "unknown live session `{session_id}`"
                 )));
             };
-            // Pin the session against idle auto-close while replay and promotion run; only clear
-            // `auto_close_when_idle_detached` once attach commits in `record_attached_session`.
+            // Pin the session against idle auto-close during replay and promotion, clearing
+            // `auto_close_when_idle_detached` only once `record_attached_session` commits attach.
             let attach_pin =
                 AttachPin::new(Arc::clone(&hosted.attach_pin), hosted.handle.cmd_tx.clone());
             (

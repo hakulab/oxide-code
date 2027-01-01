@@ -694,7 +694,7 @@ impl App {
         self.active_session().meta.session_mode
     }
 
-    /// Returns the mode to display in header/composer badges, suppressing the transient default
+    /// Returns the mode to display in header / composer badges, suppressing the transient default
     /// `Manual` state during initial startup plugin loading unless the user explicitly selected it.
     #[must_use]
     pub(crate) fn visible_session_mode(&self) -> Option<SessionMode> {
@@ -765,7 +765,7 @@ impl App {
     }
 
     /// Queues a `NoticeBar` toast reminding the user that a runtime switch applies to the current
-    /// session only, optionally showing the `config.toml` key/value to persist it.
+    /// session only, optionally showing the `config.toml` key / value to persist it.
     pub(crate) fn notify_session_only_switch(
         &mut self,
         key: &'static str,

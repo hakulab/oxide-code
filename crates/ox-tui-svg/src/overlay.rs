@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use indoc::writedoc;
 use ratatui::buffer::Buffer;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -30,6 +31,7 @@ const CLICK_PILL_MARGIN_X: f64 = 8.0;
 const CLICK_PILL_MARGIN_Y: f64 = 6.0;
 
 const POINTER_PATH: &str = "M 0 0 L 0 15 L 3.8 11.6 L 6.6 17.5 L 8.8 16.5 L 6.0 10.6 L 11.0 10.6 Z";
+const INDENT: &str = "    ";
 
 /// Optional input HUD overlay rendered on top of an SVG terminal frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,14 +140,13 @@ fn write_keycap_badge(
     let bevel_y = badge_y + KEYCAP_BEVEL_OFFSET_Y;
     let text_y = badge_y + KEYCAP_TEXT_OFFSET_Y;
 
-    _ = writeln!(svg, r#"    <g font-family="{FONT_FAMILY}">"#);
-    _ = writeln!(
+    _ = writedoc!(
         svg,
-        r##"      <rect x="{badge_x:.1}" y="{shadow_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="10" ry="10" fill="#11111b" fill-opacity="0.48"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r##"      <rect x="{badge_x:.1}" y="{badge_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="10" ry="10" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.2"/>"##
+        r##"
+        {INDENT}<g font-family="{FONT_FAMILY}">
+        {INDENT}  <rect x="{badge_x:.1}" y="{shadow_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="10" ry="10" fill="#11111b" fill-opacity="0.48"/>
+        {INDENT}  <rect x="{badge_x:.1}" y="{badge_y:.1}" width="{badge_w:.1}" height="{BADGE_H:.1}" rx="10" ry="10" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.2"/>
+        "##
     );
 
     let mut cursor_x = badge_x + BADGE_PAD_X;
@@ -155,25 +156,21 @@ fn write_keycap_badge(
             let sep_x = cursor_x + CHORD_SEP_W / 2.0;
             _ = writeln!(
                 svg,
-                r##"      <text x="{sep_x:.1}" y="{text_y:.1}" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
+                r##"{INDENT}  <text x="{sep_x:.1}" y="{text_y:.1}" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
             );
             cursor_x += CHORD_SEP_W;
         }
 
-        _ = writeln!(
-            svg,
-            r##"      <rect x="{cursor_x:.1}" y="{bevel_y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="5" ry="5" fill="#11111b"/>"##
-        );
-        _ = writeln!(
-            svg,
-            r##"      <rect x="{cursor_x:.1}" y="{keycap_y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="5" ry="5" fill="#313244" stroke="#7f849c" stroke-width="1"/>"##
-        );
         let text_x = cursor_x + cap_w / 2.0;
         escaped.clear();
         write_escaped_xml(&mut escaped, key);
-        _ = writeln!(
+        _ = writedoc!(
             svg,
-            r##"      <text x="{text_x:.1}" y="{text_y:.1}" fill="#cdd6f4" font-size="12.5" font-weight="bold" text-anchor="middle">{escaped}</text>"##
+            r##"
+            {INDENT}  <rect x="{cursor_x:.1}" y="{bevel_y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="5" ry="5" fill="#11111b"/>
+            {INDENT}  <rect x="{cursor_x:.1}" y="{keycap_y:.1}" width="{cap_w:.1}" height="{KEYCAP_H:.1}" rx="5" ry="5" fill="#313244" stroke="#7f849c" stroke-width="1"/>
+            {INDENT}  <text x="{text_x:.1}" y="{text_y:.1}" fill="#cdd6f4" font-size="12.5" font-weight="bold" text-anchor="middle">{escaped}</text>
+            "##
         );
         cursor_x += cap_w;
     }
@@ -184,11 +181,11 @@ fn write_keycap_badge(
         write_escaped_xml(&mut escaped, label);
         _ = writeln!(
             svg,
-            r##"      <text x="{label_x:.1}" y="{text_y:.1}" fill="#bac2de" font-size="12" text-anchor="start">{escaped}</text>"##
+            r##"{INDENT}  <text x="{label_x:.1}" y="{text_y:.1}" fill="#bac2de" font-size="12" text-anchor="start">{escaped}</text>"##
         );
     }
 
-    _ = writeln!(svg, "    </g>");
+    _ = writeln!(svg, "{INDENT}</g>");
 }
 
 fn write_mouse_click(
@@ -209,22 +206,15 @@ fn write_mouse_click(
     let shadow_x = cx + 1.2;
     let shadow_y = cy + 1.5;
 
-    _ = writeln!(svg, "    <g>");
-    _ = writeln!(
+    _ = writedoc!(
         svg,
-        r##"      <circle cx="{cx:.1}" cy="{cy:.1}" r="14.0" fill="#89b4fa" fill-opacity="0.16" stroke="#89b4fa" stroke-opacity="0.75" stroke-width="1.5"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r##"      <circle cx="{cx:.1}" cy="{cy:.1}" r="7.5" fill="#89b4fa" fill-opacity="0.28" stroke="#b4befe" stroke-width="1.2"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r##"      <path transform="translate({shadow_x:.1},{shadow_y:.1})" d="{POINTER_PATH}" fill="#11111b" fill-opacity="0.45"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r##"      <path transform="translate({cx:.1},{cy:.1})" d="{POINTER_PATH}" fill="#cdd6f4" stroke="#11111b" stroke-width="1.2" stroke-linejoin="round"/>"##
+        r##"
+        {INDENT}<g>
+        {INDENT}  <circle cx="{cx:.1}" cy="{cy:.1}" r="14.0" fill="#89b4fa" fill-opacity="0.16" stroke="#89b4fa" stroke-opacity="0.75" stroke-width="1.5"/>
+        {INDENT}  <circle cx="{cx:.1}" cy="{cy:.1}" r="7.5" fill="#89b4fa" fill-opacity="0.28" stroke="#b4befe" stroke-width="1.2"/>
+        {INDENT}  <path transform="translate({shadow_x:.1},{shadow_y:.1})" d="{POINTER_PATH}" fill="#11111b" fill-opacity="0.45"/>
+        {INDENT}  <path transform="translate({cx:.1},{cy:.1})" d="{POINTER_PATH}" fill="#cdd6f4" stroke="#11111b" stroke-width="1.2" stroke-linejoin="round"/>
+        "##
     );
 
     if let Some(label) = label.filter(|text| !text.is_empty()) {
@@ -242,17 +232,16 @@ fn write_mouse_click(
         let mut escaped = String::with_capacity(label.len());
         write_escaped_xml(&mut escaped, label);
 
-        _ = writeln!(
+        _ = writedoc!(
             svg,
-            r##"      <rect x="{pill_x:.1}" y="{pill_y:.1}" width="{pill_w:.1}" height="{CLICK_PILL_H:.1}" rx="5" ry="5" fill="#313244" stroke="#89b4fa" stroke-width="1"/>"##
-        );
-        _ = writeln!(
-            svg,
-            r##"      <text x="{text_x:.1}" y="{text_y:.1}" fill="#cdd6f4" font-family="{FONT_FAMILY}" font-size="10.5" font-weight="bold" text-anchor="middle">{escaped}</text>"##
+            r##"
+            {INDENT}  <rect x="{pill_x:.1}" y="{pill_y:.1}" width="{pill_w:.1}" height="{CLICK_PILL_H:.1}" rx="5" ry="5" fill="#313244" stroke="#89b4fa" stroke-width="1"/>
+            {INDENT}  <text x="{text_x:.1}" y="{text_y:.1}" fill="#cdd6f4" font-family="{FONT_FAMILY}" font-size="10.5" font-weight="bold" text-anchor="middle">{escaped}</text>
+            "##
         );
     }
 
-    _ = writeln!(svg, "    </g>");
+    _ = writeln!(svg, "{INDENT}</g>");
 }
 
 fn display_width_f64(text: &str) -> f64 {
