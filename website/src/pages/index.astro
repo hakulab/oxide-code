@@ -79,7 +79,10 @@ const migrationCards = [
   </video>
   <script is:inline>
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.querySelector('.hero-demo')?.play()?.catch(() => {});
+      document
+        .querySelector('.hero-demo')
+        ?.play()
+        ?.catch(() => {});
     }
   </script>
 
