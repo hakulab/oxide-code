@@ -117,7 +117,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         registry,
         "concurrency",
         "Show or set max parallel tool calls",
-        Some("[N|unlimited]"),
+        Some("[N | unlimited]"),
         CommandExecution::Immediate,
         handle_concurrency_command,
     );

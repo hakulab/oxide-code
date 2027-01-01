@@ -204,10 +204,9 @@ fn handle_set_max_parallel_tool_calls<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     limit: Option<usize>,
 ) {
-    let normalized = limit.map(|n| n.max(1));
-    ctx.host.set_max_parallel_tool_calls(normalized);
-    ctx.app.set_max_parallel_tool_calls(normalized);
-    let formatted = format_max_parallel_tool_calls(normalized);
+    ctx.host.set_max_parallel_tool_calls(limit);
+    ctx.app.set_max_parallel_tool_calls(limit);
+    let formatted = format_max_parallel_tool_calls(ctx.app.max_parallel_tool_calls());
     ctx.app.notify_session_only_switch(
         CONCURRENCY_SWITCH_NOTICE_KEY,
         NoticeSeverity::Info,

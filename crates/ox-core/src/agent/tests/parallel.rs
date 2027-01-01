@@ -189,6 +189,77 @@ async fn set_max_parallel_tool_calls_applies_live_to_next_wave_in_flight() {
             .iter()
             .any(|ev| matches!(ev, AgentEvent::Done { .. }))
     );
+    assert_all_tool_results_ok(
+        &events,
+        &[
+            "gate_1", "cap_0", "cap_1", "cap_2", "cap_3", "cap_4", "cap_5",
+        ],
+    );
+    assert_eq!(max_active.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn subagent_inherits_live_max_parallel_tool_calls_updates_from_parent() {
+    let dir = tempdir().expect("create tempdir");
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(AtomicUsize::new(0));
+    let (release_tx, _release_rx) = watch::channel(false);
+
+    let mut tools = ToolRegistry::new();
+    tools.register(concurrency_cap_tool(
+        "read_cap",
+        2,
+        Arc::clone(&active),
+        Arc::clone(&max_active),
+        Arc::clone(&entered),
+        release_tx,
+    ));
+
+    let mut wave_events = Vec::new();
+    for idx in 0..6 {
+        wave_events.push(tool_call(&format!("sub_cap_{idx}"), "read_cap", json!({})));
+    }
+    wave_events.push(ResponseEvent::Done(StopReason::ToolUse));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn(wave_events),
+        text_turn("child done"),
+    ]));
+
+    let mut parent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .build();
+    let spawner = AgentSpawner::from_agent(&parent);
+
+    // Update concurrency on parent after constructing the spawner to prove shared live tracking.
+    parent.set_max_parallel_tool_calls(Some(2));
+
+    let run = spawner
+        .spawn_stream(
+            crate::subagent::SpawnSpec::new("run child wave", dir.path().to_path_buf()),
+            RunOptions::default(),
+        )
+        .expect("spawn subagent");
+    let events: Vec<AgentEvent> = run.stream.collect().await;
+
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Done { .. }))
+    );
+    assert_all_tool_results_ok(
+        &events,
+        &[
+            "sub_cap_0",
+            "sub_cap_1",
+            "sub_cap_2",
+            "sub_cap_3",
+            "sub_cap_4",
+            "sub_cap_5",
+        ],
+    );
     assert_eq!(max_active.load(Ordering::SeqCst), 2);
 }
 

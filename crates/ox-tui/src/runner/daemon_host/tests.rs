@@ -586,7 +586,7 @@ fn parse_config_options_and_apply_event_handle_max_parallel_tool_calls() {
         }
     );
 
-    let mut app = App::new("test-model").with_daemon_mode(true);
+    let mut app = App::new(TEST_MODEL).with_daemon_mode(true);
     _ = apply_daemon_host_event(
         DaemonHostEvent::ConfigOptionsUpdated(super::DaemonConfigUpdate {
             max_parallel_tool_calls: super::ConcurrencyUpdate::Limit(8),

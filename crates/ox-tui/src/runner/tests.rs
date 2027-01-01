@@ -201,6 +201,7 @@ pub(super) struct TestHost<'a, B: Backend> {
     on_prompt_wait: BoxedPromptWait<'a>,
     has_permission_classifier: Box<dyn Fn() -> bool + 'a>,
     on_set_session_mode: BoxedSetSessionMode<'a>,
+    on_set_max_parallel_tool_calls: Box<dyn FnMut(Option<usize>) + 'a>,
     on_set_mouse_capture: BoxedSetMouseCapture<'a, B>,
     on_copy_to_clipboard: BoxedCopyToClipboard<'a>,
     on_invoke_daemon_plugin_command: BoxedInvokeDaemonPluginCommand<'a>,
@@ -252,6 +253,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_prompt_wait: Box::new(|_| {}),
             has_permission_classifier: Box::new(|| false),
             on_set_session_mode: Box::new(|_| {}),
+            on_set_max_parallel_tool_calls: Box::new(|_| {}),
             on_set_mouse_capture: Box::new(|_, _| Ok(())),
             on_copy_to_clipboard: Box::new(|text| copy_to_clipboard(&mut io::sink(), text)),
             on_invoke_daemon_plugin_command: Box::new(|_, _| false),
@@ -491,6 +493,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn set_session_mode(&mut self, mode: ox_core::permissions::SessionMode) {
         (self.on_set_session_mode)(mode);
+    }
+
+    fn set_max_parallel_tool_calls(&mut self, limit: Option<usize>) {
+        (self.on_set_max_parallel_tool_calls)(limit);
     }
 
     fn set_mouse_capture(

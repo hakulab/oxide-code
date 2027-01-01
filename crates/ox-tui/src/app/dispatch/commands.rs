@@ -603,19 +603,6 @@ impl App {
         }
     }
 
-    fn apply_concurrency_command(&mut self, cmd: ConcurrencyCmd) -> Option<AppAction> {
-        match cmd {
-            ConcurrencyCmd::Show => {
-                let formatted = format_max_parallel_tool_calls(self.max_parallel_tool_calls());
-                self.push_system_message(format!("Parallel tool concurrency: {formatted}"));
-                None
-            }
-            ConcurrencyCmd::Set(limit) => {
-                self.guard_writable(|_| Some(AppAction::SetMaxParallelToolCalls(limit)))
-            }
-        }
-    }
-
     fn open_effort_picker(&mut self) {
         let Some(levels) = self.supported_efforts_or_warn() else {
             return;
@@ -684,6 +671,19 @@ impl App {
         self.upsert_notice(
             Notice::new(key, NoticeSeverity::Warn, message).queued_for(MODEL_NOTICE_TTL),
         );
+    }
+
+    fn apply_concurrency_command(&mut self, cmd: ConcurrencyCmd) -> Option<AppAction> {
+        match cmd {
+            ConcurrencyCmd::Show => {
+                let formatted = format_max_parallel_tool_calls(self.max_parallel_tool_calls());
+                self.push_system_message(format!("Parallel tool concurrency: {formatted}"));
+                None
+            }
+            ConcurrencyCmd::Set(limit) => {
+                self.guard_writable(|_| Some(AppAction::SetMaxParallelToolCalls(limit)))
+            }
+        }
     }
 
     pub(super) fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {

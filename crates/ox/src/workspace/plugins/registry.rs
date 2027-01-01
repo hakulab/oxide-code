@@ -1,6 +1,7 @@
 //! Tool registry construction, subagent wiring, and attachment resolver setup.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 
 use ox_core::agent::{Agent, PermissionHandler};
@@ -26,6 +27,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) max_turns: Option<usize>,
     pub(crate) max_stop_blocks: usize,
     pub(crate) max_parallel_tool_calls: Option<usize>,
+    pub(crate) max_parallel_tool_calls_handle: Option<Arc<AtomicUsize>>,
     pub(crate) trusted: Option<bool>,
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
@@ -108,6 +110,9 @@ pub(crate) fn build_tool_registry_with_overlay(
     }
     if let Some(session_mode) = subagent.session_mode {
         spawner = spawner.with_session_mode_handle(session_mode);
+    }
+    if let Some(handle) = subagent.max_parallel_tool_calls_handle {
+        spawner = spawner.with_max_parallel_tool_calls_handle(handle);
     }
     if let Some(store) = subagent.session_store {
         spawner = spawner.with_session_store(store);

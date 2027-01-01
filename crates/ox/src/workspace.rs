@@ -7,6 +7,7 @@ mod prompt;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
@@ -295,6 +296,7 @@ fn rewire_agent_plugins(
             max_turns: agent.config().max_turns,
             max_stop_blocks: agent.config().max_stop_blocks,
             max_parallel_tool_calls: agent.config().max_parallel_tool_calls,
+            max_parallel_tool_calls_handle: Some(agent.max_parallel_tool_calls_handle()),
             trusted: Some(inputs.trust == TrustDecision::Allowed),
             hooks: &hook_runner,
             model_resolver: Arc::clone(&inputs.model_resolver),
@@ -575,6 +577,12 @@ impl WorkspaceRuntime {
             self.runtime
                 .build_model_resolver(Arc::clone(&self.wire), inputs.agent_cfg.reasoning_effort)
         });
+        let max_parallel_tool_calls_handle = Arc::new(AtomicUsize::new(
+            inputs
+                .agent_cfg
+                .max_parallel_tool_calls
+                .map_or(0, |n| n.max(1)),
+        ));
         let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             &inputs.skills,
@@ -585,6 +593,7 @@ impl WorkspaceRuntime {
                 max_turns: inputs.agent_cfg.max_turns,
                 max_stop_blocks: inputs.agent_cfg.max_stop_blocks,
                 max_parallel_tool_calls: inputs.agent_cfg.max_parallel_tool_calls,
+                max_parallel_tool_calls_handle: Some(Arc::clone(&max_parallel_tool_calls_handle)),
                 trusted: Some(self.trust == TrustDecision::Allowed),
                 hooks: &plugins.hook_runner,
                 model_resolver,
@@ -617,7 +626,8 @@ impl WorkspaceRuntime {
         });
         agent = agent
             .with_shared_session_id(plugins.host_callback.session_id_handle())
-            .with_session_mode_handle(plugins.host_callback.session_mode_handle());
+            .with_session_mode_handle(plugins.host_callback.session_mode_handle())
+            .with_max_parallel_tool_calls_handle(max_parallel_tool_calls_handle);
         if let Some(handler) = inputs.permission_handler {
             agent = agent.with_permission_handler(handler);
         }

@@ -3181,4 +3181,28 @@ async fn daemon_set_max_parallel_tool_calls_sends_config_option_and_updates_app(
             ("max_parallel_tool_calls".to_owned(), "unlimited".to_owned()),
         ]
     );
+
+    let ro_daemon = MockDaemon::spawn(|req, w| Box::pin(standard_handler(req, w)));
+    let ro_client = ro_daemon.connect().await;
+    let mut ro_res = DaemonRunnerHost::connect(
+        ro_client,
+        default_daemon_opts(DaemonSessionStartup::Attach {
+            session_id: "s-ro".to_owned(),
+            mode: DaemonAttachMode::Observer,
+        }),
+        None,
+        false,
+    )
+    .await
+    .expect("connect observer");
+    assert!(ro_res.initial_read_only);
+    RunnerHost::<TestBackend>::set_max_parallel_tool_calls(&mut ro_res.host, Some(2));
+    _ = ro_res.host.finish().await;
+    assert!(
+        !ro_daemon
+            .methods()
+            .iter()
+            .any(|method| method == "session/set_config_option"),
+        "read-only daemon host must not send session/set_config_option"
+    );
 }

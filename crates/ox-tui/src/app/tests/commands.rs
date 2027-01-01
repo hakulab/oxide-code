@@ -2457,3 +2457,31 @@ fn concurrency_command_shows_value_sets_action_and_respects_read_only() {
             .is_some_and(|n| n.message.contains("read-only"))
     );
 }
+
+#[test]
+fn concurrency_arg_trigger_tab_completes_and_enter_submits() {
+    let mut app = test_app();
+    type_text(&mut app, "/concurrency u");
+    assert!(
+        app.active_trigger()
+            .is_some_and(|t| t.candidates[0].label == "unlimited")
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+    assert_eq!(app.input(), "/concurrency unlimited ");
+    assert!(app.active_trigger().is_none());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMaxParallelToolCalls(None))
+    );
+
+    type_text(&mut app, "/concurrency 4");
+    assert!(
+        app.active_trigger()
+            .is_some_and(|t| t.candidates[0].label == "4")
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetMaxParallelToolCalls(Some(4)))
+    );
+    assert!(app.active_trigger().is_none());
+}

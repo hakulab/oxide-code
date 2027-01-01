@@ -8,8 +8,8 @@ use ox_core::agent::Agent;
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::{ReasoningEffort, format_reasoning_effort_unsupported};
 use ox_core::config::{
-    CONCURRENCY_UNLIMITED, MODEL_SWITCHING_UNAVAILABLE_MESSAGE, format_max_parallel_tool_calls,
-    parse_max_parallel_tool_calls,
+    CONCURRENCY_PRESETS, CONCURRENCY_UNLIMITED, MODEL_SWITCHING_UNAVAILABLE_MESSAGE,
+    format_max_parallel_tool_calls, parse_max_parallel_tool_calls,
 };
 use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _, SpawnError};
@@ -370,30 +370,21 @@ pub(crate) fn build_thought_level_config_option(
 }
 
 fn build_max_parallel_tool_calls_config_option(agent: &Agent) -> SessionConfigOption {
-    const PRESETS: &[usize] = &[1, 2, 4, 8, 16];
-
     let current = agent.max_parallel_tool_calls();
     let current_value = format_max_parallel_tool_calls(current);
-    let mut options = Vec::with_capacity(PRESETS.len() + 2);
+    let mut options = Vec::with_capacity(CONCURRENCY_PRESETS.len() + 2);
     options.push(SessionConfigSelectOption {
         value: CONCURRENCY_UNLIMITED.to_owned(),
         name: "Unlimited".to_owned(),
         description: Some("Run all parallel-safe tool calls concurrently".to_owned()),
         meta: None,
     });
-    for &limit in PRESETS {
-        let label = limit.to_string();
-        options.push(SessionConfigSelectOption {
-            value: label.clone(),
-            name: label,
-            description: None,
-            meta: None,
-        });
-    }
-    if let Some(custom) = current
-        && !PRESETS.contains(&custom)
+    for limit in CONCURRENCY_PRESETS
+        .iter()
+        .copied()
+        .chain(current.filter(|c| !CONCURRENCY_PRESETS.contains(c)))
     {
-        let label = custom.to_string();
+        let label = limit.to_string();
         options.push(SessionConfigSelectOption {
             value: label.clone(),
             name: label,

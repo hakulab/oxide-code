@@ -40,25 +40,24 @@ pub const MODEL_SWITCHING_UNAVAILABLE_MESSAGE: &str =
 /// Canonical string representation for unbounded parallel tool concurrency.
 pub const CONCURRENCY_UNLIMITED: &str = "unlimited";
 
+/// Default preset limits advertised for runtime parallel tool concurrency controls.
+pub const CONCURRENCY_PRESETS: &[usize] = &[1, 2, 4, 8, 16];
+
 /// Parses a runtime parallel tool concurrency value (`"unlimited"` or a positive integer).
 pub fn parse_max_parallel_tool_calls(raw: &str) -> Result<Option<usize>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(
-            "invalid concurrency value: expected a positive integer or `unlimited`".to_owned(),
-        );
+        return Err(format!(
+            "invalid concurrency value: expected a positive integer or `{CONCURRENCY_UNLIMITED}`"
+        ));
     }
     if trimmed.eq_ignore_ascii_case(CONCURRENCY_UNLIMITED) {
         return Ok(None);
     }
-    match trimmed.parse::<usize>() {
-        Ok(0) => Err(
-            "invalid concurrency value `0`: expected a positive integer (>= 1) or `unlimited`"
-                .to_owned(),
-        ),
-        Ok(limit) => Ok(Some(limit)),
+    match trimmed.parse::<std::num::NonZeroUsize>() {
+        Ok(limit) => Ok(Some(limit.get())),
         Err(_) => Err(format!(
-            "invalid concurrency value `{trimmed}`: expected a positive integer (>= 1) or `unlimited`"
+            "invalid concurrency value `{trimmed}`: expected a positive integer (>= 1) or `{CONCURRENCY_UNLIMITED}`"
         )),
     }
 }

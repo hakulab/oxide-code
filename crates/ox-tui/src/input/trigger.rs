@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
+use ox_core::config::{CONCURRENCY_PRESETS, CONCURRENCY_UNLIMITED};
 use ox_core::message::ContentBlock;
 use ox_core::skills::SkillRegistry;
 use unicode_general_category::{GeneralCategory, get_general_category};
@@ -344,7 +345,7 @@ impl TriggerRouter {
             return None;
         }
         let arg = after_cmd.trim_start();
-        if arg.is_empty() || arg.chars().any(char::is_whitespace) {
+        if arg.chars().any(char::is_whitespace) {
             return None;
         }
         let candidates = concurrency_arg_candidates(arg);
@@ -380,26 +381,33 @@ impl TriggerRouter {
 }
 
 fn concurrency_arg_candidates(query: &str) -> Vec<TriggerCandidate> {
-    const PRESETS: &[(&str, &str)] = &[
-        ("unlimited", "Run all parallel-safe tool calls concurrently"),
-        ("1", "Run at most 1 parallel tool call at a time"),
-        ("2", "Run at most 2 parallel tool calls"),
-        ("4", "Run at most 4 parallel tool calls"),
-        ("8", "Run at most 8 parallel tool calls"),
-        ("16", "Run at most 16 parallel tool calls"),
-    ];
-
     let needle = query.to_ascii_lowercase();
-    PRESETS
-        .iter()
-        .filter(|(value, _)| value.starts_with(&needle))
-        .map(|&(value, description)| TriggerCandidate {
-            label: value.to_owned(),
-            insert_text: value.to_owned(),
-            description: description.to_owned(),
+    let mut candidates = Vec::new();
+    if CONCURRENCY_UNLIMITED.starts_with(&needle) {
+        candidates.push(TriggerCandidate {
+            label: CONCURRENCY_UNLIMITED.to_owned(),
+            insert_text: CONCURRENCY_UNLIMITED.to_owned(),
+            description: "Run all parallel-safe tool calls concurrently".to_owned(),
             source_tag: "[arg]",
-        })
-        .collect()
+        });
+    }
+    for &limit in CONCURRENCY_PRESETS {
+        let value = limit.to_string();
+        if value.starts_with(&needle) {
+            let description = if limit == 1 {
+                "Run at most 1 parallel tool call at a time".to_owned()
+            } else {
+                format!("Run at most {limit} parallel tool calls")
+            };
+            candidates.push(TriggerCandidate {
+                label: value.clone(),
+                insert_text: value,
+                description,
+                source_tag: "[arg]",
+            });
+        }
+    }
+    candidates
 }
 
 fn command_candidates(

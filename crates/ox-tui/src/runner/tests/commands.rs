@@ -3024,7 +3024,14 @@ fn apply_plugin_notice_event_drops_late_auth_challenge_when_no_login_is_active()
 async fn handle_set_max_parallel_tool_calls_updates_app_and_emits_session_only_notice() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
     let mut app = App::new(TEST_MODEL);
-    let mut host = TestHost::<TestBackend>::default();
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::<Option<usize>>::new()));
+    let recorded_ref = Arc::clone(&recorded);
+    let mut host = TestHost::<TestBackend> {
+        on_set_max_parallel_tool_calls: Box::new(move |limit| {
+            recorded_ref.lock().expect("lock recorded").push(limit);
+        }),
+        ..TestHost::default()
+    };
     let mut state = LoopState::new((80, 24), &mut app, &host);
 
     {
@@ -3043,7 +3050,6 @@ async fn handle_set_max_parallel_tool_calls_updates_app_and_emits_session_only_n
         notice.message,
         "Parallel tool concurrency: 4 (session only)"
     );
-    assert!(!notice.message.contains("config.toml"));
 
     {
         let mut ctx = state.context(&mut terminal, &mut app, &mut host);
@@ -3059,5 +3065,9 @@ async fn handle_set_max_parallel_tool_calls_updates_app_and_emits_session_only_n
     assert_eq!(
         notice.message,
         "Parallel tool concurrency: unlimited (session only)"
+    );
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![Some(4), None]
     );
 }
