@@ -249,7 +249,10 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
                 "{name}: mismatch at byte offset {end}"
             );
         }
-        assert_eq!(cache.cached_len(), full.len(), "{name}: final cached_len");
+        assert!(
+            cache.cached_len() > 0 && cache.cached_len() < full.len(),
+            "{name}: expected earlier blocks committed and trailing block kept mutable"
+        );
     }
 }
 

@@ -2140,6 +2140,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "saphyr",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2351,6 +2352,7 @@ version = "0.4.1"
 dependencies = [
  "anstyle",
  "anstyle-parse",
+ "anyhow",
  "clap",
  "indoc",
  "insta",
