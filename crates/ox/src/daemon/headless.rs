@@ -24,15 +24,21 @@ pub(crate) async fn run_headless_via_daemon(
     mut stdout: impl Write,
     mut stderr: impl Write,
 ) -> Result<()> {
+    let explicit_cwd = args.workspace.cwd.is_some();
     let workdir = resolve_workdir(args.workspace.cwd.clone())?;
     let prompt_blocks =
         build_daemon_prompt_blocks(&args.prompt, &args.attach, attachment_max_bytes)?;
     let mut client = DaemonClient::connect_or_autostart(socket_path, None, &[]).await?;
     _ = client.initialize(None).await?;
 
-    let session_id =
-        open_or_create_daemon_session(&mut client, args.session.to_mode(), &workdir, &mut stderr)
-            .await?;
+    let session_id = open_or_create_daemon_session(
+        &mut client,
+        args.session.to_mode(),
+        &workdir,
+        explicit_cwd,
+        &mut stderr,
+    )
+    .await?;
     if let Err(err) = apply_daemon_run_config_options(&mut client, &session_id, &args).await {
         _ = client.session_close(&session_id, true).await;
         _ = client.close_connection().await;
@@ -58,38 +64,14 @@ pub(crate) async fn run_headless_via_daemon(
         return Ok(());
     }
 
-    let shutdown = wait_for_shutdown_signal();
-    tokio::pin!(shutdown);
     let mut stream = DaemonStreamOutput::new(stdout, stderr);
-
-    let outcome: Result<()> = async {
-        loop {
-            tokio::select! {
-                biased;
-                () = &mut shutdown => {
-                    stream.finish_line()?;
-                    bail!("interrupted");
-                }
-                frame = client.next_frame() => {
-                    let Some(frame) = frame? else {
-                        stream.finish_line()?;
-                        bail!("daemon closed connection before prompt completed");
-                    };
-                    if let DaemonFrame::Response(resp) = &frame
-                        && resp.id == prompt_req_id
-                    {
-                        stream.finish_line()?;
-                        if let Some(err) = &resp.error {
-                            bail!("{}", err.message);
-                        }
-                        writeln!(stream.stderr_mut(), "[session] {session_id}")?;
-                        return Ok(());
-                    }
-                    stream.handle_frame(&mut client, frame, false).await?;
-                }
-            }
-        }
-    }
+    let outcome = await_daemon_prompt(
+        &mut client,
+        &session_id,
+        &prompt_req_id,
+        &mut stream,
+        wait_for_shutdown_signal(),
+    )
     .await;
 
     _ = client.session_close(&session_id, true).await;
@@ -123,13 +105,17 @@ async fn open_or_create_daemon_session(
     client: &mut DaemonClient,
     session_mode: Option<SessionMode>,
     workdir: &Path,
+    explicit_cwd: bool,
     stderr: &mut impl Write,
 ) -> Result<String> {
     let cwd = workdir.display().to_string();
     let resolved = match session_mode {
-        Some(SessionMode::Continue) => latest_session_id_for_cwd(client, &cwd)
-            .await?
-            .map(SessionMode::Resume),
+        Some(SessionMode::Continue) => {
+            let latest_id = latest_session_id_for_cwd(client, &cwd)
+                .await?
+                .ok_or_else(|| anyhow!("no prior session found for {cwd} to continue"))?;
+            Some(SessionMode::Resume(latest_id))
+        }
         Some(SessionMode::ForkLatest) => {
             let latest_id = latest_session_id_for_cwd(client, &cwd)
                 .await?
@@ -141,9 +127,12 @@ async fn open_or_create_daemon_session(
 
     match resolved {
         Some(SessionMode::Resume(id)) => {
-            _ = client
-                .call("session/resume", json!({ "sessionId": id, "cwd": cwd }))
-                .await?;
+            let params = if explicit_cwd {
+                json!({ "sessionId": id, "cwd": cwd })
+            } else {
+                json!({ "sessionId": id })
+            };
+            _ = client.call("session/resume", params).await?;
             writeln!(stderr, "[session] resumed {id}")?;
             Ok(id)
         }
@@ -221,6 +210,45 @@ async fn apply_daemon_run_config_options(
             .await?;
     }
     Ok(())
+}
+
+async fn await_daemon_prompt<W1: Write, W2: Write>(
+    client: &mut DaemonClient,
+    session_id: &str,
+    prompt_req_id: &Value,
+    stream: &mut DaemonStreamOutput<W1, W2>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<()> {
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut shutdown => {
+                stream.finish_line()?;
+                _ = client
+                    .send_notification("$/cancel_request", json!({ "requestId": prompt_req_id }))
+                    .await;
+                bail!("interrupted");
+            }
+            frame = client.next_frame() => {
+                let Some(frame) = frame? else {
+                    stream.finish_line()?;
+                    bail!("daemon closed connection before prompt completed");
+                };
+                if let DaemonFrame::Response(resp) = &frame
+                    && resp.id == *prompt_req_id
+                {
+                    stream.finish_line()?;
+                    if let Some(err) = &resp.error {
+                        bail!("{}", err.message);
+                    }
+                    writeln!(stream.stderr_mut(), "[session] {session_id}")?;
+                    return Ok(());
+                }
+                stream.handle_frame(client, frame, false).await?;
+            }
+        }
+    }
 }
 
 pub(super) struct DaemonStreamOutput<O, E> {
@@ -384,5 +412,151 @@ where
             res_in?;
             from_daemon.await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ox_jsonrpc::LineReader;
+    use tokio::net::UnixListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn continue_mode_errors_when_no_prior_session_exists_for_cwd() {
+        let (_dir, mut client, server) = spawn_fake_daemon(|stream| async move {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = LineReader::new(read_half);
+            let line = reader.read_line().await.expect("read").expect("request");
+            let req: Value = serde_json::from_str(&line).expect("parse request");
+            assert_eq!(req["method"], "session/list");
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": { "sessions": [] },
+            });
+            write_half
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .expect("write response");
+            write_half.flush().await.expect("flush");
+        })
+        .await;
+
+        let mut stderr = Vec::new();
+        let err = open_or_create_daemon_session(
+            &mut client,
+            Some(SessionMode::Continue),
+            Path::new("/home/u/src/app"),
+            false,
+            &mut stderr,
+        )
+        .await
+        .expect_err("continue without prior session must error");
+        assert!(
+            err.to_string().contains("no prior session found"),
+            "unexpected error: {err}"
+        );
+        drop(client);
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn resume_omits_cwd_without_explicit_flag_and_includes_it_when_explicit() {
+        for explicit_cwd in [false, true] {
+            let (_dir, mut client, server) = spawn_fake_daemon(move |stream| async move {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = LineReader::new(read_half);
+                let line = reader.read_line().await.expect("read").expect("request");
+                let req: Value = serde_json::from_str(&line).expect("parse request");
+                assert_eq!(req["method"], "session/resume");
+                assert_eq!(req["params"]["sessionId"], "s-live");
+                if explicit_cwd {
+                    assert_eq!(req["params"]["cwd"], "/home/u/src/app");
+                } else {
+                    assert!(
+                        req["params"].get("cwd").is_none(),
+                        "resume without -C must omit cwd: {req}"
+                    );
+                }
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": { "modes": {}, "configOptions": [] },
+                });
+                write_half
+                    .write_all(format!("{resp}\n").as_bytes())
+                    .await
+                    .expect("write response");
+                write_half.flush().await.expect("flush");
+            })
+            .await;
+
+            let mut stderr = Vec::new();
+            let sid = open_or_create_daemon_session(
+                &mut client,
+                Some(SessionMode::Resume("s-live".to_owned())),
+                Path::new("/home/u/src/app"),
+                explicit_cwd,
+                &mut stderr,
+            )
+            .await
+            .expect("resume session");
+            assert_eq!(sid, "s-live");
+            drop(client);
+            server.await.expect("server task");
+        }
+    }
+
+    #[tokio::test]
+    async fn await_daemon_prompt_sends_scoped_cancel_request_on_shutdown() {
+        let (_dir, mut client, server) = spawn_fake_daemon(|stream| async move {
+            let (read_half, _write_half) = stream.into_split();
+            let mut reader = LineReader::new(read_half);
+            let line = reader
+                .read_line()
+                .await
+                .expect("read")
+                .expect("cancel notification");
+            let frame: Value = serde_json::from_str(&line).expect("parse notification");
+            assert_eq!(frame["method"], "$/cancel_request");
+            assert_eq!(frame["params"]["requestId"], json!(7));
+            assert!(frame.get("id").is_none());
+        })
+        .await;
+
+        let mut stream = DaemonStreamOutput::new(Vec::new(), Vec::new());
+        let err = await_daemon_prompt(
+            &mut client,
+            "s-interrupt",
+            &json!(7),
+            &mut stream,
+            std::future::ready(()),
+        )
+        .await
+        .expect_err("shutdown must return interrupted error");
+        assert!(err.to_string().contains("interrupted"));
+        drop(client);
+        server.await.expect("server task");
+    }
+
+    async fn spawn_fake_daemon<F, Fut>(
+        handler: F,
+    ) -> (tempfile::TempDir, DaemonClient, tokio::task::JoinHandle<()>)
+    where
+        F: FnOnce(UnixStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("daemon.sock");
+        let listener = UnixListener::bind(&sock).expect("bind fake daemon");
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept client");
+            handler(stream).await;
+        });
+        let client = DaemonClient::connect(&sock)
+            .await
+            .expect("connect fake daemon");
+        (dir, client, task)
     }
 }

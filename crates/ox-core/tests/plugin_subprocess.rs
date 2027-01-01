@@ -7,6 +7,7 @@ use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError,
 use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 use serde_json::{Value, json};
 use tempfile::tempdir;
+use tracing::instrument::WithSubscriber as _;
 
 #[tokio::test]
 async fn spawn_tool_call_and_shutdown() {
@@ -86,9 +87,10 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         "unexpected error variant: {timeout_err:?}"
     );
     let events = Arc::new(Mutex::new(Vec::new()));
-    let _subscriber = tracing::subscriber::set_default(RecordingSubscriber(Arc::clone(&events)));
+    let subscriber = RecordingSubscriber(Arc::clone(&events));
     let shutdown_err = hang_client
         .shutdown()
+        .with_subscriber(subscriber)
         .await
         .expect_err("expected Timeout error on hung child shutdown");
     assert!(

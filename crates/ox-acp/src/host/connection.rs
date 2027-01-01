@@ -81,6 +81,11 @@ struct PersistedSessionOpen {
     untrusted: bool,
 }
 
+struct LiveSessionOpenCheck {
+    live_untrusted: bool,
+    cwd_mismatch: Option<(String, String)>,
+}
+
 pub(super) struct ClientConnection<R> {
     client_id: ClientId,
     host: Arc<SessionHost>,
@@ -466,7 +471,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 session_lease,
                 initial_cost_micros: None,
                 created_at_ms: Timestamp::now().as_millisecond(),
-                untrusted: parsed.untrusted,
                 auto_close_when_idle_detached: false,
             },
             true,
@@ -604,13 +608,15 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         self.host.await_closing_session(&parsed.session_id).await;
 
-        let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id).await {
-            Ok(loaded) => loaded,
-            Err(err) => {
-                _ = self.writer.send_error(id, err).await?;
-                return Ok(());
-            }
-        };
+        let fork_point = parsed.fork_point.map_or(ForkPoint::Head, Into::into);
+        let (forked, messages) =
+            match fork_persisted_session(&store, &parsed.session_id, fork_point).await {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    _ = self.writer.send_error(id, err).await?;
+                    return Ok(());
+                }
+            };
 
         let cwd_override = parsed.cwd.is_some();
         let cwd = parsed.cwd.or_else(|| {
@@ -676,7 +682,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 session_lease,
                 initial_cost_micros,
                 created_at_ms: forked.created_at,
-                untrusted: parsed.untrusted,
                 auto_close_when_idle_detached: false,
             },
             true,
@@ -1408,14 +1413,22 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         } = open;
 
         // In multi-client daemon mode, if the session is already live, attach to it instead of
-        // tearing down the running worker unless an untrusted client requests a live trusted one.
+        // tearing down the running worker unless an untrusted client requests a live trusted one
+        // or an explicit working directory disagrees with the live session's workspace.
         if !self.host.config.single_connection_mode
-            && let Some(live_untrusted) = self.lookup_live_session_for_open(&session_id, untrusted)
+            && let Some(check) =
+                self.lookup_live_session_for_open(&session_id, untrusted, cwd_param.as_deref())
         {
             drop(activation_guard);
-            if untrusted && !live_untrusted {
+            if untrusted && !check.live_untrusted {
                 let err = RpcError::invalid_request(format!(
                     "session `{session_id}` is already running as trusted and cannot be opened untrusted"
+                ));
+                return self.writer.send_error(id, err).await.map(|_| ());
+            }
+            if let Some((live_cwd, requested_cwd)) = check.cwd_mismatch {
+                let err = RpcError::invalid_request(format!(
+                    "session `{session_id}` is already running in {live_cwd}, which does not match `{requested_cwd}`"
                 ));
                 return self.writer.send_error(id, err).await.map(|_| ());
             }
@@ -1487,7 +1500,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 session_lease,
                 initial_cost_micros,
                 created_at_ms: record.created_at,
-                untrusted,
                 auto_close_when_idle_detached: false,
             },
             false,
@@ -1495,14 +1507,28 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         .await
     }
 
-    fn lookup_live_session_for_open(&self, session_id: &str, untrusted: bool) -> Option<bool> {
+    fn lookup_live_session_for_open(
+        &self,
+        session_id: &str,
+        untrusted: bool,
+        cwd_param: Option<&Path>,
+    ) -> Option<LiveSessionOpenCheck> {
         let mut guard = lock_unpoisoned(&self.host.state);
         guard.sessions.get_mut(session_id).map(|hosted| {
             let live_untrusted = hosted.untrusted;
-            if !untrusted || live_untrusted {
+            let live_workdir = lock_unpoisoned(&hosted.runtime_meta).workdir.clone();
+            let cwd_mismatch = cwd_param.and_then(|requested| {
+                let live = canonical_workdir(&live_workdir);
+                let req = canonical_workdir(requested);
+                (live != req).then_some((live, req))
+            });
+            if (!untrusted || live_untrusted) && cwd_mismatch.is_none() {
                 hosted.auto_close_when_idle_detached = false;
             }
-            live_untrusted
+            LiveSessionOpenCheck {
+                live_untrusted,
+                cwd_mismatch,
+            }
         })
     }
 
@@ -1657,15 +1683,19 @@ fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
 async fn fork_persisted_session(
     store: &Arc<Mutex<SessionStore>>,
     source_id: &str,
+    fork_point: ForkPoint,
 ) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
     let source_id = source_id.to_owned();
     with_session_store(store, move |guard| {
-        let forked = match guard.fork_session(&source_id, ForkPoint::Head) {
+        let forked = match guard.fork_session(&source_id, fork_point) {
             Ok(record) => record,
             Err(SessionError::NotFound { .. }) => {
                 return Err(RpcError::invalid_params(format!(
                     "unknown session `{source_id}`"
                 )));
+            }
+            Err(err @ SessionError::InvalidRewindTarget { .. }) => {
+                return Err(RpcError::invalid_params(err.to_string()));
             }
             Err(err) => {
                 return Err(crate::internal_error(format!(

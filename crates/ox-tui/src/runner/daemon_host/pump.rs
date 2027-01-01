@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result};
 use ox_core::agent::AgentEvent;
 use ox_daemon::{
-    DaemonFrame, DaemonSessionInfo, SESSION_CLOSE_METHOD, SESSION_CONTEXT_METADATA_METHOD,
-    SESSION_INJECT_CONTEXT_METHOD, SessionCloseParams, SessionCompactResult,
-    SessionContextMetadataParams, SessionForkResult, SessionInjectContextParams,
-    SessionRewindResult,
+    DAEMON_DETACH_METHOD, DaemonDetachParams, DaemonFrame, DaemonSessionInfo, SESSION_CLOSE_METHOD,
+    SESSION_CONTEXT_METADATA_METHOD, SESSION_INJECT_CONTEXT_METHOD, SessionCloseParams,
+    SessionCompactResult, SessionContextMetadataParams, SessionForkResult,
+    SessionInjectContextParams, SessionRewindResult,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -54,6 +54,7 @@ enum PendingRpcKind {
         session_id: String,
     },
     Compact {
+        compact_id: u64,
         reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
     },
     Rewind {
@@ -63,11 +64,13 @@ enum PendingRpcKind {
         reply_tx: oneshot::Sender<std::result::Result<SessionForkResult, String>>,
     },
     SwitchAttach {
+        old_session_id: Option<String>,
         new_session_id: String,
         cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     },
     SwitchLoad {
+        old_session_id: Option<String>,
         new_session_id: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     },
@@ -127,6 +130,7 @@ pub(super) struct DaemonPump {
     active_turn_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_rpc_ids: HashMap<String, u64>,
+    active_compact_rpc_ids: HashMap<u64, u64>,
     active_side_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_side_session_id: Option<String>,
     side_session_id: Option<String>,
@@ -168,6 +172,7 @@ impl DaemonPump {
             active_turn_streams: HashMap::new(),
             active_btw_streams: HashMap::new(),
             active_btw_rpc_ids: HashMap::new(),
+            active_compact_rpc_ids: HashMap::new(),
             active_side_streams: HashMap::new(),
             active_side_session_id: None,
             side_session_id: None,
@@ -291,6 +296,7 @@ impl DaemonPump {
 
     async fn send_switch_load(
         &mut self,
+        old_session_id: Option<String>,
         new_session_id: String,
         cwd: &str,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
@@ -300,9 +306,22 @@ impl DaemonPump {
             "session/load",
             session_load_params(&new_session_id, cwd, self.untrusted),
             PendingRpcKind::SwitchLoad {
+                old_session_id,
                 new_session_id,
                 reply_tx,
             },
+        )
+        .await
+    }
+
+    async fn detach_previous_session(&mut self, old_session_id: Option<String>) -> bool {
+        let Some(old_id) = old_session_id else {
+            return true;
+        };
+        self.send_typed_rpc(
+            DAEMON_DETACH_METHOD,
+            DaemonDetachParams { session_id: old_id },
+            PendingRpcKind::FireAndForget,
         )
         .await
     }

@@ -122,12 +122,10 @@ pub(super) async fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
                 );
                 return;
             }
-        } else if !ctx.host.is_daemon_mode()
-            && let (Some(store), Some(session_id)) = (
-                ctx.app.session_store().cloned(),
-                ctx.app.session_id().map(str::to_owned),
-            )
-        {
+        } else if let (Some(store), Some(session_id)) = (
+            ctx.app.session_store().cloned(),
+            ctx.app.session_id().map(str::to_owned),
+        ) {
             _ = with_session_store(&store, move |s| {
                 s.discard_unlinked_file_snapshots(&session_id)
             })
@@ -210,6 +208,9 @@ async fn rewind_needs_store_update<B: Backend, H: RunnerHost<B>>(
     ctx: &LoopContext<'_, B, H>,
     turn_index: usize,
 ) -> bool {
+    if ctx.host.is_daemon_mode() {
+        return true;
+    }
     match (
         ctx.app.rewind_turn_message_index(turn_index),
         effective_persisted_prefix_len(ctx.app, ctx.state.turn_persistence).await,

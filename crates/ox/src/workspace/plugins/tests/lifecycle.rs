@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ox_core::plugin::{PluginConfig, PluginError};
@@ -6,7 +7,8 @@ use ox_sys::process::is_pid_alive;
 use tempfile::TempDir;
 
 use super::super::lifecycle::{
-    MAX_CONCURRENT_PLUGIN_SPAWNS, collect_spawn_outcomes, spawn_plugins,
+    MAX_CONCURRENT_PLUGIN_SPAWNS, PluginSpawnInputs, collect_spawn_outcomes, spawn_plugins,
+    spawn_plugins_and_hooks,
 };
 use super::super::{shutdown_plugins, spawn_plugins_best_effort};
 use super::{plugin_entry, test_callback};
@@ -340,6 +342,45 @@ async fn spawn_plugins_runs_child_in_specified_workspace_workdir() {
 
     let recorded = std::fs::read_to_string(&pwd_log).expect("read pwd log");
     assert_eq!(recorded.trim(), canonical.display().to_string());
+}
+
+#[tokio::test]
+async fn spawn_plugins_and_hooks_drops_callback_after_shutdown() {
+    let dir = TempDir::new().expect("create temp dir");
+    let pwd_log = dir.path().join("pwd.log");
+    let wire: Arc<dyn ox_core::client::Wire> =
+        Arc::new(ox_core::test_support::ScriptedWire::from_turns([]));
+    let plugins = vec![PluginConfig {
+        command: mock_plugin_command("pwd", &[&pwd_log]),
+        timeout_ms: Some(5_000),
+        ..plugin_entry("pwd-plugin")
+    }];
+
+    let (callback, hook_runner, clients) = spawn_plugins_and_hooks(PluginSpawnInputs {
+        workdir: dir.path(),
+        plugin_workdir: Some(dir.path()),
+        plugins: &plugins,
+        hooks: Vec::new(),
+        wire: &wire,
+        wire_model: ox_core::test_support::TEST_MODEL,
+        model_resolver: None,
+        hint_tx: None,
+        lifecycle_tx: None,
+        task_event_tx: None,
+    })
+    .await
+    .expect("spawn plugins and hooks");
+    let weak_cb = Arc::downgrade(&callback);
+
+    shutdown_plugins(&clients).await;
+    drop(clients);
+    drop(hook_runner);
+    drop(callback);
+
+    assert!(
+        weak_cb.upgrade().is_none(),
+        "WorkspaceHostCallback must not stay pinned by a ScopedHostCallback -> PluginClient cycle"
+    );
 }
 
 struct InitStepsBuilder(Vec<String>);

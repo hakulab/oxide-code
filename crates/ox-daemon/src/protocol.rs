@@ -14,11 +14,11 @@ pub use ox_protocol::session::{
     SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD, SESSION_STEERING_METHOD,
     SessionBtwParams, SessionBtwResult, SessionCloseParams, SessionCloseResult,
     SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
-    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
-    SessionInjectContextParams, SessionInjectContextResult, SessionInvokePluginCommandParams,
-    SessionInvokePluginCommandResult, SessionRewindParams, SessionRewindResult,
-    decode_acp_content_block, decode_acp_content_blocks, encode_base64_attachment_block,
-    encode_prompt_block, encode_prompt_blocks,
+    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkPoint,
+    SessionForkResult, SessionInjectContextParams, SessionInjectContextResult,
+    SessionInvokePluginCommandParams, SessionInvokePluginCommandResult, SessionRewindParams,
+    SessionRewindResult, decode_acp_content_block, decode_acp_content_blocks,
+    encode_base64_attachment_block, encode_prompt_block, encode_prompt_blocks,
 };
 
 /// JSON-RPC method returning daemon runtime metadata and liveness counters.

@@ -105,13 +105,25 @@ pub(super) async fn run_daemon_foreground(
         server.activity_notify(),
     );
 
+    let bound = match server.bind() {
+        Ok(bound) => bound,
+        Err(err) => {
+            host.shutdown_all().await;
+            pooled_plugins.shutdown().await;
+            return Err(err);
+        }
+    };
+
     if let Err(err) = pooled_plugins.start_global_plugins(&base_ws).await {
         tracing::error!(
             error = %format_args!("{err:#}"),
             "ox daemon failed to start global plugins"
         );
-        host.shutdown_all().await;
-        pooled_plugins.shutdown().await;
+        bound
+            .shutdown_with_cleanup(|| async {
+                pooled_plugins.shutdown().await;
+            })
+            .await;
         return Err(err);
     }
 
@@ -123,7 +135,7 @@ pub(super) async fn run_daemon_foreground(
 
     let drain_task = pooled_plugins.spawn_drain_task(shutdown.clone());
 
-    server
+    bound
         .run_with_cleanup(|| async {
             shutdown.cancel();
             _ = drain_task.await;

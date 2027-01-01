@@ -424,7 +424,7 @@ async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permis
     callback.set_tools(Arc::new(registry));
     callback.set_hooks(HookRunner::default().with_plugins(vec![caller_plugin]));
 
-    let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
+    let self_scoped = ScopedHostCallback::new("caller".into(), &callback);
     self_scoped.set_manifest_name("ox-plugin-caller".into());
     let self_val = self_scoped
         .handle_request(
@@ -439,7 +439,7 @@ async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permis
     assert_eq!(self_res.content, "echo:self");
     assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
 
-    let other_scoped = ScopedHostCallback::new("other".into(), Arc::clone(&callback));
+    let other_scoped = ScopedHostCallback::new("other".into(), &callback);
     other_scoped.set_manifest_name("ox-plugin-other".into());
     let other_val = other_scoped
         .handle_request(
@@ -507,7 +507,7 @@ async fn workspace_host_callback_invoke_tool_runs_pre_tool_use_hooks_and_exclude
         recorded: Arc::clone(&recorded_perm_args),
     }));
 
-    let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
+    let self_scoped = ScopedHostCallback::new("caller".into(), &callback);
     self_scoped.set_manifest_name("ox-plugin-caller".into());
     let self_val = self_scoped
         .handle_request(
@@ -522,7 +522,7 @@ async fn workspace_host_callback_invoke_tool_runs_pre_tool_use_hooks_and_exclude
     assert_eq!(self_res.content, "echo:forbidden");
     assert_eq!(caller_hook_calls.load(Ordering::SeqCst), 0);
 
-    let other_scoped = ScopedHostCallback::new("other".into(), Arc::clone(&callback));
+    let other_scoped = ScopedHostCallback::new("other".into(), &callback);
     other_scoped.set_manifest_name("ox-plugin-other".into());
     let rewritten_val = other_scoped
         .handle_request(
@@ -624,7 +624,7 @@ async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disab
     callback.set_base_spawner(spawner);
 
     // Config name ("guard") intentionally differs from manifest name ("ox-plugin-guard").
-    let scoped = ScopedHostCallback::new("guard".to_owned(), callback);
+    let scoped = ScopedHostCallback::new("guard".to_owned(), &callback);
     scoped.set_manifest_name("ox-plugin-guard".to_owned());
     let val = scoped
         .handle_request(

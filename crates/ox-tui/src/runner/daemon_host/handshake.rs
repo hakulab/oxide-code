@@ -96,6 +96,7 @@ pub(super) async fn perform_startup_session(
                     mcp_servers: None,
                     read_only: false,
                     untrusted,
+                    fork_point: None,
                 })
                 .await
                 .context("daemon session/fork failed")?;

@@ -80,7 +80,7 @@ async fn scoped_host_callback_emit_hint_forwards_valid_hint_with_plugin_name() {
         None,
         Some(tx),
     ));
-    let scoped = ScopedHostCallback::new("git-helper".to_owned(), inner);
+    let scoped = ScopedHostCallback::new("git-helper".to_owned(), &inner);
 
     let accepted = scoped
         .handle_request(
@@ -102,7 +102,7 @@ async fn scoped_host_callback_emit_hint_forwards_valid_hint_with_plugin_name() {
 async fn scoped_host_callback_emit_hint_rejects_when_channel_unavailable() {
     let dir = TempDir::new().expect("create temp workspace");
     let inner = Arc::new(test_callback(dir.path()));
-    let scoped = ScopedHostCallback::new("git-helper".to_owned(), inner);
+    let scoped = ScopedHostCallback::new("git-helper".to_owned(), &inner);
 
     let unavailable = scoped
         .handle_request(
@@ -126,7 +126,7 @@ async fn scoped_host_callback_emit_hint_rejects_invalid_hints() {
         None,
         Some(tx),
     ));
-    let scoped = ScopedHostCallback::new("git-helper".to_owned(), inner);
+    let scoped = ScopedHostCallback::new("git-helper".to_owned(), &inner);
 
     for (label, params) in [
         ("empty id", json!({ "id": "  ", "text": "Run /diff" })),
@@ -163,7 +163,7 @@ async fn workspace_host_callback_send_message_routes_direct_and_broadcast() {
     mailbox.register("coord-plugin", tx_plugin);
     callback.set_mailbox(Some(Arc::clone(&mailbox)));
 
-    let scoped = ScopedHostCallback::new("coord-plugin".to_owned(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("coord-plugin".to_owned(), &callback);
 
     let direct_val = scoped
         .handle_request(
@@ -437,8 +437,8 @@ async fn workspace_host_callback_standing_state_accumulates_clamps_and_resets_on
     callback.attach_workspace_standing_hooks(workspace_hooks.clone());
     callback.attach_shared_standing_hooks(Arc::clone(&daemon_counter), Arc::clone(&notify));
 
-    let goal_cb = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
-    let schedule_cb = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&callback));
+    let goal_cb = ScopedHostCallback::new("goal".to_owned(), &callback);
+    let schedule_cb = ScopedHostCallback::new("schedule".to_owned(), &callback);
 
     let notified = notify.notified();
     tokio::pin!(notified);
@@ -481,7 +481,7 @@ async fn workspace_host_callback_standing_state_accumulates_clamps_and_resets_on
 async fn workspace_host_callback_standing_state_transfers_on_late_attach_and_decrements_on_drop() {
     let dir = TempDir::new().expect("create temp dir");
     let callback = Arc::new(test_callback(dir.path()));
-    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), &callback);
     scoped
         .handle_notification(HOST_METHOD_STANDING_STATE, json!({ "active_count": 3 }))
         .await;
@@ -511,7 +511,7 @@ async fn workspace_host_callback_standing_state_transfers_on_late_attach_and_dec
 async fn workspace_host_callback_notice_forwards_clears_and_rejects_blank_key() {
     let dir = TempDir::new().expect("create temp dir");
     let callback = Arc::new(test_callback(dir.path()));
-    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), &callback);
 
     scoped
         .handle_notification(
@@ -571,7 +571,7 @@ async fn workspace_host_callback_enqueue_prompt_defaults_fields_and_maps_outcome
     let dir = TempDir::new().expect("create temp dir");
     let callback = Arc::new(test_callback(dir.path()));
     *write_unpoisoned(&callback.session_id_handle()) = Some("session-default".to_owned());
-    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), &callback);
 
     let detached_val = scoped
         .handle_request(
@@ -743,7 +743,7 @@ async fn scoped_notice_trims_keys_and_clears_active_keys_on_disconnect() {
     let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
     callback.set_notice_sender(Some(notice_tx));
 
-    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), &callback);
     scoped
         .handle_notification(
             HOST_METHOD_NOTICE,
@@ -812,7 +812,7 @@ async fn session_host_notice_forwarder_isolates_workspaces_broadcasts_globals_an
         Arc::downgrade(&host),
         Some(Arc::downgrade(&foreign_cb)),
     )));
-    let foreign_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&foreign_cb));
+    let foreign_scoped = ScopedHostCallback::new("goal".to_owned(), &foreign_cb);
     foreign_scoped
         .handle_notification(
             HOST_METHOD_NOTICE,
@@ -834,7 +834,7 @@ async fn session_host_notice_forwarder_isolates_workspaces_broadcasts_globals_an
         Arc::downgrade(&host),
         Some(Arc::downgrade(&local_cb)),
     )));
-    let local_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&local_cb));
+    let local_scoped = ScopedHostCallback::new("goal".to_owned(), &local_cb);
     local_scoped
         .handle_notification(
             HOST_METHOD_NOTICE,
@@ -864,7 +864,7 @@ async fn session_host_notice_forwarder_isolates_workspaces_broadcasts_globals_an
         Arc::downgrade(&host),
         None,
     )));
-    let global_scoped = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&global_cb));
+    let global_scoped = ScopedHostCallback::new("schedule".to_owned(), &global_cb);
     global_scoped
         .handle_notification(
             HOST_METHOD_NOTICE,
@@ -908,7 +908,7 @@ async fn daemon_notice_forwarder_routes_targeted_session_id_and_clears_on_discon
         Arc::downgrade(&host),
         Some(Arc::downgrade(&workspace_cb)),
     )));
-    let workspace_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&workspace_cb));
+    let workspace_scoped = ScopedHostCallback::new("goal".to_owned(), &workspace_cb);
 
     // Foreign workspace callback only owns session_b and must not deliver to session_a.
     let foreign_cb = Arc::new(test_callback(dir.path()));
@@ -917,7 +917,7 @@ async fn daemon_notice_forwarder_routes_targeted_session_id_and_clears_on_discon
         Arc::downgrade(&host),
         Some(Arc::downgrade(&foreign_cb)),
     )));
-    let foreign_scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&foreign_cb));
+    let foreign_scoped = ScopedHostCallback::new("goal".to_owned(), &foreign_cb);
     foreign_scoped
         .handle_notification(
             HOST_METHOD_NOTICE,
@@ -959,7 +959,7 @@ async fn daemon_notice_forwarder_routes_targeted_session_id_and_clears_on_discon
         Arc::downgrade(&host),
         None,
     )));
-    let global_scoped = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&global_cb));
+    let global_scoped = ScopedHostCallback::new("schedule".to_owned(), &global_cb);
     global_scoped
         .handle_notification(
             HOST_METHOD_NOTICE,

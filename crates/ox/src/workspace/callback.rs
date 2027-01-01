@@ -8,7 +8,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use async_trait::async_trait;
 use ox_core::agent::{CancellationToken, PermissionHandler};
@@ -761,17 +761,17 @@ pub(super) struct ScopedHostCallback {
     instance_id: u64,
     plugin_name: String,
     manifest_name: OnceLock<String>,
-    inner: Arc<WorkspaceHostCallback>,
+    inner: Weak<WorkspaceHostCallback>,
 }
 
 impl ScopedHostCallback {
-    pub(super) fn new(plugin_name: String, inner: Arc<WorkspaceHostCallback>) -> Self {
+    pub(super) fn new(plugin_name: String, inner: &Arc<WorkspaceHostCallback>) -> Self {
         let instance_id = inner.next_plugin_instance_id();
         Self {
             instance_id,
             plugin_name,
             manifest_name: OnceLock::new(),
-            inner,
+            inner: Arc::downgrade(inner),
         }
     }
 
@@ -793,8 +793,11 @@ impl ScopedHostCallback {
 #[async_trait]
 impl HostCallback for ScopedHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let Some(inner) = self.inner.upgrade() else {
+            return Err(RpcError::internal_error("workspace host callback dropped"));
+        };
         let hook_plugin_name = self.effective_plugin_name();
-        self.inner
+        inner
             .handle_request_for(
                 self.instance_id,
                 &self.plugin_name,
@@ -812,8 +815,11 @@ impl HostCallback for ScopedHostCallback {
         params: Value,
         cancel: CancellationToken,
     ) -> Result<Value, RpcError> {
+        let Some(inner) = self.inner.upgrade() else {
+            return Err(RpcError::internal_error("workspace host callback dropped"));
+        };
         let hook_plugin_name = self.effective_plugin_name();
-        self.inner
+        inner
             .handle_request_for(
                 self.instance_id,
                 &self.plugin_name,
@@ -826,7 +832,10 @@ impl HostCallback for ScopedHostCallback {
     }
 
     async fn handle_notification(&self, method: &str, params: Value) {
-        self.inner.handle_notification_for(
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        inner.handle_notification_for(
             self.instance_id,
             &self.plugin_name,
             self.effective_plugin_name(),
@@ -836,16 +845,17 @@ impl HostCallback for ScopedHostCallback {
     }
 
     async fn handle_disconnect(&self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
         let effective = self.effective_plugin_name();
-        self.inner
+        inner
             .write_state()
             .plugin_instances
             .retain(|_, id| *id != self.instance_id);
-        self.inner.update_standing_state_for(self.instance_id, 0);
-        self.inner
-            .fail_instance_tasks(self.instance_id, "plugin process disconnected");
-        self.inner
-            .clear_plugin_notices_for(self.instance_id, effective);
+        inner.update_standing_state_for(self.instance_id, 0);
+        inner.fail_instance_tasks(self.instance_id, "plugin process disconnected");
+        inner.clear_plugin_notices_for(self.instance_id, effective);
     }
 }
 

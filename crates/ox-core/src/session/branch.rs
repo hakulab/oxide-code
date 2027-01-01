@@ -1,6 +1,7 @@
 //! Session rewind and forking operations.
 
 use indoc::{formatdoc, indoc};
+use ox_protocol::session::SessionForkPoint;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
@@ -26,6 +27,30 @@ pub enum ForkPoint {
     /// (counting only turns after the latest compaction boundary, or all turns when no compaction
     /// exists).
     ActiveUserTurn(usize),
+}
+
+impl From<ForkPoint> for SessionForkPoint {
+    fn from(point: ForkPoint) -> Self {
+        match point {
+            ForkPoint::Head => Self::Head,
+            ForkPoint::Seq(seq) => Self::Seq { seq },
+            ForkPoint::BeforeCompaction(seq) => Self::BeforeCompaction { seq },
+            ForkPoint::UserTurn(turn_index) => Self::UserTurn { turn_index },
+            ForkPoint::ActiveUserTurn(turn_index) => Self::ActiveUserTurn { turn_index },
+        }
+    }
+}
+
+impl From<SessionForkPoint> for ForkPoint {
+    fn from(point: SessionForkPoint) -> Self {
+        match point {
+            SessionForkPoint::Head => Self::Head,
+            SessionForkPoint::Seq { seq } => Self::Seq(seq),
+            SessionForkPoint::BeforeCompaction { seq } => Self::BeforeCompaction(seq),
+            SessionForkPoint::UserTurn { turn_index } => Self::UserTurn(turn_index),
+            SessionForkPoint::ActiveUserTurn { turn_index } => Self::ActiveUserTurn(turn_index),
+        }
+    }
 }
 
 /// Target position for [`SessionStore::rewind`].

@@ -234,9 +234,13 @@ pub(super) enum DaemonCommand {
         btw_id: String,
     },
     StartCompact {
+        compact_id: u64,
         session_id: String,
         focus: Option<String>,
         reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
+    },
+    CancelCompact {
+        compact_id: u64,
     },
     Rewind {
         params: SessionRewindParams,
@@ -321,6 +325,7 @@ pub(super) struct DaemonRunnerHost {
     exit_ack_rx: Option<PendingExitAck>,
     pump_task: Option<JoinHandle<()>>,
     btw_counter: AtomicU64,
+    compact_counter: AtomicU64,
     doctor_runner: Option<Arc<dyn DoctorRunner>>,
     keyboard_enhancement: bool,
 }
@@ -414,6 +419,7 @@ impl DaemonRunnerHost {
             exit_ack_rx: None,
             pump_task: Some(pump_task),
             btw_counter: AtomicU64::new(1),
+            compact_counter: AtomicU64::new(1),
             doctor_runner,
             keyboard_enhancement,
         };
@@ -920,7 +926,7 @@ where
     fn fork_session<'a>(
         &'a mut self,
         source_id: Option<&'a str>,
-        _at: ForkPoint,
+        at: ForkPoint,
         title: Option<&'a str>,
         read_only: bool,
     ) -> ForkSessionFuture<'a> {
@@ -938,6 +944,7 @@ where
                 mcp_servers: None,
                 read_only,
                 untrusted: self.untrusted,
+                fork_point: (!matches!(at, ForkPoint::Head)).then(|| at.into()),
             };
             let (reply_tx, reply_rx) = oneshot::channel();
             self.cmd_tx
@@ -991,26 +998,36 @@ where
         _messages: Vec<Message>,
         _trigger: CompactionTrigger,
         focus: Option<String>,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
     ) -> Option<DetachedCompactFuture> {
         if self.read_only {
             return None;
         }
         let session_id = self.current_session_id()?;
+        let compact_id = self.compact_counter.fetch_add(1, Ordering::Relaxed);
+        let cmd_tx = self.cmd_tx.clone();
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(DaemonCommand::StartCompact {
+                compact_id,
                 session_id,
                 focus,
                 reply_tx,
             })
             .ok()?;
         Some(Box::pin(async move {
-            let outcome = match reply_rx.await {
-                Ok(Ok(res)) if res.compacted => Ok(CompactPrepared::Daemon),
-                Ok(Ok(_)) => Err(CompactionError::NothingToCompact),
-                Ok(Err(_)) => Err(CompactionError::Unavailable),
-                Err(_) => return None,
+            let outcome = tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    _ = cmd_tx.send(DaemonCommand::CancelCompact { compact_id });
+                    return None;
+                }
+                reply = reply_rx => match reply {
+                    Ok(Ok(res)) if res.compacted => Ok(CompactPrepared::Daemon),
+                    Ok(Ok(_)) => Err(CompactionError::NothingToCompact),
+                    Ok(Err(msg)) => Err(CompactionError::Failed(msg)),
+                    Err(_) => return None,
+                },
             };
             Some(outcome)
         }))
