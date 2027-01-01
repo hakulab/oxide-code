@@ -20,7 +20,7 @@ use super::translate::{
     TranslatedSessionUpdate, build_permission_request_from_rpc, translate_session_update,
 };
 use crate::app::{App, AppAction, ResumeState, SessionTarget, ToolCallStatus, TranscriptEntry};
-use crate::input::command::DaemonCommandSpec;
+use crate::input::command::{DaemonCommandSpec, PluginCommandTarget};
 use crate::permissions::PendingPermissionRequest;
 use crate::runner::actions::apply_compact_outcome;
 use crate::runner::events::{apply_daemon_host_event, handle_daemon_select};
@@ -1472,6 +1472,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
             name: "audit".to_owned(),
             description: "Run audit".to_owned(),
             usage: None,
+            requires_args: false,
             plugin_target: None,
         }]),
         &mut app,
@@ -1493,6 +1494,81 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
         entry,
         TranscriptEntry::System(msg) if msg.contains("unknown command") && msg.contains("/audit")
     )));
+}
+
+#[test]
+fn available_commands_update_preserves_requires_args_and_plugin_target() {
+    let translated = translate_session_update(&json!({
+        "sessionId": "root-1",
+        "update": {
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {
+                    "name": "deploy:release",
+                    "description": "Deploy target",
+                    "input": { "hint": "[flag] <target>" },
+                    "_meta": {
+                        "plugin": "deploy",
+                        "command": "release",
+                        "requiresArgs": true
+                    }
+                },
+                {
+                    "name": "deploy:status",
+                    "description": "Show deploy status",
+                    "input": { "hint": "[flag]" },
+                    "_meta": {
+                        "plugin": "deploy",
+                        "command": "status"
+                    }
+                },
+                {
+                    "name": "review",
+                    "description": "Review target",
+                    "input": { "hint": "<path>" },
+                    "_meta": {
+                        "requiresArgs": true
+                    }
+                }
+            ]
+        }
+    }));
+
+    assert_eq!(
+        translated,
+        TranslatedSessionUpdate::AvailableCommands {
+            session_id: "root-1".to_owned(),
+            commands: vec![
+                DaemonCommandSpec {
+                    name: "deploy:release".to_owned(),
+                    description: "Deploy target".to_owned(),
+                    usage: Some("[flag] <target>".to_owned()),
+                    requires_args: true,
+                    plugin_target: Some(PluginCommandTarget {
+                        plugin: "deploy".to_owned(),
+                        command: "release".to_owned(),
+                    }),
+                },
+                DaemonCommandSpec {
+                    name: "deploy:status".to_owned(),
+                    description: "Show deploy status".to_owned(),
+                    usage: Some("[flag]".to_owned()),
+                    requires_args: false,
+                    plugin_target: Some(PluginCommandTarget {
+                        plugin: "deploy".to_owned(),
+                        command: "status".to_owned(),
+                    }),
+                },
+                DaemonCommandSpec {
+                    name: "review".to_owned(),
+                    description: "Review target".to_owned(),
+                    usage: Some("<path>".to_owned()),
+                    requires_args: true,
+                    plugin_target: None,
+                },
+            ],
+        }
+    );
 }
 
 #[tokio::test]

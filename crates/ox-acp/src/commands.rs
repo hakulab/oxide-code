@@ -34,12 +34,16 @@ pub(crate) struct AvailableCommandInput {
     pub(crate) hint: String,
 }
 
-/// Authoritative plugin invocation target advertised under `_meta` for plugin-backed commands.
+/// Structured command metadata advertised under `_meta` on an [`AvailableCommand`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AvailableCommandMeta {
-    pub(crate) plugin: String,
-    pub(crate) command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) command: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) requires_args: bool,
 }
 
 /// Converts a deterministic [`HeadlessCommandCatalog`] into ACP `availableCommands` wire entries.
@@ -48,19 +52,25 @@ pub(crate) fn available_commands_from_catalog(
     catalog: &HeadlessCommandCatalog,
 ) -> Vec<AvailableCommand> {
     catalog
-        .entries_with_plugin_targets()
+        .specs()
         .into_iter()
-        .map(|(spec, plugin_target)| AvailableCommand {
-            name: spec.name.clone(),
-            description: spec.description.clone(),
-            input: spec
-                .usage
-                .as_ref()
-                .map(|hint| AvailableCommandInput { hint: hint.clone() }),
-            meta: plugin_target.map(|(plugin, command)| AvailableCommandMeta {
-                plugin: plugin.to_owned(),
-                command: command.to_owned(),
-            }),
+        .map(|spec| {
+            let plugin_target = spec.plugin_target();
+            let meta =
+                (plugin_target.is_some() || spec.requires_args).then(|| AvailableCommandMeta {
+                    plugin: plugin_target.map(|target| target.plugin.clone()),
+                    command: plugin_target.map(|target| target.command.clone()),
+                    requires_args: spec.requires_args,
+                });
+            AvailableCommand {
+                name: spec.name.clone(),
+                description: spec.description.clone(),
+                input: spec
+                    .usage
+                    .as_ref()
+                    .map(|hint| AvailableCommandInput { hint: hint.clone() }),
+                meta,
+            }
         })
         .collect()
 }
@@ -246,16 +256,35 @@ mod tests {
     fn available_commands_wire_format_omits_leading_slash_and_empty_input() {
         let plugins = vec![(
             "stats".to_owned(),
-            vec![PluginCommand {
-                name: "summary".to_owned(),
-                description: "Show usage summary".to_owned(),
-                default_keybinding: None,
-                arguments: vec![PluginCommandArg {
-                    name: "range".to_owned(),
-                    description: None,
-                    required: false,
-                }],
-            }],
+            vec![
+                PluginCommand {
+                    name: "summary".to_owned(),
+                    description: "Show usage summary".to_owned(),
+                    default_keybinding: None,
+                    arguments: vec![PluginCommandArg {
+                        name: "range".to_owned(),
+                        description: None,
+                        required: false,
+                    }],
+                },
+                PluginCommand {
+                    name: "deploy".to_owned(),
+                    description: "Deploy target".to_owned(),
+                    default_keybinding: None,
+                    arguments: vec![
+                        PluginCommandArg {
+                            name: "flag".to_owned(),
+                            description: None,
+                            required: false,
+                        },
+                        PluginCommandArg {
+                            name: "target".to_owned(),
+                            description: None,
+                            required: true,
+                        },
+                    ],
+                },
+            ],
         )];
         let catalog = HeadlessCommandCatalog::build(false, None, &plugins);
         let commands = available_commands_from_catalog(&catalog);
@@ -283,6 +312,24 @@ mod tests {
                 "description": "Show usage summary",
                 "input": { "hint": "[range]" },
                 "_meta": { "plugin": "stats", "command": "summary" }
+            })
+        );
+
+        let required = commands
+            .iter()
+            .find(|cmd| cmd.name == "stats:deploy")
+            .expect("required-arg plugin command");
+        assert_eq!(
+            serde_json::to_value(required).expect("serialize required plugin"),
+            json!({
+                "name": "stats:deploy",
+                "description": "Deploy target",
+                "input": { "hint": "[flag] <target>" },
+                "_meta": {
+                    "plugin": "stats",
+                    "command": "deploy",
+                    "requiresArgs": true
+                }
             })
         );
         assert!(commands.iter().all(|cmd| !cmd.name.starts_with('/')));

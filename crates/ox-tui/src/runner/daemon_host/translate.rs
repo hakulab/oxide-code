@@ -18,7 +18,7 @@ use super::{
     ACP_CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, ACP_CONFIG_ID_MODEL, ACP_CONFIG_ID_THOUGHT_LEVEL,
 };
 use crate::app::{DaemonModelOption, SessionTarget};
-use crate::input::command::DaemonCommandSpec;
+use crate::input::command::{DaemonCommandSpec, PluginCommandTarget};
 use crate::permissions::PendingPermissionRequest;
 
 /// Tri-state reasoning-effort delta decoded from ACP `configOptions`.
@@ -483,28 +483,22 @@ fn translate_available_commands_update(
                 .to_owned();
             let usage = entry
                 .get("input")
-                .and_then(|input| input.get("hint"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|hint| !hint.is_empty())
-                .map(str::to_owned);
-            let plugin_target = entry.get("_meta").and_then(|meta| {
-                let plugin = meta
-                    .get("plugin")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                let command = meta
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                Some((plugin.to_owned(), command.to_owned()))
+                .and_then(|input| trimmed_non_empty(input, "hint"));
+            let meta = entry.get("_meta");
+            let plugin_target = meta.and_then(|meta| {
+                let plugin = trimmed_non_empty(meta, "plugin")?;
+                let command = trimmed_non_empty(meta, "command")?;
+                Some(PluginCommandTarget { plugin, command })
             });
+            let requires_args = meta
+                .and_then(|meta| meta.get("requiresArgs"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             Some(DaemonCommandSpec {
                 name,
                 description,
                 usage,
+                requires_args,
                 plugin_target,
             })
         })

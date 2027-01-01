@@ -309,7 +309,7 @@ impl App {
         let prefix = self.command_prefix();
         for spec in self.commands.specs() {
             let name = &spec.name;
-            let target = if spec.usage.as_deref().is_some_and(usage_requires_args) {
+            let target = if spec.requires_args {
                 PaletteTarget::Prefill(format!("{prefix}{name} "))
             } else {
                 PaletteTarget::SlashCommand(spec.name.clone())
@@ -343,7 +343,9 @@ impl App {
         for spec in self.commands.specs() {
             let (source, meta) = match &spec.source {
                 CommandSource::BuiltIn => (HelpSource::BuiltIn, Vec::new()),
-                CommandSource::Plugin(plugin) => (HelpSource::Plugin(plugin.clone()), Vec::new()),
+                CommandSource::Plugin(target) => {
+                    (HelpSource::Plugin(target.plugin.clone()), Vec::new())
+                }
                 CommandSource::Skill => {
                     _ = seen_skills.insert(spec.name.clone());
                     let meta = skills_registry
@@ -361,7 +363,10 @@ impl App {
                 .collect();
             let action = if spec.name == "help" {
                 None
-            } else if matches!(spec.source, CommandSource::Skill) || spec.usage.is_some() {
+            } else if matches!(spec.source, CommandSource::Skill)
+                || spec.requires_args
+                || spec.usage.is_some()
+            {
                 Some(HelpAction::Prefill(format!("{prefix}{} ", spec.name)))
             } else if spec.execution == CommandExecution::Queued {
                 Some(HelpAction::Prefill(format!("{prefix}{}", spec.name)))
@@ -845,11 +850,6 @@ impl App {
 
         "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)".to_owned()
     }
-}
-
-fn usage_requires_args(usage: &str) -> bool {
-    let trimmed = usage.trim();
-    !trimmed.is_empty() && !trimmed.starts_with('[') && trimmed.contains('<')
 }
 
 fn format_skill_help_meta(skill: &Skill) -> Vec<String> {

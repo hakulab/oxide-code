@@ -28,12 +28,15 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
 }
 
 fn register_transcript_builtins(registry: &mut CommandRegistry) {
-    register_spec(
-        registry,
-        "btw",
-        "Ask an ephemeral read-only side question without changing history",
-        Some("<question>"),
-        CommandExecution::Immediate,
+    registry.register_with_context(
+        CommandSpec {
+            name: "btw".into(),
+            description: "Ask an ephemeral read-only side question without changing history".into(),
+            usage: Some("<question>".into()),
+            requires_args: true,
+            source: CommandSource::BuiltIn,
+            execution: CommandExecution::Immediate,
+        },
         handle_btw_command,
     );
     register_spec(
@@ -289,6 +292,7 @@ fn register_spec<F>(
             name: name.into(),
             description: description.into(),
             usage: usage.map(str::to_owned),
+            requires_args: false,
             source: CommandSource::BuiltIn,
             execution,
         },
