@@ -38,7 +38,7 @@ pub struct CanvasPalette {
     pub title_fg: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SvgOptions {
     pub title: String,
     pub canvas: CanvasPalette,

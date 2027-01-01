@@ -175,6 +175,50 @@ impl FrameRecorder {
         }
     }
 
+    pub(crate) fn capture_spinner_ticks_with_overlay(
+        &mut self,
+        app: &mut App,
+        ticks: usize,
+        frame_ms: u32,
+        overlay: &InputOverlay,
+    ) {
+        for _ in 0..ticks {
+            self.capture_with_overlay(app, frame_ms, overlay);
+            app.tick_spinner();
+        }
+    }
+
+    pub(crate) fn capture_spinner_overlay_steps(
+        &mut self,
+        app: &mut App,
+        overlay: &InputOverlay,
+        opacities: &[f32],
+    ) {
+        let step_count = u32::try_from(opacities.len()).expect("fade step count fits in u32");
+        assert!(
+            step_count > 0 && SPINNER_FRAME_MS.is_multiple_of(step_count),
+            "fade step count {step_count} must evenly divide {SPINNER_FRAME_MS}ms"
+        );
+        let step_ms = SPINNER_FRAME_MS / step_count;
+        for &opacity in opacities {
+            let faded = overlay.clone().with_opacity(opacity);
+            self.capture_inner(app, step_ms, Some(&faded));
+        }
+        app.tick_spinner();
+    }
+
+    pub(crate) fn capture_animated_overlay_steps(
+        &mut self,
+        app: &mut App,
+        elapsed_ms: &mut u32,
+        overlay: &InputOverlay,
+        opacities: &[f32],
+    ) {
+        app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
+        self.capture_spinner_overlay_steps(app, overlay, opacities);
+        *elapsed_ms += SPINNER_FRAME_MS;
+    }
+
     pub(crate) fn find_text_center(&self, needle: &str) -> Option<(u16, u16)> {
         let buffer = self.last_buffer.as_ref()?;
         if needle.is_empty() {

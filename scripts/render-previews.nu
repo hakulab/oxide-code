@@ -116,7 +116,7 @@ def encode-demo-mp4 [
       -y
       -f concat
       -i $concat_file
-      -vf "fps=25"
+      -vf "fps=60"
       -t $"($total_secs)"
       -c:v libx264
       -preset slow

@@ -342,19 +342,19 @@ fn cursor_out_of_bounds_is_skipped() {
 #[test]
 fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
     // Canvas width = 40*8 + 32 = 352.0, height = 34 + 12*18 + 24 = 274.
-    // badge_y = 274 - 122 = 152.0, and a single 1-char key uses KEYCAP_MIN_W (26.0), so
-    // badge_w = 20.0 + 26.0 = 46.0 and centered badge_x = (352.0 - 46.0) / 2.0 = 153.0.
+    // badge_y = 274 * 0.70 - 22.0 = 169.8, and a single 1-char key uses KEYCAP_MIN_W (34.0), so
+    // badge_w = 26.0 + 34.0 = 60.0 and centered badge_x = (352.0 - 60.0) / 2.0 = 146.0.
     let buf = Buffer::empty(Rect::new(0, 0, 40, 12));
     let single = render_with_overlay(&buf, "key", Some(InputOverlay::key("↓")));
     assert!(
         single.contains(
-            r##"<rect x="153.0" y="152.0" width="46.0" height="34.0" rx="10" ry="10" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.2"/>"##
+            r##"<rect x="146.0" y="169.8" width="60.0" height="44.0" rx="12" ry="12" fill="#181825" fill-opacity="0.92" stroke="#585b70" stroke-width="1.5"/>"##
         ),
         "expected centered floating pill rect:\n{single}"
     );
     assert!(
         single.contains(
-            r##"<rect x="163.0" y="157.5" width="26.0" height="22.0" rx="5" ry="5" fill="#313244" stroke="#7f849c" stroke-width="1"/>"##
+            r##"<rect x="159.0" y="176.8" width="34.0" height="29.0" rx="6" ry="6" fill="#313244" stroke="#7f849c" stroke-width="1.2"/>"##
         ),
         "expected min-width keycap rect:\n{single}"
     );
@@ -369,36 +369,36 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "empty label must match label: None"
     );
 
-    // Chord: "Ctrl" (4*7.6 + 16 = 46.4) + sep (14.0) + "O" (min 26.0) = 86.4.
-    // Label "Expand" (6*7.6 = 45.6) + gap (9.0) = 54.6, giving badge_w = 20.0 + 86.4 + 54.6 = 161.0
-    // and badge_x = (352.0 - 161.0) / 2.0 = 95.5.
+    // Chord: "Ctrl" (4*9.8 + 21.0 = 60.2) + sep (18.0) + "O" (min 34.0) = 112.2.
+    // Label "Expand" (6*9.8 = 58.8) + gap (12.0) = 70.8, giving badge_w = 26.0 + 112.2 + 70.8 = 209.0
+    // and centered badge_x = (352.0 - 209.0) / 2.0 = 71.5.
     let chord = render_with_overlay(
         &buf,
         "chord",
         Some(InputOverlay::chord(["Ctrl", "O"]).with_label("Expand")),
     );
     assert!(
-        chord.contains(r#"<rect x="95.5" y="152.0" width="161.0" height="34.0""#),
+        chord.contains(r#"<rect x="71.5" y="169.8" width="209.0" height="44.0""#),
         "expected exact centered chord pill geometry:\n{chord}"
     );
     assert!(chord.contains(">Ctrl</text>"), "{chord}");
     assert!(
         chord.contains(
-            r##"<text x="158.9" y="173.0" fill="#a6adc8" font-size="12" text-anchor="middle">+</text>"##
+            r##"<text x="153.7" y="196.8" fill="#a6adc8" font-size="15.5" text-anchor="middle">+</text>"##
         ),
-        "expected chord separator at x=158.9:\n{chord}"
+        "expected chord separator at x=153.7:\n{chord}"
     );
     assert!(
         chord.contains(
-            r##"<text x="178.9" y="173.0" fill="#cdd6f4" font-size="12.5" font-weight="bold" text-anchor="middle">O</text>"##
+            r##"<text x="179.7" y="196.8" fill="#cdd6f4" font-size="16" font-weight="bold" text-anchor="middle">O</text>"##
         ),
-        "expected second keycap text at x=178.9:\n{chord}"
+        "expected second keycap text at x=179.7:\n{chord}"
     );
     assert!(
         chord.contains(
-            r##"<text x="200.9" y="173.0" fill="#bac2de" font-size="12" text-anchor="start">Expand</text>"##
+            r##"<text x="208.7" y="196.8" fill="#bac2de" font-size="15.5" text-anchor="start">Expand</text>"##
         ),
-        "expected chord label at x=200.9:\n{chord}"
+        "expected chord label at x=208.7:\n{chord}"
     );
 
     // XML escaping on both keycap text and label
@@ -413,7 +413,7 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
         "{escaped}"
     );
 
-    // Narrow / short buffer clamps badge_x to BADGE_MARGIN_X (12.0) and badge_y to min_y (42.0).
+    // Narrow and short buffer clamps badge_x to BADGE_MARGIN_X (12.0) and badge_y to min_y (42.0).
     let narrow = Buffer::empty(Rect::new(0, 0, 8, 2));
     let clamped = render_with_overlay(
         &narrow,
@@ -422,11 +422,80 @@ fn overlay_keycap_geometry_escaping_empty_label_and_clamping() {
     );
     assert!(
         clamped.contains(r#"<rect x="12.0" y="42.0""#),
-        "narrow / short buffer should clamp badge to (12.0, 42.0):\n{clamped}"
+        "narrow and short buffer should clamp badge to (12.0, 42.0):\n{clamped}"
     );
 
     let empty = render_with_overlay(&buf, "empty", Some(InputOverlay::chord::<[&str; 0], _>([])));
     assert_eq!(empty, render(&buf, "empty"));
+}
+
+#[test]
+fn overlay_opacity_controls_visibility_and_group_attribute() {
+    let buf = Buffer::empty(Rect::new(0, 0, 40, 12));
+    let baseline = render(&buf, "opacity");
+
+    for hidden in [0.0, -0.5, f32::NAN] {
+        assert_eq!(
+            render_with_overlay(
+                &buf,
+                "opacity",
+                Some(InputOverlay::key("Enter").with_opacity(hidden)),
+            ),
+            baseline,
+            "keycap overlay with opacity {hidden} should be skipped"
+        );
+        assert_eq!(
+            render_with_overlay(
+                &buf,
+                "opacity",
+                Some(InputOverlay::click(4, 2).with_opacity(hidden)),
+            ),
+            baseline,
+            "mouse click overlay with opacity {hidden} should be skipped"
+        );
+    }
+
+    let half_key = render_with_overlay(
+        &buf,
+        "opacity",
+        Some(InputOverlay::key("Enter").with_opacity(0.5)),
+    );
+    assert!(
+        half_key.contains(r#"opacity="0.50">"#),
+        "expected opacity=\"0.50\" on faded keycap group:\n{half_key}"
+    );
+
+    let half_click = render_with_overlay(
+        &buf,
+        "opacity",
+        Some(InputOverlay::click(4, 2).with_opacity(0.5)),
+    );
+    assert!(
+        half_click.contains(r#"<g opacity="0.50">"#),
+        "expected opacity=\"0.50\" on faded mouse click group:\n{half_click}"
+    );
+
+    for full in [1.0, 1.5] {
+        let full_key = render_with_overlay(
+            &buf,
+            "opacity",
+            Some(InputOverlay::key("Enter").with_opacity(full)),
+        );
+        assert!(
+            !full_key.contains(r#" opacity=""#),
+            "full opacity ({full}) keycap should omit group opacity:\n{full_key}"
+        );
+
+        let full_click = render_with_overlay(
+            &buf,
+            "opacity",
+            Some(InputOverlay::click(4, 2).with_opacity(full)),
+        );
+        assert!(
+            !full_click.contains(r#"<g opacity=""#),
+            "full opacity ({full}) mouse click should omit group opacity:\n{full_click}"
+        );
+    }
 }
 
 #[test]
@@ -435,16 +504,16 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
     let no_label = render_with_overlay(&buf, "click", Some(InputOverlay::click(4, 2)));
     // col 4: 16 + 4*8 + 4 = 52.0, row 2: 34 + 12 + 2*18 + 9 = 91.0
     assert!(
-        no_label.contains(r#"<circle cx="52.0" cy="91.0" r="14.0""#),
-        "expected outer ripple at cell center (52.0, 91.0):\n{no_label}"
+        no_label.contains(r#"transform="translate(52.0,91.0)" d="M 0 0 L 0 19.5"#),
+        "expected pointer cursor at cell center (52.0, 91.0):\n{no_label}"
     );
     assert!(
-        no_label.contains(r#"<circle cx="52.0" cy="91.0" r="7.5""#),
-        "expected inner ripple at cell center (52.0, 91.0):\n{no_label}"
+        no_label.contains(r##"fill="#1e1e2e" stroke="#ffffff" stroke-width="1.5""##),
+        "expected dark pointer with crisp white stroke:\n{no_label}"
     );
     assert!(
-        no_label.contains(r#"transform="translate(52.0,91.0)""#),
-        "expected pointer cursor at cell center:\n{no_label}"
+        !no_label.contains("<circle cx=\"52.0\""),
+        "click without ripple_progress must not emit a ripple ring:\n{no_label}"
     );
     assert!(
         !no_label.contains(r#"font-size="10.5""#),
@@ -460,16 +529,16 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
         "empty mouse click label must match label: None"
     );
 
-    // Interior click places the label pill directly at (cx + 14.0, cy + 10.0) without clamping.
-    // Pill width = 5*6.5 + 14 = 46.5, pill_x = 52.0 + 14.0 = 66.0, pill_y = 91.0 + 10.0 = 101.0.
+    // Interior click places the label pill directly at (cx + 18.0, cy + 14.0) without clamping.
+    // Pill width = 5*6.5 + 14 = 46.5, pill_x = 52.0 + 18.0 = 70.0, pill_y = 91.0 + 14.0 = 105.0.
     let interior = render_with_overlay(
         &buf,
         "interior-click",
         Some(InputOverlay::click(4, 2).with_label("Click")),
     );
     assert!(
-        interior.contains(r#"<rect x="66.0" y="101.0" width="46.5" height="20.0""#),
-        "expected unclamped interior label pill at (66.0, 101.0):\n{interior}"
+        interior.contains(r#"<rect x="70.0" y="105.0" width="46.5" height="20.0""#),
+        "expected unclamped interior label pill at (70.0, 105.0):\n{interior}"
     );
 
     let escaped = render_with_overlay(
@@ -511,6 +580,56 @@ fn overlay_mouse_click_anchors_clamps_escapes_and_handles_no_label() {
 }
 
 #[test]
+fn overlay_mouse_pointer_fractional_pressed_and_ripple() {
+    let buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+
+    // Fractional cell (4.25, 2.5) maps to cx = 16 + 34 + 4 = 54.0, cy = 46 + 45 + 9 = 100.0.
+    let pressed = render_with_overlay(
+        &buf,
+        "ptr-press",
+        Some(
+            InputOverlay::pointer(4.25, 2.5)
+                .with_pressed(true)
+                .with_ripple(0.0),
+        ),
+    );
+    assert!(
+        pressed.contains(r#"transform="translate(54.0,100.0) scale(0.90)""#),
+        "expected fractional pressed pointer transform:\n{pressed}"
+    );
+    assert!(
+        pressed.contains(
+            r##"<circle cx="54.0" cy="100.0" r="4.0" fill="#89b4fa" fill-opacity="0.22" stroke="#89b4fa" stroke-opacity="0.55" stroke-width="1.6"/>"##
+        ),
+        "expected initial ripple circle at progress 0.0:\n{pressed}"
+    );
+
+    let mid_ripple = render_with_overlay(
+        &buf,
+        "ptr-mid",
+        Some(InputOverlay::pointer(4.25, 2.5).with_ripple(0.5)),
+    );
+    assert!(
+        mid_ripple.contains(r#"<circle cx="54.0" cy="100.0" r="14.0""#),
+        "expected expanded ripple radius 14.0 at progress 0.5:\n{mid_ripple}"
+    );
+    assert!(
+        !mid_ripple.contains("scale(0.90)"),
+        "unpressed pointer should omit scale(0.90):\n{mid_ripple}"
+    );
+
+    let done_ripple = render_with_overlay(
+        &buf,
+        "ptr-done",
+        Some(InputOverlay::pointer(4.25, 2.5).with_ripple(1.0)),
+    );
+    assert!(
+        !done_ripple.contains(r#"<circle cx="54.0""#),
+        "completed ripple (progress 1.0) should be omitted:\n{done_ripple}"
+    );
+}
+
+#[test]
 fn overlay_mouse_click_out_of_bounds_is_skipped() {
     let buf = Buffer::empty(Rect::new(0, 0, 10, 4));
     let baseline = render(&buf, "oob-click");
@@ -520,6 +639,19 @@ fn overlay_mouse_click_out_of_bounds_is_skipped() {
         assert_eq!(
             svg, baseline,
             "out-of-bounds click ({col}, {row}) should be skipped"
+        );
+    }
+
+    for (col, row) in [
+        (-0.1, 1.0),
+        (1.0, -0.1),
+        (f64::NAN, 1.0),
+        (1.0, f64::INFINITY),
+    ] {
+        let svg = render_with_overlay(&buf, "oob-click", Some(InputOverlay::pointer(col, row)));
+        assert_eq!(
+            svg, baseline,
+            "invalid pointer ({col}, {row}) should be skipped"
         );
     }
 }

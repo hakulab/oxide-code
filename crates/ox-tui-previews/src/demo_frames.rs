@@ -21,8 +21,8 @@ use ox_tui_svg::InputOverlay;
 use serde_json::json;
 
 use crate::animated::{
-    AnimatedPreview, FrameRecorder, TeammateSeed, TeammateToolCall, apply_teammate_tool_call,
-    spawn_running_teammate,
+    AnimatedPreview, FrameRecorder, SPINNER_FRAME_MS, TeammateSeed, TeammateToolCall,
+    apply_teammate_tool_call, spawn_running_teammate,
 };
 use crate::preview_scenes::{
     CONTEXT_TOKENS_26_PCT, PREVIEW_COLS, PREVIEW_RESUME_NOW_MS, apply_completed_turn, base_app,
@@ -37,6 +37,34 @@ const DEMO_ZOOM: u8 = 4;
 const KEY_POST_MS: u32 = 950;
 const ANIM_KEY_PRE_MS: u32 = 480;
 const ANIM_KEY_POST_MS: u32 = 960;
+const HUD_FADE_IN_OPACITIES: [f32; 3] = [0.25, 0.55, 0.85];
+const HUD_FADE_OUT_OPACITIES: [f32; 3] = [0.85, 0.55, 0.25];
+const HUD_FADE_STEP_MS: u32 = 40;
+const HUD_FADE_TOTAL_MS: u32 = 120;
+const MOUSE_FRAME_MS: u32 = 17;
+const MOUSE_GLIDE_FRAMES: u16 = 25;
+const MOUSE_FADE_IN_FRAMES: u16 = 6;
+const MOUSE_HOVER_MS: u32 = 140;
+const MOUSE_PRESS_MS: u32 = 85;
+const MOUSE_RIPPLE_FRAMES: u16 = 18;
+const MOUSE_SETTLE_FRAMES: u16 = 12;
+const SIDE_CHAT_TOKEN_MS: u32 = 40;
+const SIDE_CHAT_REPLY_CHUNKS: &[&str] = &[
+    "No: ",
+    "`PluginError",
+    "::Timeout` ",
+    "surfaces ",
+    "directly ",
+    "so ",
+    "callers ",
+    "control ",
+    "retries ",
+    "without ",
+    "polluting ",
+    "the ",
+    "main ",
+    "transcript.",
+];
 
 const RESUMED_USER_PROMPT: &str =
     "Investigate hung plugin RPC calls in crates/ox-core/src/plugin.rs.";
@@ -326,14 +354,21 @@ fn record_act_3_tools_diff_and_permission(
     elapsed_ms: &mut u32,
 ) {
     let enter_send = InputOverlay::key("Enter").with_label("Send");
-    recorder.capture_with_overlay(app, 500, &enter_send);
+    capture_overlay_fade(app, recorder, &enter_send, &HUD_FADE_IN_OPACITIES);
+    recorder.capture_with_overlay(app, 500 - HUD_FADE_TOTAL_MS, &enter_send);
 
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Guard @crates/ox-core/src/plugin.rs timeout + run tests".to_owned(),
         Vec::new(),
     );
-    recorder.capture_animated_with_overlay(app, ANIM_KEY_POST_MS, elapsed_ms, &enter_send);
+    recorder.capture_animated_with_overlay(
+        app,
+        ANIM_KEY_POST_MS - HUD_FADE_TOTAL_MS,
+        elapsed_ms,
+        &enter_send,
+    );
+    recorder.capture_animated_overlay_steps(app, elapsed_ms, &enter_send, &HUD_FADE_OUT_OPACITIES);
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "Loading rust skill, patching plugin.rs.".to_owned(),
@@ -805,24 +840,26 @@ fn record_act_5_completion_and_diff_pane(
         "Does Timeout retry on the next call?",
         Some(350),
     );
-    record_key_beat(
-        app,
-        recorder,
-        &InputOverlay::key("Enter").with_label("Ask"),
-        500,
-        |app| {
-            _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-            app.apply_side_chat_event(AgentEvent::TextDelta(
-                "No: `PluginError::Timeout` surfaces directly so callers control retries without polluting the main transcript."
-                    .to_owned(),
-            ));
-            app.apply_side_chat_event(AgentEvent::Done {
-                reason: AgentStopReason::Completed(StopReason::EndTurn),
-                turns: 1,
-                messages: Vec::new(),
-            });
-        },
-    );
+    let ask_enter = InputOverlay::key("Enter").with_label("Ask");
+    capture_overlay_fade(app, recorder, &ask_enter, &HUD_FADE_IN_OPACITIES);
+    recorder.capture_with_overlay(app, 500 - HUD_FADE_TOTAL_MS, &ask_enter);
+    _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    recorder.capture_spinner_ticks_with_overlay(app, 2, SPINNER_FRAME_MS, &ask_enter);
+    recorder.capture_spinner_overlay_steps(app, &ask_enter, &HUD_FADE_OUT_OPACITIES);
+    recorder.capture_spinner_ticks(app, 2, SPINNER_FRAME_MS);
+
+    for (idx, chunk) in SIDE_CHAT_REPLY_CHUNKS.iter().enumerate() {
+        app.apply_side_chat_event(AgentEvent::TextDelta((*chunk).to_owned()));
+        recorder.capture(app, SIDE_CHAT_TOKEN_MS);
+        if (idx + 1) % 3 == 0 {
+            app.tick_spinner();
+        }
+    }
+    app.apply_side_chat_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
     recorder.capture(app, 3_200);
 
     record_key_beat(app, recorder, &esc_close, 450, |app| {
@@ -912,20 +949,26 @@ fn record_act_6_stats_view(app: &mut App, recorder: &mut FrameRecorder) {
     let (col, row) = recorder
         .find_text_center("Context")
         .expect("/stats view must render Context tab");
-    recorder.capture_with_overlay(app, 800, &InputOverlay::click(col, row).with_label("Click"));
-
-    _ = app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    });
-    _ = app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    });
+    record_mouse_click_sequence(
+        app,
+        recorder,
+        (74.0, 16.0),
+        (f64::from(col), f64::from(row)),
+        |app| {
+            _ = app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: col,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+            _ = app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: col,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        },
+    );
     recorder.capture(app, 4_400);
 }
 
@@ -1022,6 +1065,18 @@ fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
     u32::try_from((base + word_onset + jitter).max(46)).expect("clamped delay is positive")
 }
 
+fn capture_overlay_fade(
+    app: &mut App,
+    recorder: &mut FrameRecorder,
+    overlay: &InputOverlay,
+    opacities: &[f32],
+) {
+    for &opacity in opacities {
+        let faded = overlay.clone().with_opacity(opacity);
+        recorder.capture_with_overlay(app, HUD_FADE_STEP_MS, &faded);
+    }
+}
+
 fn record_key_beat(
     app: &mut App,
     recorder: &mut FrameRecorder,
@@ -1029,9 +1084,17 @@ fn record_key_beat(
     pre_ms: u32,
     action: impl FnOnce(&mut App),
 ) {
-    recorder.capture_with_overlay(app, pre_ms, overlay);
+    capture_overlay_fade(app, recorder, overlay, &HUD_FADE_IN_OPACITIES);
+    let hold_pre_ms = pre_ms.saturating_sub(HUD_FADE_TOTAL_MS);
+    if hold_pre_ms > 0 {
+        recorder.capture_with_overlay(app, hold_pre_ms, overlay);
+    }
     action(app);
-    recorder.capture_with_overlay(app, KEY_POST_MS, overlay);
+    let hold_post_ms = KEY_POST_MS.saturating_sub(HUD_FADE_TOTAL_MS);
+    if hold_post_ms > 0 {
+        recorder.capture_with_overlay(app, hold_post_ms, overlay);
+    }
+    capture_overlay_fade(app, recorder, overlay, &HUD_FADE_OUT_OPACITIES);
 }
 
 fn record_animated_key_beat(
@@ -1041,9 +1104,81 @@ fn record_animated_key_beat(
     overlay: &InputOverlay,
     action: impl FnOnce(&mut App),
 ) {
-    recorder.capture_animated_with_overlay(app, ANIM_KEY_PRE_MS, elapsed_ms, overlay);
+    recorder.capture_animated_overlay_steps(app, elapsed_ms, overlay, &HUD_FADE_IN_OPACITIES);
+    let hold_pre_ms = ANIM_KEY_PRE_MS.saturating_sub(HUD_FADE_TOTAL_MS);
+    if hold_pre_ms > 0 {
+        recorder.capture_animated_with_overlay(app, hold_pre_ms, elapsed_ms, overlay);
+    }
     action(app);
-    recorder.capture_animated_with_overlay(app, ANIM_KEY_POST_MS, elapsed_ms, overlay);
+    let hold_post_ms = ANIM_KEY_POST_MS.saturating_sub(HUD_FADE_TOTAL_MS);
+    if hold_post_ms > 0 {
+        recorder.capture_animated_with_overlay(app, hold_post_ms, elapsed_ms, overlay);
+    }
+    recorder.capture_animated_overlay_steps(app, elapsed_ms, overlay, &HUD_FADE_OUT_OPACITIES);
+}
+
+fn record_mouse_click_sequence(
+    app: &mut App,
+    recorder: &mut FrameRecorder,
+    start: (f64, f64),
+    target: (f64, f64),
+    click_action: impl FnOnce(&mut App),
+) {
+    let control = (
+        f64::midpoint(start.0, target.0) + 4.0,
+        f64::midpoint(start.1, target.1) + 3.5,
+    );
+
+    for step in 1..=MOUSE_GLIDE_FRAMES {
+        let t = f64::from(step) / f64::from(MOUSE_GLIDE_FRAMES);
+        let (x, y) = quadratic_bezier(start, control, target, ease_in_out_cubic(t));
+        let opacity = (f32::from(step) / f32::from(MOUSE_FADE_IN_FRAMES)).min(1.0);
+        let overlay = InputOverlay::pointer(x, y).with_opacity(opacity);
+        recorder.capture_with_overlay(app, MOUSE_FRAME_MS, &overlay);
+    }
+
+    let hover = InputOverlay::pointer(target.0, target.1);
+    recorder.capture_with_overlay(app, MOUSE_HOVER_MS, &hover);
+
+    let pressed = hover.with_pressed(true);
+    recorder.capture_with_overlay(app, MOUSE_PRESS_MS, &pressed);
+    click_action(app);
+
+    for step in 0..MOUSE_RIPPLE_FRAMES {
+        let p = f32::from(step) / f32::from(MOUSE_RIPPLE_FRAMES - 1);
+        let progress = 1.0 - (1.0 - p).powi(2);
+        let overlay = InputOverlay::pointer(target.0, target.1).with_ripple(progress);
+        recorder.capture_with_overlay(app, MOUSE_FRAME_MS, &overlay);
+    }
+
+    for step in 1..=MOUSE_SETTLE_FRAMES {
+        let t = f64::from(step) / f64::from(MOUSE_SETTLE_FRAMES);
+        let drift = 1.0 - (1.0 - t).powi(2);
+        let x = drift.mul_add(2.5, target.0);
+        let y = drift.mul_add(1.5, target.1);
+        let opacity = 1.0 - f32::from(step) / f32::from(MOUSE_SETTLE_FRAMES + 1);
+        let overlay = InputOverlay::pointer(x, y).with_opacity(opacity);
+        recorder.capture_with_overlay(app, MOUSE_FRAME_MS, &overlay);
+    }
+}
+
+fn quadratic_bezier(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), t: f64) -> (f64, f64) {
+    let inv = 1.0 - t;
+    let w0 = inv * inv;
+    let w1 = 2.0 * inv * t;
+    let w2 = t * t;
+    (
+        w2.mul_add(p2.0, w1.mul_add(p1.0, w0 * p0.0)),
+        w2.mul_add(p2.1, w1.mul_add(p1.1, w0 * p0.1)),
+    )
+}
+
+fn ease_in_out_cubic(t: f64) -> f64 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
 }
 
 fn file_trigger_candidates() -> Vec<TriggerCandidate> {
