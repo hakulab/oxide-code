@@ -102,7 +102,8 @@ Each live ACP session runs on its own background worker task, and outbound frame
 
   - `mode = "queue"` (default): injects at the next agent loop boundary.
   - `mode = "interrupt"`: cancels the active stream or tool batch and injects immediately.
-  - Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
+
+  Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
 
 ## Private Session Extensions
 

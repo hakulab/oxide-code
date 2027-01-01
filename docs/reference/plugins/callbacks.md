@@ -346,7 +346,7 @@ Enqueues a prompt onto a live or persisted session.
 
   - Omitting `session_id` defaults to the active session when available, and omitting `source` defaults to the calling plugin's name.
   - Blank `prompt` values return `-32602` (`invalid params`).
-  - Returns `accepted: false` with `delivery: "session_not_found"` when no matching session or enqueue handler is available, when the session is archived or missing its working directory, or when `wake_if_idle: false` prevents waking an idle or stopped session (or queuing a busy session with `steer_if_busy: false`).
+  - The host returns `accepted: false` with `delivery: "session_not_found"` when no matching session or enqueue handler is available, when the session is archived or missing its working directory, or when `wake_if_idle: false` prevents waking an idle or stopped session (or queuing a busy session with `steer_if_busy: false`).
 
 Request:
 
