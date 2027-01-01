@@ -46,7 +46,7 @@ flowchart TD
   Policy -->|Allow| Allow
   Policy -->|Deny| Deny(["Deny"])
   Policy -->|Ask| ForcedInteractive("Interactive?")
-  ForcedInteractive -->|No| FailClosed
+  ForcedInteractive -->|No| FailClosed(["Fail closed"])
   ForcedInteractive -->|Yes| ForcedPrompt["Prompt user, uncached"]
   Policy -->|None| Cache("Session permission cache")
   Cache -->|Allow| Allow
@@ -56,7 +56,7 @@ flowchart TD
   Classifier -->|Deny| Deny
   Classifier -->|"None + read-only"| Allow
   Classifier -->|"Ask / mutating"| Interactive("Interactive?")
-  Interactive -->|No| FailClosed(["Fail closed"])
+  Interactive -->|No| FailClosed
   Interactive -->|Yes| Ask["Prompt user"]
   ForcedPrompt -->|Allow| Allow
   ForcedPrompt -->|Deny| Deny
@@ -65,10 +65,26 @@ flowchart TD
 ```
 
 1. **`YOLO` bypass**: In `YOLO` mode, the gate allows the call immediately without running `PermissionRequest` hooks, checking the session cache, or prompting. `PreToolUse` safety hooks still run beforehand.
-2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage, such as `ox-plugin-guard`'s deterministic `[file_edits]` policy, run first. Returning `deny` blocks immediately. Returning `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate. Returning `ask` skips the session cache and Stage 2 and jumps directly to an uncacheable interactive confirmation prompt, or fails closed in headless runs, so a broad session rule cannot bypass protected `ask_paths`.
+
+2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage, such as `ox-plugin-guard`'s deterministic `[file_edits]` policy, run first:
+
+   - `deny` blocks immediately.
+   - `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate.
+   - `ask` skips the session cache and Stage 2 and jumps directly to an uncacheable interactive confirmation prompt (or fails closed in headless runs) so a broad session rule cannot bypass protected `ask_paths`.
+
 3. **Session permission cache**: When the fallback handler maintains an in-memory session cache (such as the interactive TUI or ACP host), a cached `allow` or `deny` from an earlier session choice short-circuits before invoking Stage 2 classifiers.
-4. **Stage 2 (`Classifier`) `PermissionRequest` hooks**: Plugin subscriptions in the `classifier` stage, such as `ox-plugin-guard`'s `PermissionRequest` `[[rules]]` and `[auto_classifier]`, run on a cache miss. Returning `deny` blocks immediately. Returning `allow` permits execution immediately, including unsandboxed `bash` calls in `Auto` mode when the classifier approves the command and its `reason`. Outside `Auto` mode, unsandboxed `bash` still escalates past `allow`. Returning `ask` or no opinion falls through. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request in both stages to prevent self-deadlock.
-5. **Read-only pass-through, interactive prompt, or fail closed**: When no hook decides and no custom handler opts into inspecting every call, tools declared read-only (other than unsandboxed `bash`) are allowed without prompting. Mutating tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit permission requests prompt the user in interactive sessions or fail closed in headless runs.
+
+4. **Stage 2 (`Classifier`) `PermissionRequest` hooks**: Plugin subscriptions in the `classifier` stage, such as `ox-plugin-guard`'s `PermissionRequest` `[[rules]]` and `[auto_classifier]`, run on a cache miss:
+
+   - `deny` blocks immediately.
+   - `allow` permits execution immediately, including unsandboxed `bash` calls in `Auto` mode when the classifier approves the command and its `reason`. Outside `Auto` mode, unsandboxed `bash` still escalates past `allow`.
+   - `ask` or no opinion falls through.
+   - When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request in both stages to prevent self-deadlock.
+
+5. **Read-only pass-through, interactive prompt, or fail closed**:
+
+   - When no hook decides and no custom handler opts into inspecting every call, tools declared read-only (other than unsandboxed `bash`) are allowed without prompting.
+   - Mutating tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit permission requests prompt the user in interactive sessions or fail closed in headless runs.
 
 ## Auto-Mode Classifier Setup
 
@@ -128,7 +144,7 @@ Session permission caching rules:
 
 - **Cacheable keys**: Cacheable prompts display the session rule they will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands).
 - **Sandbox separation**: Sandboxed and unsandboxed `bash` commands use distinct session keys (`bash: <prefix>` vs `bash (unsandboxed): <prefix>`), so approving a sandboxed command never authorizes its unsandboxed equivalent.
-- **Uncacheable requests**: Complex shell syntax (redirections, subshells, variable expansions, or wrappers such as `sudo` and `sh`), non-boolean `sandbox` values, `exit_plan_mode`, and prompts triggered by a Stage 1 `policy` `ask` verdict show only `y` and `n`.
+- **Uncacheable requests**: Complex or indirect shell syntax (see [`cache.rs`][permissions-cache]), non-boolean `sandbox` values, `exit_plan_mode`, and prompts triggered by a Stage 1 `policy` `ask` verdict show only `y` and `n`.
 - **In-memory lifetime**: Session decisions stay in memory only and clear when you switch sessions or exit.
 
 When a prompt opens while you are actively typing, overlay keys are briefly guarded (`keys guarded`) until typing pauses, as described in [Confirmation][keybindings-confirmation].
@@ -160,6 +176,7 @@ When running `ox` alongside OS-level or container sandboxes, treat the host poli
 [Official Plugins]: ../plugins/index.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-guard-file-edits]: ../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits
+[permissions-cache]: ../../../crates/ox-core/src/permissions/cache.rs
 [Plugin Methods]: ../plugins/methods.md
 [Project Trust]: trust.md
 [Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md

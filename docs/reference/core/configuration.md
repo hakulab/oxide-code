@@ -286,37 +286,37 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 
 Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction] for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
 
-| Field                   | Type      | Default  | Description                                                                                                                                                                                                    |
-| ----------------------- | --------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`               | `boolean` | `true`   | Enable threshold-triggered automatic compaction when latest-turn context fill reaches the effective threshold (manual `/compact` remains available when `false`)                                               |
-| `auto_compact_pct`      | `integer` | `80`     | Percentage of the model context window (`0..=100`) that triggers automatic compaction                                                                                                                          |
-| `threshold_tokens`      | `integer` | `400000` | Maximum absolute token threshold for automatic compaction (`0` disables the ceiling)                                                                                                                           |
-| `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                                                                                                                 |
-| `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                                                                                                               |
-| `max_attempts`          | `integer` | `5`      | Maximum attempts per threshold-triggered automatic compaction, including the first (`≥ 1`)                                                                                                                     |
-| `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL)                                                                                       |
-| `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                                                                                                               |
-| `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template (relative paths resolve against `cwd` only in trusted workspaces, while absolute paths always resolve) |
-| `compact_prompt_append` | `string`  | None     | Optional instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`)                                                                                           |
+| Field                   | Type      | Default  | Description                                                                                                                   |
+| ----------------------- | --------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`               | `boolean` | `true`   | Enable automatic compaction at the effective context threshold (manual `/compact` stays available when `false`)               |
+| `auto_compact_pct`      | `integer` | `80`     | Percentage of the model context window (`0..=100`) that triggers automatic compaction                                         |
+| `threshold_tokens`      | `integer` | `400000` | Maximum absolute token threshold for automatic compaction (`0` disables the ceiling)                                          |
+| `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                                |
+| `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                              |
+| `max_attempts`          | `integer` | `5`      | Maximum attempts per threshold-triggered automatic compaction, including the first (`≥ 1`)                                    |
+| `idle_timeout_secs`     | `integer` | None     | Optional idle timeout in seconds for once-per-idle-window auto-compaction in the TUI (`0` disables, set above cache TTL)      |
+| `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                              |
+| `prompt_file`           | `path`    | None     | Summarization prompt file overriding `prompt` and the default template (relative paths resolve against `cwd` only if trusted) |
+| `compact_prompt_append` | `string`  | None     | Instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`)                   |
 
 ### `[sandbox]`
 
 Optional OS-level sandbox policy enforced for `bash` subprocesses (macOS Seatbelt, Linux `bwrap` + Landlock + seccomp) and built-in file tools in `ox-plugin-tools`. Package roots cannot override `[sandbox]`. Run `ox doctor` to inspect the active host backend and effective policy.
 
-| Field                | Type      | Default                                                                   | Description                                                                                                                                                                               |
-| -------------------- | --------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`            | `boolean` | `true`                                                                    | Enable OS-level sandboxing for `bash` subprocesses and pass the resolved policy to `ox-plugin-tools`                                                                                      |
-| `allow_network`      | `boolean` | `true`                                                                    | Permit outbound network access inside sandboxed subprocesses (`false` blocks non-Unix sockets via Seatbelt on macOS and `bwrap` + seccomp on Linux)                                       |
-| `allow_tool_caches`  | `boolean` | `true`                                                                    | Add existing developer cache subdirectories (`XDG_CACHE_HOME`, Cargo registry / git, Go module cache, npm cache, macOS `Library/Caches`) to writable roots                                |
-| `enforce_file_tools` | `boolean` | `true`                                                                    | Enforce `writable_roots`, `read_only_subpaths`, and `deny_read_paths` in built-in `read`, `write`, `edit`, `glob`, and `grep` tools                                                       |
-| `linux_backend`      | `string`  | `"auto"`                                                                  | Linux backend selection: `"auto"` (prefer `bwrap` + Landlock, fall back to Landlock-only), `"landlock"` (disable `bwrap`), or `"bwrap"` (fail closed if `bwrap` is unavailable)           |
-| `writable_paths`     | `path[]`  | `[]`                                                                      | Extra writable paths (absolute, `~/`-prefixed, `$XDG_*_HOME`-prefixed, or relative to `workdir`), appended alongside `workdir`, `/tmp`, `TMPDIR`, and verified Git worktree metadata dirs |
-| `protected_subpaths` | `path[]`  | `[".git/hooks", ".git/config", ".ox"]`                                    | Subpaths kept read-only even when nested inside a writable root (linked Git worktrees also protect `.git`, `gitdir/{hooks,config}`, and `commondir/{hooks,config}`)                       |
-| `deny_read_paths`    | `path[]`  | `["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.netrc", "~/.kube"]` | Sensitive paths blocked from both reads and writes                                                                                                                                        |
+| Field                | Type      | Default                                                                   | Description                                                                                                                                   |
+| -------------------- | --------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `boolean` | `true`                                                                    | Enable OS-level sandboxing for `bash` subprocesses and pass the resolved policy to `ox-plugin-tools`                                          |
+| `allow_network`      | `boolean` | `true`                                                                    | Allow outbound network access in sandboxed subprocesses (`false` blocks non-Unix sockets via Seatbelt or `bwrap` + seccomp)                   |
+| `allow_tool_caches`  | `boolean` | `true`                                                                    | Add existing developer tool caches (see [`sandbox.rs`][sandbox-rs]) to writable roots                                                         |
+| `enforce_file_tools` | `boolean` | `true`                                                                    | Enforce `writable_roots`, `read_only_subpaths`, and `deny_read_paths` in built-in `read`, `write`, `edit`, `glob`, and `grep` tools           |
+| `linux_backend`      | `string`  | `"auto"`                                                                  | Linux backend: `"auto"` (`bwrap` + Landlock, falling back to Landlock), `"landlock"` (no `bwrap`), or `"bwrap"` (fail closed if unavailable)  |
+| `writable_paths`     | `path[]`  | `[]`                                                                      | Extra writable paths appended alongside `workdir`, `/tmp`, `TMPDIR`, and verified Git worktree metadata dirs                                  |
+| `protected_subpaths` | `path[]`  | `[".git/hooks", ".git/config", ".ox"]`                                    | Subpaths kept read-only inside writable roots (linked worktrees also protect `.git`, `gitdir/{hooks,config}`, and `commondir/{hooks,config}`) |
+| `deny_read_paths`    | `path[]`  | `["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.netrc", "~/.kube"]` | Sensitive paths blocked from both reads and writes                                                                                            |
 
 Path expansion rules for `writable_paths`, `protected_subpaths`, and `deny_read_paths`:
 
-- **Prefix expansion**: Leading `~/` expands against `HOME`, and leading `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, and `$XDG_CONFIG_HOME` expand using standard XDG base directory resolution.
+- **Prefix expansion**: Paths may be absolute, relative to `workdir`, or prefixed with `~/` (expanded against `HOME`) or `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, or `$XDG_CONFIG_HOME` (expanded using standard XDG base directory resolution).
 - **Unresolved entries**: Relative XDG environment values are ignored, and entries whose base directory cannot be resolved are skipped.
 - **Linux existence requirement**: Directories listed in `writable_paths` must already exist on disk when the sandbox starts on Linux.
 
@@ -419,6 +419,7 @@ See [Daemon] for routing modes, CI fallback, standalone-only flags, socket prece
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
+[sandbox-rs]: ../../../crates/ox-core/src/config/sandbox.rs
 [Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
 [Sessions]: sessions.md
 [Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md

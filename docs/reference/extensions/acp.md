@@ -92,8 +92,18 @@ To keep `read`, `write`, `edit`, and `bash` executing locally through `ox-plugin
 Each live ACP session runs on its own background worker task, and outbound frames are serialized through a single writer task:
 
 - **Concurrent sessions**: Multiple sessions can execute `session/prompt` turns, await independent `session/request_permission` responses, update modes or config options, and close independently without blocking one another.
-- **Per-session FIFO prompt queueing**: Sending `session/prompt` to a session that already has an active turn queues the prompt in FIFO order and executes it after the active turn completes (including after mid-turn auto-compaction) against the updated conversation history. `session/cancel` cancels both the active turn and all queued prompts on that session, whereas `$/cancel_request` / `$/cancelRequest` cancels only the targeted active or queued request ID.
-- **Mid-turn steering (`_session/steering`)**: `initialize` advertises `agentCapabilities._meta.steering = true`. See [Mid-Stream Steering]. Clients can send `_session/steering` with `{ sessionId, prompt, mode }` while a turn is active, where `prompt` accepts the same string or content-block array as `session/prompt` and `mode` is `"queue"` (default, injected at the next agent loop boundary) or `"interrupt"` (cancels the active stream or tool batch and injects immediately). Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
+
+- **Per-session FIFO prompt queueing**: Sending `session/prompt` to a session with an active turn queues the prompt in FIFO order and runs it after the active turn completes (including after mid-turn auto-compaction) against the updated conversation history:
+
+  - `session/cancel` cancels both the active turn and all queued prompts on that session.
+  - `$/cancel_request` / `$/cancelRequest` cancels only the targeted active or queued request ID.
+
+- **Mid-turn steering (`_session/steering`)**: `initialize` advertises `agentCapabilities._meta.steering = true` (see [Mid-Stream Steering]). Clients can send `_session/steering` with `{ sessionId, prompt, mode }` while a turn is active, where `prompt` accepts the same string or content-block array as `session/prompt`:
+
+  - `mode = "queue"` (default): injects at the next agent loop boundary.
+  - `mode = "interrupt"`: cancels the active stream or tool batch and injects immediately.
+
+  Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
 
 ## Private Session Extensions
 
@@ -131,9 +141,11 @@ Clients can switch modes with `session/set_mode` (`{ sessionId, modeId }`) or up
 
 ## Slash Commands, Skills, and Plugin Commands
 
-Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints). When a plugin restarts, `ox acp` refreshes plugin commands via [`command/list`][Plugin Methods] (falling back to manifest declarations) and re-emits `available_commands_update` across live sessions using that plugin.
+Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints).
 
-Advertised commands include headless built-ins ([`/compact`][Compaction], `/context`, `/doctor`, `/effort`, `/mode`, and `/model`), user-invocable [skills][Skills] (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands such as `/clear`, `/quit`, `/theme`, `/diff`, `/palette`, and `/help` are omitted.
+When a plugin restarts, `ox acp` refreshes plugin commands via [`command/list`][Plugin Methods] (falling back to manifest declarations) and re-emits `available_commands_update` across live sessions using that plugin.
+
+Advertised commands include the headless built-in [commands][Commands] (defined in [`commands.rs`][commands-rs]), user-invocable [skills][Skills] (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands are omitted.
 
 When `session/prompt` begins with a cataloged slash command:
 
@@ -190,7 +202,8 @@ Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbo
 - `cancelled`: cancelled by `session/cancel`, `session/close`, `$/cancel_request`, `$/cancelRequest`, `shutdown`, or client EOF.
 
 [ACP Configuration]: ../core/configuration.md#acp
-[Compaction]: ../core/compaction.md
+[Commands]: ../tui/commands.md#slash-commands
+[commands-rs]: ../../../crates/ox-core/src/commands.rs
 [Configuration]: ../core/configuration.md#modelsname
 [Daemon]: ../core/daemon.md
 [Hooks]: hooks.md

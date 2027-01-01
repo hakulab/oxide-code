@@ -46,7 +46,7 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
 | `theme`  | `object`  | Map of semantic style slots for plugin views                                                                             |
 | `ansi`   | `object`  | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text |
 
-Each [plugin view style slot] accepts optional `fg` and `bg` colors (`#RRGGBB` hex, named ANSI colors including `light_*` and `bright_*` aliases, `"reset"`, or 256-color palette indices `"0"`..`"255"`) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
+Each [plugin view style slot] accepts optional `fg` and `bg` [color values][theme-color-values] and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
 
 ## Statusline ANSI Lines
 
@@ -221,6 +221,7 @@ Before rendering, the host clamps `display` payloads to these limits:
 [Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md
 [Statusline]: ../tui/statusline.md
 [statusline-clickable-regions]: ../tui/statusline.md#clickable-regions
+[theme-color-values]: ../tui/themes.md#color-values
 [Themes]: ../tui/themes.md
 [tool-call]: methods.md#toolcall
 [TUI]: ../tui/tui.md#presets
