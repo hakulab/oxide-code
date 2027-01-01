@@ -15,7 +15,6 @@ use ox_jsonrpc::{Notification as RpcNotification, Request as RpcRequest};
 use ox_sys::sync::lock_unpoisoned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::task::JoinHandle;
 
 pub(crate) use self::elicitation::ELICITATION_RPC_ID_PREFIX;
 pub use self::elicitation::SessionElicitationHandler;
@@ -93,7 +92,7 @@ impl SessionActivityState {
     }
 }
 
-pub(super) struct AttachedClient {
+struct AttachedClient {
     mode: AttachMode,
     writer: OutboundWriter,
     caps: AcpClientCapabilities,
@@ -322,7 +321,6 @@ impl AttachedClientRouter {
         req_id: &str,
         rpc_req: &RpcRequest,
         targets: Vec<(ClientId, OutboundWriter)>,
-        spawn_timeout: impl FnOnce(Duration) -> JoinHandle<()>,
     ) -> bool {
         let (any_written, failed_clients, evicted_clients) =
             broadcast_to_targets(rpc_req, targets, self.drop_on_full).await;
@@ -338,20 +336,19 @@ impl AttachedClientRouter {
                 remove_clients(&mut guard, &evicted_clients);
                 self.apply_detached_policy_transitions(&mut guard)
             };
-            let should_deny = match kind {
-                BroadcastKind::Permission => guard.pending_permissions.reconcile_after_broadcast(
-                    req_id,
-                    any_written,
-                    &failed_clients,
-                    spawn_timeout,
-                ),
-                BroadcastKind::Elicitation => guard.pending_elicitations.reconcile_after_broadcast(
-                    req_id,
-                    any_written,
-                    &failed_clients,
-                    spawn_timeout,
-                ),
-            };
+            let should_deny =
+                match kind {
+                    BroadcastKind::Permission => guard
+                        .pending_permissions
+                        .reconcile_after_broadcast(req_id, any_written, &failed_clients, |dur| {
+                            spawn_permission_timeout(Arc::clone(self), req_id.to_owned(), dur)
+                        }),
+                    BroadcastKind::Elicitation => guard
+                        .pending_elicitations
+                        .reconcile_after_broadcast(req_id, any_written, &failed_clients, |dur| {
+                            spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur)
+                        }),
+                };
             if let Some(should_deny) = should_deny {
                 (denied_perms, cancelled_elicits, false, should_deny)
             } else {
@@ -399,6 +396,47 @@ impl AttachedClientRouter {
     }
 }
 
+async fn send_cancel_notifications(req_id: &str, writers: &[OutboundWriter], drop_on_full: bool) {
+    if writers.is_empty() {
+        return;
+    }
+    let notification =
+        RpcNotification::new(ACP_CANCEL_REQUEST_METHOD, json!({ "requestId": req_id }));
+    let Ok(line) = serde_json::to_string(&notification) else {
+        return;
+    };
+    for writer in writers {
+        if writer.is_closed() {
+            continue;
+        }
+        if drop_on_full {
+            _ = writer.try_send_line(line.clone());
+        } else {
+            _ = writer.send_raw_line(line.clone()).await;
+        }
+    }
+}
+
+fn resolve_detached_transitions(
+    denied_perms: Vec<PermissionPayload>,
+    cancelled_elicits: Vec<ElicitationPayload>,
+) {
+    for payload in denied_perms {
+        payload.pending.respond(PermissionDecision::Deny);
+    }
+    for payload in cancelled_elicits {
+        _ = payload.reply_tx.send(Err(ElicitationError::Cancelled));
+    }
+}
+
+fn remove_clients(guard: &mut RouterState, client_ids: &[ClientId]) {
+    for &cid in client_ids {
+        guard.clients.remove(&cid);
+        guard.pending_permissions.remove_client(cid);
+        guard.pending_elicitations.remove_client(cid);
+    }
+}
+
 async fn broadcast_to_targets(
     rpc_req: &RpcRequest,
     targets: Vec<(ClientId, OutboundWriter)>,
@@ -429,47 +467,6 @@ async fn broadcast_to_targets(
         }
     }
     (any_written, failed_clients, evicted_clients)
-}
-
-fn remove_clients(guard: &mut RouterState, client_ids: &[ClientId]) {
-    for &cid in client_ids {
-        guard.clients.remove(&cid);
-        guard.pending_permissions.remove_client(cid);
-        guard.pending_elicitations.remove_client(cid);
-    }
-}
-
-fn resolve_detached_transitions(
-    denied_perms: Vec<PermissionPayload>,
-    cancelled_elicits: Vec<ElicitationPayload>,
-) {
-    for payload in denied_perms {
-        payload.pending.respond(PermissionDecision::Deny);
-    }
-    for payload in cancelled_elicits {
-        _ = payload.reply_tx.send(Err(ElicitationError::Cancelled));
-    }
-}
-
-async fn send_cancel_notifications(req_id: &str, writers: &[OutboundWriter], drop_on_full: bool) {
-    if writers.is_empty() {
-        return;
-    }
-    let notification =
-        RpcNotification::new(ACP_CANCEL_REQUEST_METHOD, json!({ "requestId": req_id }));
-    let Ok(line) = serde_json::to_string(&notification) else {
-        return;
-    };
-    for writer in writers {
-        if writer.is_closed() {
-            continue;
-        }
-        if drop_on_full {
-            _ = writer.try_send_line(line.clone());
-        } else {
-            _ = writer.send_raw_line(line.clone()).await;
-        }
-    }
 }
 
 #[cfg(test)]

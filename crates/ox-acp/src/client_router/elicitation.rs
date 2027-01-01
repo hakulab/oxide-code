@@ -47,15 +47,6 @@ impl ElicitationKind {
     }
 }
 
-pub(super) fn is_elicitation_eligible(
-    client: &AttachedClient,
-    payload: &ElicitationPayload,
-) -> bool {
-    client.mode == AttachMode::Interactive
-        && !client.writer.is_closed()
-        && payload.mode.is_supported_by(client.caps)
-}
-
 impl AttachedClientRouter {
     /// Broadcasts an `elicitation/create` request to all attached interactive clients supporting
     /// the requested mode, parking with timeout or cancelling if detached.
@@ -123,16 +114,8 @@ impl AttachedClientRouter {
             RegisterOutcome::DeniedDetached(_) => return Err(ElicitationError::Cancelled),
             RegisterOutcome::Parked => {}
             RegisterOutcome::Broadcast(targets) => {
-                let router = Arc::clone(self);
-                let timeout_req_id = req_id.clone();
                 if !self
-                    .broadcast_and_reconcile(
-                        BroadcastKind::Elicitation,
-                        &req_id,
-                        &rpc_req,
-                        targets,
-                        move |dur| spawn_elicitation_timeout(router, timeout_req_id, dur),
-                    )
+                    .broadcast_and_reconcile(BroadcastKind::Elicitation, &req_id, &rpc_req, targets)
                     .await
                 {
                     return Err(ElicitationError::Cancelled);
@@ -254,6 +237,15 @@ impl ElicitationHandler for SessionElicitationHandler {
         }
         self.router.request_elicitation(request, cancel).await
     }
+}
+
+pub(super) fn is_elicitation_eligible(
+    client: &AttachedClient,
+    payload: &ElicitationPayload,
+) -> bool {
+    client.mode == AttachMode::Interactive
+        && !client.writer.is_closed()
+        && payload.mode.is_supported_by(client.caps)
 }
 
 pub(super) fn spawn_elicitation_timeout(

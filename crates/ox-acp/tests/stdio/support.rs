@@ -585,25 +585,34 @@ impl TestHarness {
     where
         F: FnMut(AcpSessionRequest) -> Result<AcpSession> + Send + 'static,
     {
-        Self::spawn_with_limit(AttachmentsConfig::default().max_bytes, factory)
-    }
-
-    pub(super) fn spawn_with_limit<F>(attachment_max_bytes: usize, factory: F) -> Self
-    where
-        F: FnMut(AcpSessionRequest) -> Result<AcpSession> + Send + 'static,
-    {
-        Self::spawn_with_config(SessionHostConfig::stdio(attachment_max_bytes), factory)
+        Self::spawn_with_config(
+            SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes),
+            factory,
+        )
     }
 
     pub(super) fn spawn_with_config<F>(config: SessionHostConfig, factory: F) -> Self
     where
         F: FnMut(AcpSessionRequest) -> Result<AcpSession> + Send + 'static,
     {
+        Self::spawn_with_reader(config, factory, |rx| rx)
+    }
+
+    fn spawn_with_reader<F, R>(
+        config: SessionHostConfig,
+        factory: F,
+        wrap_reader: impl FnOnce(DuplexStream) -> R,
+    ) -> Self
+    where
+        F: FnMut(AcpSessionRequest) -> Result<AcpSession> + Send + 'static,
+        R: AsyncRead + Send + Sync + Unpin + 'static,
+    {
         let (client_tx, server_rx) = duplex(16 * 1024);
         let (server_tx, client_rx) = duplex(16 * 1024);
+        let reader = wrap_reader(server_rx);
         let host = SessionHost::new(config, Arc::new(FnSessionFactory::new(factory)));
         let server_task =
-            tokio::spawn(async move { host.serve_connection(server_rx, server_tx, None).await });
+            tokio::spawn(async move { host.serve_connection(reader, server_tx, None).await });
         Self {
             client_tx: Some(client_tx),
             client_rx: BufReader::new(client_rx),
@@ -639,34 +648,22 @@ impl TestHarness {
         wire: Arc<dyn Wire>,
         default_cwd: PathBuf,
     ) -> (Self, watch::Receiver<usize>) {
-        let (client_tx, server_rx) = duplex(16 * 1024);
-        let (server_tx, client_rx) = duplex(16 * 1024);
         let (bytes_tx, bytes_rx) = watch::channel(0usize);
-        let counting_rx = CountingReader {
-            inner: server_rx,
-            bytes_read: bytes_tx,
-            total: 0,
-        };
-        let config = SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes);
-        let host = SessionHost::new(
-            config,
-            Arc::new(FnSessionFactory::new(move |req| {
+        let harness = Self::spawn_with_reader(
+            SessionHostConfig::stdio(AttachmentsConfig::default().max_bytes),
+            move |req| {
                 Ok(AcpSession::new(make_agent(
                     Arc::clone(&wire),
                     req.cwd.unwrap_or_else(|| default_cwd.clone()),
                 )))
-            })),
-        );
-        let server_task =
-            tokio::spawn(async move { host.serve_connection(counting_rx, server_tx, None).await });
-        (
-            Self {
-                client_tx: Some(client_tx),
-                client_rx: BufReader::new(client_rx),
-                server_task,
             },
-            bytes_rx,
-        )
+            |inner| CountingReader {
+                inner,
+                bytes_read: bytes_tx,
+                total: 0,
+            },
+        );
+        (harness, bytes_rx)
     }
 
     pub(super) async fn send(&mut self, value: &Value) -> Result<()> {

@@ -505,7 +505,7 @@ async fn resource_link_enforces_configured_attachment_max_bytes() -> Result<()> 
 
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn("unreachable")]));
     let default_cwd = dir.path().to_path_buf();
-    let mut harness = TestHarness::spawn_with_limit(4, move |req| {
+    let mut harness = TestHarness::spawn_with_config(SessionHostConfig::stdio(4), move |req| {
         Ok(AcpSession::new(make_agent(
             Arc::clone(&wire),
             req.cwd.unwrap_or_else(|| default_cwd.clone()),

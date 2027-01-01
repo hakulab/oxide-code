@@ -17,38 +17,19 @@ pub(super) enum RegisterOutcome<T> {
     DeniedDetached(T),
 }
 
-pub(super) struct PendingBroadcastEntry<T> {
-    payload: Option<T>,
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct PendingBroadcastEntry<T> {
+    payload: T,
     request: RpcRequest,
     delivered_to: HashSet<ClientId>,
-    timeout_task: Option<JoinHandle<()>>,
-}
-
-impl<T> PendingBroadcastEntry<T> {
-    fn payload(&self) -> &T {
-        self.payload
-            .as_ref()
-            .expect("pending broadcast entry payload present")
-    }
-
-    fn take_payload(mut self) -> T {
-        self.cancel_timeout();
-        self.payload
-            .take()
-            .expect("pending broadcast entry payload present")
-    }
-
-    fn cancel_timeout(&mut self) {
-        if let Some(handle) = self.timeout_task.take() {
-            handle.abort();
-        }
-    }
-}
-
-impl<T> Drop for PendingBroadcastEntry<T> {
-    fn drop(&mut self) {
-        self.cancel_timeout();
-    }
+    timeout_task: Option<AbortOnDrop>,
 }
 
 pub(super) struct PendingBroadcastMap<T> {
@@ -97,11 +78,14 @@ impl<T> PendingBroadcastMap<T> {
             return match self.detached_policy {
                 DetachedPermissionPolicy::Deny => RegisterOutcome::DeniedDetached(payload),
                 DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                    let timeout_task = timeout.filter(|d| !d.is_zero()).map(spawn_timeout);
+                    let timeout_task = timeout
+                        .filter(|d| !d.is_zero())
+                        .map(spawn_timeout)
+                        .map(AbortOnDrop);
                     self.entries.insert(
                         req_id,
                         PendingBroadcastEntry {
-                            payload: Some(payload),
+                            payload,
                             request,
                             delivered_to: HashSet::new(),
                             timeout_task,
@@ -116,7 +100,7 @@ impl<T> PendingBroadcastMap<T> {
         self.entries.insert(
             req_id,
             PendingBroadcastEntry {
-                payload: Some(payload),
+                payload,
                 request,
                 delivered_to,
                 timeout_task: None,
@@ -134,8 +118,8 @@ impl<T> PendingBroadcastMap<T> {
         cancel_ids: &mut Vec<String>,
     ) {
         for (req_id, entry) in &mut self.entries {
-            if is_eligible(client, entry.payload()) {
-                entry.cancel_timeout();
+            if is_eligible(client, &entry.payload) {
+                entry.timeout_task = None;
                 if entry.delivered_to.insert(client_id) {
                     to_send.push(entry.request.clone());
                 }
@@ -163,7 +147,7 @@ impl<T> PendingBroadcastMap<T> {
             DetachedPermissionPolicy::Deny => true,
             DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
                 if entry.timeout_task.is_none() {
-                    entry.timeout_task = Some(spawn_timeout(dur));
+                    entry.timeout_task = Some(AbortOnDrop(spawn_timeout(dur)));
                 }
                 false
             }
@@ -195,7 +179,7 @@ impl<T> PendingBroadcastMap<T> {
             .filter(|&&cid| cid != responding_client)
             .filter_map(|cid| clients.get(cid).map(|c| c.writer.clone()))
             .collect();
-        Some((entry.take_payload(), cancel_targets))
+        Some((entry.payload, cancel_targets))
     }
 
     pub(super) fn drain_matching(
@@ -207,7 +191,7 @@ impl<T> PendingBroadcastMap<T> {
         let ids: Vec<String> = self
             .entries
             .iter()
-            .filter(|(id, entry)| predicate(id, entry.payload()))
+            .filter(|(id, entry)| predicate(id, &entry.payload))
             .map(|(id, _)| id.clone())
             .collect();
         let mut out = Vec::with_capacity(ids.len());
@@ -222,7 +206,7 @@ impl<T> PendingBroadcastMap<T> {
                 } else {
                     Vec::new()
                 };
-                out.push((id, entry.take_payload(), cancel_targets));
+                out.push((id, entry.payload, cancel_targets));
             }
         }
         out
@@ -238,7 +222,7 @@ impl<T> PendingBroadcastMap<T> {
         for (req_id, entry) in &mut self.entries {
             if clients
                 .values()
-                .any(|client| is_eligible(client, entry.payload()))
+                .any(|client| is_eligible(client, &entry.payload))
             {
                 continue;
             }
@@ -250,7 +234,7 @@ impl<T> PendingBroadcastMap<T> {
                     if let Some(dur) = timeout.filter(|d| !d.is_zero())
                         && entry.timeout_task.is_none()
                     {
-                        entry.timeout_task = Some(spawn_timeout(req_id.clone(), dur));
+                        entry.timeout_task = Some(AbortOnDrop(spawn_timeout(req_id.clone(), dur)));
                     }
                 }
             }
@@ -258,7 +242,7 @@ impl<T> PendingBroadcastMap<T> {
         let mut removed = Vec::with_capacity(ids_to_remove.len());
         for req_id in ids_to_remove {
             if let Some(entry) = self.entries.remove(&req_id) {
-                removed.push(entry.take_payload());
+                removed.push(entry.payload);
             }
         }
         removed

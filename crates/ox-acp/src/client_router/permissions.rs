@@ -20,7 +20,6 @@ use crate::event_bus::ClientId;
 use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
 use crate::session_worker::{PermissionOption, permission_options_for};
 use crate::updates::extract_tool_locations;
-use crate::writer::OutboundWriter;
 
 /// Prefix applied to all server-originated permission request IDs.
 pub(crate) const PERMISSION_RPC_ID_PREFIX: &str = "ox-perm-";
@@ -31,18 +30,14 @@ pub(super) struct PermissionPayload {
     session_scoped: bool,
 }
 
-pub(super) fn is_permission_eligible(client: &AttachedClient, _: &PermissionPayload) -> bool {
-    client.mode == AttachMode::Interactive && !client.writer.is_closed()
-}
-
 impl AttachedClientRouter {
     /// Broadcasts a tool permission request to all attached interactive clients, or parks or denies
     /// according to [`DetachedPermissionPolicy`](super::DetachedPermissionPolicy) when zero
     /// interactive clients are attached.
     ///
     /// Returns `Ok(Some(req_id))` when the request is registered and awaiting a response,
-    /// `Ok(None)` when resolved immediately (cancelled, cached, or denied while detached), or
-    /// `Err(())` when all single-connection writers are closed in `Deny` mode.
+    /// `Ok(None)` when resolved immediately (cancelled or cached), or `Err(())` when denied while
+    /// detached or when all writers fail in `Deny` mode.
     pub async fn request_permission(
         self: &Arc<Self>,
         pending: PendingAcpPermission,
@@ -128,28 +123,12 @@ impl AttachedClientRouter {
             }
             RegisterOutcome::Parked => Ok(Some(req_id)),
             RegisterOutcome::Broadcast(targets) => {
-                self.broadcast_permission_request(req_id, rpc_req, targets)
-                    .await
+                let pending = self
+                    .broadcast_and_reconcile(BroadcastKind::Permission, &req_id, &rpc_req, targets)
+                    .await;
+                pending.then_some(Some(req_id)).ok_or(())
             }
         }
-    }
-
-    async fn broadcast_permission_request(
-        self: &Arc<Self>,
-        req_id: String,
-        rpc_req: RpcRequest,
-        targets: Vec<(ClientId, OutboundWriter)>,
-    ) -> Result<Option<String>, ()> {
-        let pending = self
-            .broadcast_and_reconcile(
-                BroadcastKind::Permission,
-                &req_id,
-                &rpc_req,
-                targets,
-                |dur| spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur),
-            )
-            .await;
-        pending.then_some(Some(req_id)).ok_or(())
     }
 
     /// Resolves a pending permission from `responding_client` if still open, sending
@@ -224,6 +203,10 @@ impl AttachedClientRouter {
             send_cancel_notifications(&id, &cancel_targets, self.drop_on_full).await;
         }
     }
+}
+
+pub(super) fn is_permission_eligible(client: &AttachedClient, _: &PermissionPayload) -> bool {
+    client.mode == AttachMode::Interactive && !client.writer.is_closed()
 }
 
 pub(super) fn spawn_permission_timeout(
