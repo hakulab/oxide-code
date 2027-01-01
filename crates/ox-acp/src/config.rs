@@ -461,11 +461,8 @@ fn apply_model_option(
             other => crate::internal_error(other),
         })?;
     let next_active_key = Some(target.to_owned());
-    let catalog_model = resolver.catalog_model_for(Some(target), &switched.model);
     resolver.set_default_target_with_key(switched.clone(), next_active_key.clone());
-    session
-        .agent_mut()
-        .apply_model_target(&switched, catalog_model);
+    session.agent_mut().apply_model_target(&switched);
     session.set_active_model_key(next_active_key.clone());
     let next_provider = resolver
         .models()

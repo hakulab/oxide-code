@@ -752,7 +752,7 @@ async fn apply_model_target_and_set_reasoning_effort_update_subsequent_turns() {
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&target, None);
+    agent.apply_model_target(&target);
 
     assert_eq!(agent.config().model, crate::test_support::TEST_MODEL_ALT);
     assert_eq!(agent.config().provider.as_deref(), Some("anthropic"));
@@ -858,10 +858,10 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
-        catalog_model: None,
+        catalog_model: Some(vision_model),
         resolution: crate::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&vision_target, Some(&vision_model));
+    agent.apply_model_target(&vision_target);
 
     let allowed: Vec<AgentEvent> = agent
         .run(vec![image_msg.clone()], RunOptions::default())
@@ -871,9 +871,10 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
 
     let uncataloged_target = crate::subagent::ResolvedModelTarget {
         model: "custom-uncataloged".to_owned(),
+        catalog_model: None,
         ..vision_target.clone()
     };
-    agent.apply_model_target(&uncataloged_target, None);
+    agent.apply_model_target(&uncataloged_target);
     assert!(agent.attachment_resolver().is_none());
 
     let passthrough: Vec<AgentEvent> = agent
@@ -884,9 +885,10 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
 
     let restored_target = crate::subagent::ResolvedModelTarget {
         model: TEST_MODEL.to_owned(),
+        catalog_model: Some(text_only),
         ..vision_target
     };
-    agent.apply_model_target(&restored_target, Some(&text_only));
+    agent.apply_model_target(&restored_target);
     assert_eq!(
         agent.attachment_resolver().map(|r| r.model().id.as_str()),
         Some(TEST_MODEL)
@@ -943,7 +945,7 @@ async fn apply_model_target_enforces_error_attachment_policy_without_catalog_mod
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&uncataloged_target, None);
+    agent.apply_model_target(&uncataloged_target);
     assert!(
         agent.attachment_resolver().is_some(),
         "policy = error must keep an attachment resolver after switching to an uncataloged model"
@@ -1005,7 +1007,7 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
         catalog_model: None,
         resolution: crate::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&uncataloged, None);
+    agent.apply_model_target(&uncataloged);
     assert!(agent.attachment_resolver().is_none());
 
     agent.set_plugins(Some(plugins_2));
@@ -1014,9 +1016,10 @@ async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_mod
 
     let cataloged = crate::subagent::ResolvedModelTarget {
         model: TEST_MODEL.to_owned(),
+        catalog_model: Some(text_only_model()),
         ..uncataloged
     };
-    agent.apply_model_target(&cataloged, Some(&text_only_model()));
+    agent.apply_model_target(&cataloged);
 
     let events: Vec<AgentEvent> = agent
         .run(vec![pdf_user_message()], RunOptions::default())

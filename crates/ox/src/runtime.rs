@@ -368,13 +368,12 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         })
         .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
-    let catalog_entry = catalog.get(&model);
     let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
         active_profile
             .as_ref()
             .and_then(|active| active.profile.reasoning_effort)
     });
-    let reasoning_effort = catalog.clamp_reasoning_effort(&model, requested_effort);
+    let metadata = catalog.resolve_metadata_for_id(&model, requested_effort);
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -396,12 +395,12 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
                 retry_base_delay_ms: None,
             },
             wire_model: model,
-            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            pricing: catalog_entry.and_then(|entry| entry.pricing),
-            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
-            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
-            reasoning_effort,
-            catalog_model: catalog_entry.cloned(),
+            display_name: metadata.display_name,
+            pricing: metadata.pricing,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            catalog_model: metadata.catalog_model,
         },
         active_profile,
         extensions,
@@ -496,28 +495,12 @@ fn resolve_runtime_from_config(
         .clone();
     apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
 
-    let catalog_entry = catalog.resolve_for_config(model_cfg);
-    let max_output_tokens = model_cfg
-        .max_output_tokens
-        .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
-    let context_window = model_cfg
-        .context_window
-        .map(u64::from)
-        .or_else(|| catalog_entry.map(|entry| u64::from(entry.context_window)));
-    let pricing = model_cfg
-        .pricing
-        .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
-    let requested_effort = lookup
-        .reasoning_effort_arg
-        .or_else(|| {
-            active_profile
-                .as_ref()
-                .and_then(|active| active.profile.reasoning_effort)
-        })
-        .or(model_cfg.reasoning_effort);
-    let reasoning_effort = requested_effort.and_then(|effort| {
-        catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
+    let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
+        active_profile
+            .as_ref()
+            .and_then(|active| active.profile.reasoning_effort)
     });
+    let metadata = catalog.resolve_metadata_for_config(model_cfg, requested_effort);
     let wire_model = model_cfg.model.clone();
 
     Ok(ResolvedRuntime {
@@ -525,12 +508,12 @@ fn resolve_runtime_from_config(
             config_key: Some(model_key.to_owned()),
             provider: provider_cfg,
             wire_model,
-            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            pricing,
-            context_window,
-            max_output_tokens,
-            reasoning_effort,
-            catalog_model: catalog_entry.cloned(),
+            display_name: metadata.display_name,
+            pricing: metadata.pricing,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            catalog_model: metadata.catalog_model,
         },
         active_profile,
         extensions,

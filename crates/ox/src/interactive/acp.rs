@@ -496,31 +496,21 @@ impl AcpSessionBuilder<'_> {
             .config_key
             .as_deref()
             .and_then(|key| self.ws.runtime.subagent.models.get(key));
-        let catalog_entry = match model_cfg {
-            Some(cfg) => catalog.resolve_for_config(cfg),
-            None => catalog.get(&self.ws.runtime.model.wire_model),
+        let metadata = match model_cfg {
+            Some(cfg) => catalog.resolve_metadata_for_config(cfg, reasoning_effort),
+            None => {
+                catalog.resolve_metadata_for_id(&self.ws.runtime.model.wire_model, reasoning_effort)
+            }
         };
 
         let (display_name, pricing, context_window, max_output_tokens, catalog_model) =
-            if let Some(entry) = catalog_entry {
+            if metadata.catalog_model.is_some() || self.ws.runtime.model.catalog_model.is_some() {
                 (
-                    Some(entry.display_name().to_owned()),
-                    model_cfg.and_then(|cfg| cfg.pricing).or(entry.pricing),
-                    model_cfg
-                        .and_then(|cfg| cfg.context_window.map(u64::from))
-                        .or(Some(u64::from(entry.context_window))),
-                    model_cfg
-                        .and_then(|cfg| cfg.max_output_tokens)
-                        .or(Some(entry.max_output_tokens)),
-                    Some(entry.clone()),
-                )
-            } else if self.ws.runtime.model.catalog_model.is_some() {
-                (
-                    None,
-                    model_cfg.and_then(|cfg| cfg.pricing),
-                    model_cfg.and_then(|cfg| cfg.context_window.map(u64::from)),
-                    model_cfg.and_then(|cfg| cfg.max_output_tokens),
-                    None,
+                    metadata.display_name,
+                    metadata.pricing,
+                    metadata.context_window,
+                    metadata.max_output_tokens,
+                    metadata.catalog_model,
                 )
             } else {
                 (

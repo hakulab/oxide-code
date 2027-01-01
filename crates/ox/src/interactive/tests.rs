@@ -1786,10 +1786,10 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
-        catalog_model: None,
+        catalog_model: Some(model_b),
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&target_b, Some(&model_b));
+    agent.apply_model_target(&target_b);
 
     let skills = Arc::new(ox_core::skills::SkillRegistry::new());
     let host_callback = Arc::new(WorkspaceHostCallback::new(
@@ -1842,9 +1842,10 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
 
     let custom_target = ox_core::subagent::ResolvedModelTarget {
         model: "custom-uncataloged".to_owned(),
+        catalog_model: None,
         ..target_b
     };
-    agent.apply_model_target(&custom_target, None);
+    agent.apply_model_target(&custom_target);
     ws.rebuild_agent_plugins(
         &mut agent,
         &[],
@@ -1969,7 +1970,7 @@ async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire(
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
-    agent.apply_model_target(&target_b, None);
+    agent.apply_model_target(&target_b);
 
     let after_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
     let inherited = after_switch
@@ -2217,7 +2218,7 @@ async fn build_chat_agent_attaches_model_resolver_and_keeps_config_toml_read_onl
     let switched = resolver
         .resolve(None, Some("smart"), None)
         .expect("cross-provider model switch should resolve");
-    agent.apply_model_target(&switched, resolver.catalog().get(&switched.model));
+    agent.apply_model_target(&switched);
     app.apply_model_switch(&switched, Some("smart".to_owned()));
     agent.set_reasoning_effort(Some(ReasoningEffort::Low));
     app.set_reasoning_effort(Some(ReasoningEffort::Low));

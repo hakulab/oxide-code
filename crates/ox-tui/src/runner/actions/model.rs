@@ -103,9 +103,8 @@ pub(in crate::runner) fn switch_agent_model(
         .models()
         .contains_key(target)
         .then(|| target.to_owned());
-    let catalog_model = resolver.catalog_model_for(active_model_key.as_deref(), &switched.model);
     resolver.set_default_target_with_key(switched.clone(), active_model_key.clone());
-    agent.apply_model_target(&switched, catalog_model);
+    agent.apply_model_target(&switched);
     Ok(ModelSwitchOutcome {
         target: switched,
         active_model_key,
