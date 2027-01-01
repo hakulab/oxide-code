@@ -37,8 +37,11 @@ pub(super) fn session_new_params(cwd: &str, untrusted: bool) -> Value {
     params
 }
 
-pub(super) fn session_load_params(session_id: &str, cwd: &str, untrusted: bool) -> Value {
-    let mut params = json!({ "sessionId": session_id, "cwd": cwd });
+pub(super) fn session_load_params(session_id: &str, cwd: Option<&str>, untrusted: bool) -> Value {
+    let mut params = json!({ "sessionId": session_id });
+    if let Some(cwd) = cwd {
+        params["cwd"] = Value::String(cwd.to_owned());
+    }
     if untrusted {
         params["untrusted"] = Value::Bool(true);
     }
@@ -73,11 +76,12 @@ pub(super) async fn perform_startup_session(
             ));
         }
         DaemonSessionStartup::Resume(session_id) => {
-            attach_or_load_into(client, &session_id, cwd_str, untrusted, &mut state).await?;
+            attach_or_load_into(client, &session_id, None, untrusted, &mut state).await?;
         }
         DaemonSessionStartup::Continue => {
             if let Some(latest_id) = latest_session_id(client, cwd_str).await? {
-                attach_or_load_into(client, &latest_id, cwd_str, untrusted, &mut state).await?;
+                attach_or_load_into(client, &latest_id, Some(cwd_str), untrusted, &mut state)
+                    .await?;
             } else {
                 create_new_daemon_session(client, cwd_str, untrusted, &mut state).await?;
             }
@@ -217,11 +221,11 @@ async fn create_new_daemon_session(
 async fn attach_or_load_into(
     client: &mut DaemonClient,
     session_id: &str,
-    cwd_str: &str,
+    cwd: Option<&str>,
     untrusted: bool,
     state: &mut StartupSessionState,
 ) -> Result<()> {
-    let attached = try_attach_or_load(client, session_id, cwd_str, untrusted).await?;
+    let attached = try_attach_or_load(client, session_id, cwd, untrusted).await?;
     state.session_id = Some(session_id.to_owned());
     state.replay = StartupReplay::Expected {
         replayed_from_snapshot: attached.replayed_from_snapshot,
@@ -240,7 +244,7 @@ struct AttachOrLoadOutcome {
 async fn try_attach_or_load(
     client: &mut DaemonClient,
     session_id: &str,
-    cwd: &str,
+    cwd: Option<&str>,
     untrusted: bool,
 ) -> Result<AttachOrLoadOutcome> {
     if !untrusted

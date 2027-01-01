@@ -275,11 +275,10 @@ impl DaemonPump {
             PendingRpcKind::SwitchAttach {
                 old_session_id,
                 new_session_id,
-                cwd,
                 reply_tx,
             } => {
                 return self
-                    .resp_switch_attach(old_session_id, new_session_id, cwd, reply_tx, resp)
+                    .resp_switch_attach(old_session_id, new_session_id, reply_tx, resp)
                     .await;
             }
             PendingRpcKind::SwitchLoad {
@@ -433,7 +432,6 @@ impl DaemonPump {
         &mut self,
         old_session_id: Option<String>,
         new_session_id: String,
-        cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
         resp: RpcResponse,
     ) -> bool {
@@ -472,7 +470,7 @@ impl DaemonPump {
             _ = reply_tx.send(Ok(()));
             true
         } else {
-            self.send_switch_load(old_session_id, new_session_id, &cwd, reply_tx)
+            self.send_switch_load(old_session_id, new_session_id, reply_tx)
                 .await
         }
     }

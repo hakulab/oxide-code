@@ -66,7 +66,6 @@ enum PendingRpcKind {
     SwitchAttach {
         old_session_id: Option<String>,
         new_session_id: String,
-        cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     },
     SwitchLoad {
@@ -298,13 +297,12 @@ impl DaemonPump {
         &mut self,
         old_session_id: Option<String>,
         new_session_id: String,
-        cwd: &str,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     ) -> bool {
         self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
         self.send_rpc_or_disconnect(
             "session/load",
-            session_load_params(&new_session_id, cwd, self.untrusted),
+            session_load_params(&new_session_id, None, self.untrusted),
             PendingRpcKind::SwitchLoad {
                 old_session_id,
                 new_session_id,

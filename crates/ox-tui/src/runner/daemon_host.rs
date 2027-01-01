@@ -266,7 +266,6 @@ pub(super) enum DaemonCommand {
     SwitchSession {
         old_session_id: Option<String>,
         new_session_id: String,
-        cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     },
     DetachSession {
@@ -981,7 +980,6 @@ where
                 .send(DaemonCommand::SwitchSession {
                     old_session_id,
                     new_session_id: session_id.to_owned(),
-                    cwd: self.cwd.display().to_string(),
                     reply_tx,
                 })
                 .map_err(|_| anyhow!("daemon connection closed"))?;

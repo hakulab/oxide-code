@@ -98,10 +98,9 @@ impl DaemonPump {
             DaemonCommand::SwitchSession {
                 old_session_id,
                 new_session_id,
-                cwd,
                 reply_tx,
             } => {
-                self.cmd_switch_session(old_session_id, new_session_id, cwd, reply_tx)
+                self.cmd_switch_session(old_session_id, new_session_id, reply_tx)
                     .await
             }
             DaemonCommand::DetachSession { session_id } => {
@@ -403,13 +402,12 @@ impl DaemonPump {
         &mut self,
         old_session_id: Option<String>,
         new_session_id: String,
-        cwd: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     ) -> bool {
         let detach_after_switch = old_session_id.filter(|old_id| old_id != &new_session_id);
         if self.untrusted {
             return self
-                .send_switch_load(detach_after_switch, new_session_id, &cwd, reply_tx)
+                .send_switch_load(detach_after_switch, new_session_id, reply_tx)
                 .await;
         }
         self.pending_switch_session = Some((new_session_id.clone(), Vec::new()));
@@ -429,7 +427,6 @@ impl DaemonPump {
             PendingRpcKind::SwitchAttach {
                 old_session_id: detach_after_switch,
                 new_session_id,
-                cwd,
                 reply_tx,
             },
         )

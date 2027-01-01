@@ -1318,6 +1318,10 @@ async fn untrusted_option_propagates_to_runtime_fork_side_switch_and_clear_turn(
         .map(|(_, p)| p)
         .expect("expected session/load on switch_session");
     assert_eq!(load_call.get("untrusted"), Some(&json!(true)));
+    assert!(
+        load_call.get("cwd").is_none(),
+        "switch_session session/load must omit cwd so cross-directory live sessions attach cleanly: {load_call}"
+    );
 }
 
 fn spawn_model_switch_daemon() -> MockDaemon {
