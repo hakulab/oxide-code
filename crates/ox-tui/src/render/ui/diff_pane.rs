@@ -1,5 +1,7 @@
 //! Rendering for the `/diff` git inspector pane.
 
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -13,9 +15,7 @@ use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_s
 use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{
-    WrapOptions, truncate_left_to_width, truncate_to_width, wrap_lines, wrap_owned_line,
-};
+use crate::render::wrapping::{truncate_left_to_width, truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme, fg_only};
 
@@ -86,6 +86,7 @@ pub(super) fn render_diff_pane(
     if inner.height == 1 {
         render_diff_header(view, ctx, pane.focused, frame, inner, hits);
         _ = diff.scroll.record_viewport(0, 0);
+        _ = diff.record_horizontal_bounds(0);
         return;
     }
 
@@ -101,7 +102,7 @@ pub(super) fn render_diff_pane(
     if let Some(mid_div) = slots.mid_div {
         render_divider(chrome.border_style, chrome.ascii, None, frame, mid_div);
     }
-    render_diff_body(view.diff, ctx.theme, frame, slots.body);
+    render_diff_body(view.diff, ctx.theme, chrome.ascii, frame, slots.body);
     if let Some(bottom_div) = slots.bottom_div {
         render_divider(chrome.border_style, chrome.ascii, None, frame, bottom_div);
     }
@@ -319,13 +320,60 @@ fn format_file_row(
     Line::from(spans)
 }
 
-fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area: Rect) {
+fn render_diff_body(
+    diff: &DiffPaneState,
+    theme: &Theme,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
     if area.width == 0 || area.height == 0 {
         _ = diff.scroll.record_viewport(0, 0);
+        _ = diff.record_horizontal_bounds(0);
         return;
     }
 
     let width = usize::from(area.width);
+    if diff.error.is_none()
+        && let Some(snapshot) = diff.snapshot.as_ref()
+        && let Some(file) = diff.selected_diff_file()
+        && !file.patch.is_empty()
+    {
+        let sanitized: Vec<Cow<'_, str>> =
+            file.patch.lines().map(crate::sanitize_body_line).collect();
+        let max_line_w = sanitized.iter().map(|line| line.width()).max().unwrap_or(0);
+        let max_scroll_x = u16::try_from(max_line_w.saturating_sub(width)).unwrap_or(u16::MAX);
+        let effective_scroll_x = usize::from(diff.record_horizontal_bounds(max_scroll_x));
+
+        let total_rows = sanitized.len() + usize::from(snapshot.truncated);
+        let viewport_rows = usize::from(area.height);
+        let max_scroll =
+            u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
+        let effective_scroll = usize::from(diff.scroll.record_viewport(area.height, max_scroll));
+        let end = effective_scroll
+            .saturating_add(viewport_rows)
+            .min(total_rows);
+
+        let mut visible = Vec::with_capacity(end.saturating_sub(effective_scroll));
+        for row in effective_scroll..end {
+            if let Some(clean) = sanitized.get(row) {
+                visible.push(format_diff_line(
+                    clean,
+                    width,
+                    effective_scroll_x,
+                    theme,
+                    ascii,
+                ));
+            } else {
+                let msg = truncate_to_width("(diff output truncated)", width, ascii);
+                visible.push(Line::from(Span::styled(msg, theme.chrome.muted)));
+            }
+        }
+        frame.render_widget(Paragraph::new(visible), area);
+        return;
+    }
+
+    _ = diff.record_horizontal_bounds(0);
     let wrapped: Vec<Line<'static>> = if let Some(err) = diff.error.as_deref() {
         let clean = crate::sanitize_body_line(err).into_owned();
         wrap_lines(
@@ -345,29 +393,14 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
                 &[Line::from(Span::styled(empty_msg, theme.chrome.muted))],
                 width,
             )
-        } else if let Some(file) = diff.selected_diff_file() {
-            if file.patch.is_empty() {
-                wrap_lines(
-                    &[Line::from(Span::styled(
-                        "Binary file or no textual diff",
-                        theme.chrome.muted,
-                    ))],
-                    width,
-                )
-            } else {
-                let mut lines: Vec<Line<'static>> = file
-                    .patch
-                    .lines()
-                    .flat_map(|line| wrap_diff_line(line, width, theme))
-                    .collect();
-                if snapshot.truncated {
-                    lines.extend(wrap_owned_line(
-                        Line::from(Span::styled("(diff output truncated)", theme.chrome.muted)),
-                        &WrapOptions::new(width),
-                    ));
-                }
-                lines
-            }
+        } else if diff.selected_diff_file().is_some() {
+            wrap_lines(
+                &[Line::from(Span::styled(
+                    "Binary file or no textual diff",
+                    theme.chrome.muted,
+                ))],
+                width,
+            )
         } else {
             Vec::new()
         }
@@ -395,12 +428,13 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
 fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {
     let ascii = view.config.glyphs.is_ascii();
     let nav = nav_horizontal_key(ascii);
-    let file_hint = format!("{nav} file");
+    let pan_hint = format!("{nav} pan");
     let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
     let items = [
-        HintItem::new(&file_hint, 0),
+        HintItem::new("[/] file", 0),
         HintItem::new("Tab scope", 3),
-        HintItem::new("r refresh", 4),
+        HintItem::new(&pan_hint, 4),
+        HintItem::new("r refresh", 5),
         HintItem::new(esc_hint, 1),
         HintItem::new("q close", 2),
     ];
@@ -414,40 +448,96 @@ fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Fr
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn wrap_diff_line(line: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let clean = crate::sanitize_body_line(line);
-    if clean.starts_with("@@") {
-        let styled = Line::from(Span::styled(clean.into_owned(), theme.markdown.bullet));
-        return wrap_owned_line(styled, &WrapOptions::new(width));
-    }
-    if clean.starts_with('\\') {
-        let styled = Line::from(Span::styled(clean.into_owned(), theme.chrome.muted));
-        return wrap_owned_line(styled, &WrapOptions::new(width));
+fn format_diff_line(
+    clean: &str,
+    width: usize,
+    scroll_x: usize,
+    theme: &Theme,
+    ascii: bool,
+) -> Line<'static> {
+    if width == 0 {
+        return Line::default();
     }
 
-    let sigil_and_style = match clean.as_bytes().first() {
-        Some(b'+') => Some(("+", theme.diff.added)),
-        Some(b'-') => Some(("-", theme.diff.removed)),
-        Some(b' ') => Some((" ", theme.tool.body)),
-        _ => None,
+    let style = if clean.starts_with("@@") {
+        theme.markdown.bullet
+    } else if clean.starts_with('\\') {
+        theme.chrome.muted
+    } else {
+        match clean.as_bytes().first() {
+            Some(b'+') => theme.diff.added,
+            Some(b'-') => theme.diff.removed,
+            _ => theme.tool.body,
+        }
     };
+    let indicator_style = style
+        .bg
+        .map_or(theme.chrome.muted, |bg| theme.chrome.muted.bg(bg));
 
-    // Require > 2 columns so a 1-col sigil indent still leaves room for 2-column CJK characters.
-    if let Some((sigil, style)) = sigil_and_style
-        && width > 2
-    {
-        let body = Line::from(Span::styled(clean[1..].to_owned(), style));
-        let options = WrapOptions::new(width)
-            .initial_indent(vec![Span::styled(sigil, style)])
-            .subsequent_indent(vec![Span::styled(" ", style)]);
-        return wrap_owned_line(body, &options);
+    let line_w = clean.width();
+    let clip_left = scroll_x > 0 && line_w > 0;
+    let clip_right = !(width == 1 && clip_left) && line_w > scroll_x.saturating_add(width);
+    let content_start = scroll_x.saturating_add(usize::from(clip_left));
+    let content_budget = width.saturating_sub(usize::from(clip_left) + usize::from(clip_right));
+
+    let mut col = 0usize;
+    let mut used = 0usize;
+    let mut body = String::new();
+    if content_budget > 0 {
+        for grapheme in Span::raw(clean).styled_graphemes(Style::default()) {
+            let sym = grapheme.symbol;
+            let sym_w = sym.width();
+            let next_col = col + sym_w;
+
+            if next_col <= content_start {
+                col = next_col;
+                continue;
+            }
+
+            if col < content_start {
+                let remainder = (next_col - content_start).min(content_budget - used);
+                for _ in 0..remainder {
+                    body.push(' ');
+                }
+                used += remainder;
+                col = next_col;
+                if used >= content_budget {
+                    break;
+                }
+                continue;
+            }
+
+            if used + sym_w > content_budget {
+                break;
+            }
+
+            body.push_str(sym);
+            used += sym_w;
+            col = next_col;
+            if used >= content_budget {
+                break;
+            }
+        }
     }
 
-    let style = sigil_and_style.map_or(theme.tool.body, |(_, style)| style);
-    wrap_owned_line(
-        Line::from(Span::styled(clean.into_owned(), style)),
-        &WrapOptions::new(width),
-    )
+    let mut spans = Vec::with_capacity(4);
+    if clip_left {
+        let marker = if ascii { "<" } else { "‹" };
+        spans.push(Span::styled(marker, indicator_style));
+    }
+    if !body.is_empty() {
+        spans.push(Span::styled(body, style));
+    }
+    let pad = content_budget.saturating_sub(used);
+    if pad > 0 && (clip_right || style.bg.is_some()) {
+        spans.push(Span::styled(" ".repeat(pad), style));
+    }
+    if clip_right {
+        let marker = if ascii { ">" } else { "›" };
+        spans.push(Span::styled(marker, indicator_style));
+    }
+
+    Line::from(spans)
 }
 
 fn window_start(selected: usize, total: usize, visible: usize) -> usize {

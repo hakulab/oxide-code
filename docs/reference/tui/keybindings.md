@@ -193,8 +193,11 @@ Opened with `/diff` or `Ctrl+X Ctrl+D` (or automatically on wide terminals when 
 
 | Key                       | Description                                                                      |
 | ------------------------- | -------------------------------------------------------------------------------- |
-| `Left`, `h`               | Select the previous changed file                                                 |
-| `Right`, `l`              | Select the next changed file                                                     |
+| `[`                       | Select the previous changed file                                                 |
+| `]`                       | Select the next changed file                                                     |
+| `Left`, `h`               | Scroll the unified diff body left                                                |
+| `Right`, `l`              | Scroll the unified diff body right                                               |
+| `0`                       | Reset horizontal scroll to the left edge                                         |
 | `Up`, `Shift+Up`, `k`     | Scroll the unified diff body up by 1 line                                        |
 | `Down`, `Shift+Down`, `j` | Scroll the unified diff body down by 1 line                                      |
 | `PageUp`                  | Scroll the unified diff body up by one page                                      |

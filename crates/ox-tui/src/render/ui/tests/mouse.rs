@@ -3492,7 +3492,7 @@ fn wheel_over_scrollable_panes_popups_and_overlays_keeps_target_surface() {
     // DiffPane keeps wheel events targeted to the diff pane.
     _ = app.open_diff_pane(true);
     let diff_buf = render_buffer(&app, WIDE_SPLIT_MIN_WIDTH, 24);
-    let (diff_col, diff_row) = find_text(&diff_buf, "←/→ file");
+    let (diff_col, diff_row) = find_text(&diff_buf, "[/] file");
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollUp, diff_col, diff_row - 2)),
         None

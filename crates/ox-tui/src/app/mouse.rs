@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
+use super::diff_pane::DIFF_HSCROLL_STEP;
 use super::resume::ResumeOutcome;
 use super::{
     App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, SessionTarget,
@@ -117,7 +118,10 @@ impl App {
                 None
             }
 
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollLeft
+            | MouseEventKind::ScrollRight => {
                 self.mouse_gesture = MouseGesture::Idle;
                 self.clear_pending_chord_at(now);
                 let cleared_pending_quit = self.clear_pending_quit_at(now);
@@ -672,6 +676,10 @@ impl App {
                 self.handle_main_mouse(mouse, now, cleared_pending_quit)
             }
 
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight if !inside_popup => {
+                self.handle_main_mouse(mouse, now, cleared_pending_quit)
+            }
+
             MouseEventKind::Down(MouseButton::Left) => {
                 self.last_click = None;
                 if let Some(HitTarget::CompletionRow(idx)) = hit {
@@ -718,6 +726,21 @@ impl App {
                     self.scroll_diff_pane(step, up);
                 } else {
                     self.active_session().transcript.scroll_by(step, up);
+                }
+                None
+            }
+
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                let left = matches!(mouse.kind, MouseEventKind::ScrollLeft);
+                let over_diff = self
+                    .hit_map()
+                    .borrow()
+                    .hit_test_matching(mouse.column, mouse.row, |t| {
+                        matches!(t, HitTarget::DiffPane)
+                    })
+                    .is_some();
+                if over_diff {
+                    self.diff_pane.scroll_x_by(DIFF_HSCROLL_STEP, left);
                 }
                 None
             }
