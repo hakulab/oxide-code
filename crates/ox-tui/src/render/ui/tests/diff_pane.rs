@@ -2,6 +2,7 @@ use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEven
 use indoc::indoc;
 use ox_core::message::Message;
 use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{render_buffer, render_to_string, row_text, test_app};
 use crate::app::{App, AppAction, SidePane};
@@ -11,8 +12,8 @@ use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::render::ui::side_pane::split_wide;
-use crate::style::config::{LayoutSlot, TuiConfig};
-use crate::test_support::key;
+use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+use crate::test_support::{key, type_text};
 
 #[test]
 fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles() {
@@ -111,7 +112,7 @@ fn diff_pane_supports_clickable_files_scope_toggle_keyboard_nav_and_scroll() {
     );
     assert_eq!(app.scroll(), 0, "main transcript scroll must not change");
 
-    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('['))), None);
     assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
     assert_eq!(app.diff_pane().expect("diff").scroll.offset(), 0);
 
@@ -337,7 +338,7 @@ fn diff_pane_selected_stats_use_selected_style_and_footer_drops_trailing_hints()
 
     let footer_row = (0..20)
         .map(|y| row_text(&buf, y))
-        .find(|row| row.contains("←/→ file"))
+        .find(|row| row.contains("[/] file"))
         .expect("diff pane footer row");
     let footer_pane = footer_row
         .split_once('│')
@@ -399,7 +400,7 @@ fn diff_pane_sanitizes_escape_and_control_sequences_in_paths_and_patches() {
 }
 
 #[test]
-fn diff_pane_wraps_long_hunk_lines_with_hanging_indent_and_preserves_style() {
+fn diff_pane_does_not_wrap_long_lines_shows_overflow_markers_and_fills_row_bg() {
     let mut app = test_app();
     _ = app.open_diff_pane(true);
     let snap = DiffSnapshot::from_files(
@@ -409,12 +410,13 @@ fn diff_pane_wraps_long_hunk_lines_with_hanging_indent_and_preserves_style() {
         vec![DiffFile {
             path: "src/lib.rs".into(),
             status: DiffFileStatus::Modified,
-            additions: 1,
+            additions: 2,
             deletions: 1,
             patch: indoc! {"
-                @@ -1,2 +1,2 @@
-                -let old_value = compute_something_very_long_for_wrapping();
-                +let new_value = compute_something_very_long_for_wrapping();
+                @@ -1,2 +1,3 @@
+                -let old_value = compute_something_very_long_for_scrolling();
+                +let new_value = compute_something_very_long_for_scrolling();
+                +short();
             "}
             .into(),
         }],
@@ -427,31 +429,287 @@ fn diff_pane_wraps_long_hunk_lines_with_hanging_indent_and_preserves_style() {
         .find(|&x| buf[(x, 0)].symbol() == "╭")
         .expect("diff border");
     let inner_x = split_x + 2;
+    let right_x = 104 - 3;
 
     let added_y = (0..20)
         .find(|&y| buf[(inner_x, y)].symbol() == "+" && row_text(&buf, y).contains("let new_value"))
         .expect("added diff row");
-    let cont_y = added_y + 1;
-    assert_eq!(
-        buf[(inner_x, cont_y)].symbol(),
-        " ",
-        "wrapped continuation row should indent 1 col under code text, not under `+`"
+    let short_y = added_y + 1;
+    assert!(
+        row_text(&buf, short_y).contains("+short();"),
+        "long diff line must stay on one row without wrapping onto the next line"
     );
     assert_eq!(
-        buf[(inner_x, cont_y)].style().fg,
-        app.theme().diff.added.fg,
-        "wrapped continuation indent should preserve diff added style"
+        buf[(right_x, added_y)].symbol(),
+        "›",
+        "clipped right edge must render flush-right overflow marker"
     );
     assert_eq!(
-        buf[(inner_x, cont_y)].style().bg,
+        buf[(right_x, added_y)].style().bg,
         app.theme().diff.added.bg,
-        "wrapped continuation indent should preserve diff added background"
+        "right overflow marker must inherit added row background"
     );
-    assert_ne!(
-        buf[(inner_x + 1, cont_y)].symbol(),
+    for x in inner_x..=right_x {
+        assert_eq!(
+            buf[(x, short_y)].style().bg,
+            app.theme().diff.added.bg,
+            "short added line must fill background across full inner width at col {x}"
+        );
+    }
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg =
+        resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new()).expect("ascii config");
+    let mut ascii_app = test_app().with_tui_config(ascii_cfg);
+    _ = ascii_app.open_diff_pane(true);
+    ascii_app.set_diff_snapshot(DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "src/lib.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            patch: "+let new_value = compute_something_very_long_for_scrolling();\n\n".into(),
+        }],
+        false,
+    ));
+    let ascii_buf = render_buffer(&ascii_app, 104, 20);
+    let ascii_split_x = (0..104)
+        .find(|&x| ascii_buf[(x, 0)].symbol() == "+")
+        .expect("ascii diff border");
+    let ascii_inner_x = ascii_split_x + 2;
+    let ascii_added_y = (0..20)
+        .find(|&y| {
+            ascii_buf[(ascii_inner_x, y)].symbol() == "+"
+                && row_text(&ascii_buf, y).contains("let new_value")
+        })
+        .expect("ascii added row");
+    assert_eq!(ascii_buf[(right_x, ascii_added_y)].symbol(), ">");
+
+    assert_eq!(ascii_app.handle_key(key(KeyCode::Right)), None);
+    let ascii_panned = render_buffer(&ascii_app, 104, 20);
+    assert_eq!(ascii_panned[(ascii_inner_x, ascii_added_y)].symbol(), "<");
+    assert_eq!(ascii_panned[(right_x, ascii_added_y)].symbol(), ">");
+    assert_eq!(
+        ascii_panned[(ascii_inner_x, ascii_added_y + 1)].symbol(),
         " ",
-        "wrapped code text should start at column 1 right under `l` in `let`"
+        "empty line must not render a left overflow marker while panned"
     );
+}
+
+#[test]
+fn diff_pane_horizontal_panning_and_reset_on_file_or_scope_change() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    let snap = DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![
+            DiffFile {
+                path: "src/a.rs".into(),
+                status: DiffFileStatus::Modified,
+                additions: 1,
+                deletions: 0,
+                patch: "+0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".into(),
+            },
+            DiffFile {
+                path: "src/b.rs".into(),
+                status: DiffFileStatus::Modified,
+                additions: 1,
+                deletions: 0,
+                patch: "+second_file_line".into(),
+            },
+        ],
+        false,
+    );
+    app.set_diff_snapshot(snap);
+
+    let buf0 = render_buffer(&app, 104, 20);
+    let split_x = (0..104)
+        .find(|&x| buf0[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let inner_x = split_x + 2;
+    let right_x = 104 - 3;
+    assert!(app.diff_pane().expect("diff").max_scroll_x() > 0);
+
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    let buf1 = render_buffer(&app, 104, 20);
+    let line_y = (0..20)
+        .find(|&y| buf1[(inner_x, y)].symbol() == "‹")
+        .expect("left overflow marker after panning right");
+    assert_eq!(
+        buf1[(inner_x, line_y)].style().bg,
+        app.theme().diff.added.bg,
+        "left overflow marker must keep added row background"
+    );
+    assert_eq!(
+        buf1[(inner_x + 1, line_y)].symbol(),
+        "4",
+        "panning right by 4 with left marker should show source column 5 (`4`) at inner_x + 1"
+    );
+    assert_eq!(buf1[(right_x, line_y)].symbol(), "›");
+
+    let max_x = app.diff_pane().expect("diff").max_scroll_x();
+    app.diff_pane().expect("diff").scroll_x_by(max_x, false);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), max_x);
+    let buf_end = render_buffer(&app, 104, 20);
+    assert_eq!(buf_end[(inner_x, line_y)].symbol(), "‹");
+    assert_eq!(
+        buf_end[(right_x, line_y)].symbol(),
+        "Z",
+        "panning to max_scroll_x must render the final character flush-right with no `›` marker"
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Char('0'))), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+    _ = render_buffer(&app, 104, 20);
+
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    assert_eq!(app.handle_key(key(KeyCode::Char('l'))), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 8);
+    assert_eq!(app.handle_key(key(KeyCode::Char('h'))), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    assert_eq!(app.handle_key(key(KeyCode::Char(']'))), None);
+    assert_eq!(app.diff_pane().expect("diff").selected_file, 1);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('['))), None);
+    _ = render_buffer(&app, 104, 20);
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Tab)),
+        Some(AppAction::RefreshDiff { .. })
+    ));
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+}
+
+#[test]
+fn diff_pane_horizontal_mouse_wheel_targets_only_diff_pane() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    app.set_diff_snapshot(DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "src/a.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            patch: "+0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".into(),
+        }],
+        false,
+    ));
+
+    let buf = render_buffer(&app, 104, 20);
+    let split_x = (0..104)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let inner_x = split_x + 2;
+    let line_y = (0..20)
+        .find(|&y| buf[(inner_x, y)].symbol() == "+")
+        .expect("diff body line");
+
+    assert_eq!(
+        app.handle_mouse(mouse_event(MouseEventKind::ScrollRight, 2, line_y)),
+        None
+    );
+    assert_eq!(
+        app.diff_pane().expect("diff").scroll_x(),
+        0,
+        "horizontal wheel over main transcript must not pan diff pane"
+    );
+
+    assert_eq!(
+        app.handle_mouse(mouse_event(MouseEventKind::ScrollRight, inner_x, line_y)),
+        None
+    );
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 4);
+    assert_eq!(
+        app.handle_mouse(mouse_event(MouseEventKind::ScrollLeft, inner_x, line_y)),
+        None
+    );
+    assert_eq!(app.diff_pane().expect("diff").scroll_x(), 0);
+
+    app.focus_composer();
+    type_text(&mut app, "/");
+    _ = render_buffer(&app, 104, 20);
+    let (popup_col, popup_row) = find_hit(&app, 104, 20, &HitTarget::CompletionRow(0));
+    assert_eq!(
+        app.handle_mouse(mouse_event(
+            MouseEventKind::ScrollRight,
+            popup_col,
+            popup_row
+        )),
+        None
+    );
+    assert_eq!(
+        app.diff_pane().expect("diff").scroll_x(),
+        0,
+        "horizontal wheel inside CompletionPopup must not pan diff pane"
+    );
+}
+
+#[test]
+fn diff_pane_handles_wide_cjk_and_emoji_straddling_horizontal_viewport() {
+    let mut app = test_app();
+    _ = app.open_diff_pane(true);
+    let snap = DiffSnapshot::from_files(
+        "main".into(),
+        None,
+        DiffScope::WorkingTree,
+        vec![DiffFile {
+            path: "src/i18n.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            patch: "+中文测试🚀一二三四五六七八九十甲乙丙丁戊己庚辛壬癸".into(),
+        }],
+        false,
+    );
+    app.set_diff_snapshot(snap);
+
+    let buf0 = render_buffer(&app, 104, 20);
+    let split_x = (0..104)
+        .find(|&x| buf0[(x, 0)].symbol() == "╭")
+        .expect("diff border");
+    let inner_x = split_x + 2;
+    let right_x = 104 - 3;
+
+    // Pan by 1 column directly so `content_start = 2` straddles `中` (columns 1..3).
+    app.diff_pane().expect("diff").scroll_x_by(1, false);
+    let buf = render_buffer(&app, 104, 20);
+    let line_y = (0..20)
+        .find(|&y| buf[(inner_x, y)].symbol() == "‹")
+        .expect("panned wide-char diff row");
+    assert_eq!(buf[(inner_x, line_y)].symbol(), "‹");
+    assert_eq!(
+        buf[(inner_x + 1, line_y)].symbol(),
+        " ",
+        "wide grapheme straddling left edge must emit a leading spacer cell"
+    );
+    assert_eq!(buf[(inner_x + 2, line_y)].symbol(), "文");
+    assert_eq!(buf[(right_x, line_y)].symbol(), "›");
+    let mut x = inner_x;
+    while x <= right_x {
+        let cell = &buf[(x, line_y)];
+        assert_eq!(
+            cell.style().bg,
+            app.theme().diff.added.bg,
+            "straddled CJK row must keep continuous background fill at col {x}"
+        );
+        x += u16::try_from(cell.symbol().width().max(1)).expect("cell width fits in u16");
+    }
 }
 
 #[test]
@@ -463,7 +721,7 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
     let wide = render_to_string(&app, 104, 20);
     let wide_footer = wide
         .lines()
-        .find(|line| line.contains("←/→ file"))
+        .find(|line| line.contains("[/] file"))
         .expect("wide diff footer");
     assert!(
         wide_footer.contains("Esc main") && wide_footer.contains("q close"),
@@ -473,7 +731,7 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
     let extra_wide = render_to_string(&app, 140, 20);
     let extra_wide_footer = extra_wide
         .lines()
-        .find(|line| line.contains("←/→ file"))
+        .find(|line| line.contains("[/] file"))
         .expect("extra wide diff footer");
     assert!(
         extra_wide_footer.contains("Tab scope")
@@ -485,10 +743,11 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
     let narrow = render_to_string(&app, 80, 20);
     let narrow_footer = narrow
         .lines()
-        .find(|line| line.contains("←/→ file"))
+        .find(|line| line.contains("[/] file"))
         .expect("narrow diff footer");
     assert!(
         narrow_footer.contains("Tab scope")
+            && narrow_footer.contains("←/→ pan")
             && narrow_footer.contains("r refresh")
             && narrow_footer.contains("Esc hide")
             && narrow_footer.contains("q close"),

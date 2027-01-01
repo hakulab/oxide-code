@@ -13,6 +13,7 @@ use crate::notices::{Notice, NoticeSeverity};
 
 const DIFF_PANE_NOTICE_KEY: &str = "diff.pane";
 const DIFF_NOTICE_TTL: Duration = Duration::from_secs(4);
+pub(super) const DIFF_HSCROLL_STEP: u16 = 4;
 
 #[derive(Debug, Default)]
 pub struct DiffPaneState {
@@ -22,6 +23,8 @@ pub struct DiffPaneState {
     pub loading: bool,
     pub selected_file: usize,
     pub scroll: TopScrollState,
+    scroll_x: Cell<u16>,
+    max_scroll_x: Cell<u16>,
     pub(crate) last_render_wide: Cell<bool>,
     /// Monotonic generation incremented on each refresh to drop stale results.
     pub generation: u64,
@@ -41,7 +44,7 @@ impl DiffPaneState {
         self.snapshot.as_ref().map_or(0, |snap| snap.files.len())
     }
 
-    /// Resets scroll offset when the selected file changes.
+    /// Resets vertical and horizontal scroll offsets when the selected file changes.
     pub fn select_file(&mut self, index: usize) -> bool {
         let count = self.file_count();
         if count == 0 || index >= count {
@@ -49,7 +52,7 @@ impl DiffPaneState {
         }
         if self.selected_file != index {
             self.selected_file = index;
-            self.scroll.reset();
+            self.reset_scroll();
         }
         true
     }
@@ -66,6 +69,40 @@ impl DiffPaneState {
             (self.selected_file + count - 1) % count
         };
         self.select_file(next)
+    }
+
+    #[must_use]
+    pub fn scroll_x(&self) -> u16 {
+        self.scroll_x.get()
+    }
+
+    #[must_use]
+    pub fn max_scroll_x(&self) -> u16 {
+        self.max_scroll_x.get()
+    }
+
+    pub fn scroll_x_by(&self, cols: u16, left: bool) {
+        let max = self.max_scroll_x.get();
+        let current = self.scroll_x.get().min(max);
+        let next = if left {
+            current.saturating_sub(cols)
+        } else {
+            current.saturating_add(cols).min(max)
+        };
+        self.scroll_x.set(next);
+    }
+
+    pub fn reset_scroll(&self) {
+        self.scroll.reset();
+        self.scroll_x.set(0);
+        self.max_scroll_x.set(0);
+    }
+
+    pub(crate) fn record_horizontal_bounds(&self, max_scroll_x: u16) -> u16 {
+        self.max_scroll_x.set(max_scroll_x);
+        let clamped = self.scroll_x.get().min(max_scroll_x);
+        self.scroll_x.set(clamped);
+        clamped
     }
 
     pub(crate) fn record_layout_wide(&self, wide: bool) {
@@ -107,7 +144,7 @@ impl DiffPaneState {
                     != snapshot.files.get(new_selected).map(|f| f.path.as_str());
                 self.selected_file = new_selected;
                 if path_changed {
-                    self.scroll.reset();
+                    self.reset_scroll();
                 }
                 self.snapshot = Some(snapshot);
             }
@@ -115,7 +152,7 @@ impl DiffPaneState {
                 self.error = Some(err);
                 self.snapshot = None;
                 self.selected_file = 0;
-                self.scroll.reset();
+                self.reset_scroll();
             }
         }
         true
@@ -197,7 +234,7 @@ impl App {
     pub fn toggle_diff_scope(&mut self) -> AppAction {
         self.diff_pane.scope = self.diff_pane.scope.toggled();
         self.diff_pane.selected_file = 0;
-        self.diff_pane.scroll.reset();
+        self.diff_pane.reset_scroll();
         self.request_diff_refresh(true)
     }
 
@@ -296,12 +333,24 @@ impl App {
                 self.close_diff_pane();
                 None
             }
-            (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) => {
+            (KeyCode::Char('['), KeyModifiers::NONE) => {
                 _ = self.diff_pane.step_file(false);
                 None
             }
-            (KeyCode::Right | KeyCode::Char('l'), KeyModifiers::NONE) => {
+            (KeyCode::Char(']'), KeyModifiers::NONE) => {
                 _ = self.diff_pane.step_file(true);
+                None
+            }
+            (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) => {
+                self.diff_pane.scroll_x_by(DIFF_HSCROLL_STEP, true);
+                None
+            }
+            (KeyCode::Right | KeyCode::Char('l'), KeyModifiers::NONE) => {
+                self.diff_pane.scroll_x_by(DIFF_HSCROLL_STEP, false);
+                None
+            }
+            (KeyCode::Char('0'), KeyModifiers::NONE) => {
+                self.diff_pane.scroll_x.set(0);
                 None
             }
             (KeyCode::Tab, KeyModifiers::NONE) | (KeyCode::BackTab, _) => {
@@ -384,7 +433,11 @@ mod tests {
         );
 
         assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
-        assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Char(']'))), None);
+        assert_eq!(app.diff_pane().expect("diff").selected_file, 1);
+        assert_eq!(app.handle_key(key(KeyCode::Char('['))), None);
+        assert_eq!(app.diff_pane().expect("diff").selected_file, 0);
+        assert_eq!(app.handle_key(key(KeyCode::Char(']'))), None);
         assert_eq!(app.diff_pane().expect("diff").selected_file, 1);
 
         let stale_gen = generation.wrapping_sub(1);
@@ -480,5 +533,69 @@ mod tests {
 
         diff.scroll.scroll_by(1, true);
         assert_eq!(diff.scroll.offset(), 9);
+    }
+
+    #[test]
+    fn horizontal_scroll_clamps_to_bounds_and_resets_when_shrunk() {
+        let diff = super::DiffPaneState::default();
+        assert_eq!(diff.record_horizontal_bounds(20), 0);
+        diff.scroll_x_by(12, false);
+        assert_eq!(diff.scroll_x(), 12);
+
+        diff.scroll_x_by(100, false);
+        assert_eq!(diff.scroll_x(), 20);
+
+        assert_eq!(diff.record_horizontal_bounds(6), 6);
+        assert_eq!(diff.scroll_x(), 6);
+
+        diff.scroll_x_by(4, true);
+        assert_eq!(diff.scroll_x(), 2);
+
+        diff.reset_scroll();
+        assert_eq!(diff.scroll.offset(), 0);
+        assert_eq!(diff.scroll_x(), 0);
+        assert_eq!(diff.max_scroll_x(), 0);
+    }
+
+    #[test]
+    fn apply_refresh_result_preserves_scroll_x_for_same_path_and_resets_on_change_or_error() {
+        let mut diff = super::DiffPaneState::default();
+        let gen1 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(
+            gen1,
+            Ok(make_snapshot(&["a.rs", "b.rs"], DiffScope::WorkingTree)),
+        ));
+        assert!(diff.select_file(1));
+        _ = diff.record_horizontal_bounds(20);
+        diff.scroll_x_by(8, false);
+        assert_eq!(diff.scroll_x(), 8);
+
+        let gen2 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(
+            gen2,
+            Ok(make_snapshot(
+                &["c.rs", "b.rs", "a.rs"],
+                DiffScope::WorkingTree
+            )),
+        ));
+        assert_eq!(diff.selected_file, 1);
+        assert_eq!(diff.scroll_x(), 8);
+
+        let gen3 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(
+            gen3,
+            Ok(make_snapshot(&["c.rs", "a.rs"], DiffScope::WorkingTree)),
+        ));
+        assert_eq!(diff.scroll_x(), 0);
+        assert_eq!(diff.max_scroll_x(), 0);
+
+        _ = diff.record_horizontal_bounds(20);
+        diff.scroll_x_by(4, false);
+        assert_eq!(diff.scroll_x(), 4);
+
+        let gen4 = diff.begin_refresh();
+        assert!(diff.apply_refresh_result(gen4, Err("git failed".into())));
+        assert_eq!(diff.scroll_x(), 0);
+        assert_eq!(diff.max_scroll_x(), 0);
     }
 }
