@@ -37,7 +37,7 @@ Under `[daemon].enabled = "auto"`, passing any flag below falls back to standalo
 
 ## Socket Resolution and Logs
 
-`ox` resolves the daemon Unix domain socket path in order (see [`socket.rs`][daemon-socket]):
+`ox` resolves the daemon Unix domain socket path in order:
 
 1. `--socket <path>` CLI override
 2. `OX_DAEMON_SOCKET` environment variable (ignored when empty)
@@ -98,15 +98,15 @@ The daemon splits out-of-process plugins into two hosting tiers:
 
 ### Daemon-Global Singletons
 
-Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins (defined in [`discovery.rs`][plugin-discovery]) start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
+Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
 
 The daemon sets `OX_SCHEDULE_SCOPE=global` by default when spawning `schedule` (unless overridden in `[[plugins]].env`) so one timer loop tracks and fires schedules across all workspaces regardless of the daemon's startup directory. Standalone `ox acp` keeps `schedule` workspace-scoped per working directory.
 
 ### Workspace-Scoped Plugin Pool
 
-All other [official][Official Plugins] and custom plugins are pooled and reference-counted per workspace ([`workspace_pool.rs`][workspace-pool]) and run with their canonical workspace directory as their child working directory.
+All other [official][Official Plugins] and custom plugins are pooled per workspace and run with the workspace directory as their working directory.
 
-Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
+Pooled instances are isolated by workspace path, trust status, and effective sandbox, plugin, and hook configuration. Concurrent sessions sharing the same workspace and effective configuration reuse one pooled instance, which shuts down after going idle with no active sessions or standing hooks.
 
 ## Client-Side `/login`
 
@@ -135,14 +135,11 @@ For persistent background supervision using `ox daemon start --foreground`, copy
 [commands-detach]: ../tui/commands.md#slash-commands
 [configuration-daemon]: configuration.md#daemon
 [daemon-launchd]: ../../../contrib/daemon/com.oxide-code.ox-daemon.plist
-[daemon-socket]: ../../../crates/ox-daemon/src/socket.rs
 [daemon-systemd]: ../../../contrib/daemon/ox-daemon.service
 [Goal Plugin]: ../../../plugins/ox-plugin-goal/README.md
 [Logging]: cli.md#logging
 [Official Plugins]: ../plugins/index.md
 [OpenAI Auth Plugin]: ../../../plugins/ox-plugin-auth-openai/README.md
-[plugin-discovery]: ../../../crates/ox/src/workspace/plugins/discovery.rs
 [Project Trust]: trust.md
 [Schedule Plugin]: ../../../plugins/ox-plugin-schedule/README.md
 [Sessions]: sessions.md
-[workspace-pool]: ../../../crates/ox-daemon/src/workspace_pool.rs

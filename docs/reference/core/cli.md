@@ -153,7 +153,7 @@ Runs offline, read-only diagnostics and exits with a non-zero status when any ch
 
 ### `ox sessions`
 
-Manages persisted SQLite conversation sessions (see [Sessions] for schema, [compaction][Compaction] epochs, and pruning semantics). Accepts `--session-db <path>` globally.
+Manages persisted SQLite conversation sessions (see [Sessions] for storage, [compaction][Compaction] epochs, and pruning semantics). Accepts `--session-db <path>` globally.
 
 | Subcommand                               | Description                                                                                                                                                                                                              |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -216,18 +216,14 @@ By default, `ox acp`, `ox chat`, `ox daemon`, `ox doctor`, `ox run`, and `ox ses
 
 ## Logging
 
-`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log`, rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common API keys, bearer tokens, and auth headers are redacted before log lines are written (see [`logging.rs`][ox-logging]).
+`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log`, rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common API keys, bearer tokens, and auth headers are redacted before log lines are written.
 
-| Variable        | Description                                                                                          |
-| --------------- | ---------------------------------------------------------------------------------------------------- |
-| `OX_LOG`        | Log filter directive (overrides `RUST_LOG`, defaults to `info` for `ox` crates and `warn` elsewhere) |
-| `OX_LOG_STDERR` | Set to `1` to mirror scrubbed logs to stderr in non-TUI modes (ignored in TUI mode)                  |
+| Variable        | Description                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------- |
+| `OX_LOG`        | Log filter directive (overrides `RUST_LOG`, defaults to `info` for `ox` components and `warn` elsewhere) |
+| `OX_LOG_STDERR` | Set to `1` to mirror scrubbed logs to stderr in non-TUI modes (ignored in TUI mode)                      |
 
-When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is:
-
-```text
-warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
-```
+Set `OX_LOG=debug` for verbose diagnostics across all components, or `OX_LOG=warn` to reduce log volume.
 
 [ACP]: ../extensions/acp.md
 [Commands]: ../tui/commands.md
@@ -244,7 +240,6 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
 [Official Plugins]: ../plugins/index.md
-[ox-logging]: ../../../crates/ox/src/logging.rs
 [Packages]: ../extensions/packages.md
 [Permissions]: permissions.md
 [Plugin Protocol conformance harness]: ../plugins/protocol.md#conformance-test-harness-ox-plugin-test

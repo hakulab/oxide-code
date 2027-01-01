@@ -2,12 +2,13 @@
 name: benchmarks
 description: >-
   Run footprint, startup, RSS, and Criterion benchmarks for ox and refresh published benchmark
-  surfaces (docs/reference/core/performance.md, docs/assets/social-preview.svg, and rounded
-  headline claims when thresholds shift). Use after performance optimizations affecting binary
-  size, startup latency, memory footprint, or hot-path rendering / parsing, or whenever updating
-  published benchmarks or social-preview metrics.
+  surfaces (docs/reference/core/performance.md, docs/testing.md, docs/assets/social-preview.svg,
+  and rounded headline claims when thresholds shift). Use after performance optimizations affecting
+  binary size, startup latency, memory footprint, or hot-path rendering / parsing, or whenever
+  updating published benchmarks or social-preview metrics.
 on-files:
   - docs/reference/core/performance.md
+  - docs/testing.md
   - docs/assets/social-preview.svg
   - scripts/bench-footprint.nu
   - crates/*/benches/*.rs
@@ -15,7 +16,7 @@ on-files:
 
 # Benchmarks
 
-Measure `ox` binary size, startup latency, memory footprint, and Criterion hot paths with `scripts/bench-footprint.nu`, keeping [`docs/reference/core/performance.md`][performance] as the single home for exact numbers, environment, and methodology (see [`docs/testing.md`][testing-benchmarks] for Criterion baselines and CI).
+Measure `ox` binary size, startup latency, memory footprint, and Criterion hot paths with `scripts/bench-footprint.nu`, keeping [`docs/reference/core/performance.md`][performance] as the home for user-facing footprint, startup, memory, TUI frame budget, environment metadata, and methodology, and [`docs/testing.md`][testing-benchmarks] as the home for internal Criterion microbenchmark tables and CI baselines.
 
 ## When to Run
 
@@ -33,7 +34,7 @@ Measure `ox` binary size, startup latency, memory footprint, and Criterion hot p
    nix develop -c ./scripts/bench-footprint.nu --build --compare --criterion
    ```
 
-   Update `docs/reference/core/performance.md` directly from the JSON output, including the environment metadata, CLI comparison table, Criterion hot-path tables, and frame-budget summary. Add or update workload descriptions for any new Criterion benchmarks.
+   Update `docs/reference/core/performance.md` directly from the JSON output for the environment metadata, CLI comparison tables, and TUI frame-budget summary, and update the Criterion hot-path tables and workload descriptions in `docs/testing.md`.
 
 3. **Check derived surfaces**:
 

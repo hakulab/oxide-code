@@ -92,7 +92,7 @@ Keep multi-line, control-flow, reused, or protocol shell fixtures in `tests/fixt
 
 ## Benchmarks
 
-Criterion microbenchmarks measure latency and throughput on core parsing and TUI rendering hot paths (see [Performance] for published measurements). Run `cargo bench -- --list` to inspect the current targets and benchmark groups.
+Criterion microbenchmarks measure latency and throughput on core parsing and TUI rendering hot paths (see [Performance] for binary footprint, startup latency, memory usage, and the recorded test environment). Run `cargo bench -- --list` to inspect the current targets and benchmark groups.
 
 ```bash
 # Compile-check all benchmark targets without running them
@@ -111,7 +111,40 @@ cargo bench --bench hot_paths --bench render -- --baseline before
 
 In CI, `.github/workflows/benchmarks.yml` compile-checks both targets on pull requests that touch workspace manifests, `crates/*/benches/**`, or the workflow itself, and runs the full suite weekly (Monday 03:00 UTC) or via `workflow_dispatch`.
 
+### Recorded Criterion Baselines
+
+Median point estimates (100 samples per benchmark) collected with `scripts/bench-footprint.nu --build --criterion` on the test environment recorded in [Performance].
+
+#### `ox-core` Hot Paths
+
+Benchmarks in [`crates/ox-core/benches/hot_paths.rs`][bench-hot-paths] (under `ox_core/*` Criterion groups) cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
+
+| Group         | Benchmark                       | Workload                                                       |   Median |
+| ------------- | ------------------------------- | -------------------------------------------------------------- | -------: |
+| `compaction`  | `allocate_fair_budgets_64`      | Fair budget allocation across 64 items                         | 210.7 ns |
+| `compaction`  | `render_compaction_summary`     | Render compaction summary XML, file lists, and archive pointer |  1.29 µs |
+| `compaction`  | `truncate_chars_with_marker`    | UTF-8 character-safe truncation with marker                    |  1.60 µs |
+| `frontmatter` | `skill_parse`                   | Parse a `SKILL.md` frontmatter header and body                 |  5.26 µs |
+| `compaction`  | `find_cut_point_48_msgs`        | Locate compaction cut boundary in a 48-message session         |  7.47 µs |
+| `catalog`     | `builtin`                       | Construct the built-in model catalog                           | 23.17 µs |
+| `catalog`     | `from_toml_16_models`           | Parse a 16-model TOML catalog definition                       | 27.82 µs |
+| `sse`         | `openai_responses_64b_chunks`   | Parse an OpenAI Responses SSE stream in 64-byte chunks         | 29.88 µs |
+| `sse`         | `anthropic_messages_64b_chunks` | Parse an Anthropic Messages SSE stream in 64-byte chunks       | 43.29 µs |
+
+#### `ox-tui` Rendering Hot Paths
+
+Benchmarks in [`crates/ox-tui/benches/render.rs`][bench-render] (under `ox_tui/*` Criterion groups) cover incremental Markdown rendering, full terminal frame drawing at 120×40, and SVG snapshot generation.
+
+| Group      | Benchmark                            | Workload                                                                |    Median |
+| ---------- | ------------------------------------ | ----------------------------------------------------------------------- | --------: |
+| `markdown` | `render_markdown_incremental_warm`   | Warm incremental Markdown cache hit                                     |   3.32 µs |
+| `ui`       | `render_populated_transcript_120x40` | Full Ratatui frame draw on a populated 4-turn transcript (120×40)       | 136.47 µs |
+| `svg`      | `buffer_to_svg_120x40`               | Render a 120×40 Ratatui buffer to SVG                                   | 190.22 µs |
+| `markdown` | `render_markdown_multi_block`        | Cold full Markdown parse with GFM table and `syntect` Rust highlighting | 482.26 µs |
+
 [Architecture Overview]: architecture/overview.md
+[bench-hot-paths]: ../crates/ox-core/benches/hot_paths.rs
+[bench-render]: ../crates/ox-tui/benches/render.rs
 [CLI]: reference/core/cli.md#ox-run
 [Configuration]: reference/core/configuration.md
 [insta]: https://insta.rs/

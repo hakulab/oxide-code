@@ -1,11 +1,11 @@
 ---
 title: Performance
-description: Measured binary footprint, startup latency, memory usage, and Criterion hot-path benchmarks for ox.
+description: Measured binary footprint, startup latency, memory usage, and TUI frame budget for ox.
 sidebar:
   order: 10
 ---
 
-This page records measured binary size, startup latency, memory footprint, and Criterion microbenchmark numbers for `ox`, along with how to reproduce them locally (see [Testing][testing-benchmarks] for Criterion benchmark commands and [Architecture Overview] for workspace crate boundaries).
+This page records measured binary size, startup latency, memory footprint, and TUI frame budget for `ox`, along with how to reproduce them locally (see [Testing][testing-benchmarks] for internal Criterion microbenchmarks and [Architecture Overview] for workspace crate boundaries).
 
 ## Methodology and Test Environment
 
@@ -23,7 +23,7 @@ How each metric is measured:
 - **`--version` startup**: Median and p95 wall-clock time across 20 sequential invocations of `<cli> --version`.
 - **`--version` peak RSS**: Median peak resident set size across 5 invocations using `/usr/bin/time -l` on macOS (bytes converted to MiB) or `/usr/bin/time -v` on Linux (KiB converted to MiB).
 - **Idle PTY RSS**: Resident set size of `ox --config <minimal-config> --no-session --trust` run from an empty temporary working directory and sampled via `ps -o rss=` after 2 seconds in a PTY via `script` once the initial TUI frame renders.
-- **Criterion hot paths**: Median point estimates from `cargo bench -p ox-core --bench hot_paths` and `cargo bench -p ox-tui --bench render` (100 samples per benchmark).
+- **TUI frame budget**: Median point estimates for full 120×40 frame draws and warm incremental Markdown updates from the `ox-tui` Criterion suite (100 samples per benchmark, see [Testing][testing-benchmarks] for full Criterion tables).
 
 ### Reproducing Locally
 
@@ -57,39 +57,12 @@ The tables below compare `ox` against other coding agent CLIs installed on the s
 | `codex`  |           13.29 ms |        15.47 ms |            14.16 MiB |          n/a |
 | `omp`    |           25.74 ms |        30.71 ms |            23.45 MiB |          n/a |
 
-## Criterion Hot-Path Benchmarks
+## TUI Frame Budget
 
-### `ox-core` Hot Paths
+On the test environment above, a full 120×40 terminal frame draw on a populated 4-turn transcript takes 136.47 µs (~0.8% of the 16.67 ms 60 FPS frame budget), and a warm incremental Markdown update takes 3.32 µs, keeping interactive rendering well within a 60 FPS budget.
 
-Benchmarks in [`crates/ox-core/benches/hot_paths.rs`][bench-hot-paths] (under `ox_core/*` Criterion groups) cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
-
-| Group         | Benchmark                       | Workload                                                       |   Median |
-| ------------- | ------------------------------- | -------------------------------------------------------------- | -------: |
-| `compaction`  | `allocate_fair_budgets_64`      | Fair budget allocation across 64 items                         | 210.7 ns |
-| `compaction`  | `render_compaction_summary`     | Render compaction summary XML, file lists, and archive pointer |  1.29 µs |
-| `compaction`  | `truncate_chars_with_marker`    | UTF-8 character-safe truncation with marker                    |  1.60 µs |
-| `frontmatter` | `skill_parse`                   | Parse a `SKILL.md` frontmatter header and body                 |  5.26 µs |
-| `compaction`  | `find_cut_point_48_msgs`        | Locate compaction cut boundary in a 48-message session         |  7.47 µs |
-| `catalog`     | `builtin`                       | Construct the built-in model catalog                           | 23.17 µs |
-| `catalog`     | `from_toml_16_models`           | Parse a 16-model TOML catalog definition                       | 27.82 µs |
-| `sse`         | `openai_responses_64b_chunks`   | Parse an OpenAI Responses SSE stream in 64-byte chunks         | 29.88 µs |
-| `sse`         | `anthropic_messages_64b_chunks` | Parse an Anthropic Messages SSE stream in 64-byte chunks       | 43.29 µs |
-
-### `ox-tui` Rendering Hot Paths
-
-Benchmarks in [`crates/ox-tui/benches/render.rs`][bench-render] (under `ox_tui/*` Criterion groups) cover incremental Markdown rendering, full terminal frame drawing at 120×40, and SVG snapshot generation.
-
-| Group      | Benchmark                            | Workload                                                                |    Median |
-| ---------- | ------------------------------------ | ----------------------------------------------------------------------- | --------: |
-| `markdown` | `render_markdown_incremental_warm`   | Warm incremental Markdown cache hit                                     |   3.32 µs |
-| `ui`       | `render_populated_transcript_120x40` | Full Ratatui frame draw on a populated 4-turn transcript (120×40)       | 136.47 µs |
-| `svg`      | `buffer_to_svg_120x40`               | Render a 120×40 Ratatui buffer to SVG                                   | 190.22 µs |
-| `markdown` | `render_markdown_multi_block`        | Cold full Markdown parse with GFM table and `syntect` Rust highlighting | 482.26 µs |
-
-At 136.47 µs per full 120×40 frame draw (~0.8% of the 16.67 ms 60 FPS frame budget) and 3.32 µs for warm incremental Markdown updates, frame rendering stays well under a 60 FPS budget.
+For the full internal `ox-core` and `ox-tui` Criterion microbenchmark tables, see [Testing][testing-benchmarks].
 
 [Architecture Overview]: ../../architecture/overview.md
 [bench-footprint]: ../../../scripts/bench-footprint.nu
-[bench-hot-paths]: ../../../crates/ox-core/benches/hot_paths.rs
-[bench-render]: ../../../crates/ox-tui/benches/render.rs
 [testing-benchmarks]: ../../testing.md#benchmarks
