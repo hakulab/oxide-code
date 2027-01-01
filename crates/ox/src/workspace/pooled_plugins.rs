@@ -132,6 +132,12 @@ impl PooledWorkspacePlugins {
             .runtime
             .auth_registry
             .sync_from_clients(&global_clients);
+        let count = global_plugin_configs.len();
+        let started_plugins = global_plugin_configs
+            .iter()
+            .map(|cfg| cfg.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         // Keep the unmodified `PluginConfig` as the equality key so `partition_session_plugins`
         // matches every workspace's `"schedule"` config without spawning per-workspace duplicates.
         *write_unpoisoned(&self.base_global_plugins) = global_plugin_configs
@@ -141,6 +147,7 @@ impl PooledWorkspacePlugins {
         _ = self
             .global_plugins_state
             .send_replace(GlobalPluginsState::Ready);
+        tracing::info!(count, plugins = %started_plugins, "started global plugins");
         Ok(())
     }
 

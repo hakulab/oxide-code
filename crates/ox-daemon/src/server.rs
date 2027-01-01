@@ -228,6 +228,11 @@ impl DaemonServer {
                         Ok(stream) => stream,
                         Err(err) => {
                             let err = anyhow::Error::new(err).context("daemon accept failed");
+                            tracing::error!(
+                                socket = %self.config.socket_path.display(),
+                                error = %format_args!("{err:#}"),
+                                "ox daemon accept loop failed"
+                            );
                             return ("accept_error", Some(err));
                         }
                     };

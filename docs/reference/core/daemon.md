@@ -46,7 +46,7 @@ Under `[daemon].enabled = "auto"`, passing any flag below falls back to standalo
 
 If the resolved XDG path exceeds the 100-byte Unix `sun_path` limit, `ox` falls back to `/tmp/ox-<uid>-<hash>/d.sock`. The listener binds with private `0600` permissions and verifies peer credentials on every accepted connection.
 
-Structured daemon lifecycle logs go to `$XDG_STATE_HOME/ox/logs/ox.log`. Background (`ox daemon start`) and auto-started daemons redirect detached stderr (panics and early startup errors) to `$XDG_STATE_HOME/ox/daemon.log`, which stays 0 bytes on clean runs unless `OX_LOG_STDERR=1` is set.
+Daemon lifecycle and diagnostic logs go to `$XDG_STATE_HOME/ox/logs/ox.log` (see [Logging]). Background (`ox daemon start`) and auto-started daemons capture stderr, such as panics or startup errors, in `$XDG_STATE_HOME/ox/daemon.log`, which stays empty on clean runs unless `OX_LOG_STDERR=1` is set.
 
 ## Common Workflows
 
@@ -129,6 +129,7 @@ For persistent background supervision using `ox daemon start --foreground`, copy
 [daemon-socket]: ../../../crates/ox-daemon/src/socket.rs
 [daemon-systemd]: ../../../contrib/daemon/ox-daemon.service
 [Goal Plugin]: ../../../plugins/ox-plugin-goal/README.md
+[Logging]: cli.md#logging
 [Official Plugins]: ../plugins/index.md
 [OpenAI Auth Plugin]: ../../../plugins/ox-plugin-auth-openai/README.md
 [plugin-discovery]: ../../../crates/ox/src/workspace/plugins/discovery.rs

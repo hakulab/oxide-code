@@ -428,10 +428,6 @@ impl DaemonClient {
 /// process group with stdin and stdout redirected to `/dev/null` and stderr redirected to
 /// `$XDG_STATE_HOME/ox/daemon.log` (or `/dev/null` if unavailable).
 ///
-/// Structured daemon lifecycle logs go to `$XDG_STATE_HOME/ox/logs/ox.log`, while `daemon.log`
-/// captures detached stderr output (panics and early startup errors) and stays 0 bytes on clean
-/// runs unless `OX_LOG_STDERR=1` is set.
-///
 /// Requires an active Tokio runtime so a background task can reap the child handle if it exits
 /// while the caller remains alive.
 pub fn spawn_detached_daemon(

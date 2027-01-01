@@ -236,6 +236,17 @@ async fn daemon_start_and_stop_logs_lifecycle_and_exits_global_plugins_cleanly()
     let ox_log = std::fs::read_to_string(&ox_log_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", ox_log_path.display()));
 
+    let global_plugins_line = ox_log
+        .lines()
+        .find(|line| line.contains("started global plugins"))
+        .unwrap_or_else(|| panic!("expected `started global plugins` log line, got:\n{ox_log}"));
+    for plugin in ["compaction", "schedule", "stats", "auth-openai"] {
+        assert!(
+            global_plugins_line.contains(plugin),
+            "expected `{plugin}` in started global plugins line: {global_plugins_line}"
+        );
+    }
+
     assert!(
         ox_log.lines().any(|line| {
             line.contains("ox daemon started") && line.contains("pid=") && line.contains("socket=")
@@ -246,12 +257,17 @@ async fn daemon_start_and_stop_logs_lifecycle_and_exits_global_plugins_cleanly()
         ox_log.lines().any(|line| {
             line.contains("ox daemon shutting down")
                 && (line.contains("reason=rpc") || line.contains(r#"reason="rpc""#))
+                && line.contains("force=false")
         }),
-        "expected structured `ox daemon shutting down` log with reason=rpc, got:\n{ox_log}"
+        "expected structured `ox daemon shutting down` log with reason=rpc and force=false, got:\n{ox_log}"
     );
     assert!(
         ox_log.contains("ox daemon stopped"),
         "expected `ox daemon stopped` log, got:\n{ox_log}"
+    );
+    assert!(
+        !ox_log.contains("escalating to forced termination"),
+        "global plugins must exit cleanly without forced-termination escalation:\n{ox_log}"
     );
     assert!(
         !ox_log.contains("plugin exited with non-zero status during shutdown"),
