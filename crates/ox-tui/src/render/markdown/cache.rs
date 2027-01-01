@@ -1,6 +1,6 @@
 //! Incremental Markdown block cache for streaming assistant responses.
 
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Line;
 
@@ -234,6 +234,7 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
 
     for (event, range) in Parser::new_ext(text, parser_options()).into_offset_iter() {
         match event {
+            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
             Event::Start(tag) => {
                 if depth == 0 {
                     try_commit(range.start, prev_block, &mut safe_split);

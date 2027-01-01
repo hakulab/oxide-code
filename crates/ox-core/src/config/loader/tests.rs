@@ -1082,6 +1082,14 @@ fn package_manifest_min_ox_version_checks_semver_and_prereleases() {
 
     assert_eq!(check(None, "0.2.0-rc.1"), VersionCompatibility::Compatible);
     assert_eq!(
+        check(Some("  "), "0.2.0-rc.1"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
+        check(Some("0.2.0"), "dev"),
+        VersionCompatibility::Compatible
+    );
+    assert_eq!(
         check(Some("0.2.0-rc.1"), "0.2.0-rc.1"),
         VersionCompatibility::Compatible
     );

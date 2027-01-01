@@ -82,3 +82,30 @@ async fn main() -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::*;
+
+    #[test]
+    fn cli_contract_parses_and_rejects_invalid_flag_combinations() {
+        Cli::command().debug_assert();
+
+        let parsed = Cli::try_parse_from(["ox-plugin-statusline", "--socket", "-cache/ox.sock"])
+            .expect("hyphen-prefixed socket path should parse");
+        assert_eq!(parsed.socket, Some(PathBuf::from("-cache/ox.sock")));
+
+        for args in [
+            &["ox-plugin-statusline", "--socket", ""][..],
+            &["ox-plugin-statusline", "--once", "--socket", "x"][..],
+            &["ox-plugin-statusline", "--idle-timeout", "10"][..],
+        ] {
+            assert!(
+                Cli::try_parse_from(args).is_err(),
+                "expected clap parse error for {args:?}"
+            );
+        }
+    }
+}

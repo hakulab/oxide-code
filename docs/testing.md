@@ -32,7 +32,7 @@ Formatted text, tool output contracts, terminal frames, and SVG outputs use [`in
 
 ## Wire Schema Compatibility
 
-`cargo test -p ox-protocol` verifies protocol v1 wire DTOs against the committed golden schema and rejects breaking changes (see [Plugin Protocol]). After an intentional additive wire DTO change, refresh the golden schema with:
+`cargo test -p ox-protocol` runs `wire_schema_matches_golden` to detect any wire schema drift against `schemas/v1/wire-schema.json` and `v1_wire_types_tolerate_unknown_fields` to enforce unknown-field tolerance (see [Plugin Protocol]). After an intentional wire DTO change, regenerate the golden schema with:
 
 ```bash
 UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
