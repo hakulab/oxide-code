@@ -543,7 +543,7 @@ async fn try_connect_daemon(socket_path: &Path) -> Result<Option<DaemonClient>> 
 }
 
 fn canonicalize_or_keep(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ox_sys::fs::canonicalize_best_effort(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]

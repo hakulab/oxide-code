@@ -10,8 +10,15 @@ test.describe('oxide-code docs smoke tests', () => {
 
     const heroVideo = page.locator('video.hero-demo');
     await expect(heroVideo).toBeVisible();
+    await expect(heroVideo).not.toHaveAttribute('autoplay', /.*/);
     await expect(heroVideo).toHaveAttribute('poster', '/assets/demo/ox-demo-poster.webp');
     await expect(heroVideo.locator('source')).toHaveAttribute('src', '/assets/demo/ox-demo.mp4');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await expect(heroVideo).toBeVisible();
+    expect(await heroVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     const mp4Response = await page.request.get('/assets/demo/ox-demo.mp4');
     expect(mp4Response.status()).toBe(200);
@@ -157,7 +164,17 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/reference/plugins/');
     await expect(page.locator('h1')).toHaveText('Official Plugins');
 
-    for (const plugin of ['compaction', 'guard', 'mcp', 'stats', 'statusline', 'tools'] as const) {
+    for (const plugin of [
+      'auth-openai',
+      'compaction',
+      'goal',
+      'guard',
+      'mcp',
+      'schedule',
+      'stats',
+      'statusline',
+      'tools',
+    ] as const) {
       await expect(
         page.locator(
           `a[href="https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-${plugin}/README.md"]`,

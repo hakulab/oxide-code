@@ -450,13 +450,14 @@ fn render_diff_block(
         }
         skipped
     } else {
-        let total_diff_lines: usize = hunks.iter().map(|h| h.lines.len()).sum();
-        if inline_bounded && total_diff_lines > INLINE_MAX_BODY_LINES {
-            render_diff_hunks_bounded(out, &hunks, block.lang, gutter_ctx, total_diff_lines);
-            total_diff_lines - INLINE_HEAD_LINES - INLINE_TAIL_LINES
-        } else {
-            render_diff_hunks(out, &hunks, block.lang, gutter_ctx, max_lines)
-        }
+        render_diff_hunks(
+            out,
+            &hunks,
+            block.lang,
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        )
     };
 
     if skipped > 0 {
@@ -554,76 +555,44 @@ fn render_diff_hunks(
     hunks: &[DiffHunk<'_>],
     lang: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
+    inline_bounded: bool,
     max_lines: Option<usize>,
 ) -> usize {
     let (num_w, prefix_w, fits_line_numbers) = diff_gutter_metrics(hunks, gutter_ctx);
     let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
     let total_lines: usize = hunks.iter().map(|h| h.lines.len()).sum();
-    let mut emitted = 0usize;
-
-    for (hunk_idx, hunk) in hunks.iter().enumerate() {
-        if let Some(limit) = max_lines
-            && out.len() >= limit
-        {
-            return total_lines.saturating_sub(emitted);
-        }
-        if hunk_idx > 0 {
-            push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
-        }
-
-        let mut highlighter =
-            clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
-        for diff_line in &hunk.lines {
-            if let Some(limit) = max_lines
-                && out.len() >= limit
-            {
-                return total_lines.saturating_sub(emitted);
-            }
-            push_diff_line(
-                out,
-                diff_line,
-                &mut highlighter,
-                num_w,
-                prefix_w,
-                fits_line_numbers,
-                gutter_ctx,
-            );
-            emitted += 1;
-        }
-    }
-    0
-}
-
-fn render_diff_hunks_bounded(
-    out: &mut Vec<Line<'static>>,
-    hunks: &[DiffHunk<'_>],
-    lang: Option<&str>,
-    gutter_ctx: &GutterCtx<'_>,
-    total_diff_lines: usize,
-) {
-    let (num_w, prefix_w, fits_line_numbers) = diff_gutter_metrics(hunks, gutter_ctx);
-    let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
-    let tail_start = total_diff_lines - INLINE_TAIL_LINES;
+    let tail_start = (inline_bounded && total_lines > INLINE_MAX_BODY_LINES)
+        .then(|| total_lines - INLINE_TAIL_LINES);
+    let max_lines = max_lines.filter(|_| tail_start.is_none());
 
     let mut global_idx = 0usize;
+    let mut emitted = 0usize;
     let mut last_emitted_hunk: Option<usize> = None;
     let mut highlighter = clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
-    let mut active_hunk: Option<usize> = None;
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
         for diff_line in &hunk.lines {
-            let in_head = global_idx < INLINE_HEAD_LINES;
-            let in_tail = global_idx >= tail_start;
-            if in_head || in_tail {
-                let crossing_within_region = last_emitted_hunk.is_some_and(|prev| prev != hunk_idx)
-                    && global_idx != tail_start;
-                if crossing_within_region {
-                    push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
+            let include = tail_start
+                .is_none_or(|start| global_idx < INLINE_HEAD_LINES || global_idx >= start);
+            if include {
+                if let Some(limit) = max_lines
+                    && out.len() >= limit
+                {
+                    return total_lines.saturating_sub(emitted);
                 }
-                if active_hunk != Some(hunk_idx) {
+                if last_emitted_hunk.is_some_and(|prev| prev != hunk_idx)
+                    && tail_start != Some(global_idx)
+                {
+                    push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
+                    if let Some(limit) = max_lines
+                        && out.len() >= limit
+                    {
+                        return total_lines.saturating_sub(emitted);
+                    }
+                }
+                if last_emitted_hunk != Some(hunk_idx) {
                     highlighter =
                         clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
-                    active_hunk = Some(hunk_idx);
                 }
                 push_diff_line(
                     out,
@@ -635,10 +604,13 @@ fn render_diff_hunks_bounded(
                     gutter_ctx,
                 );
                 last_emitted_hunk = Some(hunk_idx);
+                emitted += 1;
             }
             global_idx += 1;
         }
     }
+
+    total_lines.saturating_sub(emitted)
 }
 
 fn diff_gutter_metrics(hunks: &[DiffHunk<'_>], gutter_ctx: &GutterCtx<'_>) -> (usize, usize, bool) {

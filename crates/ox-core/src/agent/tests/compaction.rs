@@ -235,7 +235,8 @@ async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messa
     assert!(!prepared.matches_history(&diverged));
 
     let outcome = agent
-        .commit_compaction(prepared, &mut history)
+        .commit_compaction_async(prepared, &mut history)
+        .await
         .expect("commit compaction");
 
     assert_eq!(history.len(), 2);
@@ -316,7 +317,8 @@ async fn commit_compaction_rejects_stale_history_without_overwriting_messages_or
     let snapshot_before = newer_history.clone();
 
     let err = agent
-        .commit_compaction(prepared, &mut newer_history)
+        .commit_compaction_async(prepared, &mut newer_history)
+        .await
         .expect_err("stale prepared compaction must fail");
     assert!(matches!(
         err,

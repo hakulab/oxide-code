@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
@@ -28,7 +29,7 @@ use crate::test_support::{line_text, test_app};
 fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
     let explicit = resolve_socket_path_from(
         Some(PathBuf::from("/custom/ox.sock")),
-        Some(PathBuf::from("/run/user/1000")),
+        Some(OsStr::new("/run/user/1000")),
         Some(PathBuf::from("/var/tmp")),
         "1000",
     );
@@ -36,7 +37,7 @@ fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
 
     let xdg = resolve_socket_path_from(
         None,
-        Some(PathBuf::from("/run/user/1000")),
+        Some(OsStr::new("/run/user/1000")),
         Some(PathBuf::from("/var/tmp")),
         "1000",
     );

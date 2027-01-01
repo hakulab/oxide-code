@@ -178,24 +178,7 @@ pub(crate) fn is_transient_mcp_error(err: &McpError) -> bool {
 
 /// Classifies an [`McpError`] for retry eligibility.
 pub(super) fn classify_mcp_error(err: &McpError) -> RetryDecision {
-    match err {
-        McpError::Timeout { .. } => RetryDecision::Retry {
-            retry_after_secs: None,
-        },
-        McpError::Http(reqwest_err) => classify_reqwest_error(reqwest_err),
-        McpError::Initialize { source, .. } => classify_client_initialize_error(source),
-        McpError::Service { source, .. } => classify_service_error(source),
-        McpError::Spawn { .. }
-        | McpError::InvalidHeader { .. }
-        | McpError::CaCert { .. }
-        | McpError::SecretFile { .. }
-        | McpError::AuthCommand { .. }
-        | McpError::AuthRequired { .. }
-        | McpError::InvalidToolArguments
-        | McpError::PaginationLimitExceeded { .. }
-        | McpError::PaginationCycle { .. }
-        | McpError::Cancelled => RetryDecision::FailFast,
-    }
+    analyze_mcp_error(err).retry
 }
 
 /// Returns an actionable diagnostic hint for an HTTP MCP error, if one applies.
@@ -204,9 +187,9 @@ pub(super) fn http_diagnostic_hint(
     server_name: &str,
     has_extra_ca_certs: bool,
 ) -> Option<String> {
-    let facts = inspect_mcp_error(err);
+    let analysis = analyze_mcp_error(err);
 
-    if facts.is_tls {
+    if analysis.is_tls {
         return Some(if has_extra_ca_certs {
             "TLS verification failed. Verify that `extra_ca_certs` includes the server CA chain and matches the server hostname.".to_owned()
         } else {
@@ -214,13 +197,13 @@ pub(super) fn http_diagnostic_hint(
         });
     }
 
-    if facts.is_proxy {
+    if analysis.is_proxy {
         return Some(
             "HTTP proxy connection failed. Check `HTTP_PROXY` and `HTTPS_PROXY`, or set `no_proxy = true` for direct internal access.".to_owned(),
         );
     }
 
-    match facts.http_status {
+    match analysis.http_status {
         Some(401 | 403) => {
             return Some(format!(
                 "Authentication failed. Check `headers`, `header_files`, `bearer_token_file`, `auth_command`, or run `/mcp auth {server_name}`."
@@ -234,7 +217,7 @@ pub(super) fn http_diagnostic_hint(
         _ => {}
     }
 
-    if is_transient_mcp_error(err) {
+    if matches!(analysis.retry, RetryDecision::Retry { .. }) {
         return Some(format!(
             "The server may be temporarily unavailable. Run `/mcp reconnect {server_name}` to retry."
         ));
@@ -243,190 +226,218 @@ pub(super) fn http_diagnostic_hint(
     None
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct HttpErrorFacts {
+#[derive(Debug, Clone, Copy)]
+struct McpErrorAnalysis {
+    retry: RetryDecision,
     is_tls: bool,
     is_proxy: bool,
     http_status: Option<u16>,
 }
 
-fn inspect_mcp_error(err: &McpError) -> HttpErrorFacts {
-    match err {
-        McpError::Http(reqwest_err) => inspect_reqwest_error(reqwest_err),
-        McpError::Initialize { source, .. } => inspect_client_initialize_error(source),
-        McpError::Service { source, .. } => match source.as_ref() {
-            ServiceError::TransportSend(error) => inspect_dyn_error(error.error.as_ref()),
-            _ => HttpErrorFacts::default(),
-        },
-        _ => HttpErrorFacts::default(),
+impl Default for McpErrorAnalysis {
+    fn default() -> Self {
+        Self {
+            retry: RetryDecision::FailFast,
+            is_tls: false,
+            is_proxy: false,
+            http_status: None,
+        }
     }
 }
 
-fn inspect_client_initialize_error(err: &ClientInitializeError) -> HttpErrorFacts {
+impl McpErrorAnalysis {
+    const fn retry_now() -> Self {
+        Self {
+            retry: RetryDecision::Retry {
+                retry_after_secs: None,
+            },
+            is_tls: false,
+            is_proxy: false,
+            http_status: None,
+        }
+    }
+}
+
+fn analyze_mcp_error(err: &McpError) -> McpErrorAnalysis {
     match err {
+        McpError::Timeout { .. } => McpErrorAnalysis::retry_now(),
+        McpError::Http(reqwest_err) => analyze_reqwest_error(reqwest_err),
+        McpError::Initialize { source, .. } => analyze_client_initialize_error(source),
+        McpError::Service { source, .. } => analyze_service_error(source),
+        McpError::Spawn { .. }
+        | McpError::InvalidHeader { .. }
+        | McpError::CaCert { .. }
+        | McpError::SecretFile { .. }
+        | McpError::AuthCommand { .. }
+        | McpError::AuthRequired { .. }
+        | McpError::InvalidToolArguments
+        | McpError::PaginationLimitExceeded { .. }
+        | McpError::PaginationCycle { .. }
+        | McpError::Cancelled => McpErrorAnalysis::default(),
+    }
+}
+
+fn analyze_client_initialize_error(err: &ClientInitializeError) -> McpErrorAnalysis {
+    match err {
+        ClientInitializeError::ConnectionClosed(_) => McpErrorAnalysis::retry_now(),
         ClientInitializeError::TransportError { error, .. } => {
-            inspect_dyn_error(error.error.as_ref())
+            analyze_dyn_error(error.error.as_ref())
         }
         ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            inspect_client_initialize_error(fallback)
+            analyze_client_initialize_error(fallback)
         }
-        _ => HttpErrorFacts::default(),
+        _ => McpErrorAnalysis::default(),
     }
 }
 
-fn inspect_dyn_error(err: &(dyn StdError + 'static)) -> HttpErrorFacts {
-    let mut facts = HttpErrorFacts::default();
+fn analyze_service_error(err: &ServiceError) -> McpErrorAnalysis {
+    match err {
+        ServiceError::TransportClosed | ServiceError::Timeout { .. } => {
+            McpErrorAnalysis::retry_now()
+        }
+        ServiceError::TransportSend(error) => analyze_dyn_error(error.error.as_ref()),
+        _ => McpErrorAnalysis::default(),
+    }
+}
+
+fn analyze_dyn_error(err: &(dyn StdError + 'static)) -> McpErrorAnalysis {
+    let mut analysis = McpErrorAnalysis::default();
+    let mut io_retry = None;
     let mut current: Option<&(dyn StdError + 'static)> = Some(err);
     while let Some(node) = current {
         if let Some(http_err) = node.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            return inspect_streamable_http_error(http_err);
+            return analyze_streamable_http_error(http_err);
         }
         if let Some(worker_err) =
             node.downcast_ref::<WorkerQuitReason<StreamableHttpError<reqwest::Error>>>()
         {
             return match worker_err {
-                WorkerQuitReason::Fatal { error, .. } => inspect_streamable_http_error(error),
-                _ => HttpErrorFacts::default(),
+                WorkerQuitReason::Fatal { error, .. } => analyze_streamable_http_error(error),
+                WorkerQuitReason::TransportClosed | WorkerQuitReason::IdleTimeout(_) => {
+                    McpErrorAnalysis::retry_now()
+                }
+                _ => McpErrorAnalysis::default(),
             };
         }
         if let Some(status_err) = node.downcast_ref::<HttpStatusError>() {
-            facts.http_status = Some(status_err.status);
-            facts.is_proxy |= status_err.status == 407;
-            return facts;
+            analysis.http_status = Some(status_err.status);
+            analysis.is_proxy |= status_err.status == 407;
+            analysis.retry = classify_http_status_error(status_err);
+            return analysis;
         }
         if let Some(reqwest_err) = node.downcast_ref::<reqwest::Error>() {
-            return inspect_reqwest_error(reqwest_err);
+            return analyze_reqwest_error(reqwest_err);
+        }
+        if io_retry.is_none()
+            && let Some(io_err) = node.downcast_ref::<io::Error>()
+        {
+            io_retry = Some(classify_io_error(io_err));
         }
         let message = node.to_string();
-        facts.is_tls |= is_tls_message(&message);
-        facts.is_proxy |= is_proxy_message(&message);
+        analysis.is_tls |= is_tls_message(&message);
+        analysis.is_proxy |= is_proxy_message(&message);
         current = node.source();
     }
-    facts
+    if let Some(retry) = io_retry {
+        analysis.retry = retry;
+    }
+    analysis
 }
 
-fn inspect_streamable_http_error(err: &StreamableHttpError<reqwest::Error>) -> HttpErrorFacts {
+fn analyze_streamable_http_error(err: &StreamableHttpError<reqwest::Error>) -> McpErrorAnalysis {
     match err {
-        StreamableHttpError::AuthRequired(_) => HttpErrorFacts {
+        StreamableHttpError::AuthRequired(_) => McpErrorAnalysis {
             http_status: Some(401),
-            ..HttpErrorFacts::default()
+            ..McpErrorAnalysis::default()
         },
-        StreamableHttpError::InsufficientScope(_) => HttpErrorFacts {
+        StreamableHttpError::InsufficientScope(_) => McpErrorAnalysis {
             http_status: Some(403),
-            ..HttpErrorFacts::default()
+            ..McpErrorAnalysis::default()
         },
-        StreamableHttpError::HttpStatus(status_err) => HttpErrorFacts {
+        StreamableHttpError::HttpStatus(status_err) => McpErrorAnalysis {
+            retry: classify_http_status_error(status_err),
             is_tls: false,
             is_proxy: status_err.status == 407,
             http_status: Some(status_err.status),
         },
-        StreamableHttpError::Client(reqwest_err) => inspect_reqwest_error(reqwest_err),
-        StreamableHttpError::Io(io_err) => inspect_source_chain(Some(io_err)),
-        StreamableHttpError::UnexpectedServerResponse(msg) => {
-            let status = parse_leading_http_status(msg);
-            HttpErrorFacts {
-                is_tls: false,
-                is_proxy: status == Some(407),
-                http_status: status,
+        StreamableHttpError::Client(reqwest_err) => analyze_reqwest_error(reqwest_err),
+        StreamableHttpError::Io(io_err) => {
+            let (is_tls, is_proxy, io_retry) = scan_source_chain(Some(io_err));
+            McpErrorAnalysis {
+                retry: io_retry.unwrap_or(RetryDecision::FailFast),
+                is_tls,
+                is_proxy,
+                http_status: None,
             }
         }
-        _ => HttpErrorFacts::default(),
-    }
-}
-
-fn inspect_reqwest_error(err: &reqwest::Error) -> HttpErrorFacts {
-    // Walk only `err.source()` rather than `err.to_string()` so substrings inside the request URL
-    // (such as `tls`, `proxy`, or port numbers) cannot trigger false-positive classification.
-    let status = err.status().map(|code| code.as_u16());
-    let mut facts = inspect_source_chain(err.source());
-    facts.http_status = facts.http_status.or(status);
-    facts.is_proxy |= status == Some(407);
-    facts
-}
-
-fn inspect_source_chain(mut current: Option<&(dyn StdError + 'static)>) -> HttpErrorFacts {
-    let mut facts = HttpErrorFacts::default();
-    while let Some(node) = current {
-        let message = node.to_string();
-        facts.is_tls |= is_tls_message(&message);
-        facts.is_proxy |= is_proxy_message(&message);
-        current = node.source();
-    }
-    facts
-}
-
-fn classify_client_initialize_error(err: &ClientInitializeError) -> RetryDecision {
-    match err {
-        ClientInitializeError::ConnectionClosed(_) => RetryDecision::Retry {
-            retry_after_secs: None,
-        },
-        ClientInitializeError::TransportError { error, .. } => {
-            classify_dyn_error(error.error.as_ref())
+        StreamableHttpError::UnexpectedServerResponse(msg) => {
+            let status = parse_leading_http_status(msg);
+            McpErrorAnalysis {
+                is_proxy: status == Some(407),
+                http_status: status,
+                ..McpErrorAnalysis::default()
+            }
         }
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            classify_client_initialize_error(fallback)
-        }
-        _ => RetryDecision::FailFast,
-    }
-}
-
-fn classify_service_error(err: &ServiceError) -> RetryDecision {
-    match err {
-        ServiceError::TransportClosed | ServiceError::Timeout { .. } => RetryDecision::Retry {
-            retry_after_secs: None,
-        },
-        ServiceError::TransportSend(error) => classify_dyn_error(error.error.as_ref()),
-        _ => RetryDecision::FailFast,
-    }
-}
-
-fn classify_dyn_error(err: &(dyn StdError + 'static)) -> RetryDecision {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        if let Some(http_err) = node.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            return classify_streamable_http_error(http_err);
-        }
-        if let Some(worker_err) =
-            node.downcast_ref::<WorkerQuitReason<StreamableHttpError<reqwest::Error>>>()
-        {
-            return match worker_err {
-                WorkerQuitReason::Fatal { error, .. } => classify_streamable_http_error(error),
-                WorkerQuitReason::TransportClosed | WorkerQuitReason::IdleTimeout(_) => {
-                    RetryDecision::Retry {
-                        retry_after_secs: None,
-                    }
-                }
-                _ => RetryDecision::FailFast,
-            };
-        }
-        if let Some(status_err) = node.downcast_ref::<HttpStatusError>() {
-            return classify_http_status_error(status_err);
-        }
-        if let Some(reqwest_err) = node.downcast_ref::<reqwest::Error>() {
-            return classify_reqwest_error(reqwest_err);
-        }
-        if let Some(io_err) = node.downcast_ref::<io::Error>() {
-            return classify_io_error(io_err);
-        }
-        current = node.source();
-    }
-    RetryDecision::FailFast
-}
-
-fn classify_streamable_http_error(err: &StreamableHttpError<reqwest::Error>) -> RetryDecision {
-    match err {
-        StreamableHttpError::HttpStatus(status_err) => classify_http_status_error(status_err),
-        StreamableHttpError::Client(reqwest_err) => classify_reqwest_error(reqwest_err),
-        StreamableHttpError::Io(io_err) => classify_io_error(io_err),
         StreamableHttpError::Sse(_)
         | StreamableHttpError::UnexpectedEndOfStream
         | StreamableHttpError::TransportChannelClosed
         | StreamableHttpError::SessionExpired
-        | StreamableHttpError::ControlRequestTimeout => RetryDecision::Retry {
-            retry_after_secs: None,
-        },
-        _ => RetryDecision::FailFast,
+        | StreamableHttpError::ControlRequestTimeout => McpErrorAnalysis::retry_now(),
+        _ => McpErrorAnalysis::default(),
     }
+}
+
+fn analyze_reqwest_error(err: &reqwest::Error) -> McpErrorAnalysis {
+    // Walk only `err.source()` rather than `err.to_string()` so substrings inside the request URL
+    // (such as `tls`, `proxy`, or port numbers) cannot trigger false-positive classification.
+    let status = err.status().map(|code| code.as_u16());
+    let (is_tls, source_proxy, io_retry) = scan_source_chain(err.source());
+
+    // Check TLS failures before `is_connect()` because reqwest reports TLS handshake errors as
+    // connect errors.
+    let retry = if is_tls {
+        RetryDecision::FailFast
+    } else if let Some(code) = status {
+        match code {
+            429 | 502 | 503 | 504 => RetryDecision::Retry {
+                retry_after_secs: None,
+            },
+            _ => RetryDecision::FailFast,
+        }
+    } else if err.is_timeout() || err.is_connect() {
+        RetryDecision::Retry {
+            retry_after_secs: None,
+        }
+    } else {
+        io_retry.unwrap_or(RetryDecision::FailFast)
+    };
+
+    McpErrorAnalysis {
+        retry,
+        is_tls,
+        is_proxy: source_proxy || status == Some(407),
+        http_status: status,
+    }
+}
+
+fn scan_source_chain(
+    mut current: Option<&(dyn StdError + 'static)>,
+) -> (bool, bool, Option<RetryDecision>) {
+    let mut is_tls = false;
+    let mut is_proxy = false;
+    let mut io_retry = None;
+    while let Some(node) = current {
+        if io_retry.is_none()
+            && let Some(io_err) = node.downcast_ref::<io::Error>()
+        {
+            io_retry = Some(classify_io_error(io_err));
+        }
+        let message = node.to_string();
+        is_tls |= is_tls_message(&message);
+        is_proxy |= is_proxy_message(&message);
+        current = node.source();
+    }
+    (is_tls, is_proxy, io_retry)
 }
 
 fn classify_http_status_error(err: &HttpStatusError) -> RetryDecision {
@@ -436,35 +447,6 @@ fn classify_http_status_error(err: &HttpStatusError) -> RetryDecision {
         },
         _ => RetryDecision::FailFast,
     }
-}
-
-fn classify_reqwest_error(err: &reqwest::Error) -> RetryDecision {
-    // Check TLS failures before `is_connect()` because reqwest reports TLS handshake errors as
-    // connect errors.
-    if inspect_reqwest_error(err).is_tls {
-        return RetryDecision::FailFast;
-    }
-    if let Some(status) = err.status() {
-        return match status.as_u16() {
-            429 | 502 | 503 | 504 => RetryDecision::Retry {
-                retry_after_secs: None,
-            },
-            _ => RetryDecision::FailFast,
-        };
-    }
-    if err.is_timeout() || err.is_connect() {
-        return RetryDecision::Retry {
-            retry_after_secs: None,
-        };
-    }
-    let mut current: Option<&(dyn StdError + 'static)> = err.source();
-    while let Some(node) = current {
-        if let Some(io_err) = node.downcast_ref::<io::Error>() {
-            return classify_io_error(io_err);
-        }
-        current = node.source();
-    }
-    RetryDecision::FailFast
 }
 
 fn classify_io_error(err: &io::Error) -> RetryDecision {

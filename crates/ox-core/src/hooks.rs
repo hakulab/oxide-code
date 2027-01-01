@@ -193,11 +193,6 @@ impl HookRunner {
         self
     }
 
-    /// Appends a single plugin client to this runner.
-    pub fn add_plugin(&mut self, plugin: Arc<PluginClient>) {
-        self.plugins.push(plugin);
-    }
-
     /// Returns a cloned runner excluding any plugin whose manifest name matches `plugin_name`.
     #[must_use]
     pub fn without_plugin(&self, plugin_name: &str) -> Self {
@@ -324,26 +319,6 @@ impl HookRunner {
         acc.into_outcome()
     }
 
-    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks in order (command hooks first,
-    /// then plugin hooks).
-    ///
-    /// Returns the first decisive [`PermissionHookOutcome`]:
-    /// - Exit `2`, plugin `block: true`, or `permissionDecision: "deny"` yields
-    ///   [`PermissionDecision::Deny`].
-    /// - `permissionDecision: "allow"` yields [`PermissionDecision::Allow`].
-    /// - `permissionDecision: "ask"` yields [`PermissionDecision::Ask`].
-    /// - Exit `0` or plugin allow with no `permissionDecision` has no opinion and falls through to
-    ///   the next hook.
-    /// - Execution errors yield [`PermissionDecision::Deny`] when `on_error = "block"`, otherwise
-    ///   fall through.
-    ///
-    /// Returns `None` when no matching hook renders a decision.
-    pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
-        self.evaluate_permission_cancellable(input, input.permission_stage, None)
-            .await
-            .0
-    }
-
     /// Evaluates matching [`HookEvent::PermissionRequest`] hooks with optional stage filtering and
     /// cancellation.
     ///
@@ -352,7 +327,7 @@ impl HookRunner {
     /// matches `stage`. The flag records whether a classifier ran, even if it returned no
     /// decision. When `cancel` fires, terminates any active command-hook process group, sends
     /// `$/cancelRequest` to any active plugin hook, and aborts cleanly without a warning.
-    pub(crate) async fn evaluate_permission_cancellable(
+    pub(crate) async fn evaluate_permission(
         &self,
         input: &HookInput,
         stage: Option<PermissionHookStage>,

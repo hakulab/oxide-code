@@ -69,7 +69,7 @@ impl DaemonPump {
             return;
         }
 
-        let (_, translated) = translate_session_update(params);
+        let translated = translate_session_update(params);
         self.dispatch_session_update(translated);
     }
 

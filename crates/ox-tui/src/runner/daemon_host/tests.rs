@@ -30,7 +30,7 @@ use crate::runner::{CompactOutcome, LoopContext, LoopControl, LoopState, handle_
 
 #[test]
 fn translate_session_update_handles_chunks_and_tools() {
-    let (seq, translated) = translate_session_update(&json!({
+    let translated = translate_session_update(&json!({
         "sessionId": "s1",
         "_meta": { "seq": 7 },
         "update": {
@@ -38,7 +38,6 @@ fn translate_session_update_handles_chunks_and_tools() {
             "content": { "type": "text", "text": "hello" }
         }
     }));
-    assert_eq!(seq, Some(7));
     assert_eq!(
         translated,
         agent_update(AgentEvent::TextDelta("hello".to_owned()))
@@ -256,14 +255,14 @@ fn translate_session_update_handles_usage_compaction_and_notices() {
     }
 
     assert_eq!(
-        translate_session_update(&json!({ "sessionId": "s1" })).1,
+        translate_session_update(&json!({ "sessionId": "s1" })),
         TranslatedSessionUpdate::Ignored
     );
 }
 
 #[test]
 fn translate_session_update_routes_btw_mode_config_and_rewind() {
-    let (_, btw) = translate_session_update(&json!({
+    let btw = translate_session_update(&json!({
         "sessionId": "s1",
         "_meta": { "seq": 10, "btwId": "btw-1" },
         "update": {
@@ -279,7 +278,7 @@ fn translate_session_update_routes_btw_mode_config_and_rewind() {
         }
     );
 
-    let (_, btw_thought) = translate_session_update(&json!({
+    let btw_thought = translate_session_update(&json!({
         "sessionId": "s1",
         "_meta": { "btwId": "btw-2" },
         "update": { "sessionUpdate": "agent_thought_chunk", "content": "thinking" }
@@ -678,7 +677,7 @@ fn translate_session_update_handles_team_updates() {
         other => panic!("expected TeamEvent::Spawned, got {other:?}"),
     }
 
-    let (_, team_with_options) = translate_session_update(&json!({
+    let team_with_options = translate_session_update(&json!({
         "sessionId": "root-1",
         "update": {
             "sessionUpdate": "team_update",
@@ -1395,7 +1394,7 @@ fn available_commands_update_registers_forwards_and_guards_read_only() {
     };
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
 
-    let (_, translated) = translate_session_update(&json!({
+    let translated = translate_session_update(&json!({
         "sessionId": "root-1",
         "update": {
             "sessionUpdate": "available_commands_update",
@@ -1586,7 +1585,7 @@ fn agent_update(event: AgentEvent) -> TranslatedSessionUpdate {
 }
 
 fn translate_update(update: &serde_json::Value) -> TranslatedSessionUpdate {
-    translate_session_update(&json!({ "sessionId": "s1", "update": update })).1
+    translate_session_update(&json!({ "sessionId": "s1", "update": update }))
 }
 
 fn notice_update(
@@ -1698,8 +1697,7 @@ fn translate_steering_injected_preserves_background_notification_and_attachment_
 fn replayed_user_chunks_coalesce_attachments_and_background_notifications() {
     let mut app = App::new("test-model").with_daemon_mode(true);
     let apply_update = |app: &mut App, update: serde_json::Value| {
-        let (_, translated) =
-            translate_session_update(&json!({ "sessionId": "s1", "update": update }));
+        let translated = translate_session_update(&json!({ "sessionId": "s1", "update": update }));
         let TranslatedSessionUpdate::UserMessageChunk {
             block,
             display,

@@ -28,7 +28,8 @@ pub(super) fn render_plain_bar(
         ctx,
         layout,
         |segment| {
-            let (label, compact_label, payload) = render_text_segment(segment, config, ctx, theme)?;
+            let (label, compact_label, payload) =
+                render_text_segment(segment, config, ctx, theme, "Ctx: ")?;
             let overhead = payload
                 .secondary
                 .as_ref()

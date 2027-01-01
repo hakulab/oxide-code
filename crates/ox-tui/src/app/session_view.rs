@@ -196,6 +196,7 @@ impl SessionViews {
         self.sessions.contains_key(target)
     }
 
+    #[cfg(test)]
     pub(super) fn ensure(
         &mut self,
         target: SessionTarget,

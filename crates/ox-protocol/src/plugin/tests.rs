@@ -14,7 +14,7 @@ use super::{
     HostLogLevel, HostLogParams, HostNoticeParams, HostRequest, HostSendMessageParams,
     HostStandingStateParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig,
     PluginHint, PluginNoticeSeverity, PluginServiceState, ProviderWireHints, ReasoningEffort,
-    ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams, ToolDefinition,
+    ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams,
     WireContentBlock, WireMessage, WireRole,
 };
 
@@ -292,6 +292,7 @@ fn reasoning_effort_display_and_from_str_round_trip() {
 
 #[test]
 fn session_mode_defaults_cycling_and_from_str() {
+    assert_eq!(SessionMode::default(), SessionMode::Manual);
     assert_eq!(SessionMode::default_for_classifier(true), SessionMode::Auto);
     assert_eq!(
         SessionMode::default_for_classifier(false),
@@ -436,33 +437,6 @@ fn plugin_config_startup_timeout_resolution() {
         };
         assert_eq!(cfg.startup_timeout(), expected, "{label}");
     }
-}
-
-#[test]
-fn tool_definition_parallel_safe_defaults_false_omits_false_and_round_trips_true() {
-    let default_def: ToolDefinition = serde_json::from_value(json!({
-        "name": "read",
-        "description": "Read a file",
-        "input_schema": { "type": "object" }
-    }))
-    .expect("deserialize ToolDefinition without parallel_safe");
-    assert!(!default_def.parallel_safe);
-
-    let serialized_default =
-        serde_json::to_value(&default_def).expect("serialize default ToolDefinition");
-    assert!(serialized_default.get("parallel_safe").is_none());
-
-    let parallel_def = ToolDefinition {
-        parallel_safe: true,
-        ..default_def
-    };
-    let serialized_parallel =
-        serde_json::to_value(&parallel_def).expect("serialize parallel_safe ToolDefinition");
-    assert_eq!(serialized_parallel["parallel_safe"], json!(true));
-
-    let round_tripped: ToolDefinition =
-        serde_json::from_value(serialized_parallel).expect("round-trip parallel_safe");
-    assert!(round_tripped.parallel_safe);
 }
 
 #[test]

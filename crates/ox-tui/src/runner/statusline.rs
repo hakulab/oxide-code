@@ -1,6 +1,7 @@
 //! Background statusline refresher talking to `ox-plugin-statusline` or a custom command.
 
 use std::env;
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -490,9 +491,10 @@ fn spawn_stdio_transport(bin: &Path) -> Option<PluginTransport> {
 
 fn resolve_socket_path() -> PathBuf {
     let uid = current_uid();
+    let xdg_runtime_dir = env::var_os("XDG_RUNTIME_DIR");
     resolve_socket_path_from(
         env::var_os("OX_STATUSLINE_SOCK").map(PathBuf::from),
-        env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        xdg_runtime_dir.as_deref(),
         env::var_os("TMPDIR").map(PathBuf::from),
         &uid,
     )
@@ -500,14 +502,14 @@ fn resolve_socket_path() -> PathBuf {
 
 fn resolve_socket_path_from(
     ox_sock: Option<PathBuf>,
-    xdg_runtime_dir: Option<PathBuf>,
+    xdg_runtime_dir: Option<&OsStr>,
     tmpdir: Option<PathBuf>,
     uid: &str,
 ) -> PathBuf {
     if let Some(sock) = ox_sock.filter(|p| !p.as_os_str().is_empty()) {
         return sock;
     }
-    if let Some(runtime_dir) = xdg_runtime_dir.filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(runtime_dir) = ox_sys::xdg::runtime_dir_from(xdg_runtime_dir) {
         return runtime_dir.join("ox").join("statusline.sock");
     }
     let base = tmpdir

@@ -152,23 +152,19 @@ pub(crate) enum TranslatedSessionUpdate {
 }
 
 /// Translates an ACP `session/update` notification `params` payload into a typed
-/// [`TranslatedSessionUpdate`], returning `(optional_seq, translated)`.
+/// [`TranslatedSessionUpdate`].
 #[must_use]
-pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, TranslatedSessionUpdate) {
-    let seq = params
-        .get("_meta")
-        .and_then(|meta| meta.get("seq"))
-        .and_then(Value::as_u64);
+pub(crate) fn translate_session_update(params: &Value) -> TranslatedSessionUpdate {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
     let Some(update) = params.get("update") else {
-        return (seq, TranslatedSessionUpdate::Ignored);
+        return TranslatedSessionUpdate::Ignored;
     };
     let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
-        return (seq, TranslatedSessionUpdate::Ignored);
+        return TranslatedSessionUpdate::Ignored;
     };
 
     if let Some(btw_id) = params
@@ -177,10 +173,10 @@ pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, Translat
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
     {
-        return (seq, translate_btw_update(btw_id, kind, update));
+        return translate_btw_update(btw_id, kind, update);
     }
 
-    let translated = match kind {
+    match kind {
         "agent_message_chunk" => translate_text_chunk(&session_id, update, AgentEvent::TextDelta),
         "agent_thought_chunk" => {
             translate_text_chunk(&session_id, update, AgentEvent::ThinkingDelta)
@@ -209,9 +205,7 @@ pub(crate) fn translate_session_update(params: &Value) -> (Option<u64>, Translat
         "available_commands_update" => translate_available_commands_update(&session_id, update),
         "turn_complete" => TranslatedSessionUpdate::TurnComplete { session_id },
         _ => TranslatedSessionUpdate::Ignored,
-    };
-
-    (seq, translated)
+    }
 }
 
 /// Parses a `session/request_permission` JSON-RPC request into a [`PendingPermissionRequest`]

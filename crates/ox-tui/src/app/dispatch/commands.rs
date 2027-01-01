@@ -757,21 +757,11 @@ fn format_code_block_picker_item(
     } else {
         block.lang.as_str()
     };
-    let preview = block
-        .code
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map_or_else(
-            || "<empty>".to_owned(),
-            |line| truncate_preview(line, CODE_PREVIEW_MAX_WIDTH, ascii),
-        );
+    let preview = crate::app::first_line_compact(&block.code).map_or_else(
+        || "<empty>".to_owned(),
+        |line| truncate_to_width(&line, CODE_PREVIEW_MAX_WIDTH, ascii),
+    );
     let line_count = block.code.lines().count();
     let line_word = crate::pluralize(line_count, "line", "lines");
     format!("#{one_based}: [{lang}] {preview} ({line_count} {line_word})")
-}
-
-fn truncate_preview(text: &str, max_width: usize, ascii: bool) -> String {
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    truncate_to_width(&collapsed, max_width, ascii)
 }
