@@ -331,10 +331,22 @@ Notification:
 Enqueues a prompt onto a live or persisted session.
 
 - **Live idle**: When the target session is live and idle with `wake_if_idle: true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`).
-- **Busy session**: When a turn is already active and `steer_if_busy: true` (default), the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When `steer_if_busy: false`, both daemon sessions and standalone `--no-daemon` TUI reject the request with `accepted: false` and `delivery: "session_not_found"` if `wake_if_idle: false`, and queue a fresh next turn (`delivery: "started_turn"`) if `wake_if_idle: true` (standalone TUI routes this through the root mailbox without injecting it into steering).
+
+- **Busy session**:
+
+  - `steer_if_busy: true` (default): queues the prompt as mid-turn steering (`delivery: "queued_steering"`).
+  - `steer_if_busy: false` with `wake_if_idle: true`: queues a fresh next turn (`delivery: "started_turn"`) in both daemon sessions and standalone `--no-daemon` TUI (where standalone TUI routes it through the root mailbox without injecting it into steering).
+  - `steer_if_busy: false` with `wake_if_idle: false`: rejects the request with `accepted: false` and `delivery: "session_not_found"`.
+
 - **Stopped persisted sessions on `ox daemon`**: With a configured SQLite session store, daemon-global plugins targeting a stopped persisted session with `wake_if_idle: true` hydrate that session on demand when neither the session nor any ancestor is archived and its working directory still exists. The daemon closes the worker once it becomes idle and detached unless a client attaches before it exits.
+
 - **Workspace isolation**: Workspace-scoped plugins may target only live sessions registered in their own workspace.
-- **Defaults and errors**: Omitting `session_id` defaults to the active session when available, and omitting `source` defaults to the calling plugin's name. Blank `prompt` values return `-32602` (`invalid params`). When no matching session or enqueue handler is available (or the session is idle, stopped, or busy with `steer_if_busy: false` while `wake_if_idle: false`, archived, or missing its working directory), the host returns `accepted: false` with `delivery: "session_not_found"`.
+
+- **Defaults and errors**:
+
+  - Omitting `session_id` defaults to the active session when available, and omitting `source` defaults to the calling plugin's name.
+  - Blank `prompt` values return `-32602` (`invalid params`).
+  - Returns `accepted: false` with `delivery: "session_not_found"` when no matching session or enqueue handler is available, when the session is archived or missing its working directory, or when `wake_if_idle: false` prevents waking an idle or stopped session (or queuing a busy session with `steer_if_busy: false`).
 
 Request:
 

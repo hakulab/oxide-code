@@ -96,8 +96,17 @@ When a live daemon session has zero interactive clients attached (for example af
 
 The daemon splits out-of-process plugins into two hosting tiers:
 
-- **Daemon-global singletons**: Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins (defined in [`discovery.rs`][plugin-discovery]) start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes. The daemon sets `OX_SCHEDULE_SCOPE=global` by default when spawning `schedule` (unless overridden in `[[plugins]].env`) so one timer loop tracks and fires schedules across all workspaces regardless of the daemon's startup directory, while standalone `ox acp` keeps `schedule` workspace-scoped per working directory.
-- **Workspace-scoped plugin pool**: All other [official][Official Plugins] and custom plugins are pooled and reference-counted per workspace ([`workspace_pool.rs`][workspace-pool]) and run with their canonical workspace directory as their child working directory. Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
+### Daemon-Global Singletons
+
+Official plugins `compaction`, `memory`, `schedule`, `stats`, and `auth-*` plugins (defined in [`discovery.rs`][plugin-discovery]) start once per daemon and serve every workspace, preventing duplicate cron execution and redundant processes.
+
+The daemon sets `OX_SCHEDULE_SCOPE=global` by default when spawning `schedule` (unless overridden in `[[plugins]].env`) so one timer loop tracks and fires schedules across all workspaces regardless of the daemon's startup directory. Standalone `ox acp` keeps `schedule` workspace-scoped per working directory.
+
+### Workspace-Scoped Plugin Pool
+
+All other [official][Official Plugins] and custom plugins are pooled and reference-counted per workspace ([`workspace_pool.rs`][workspace-pool]) and run with their canonical workspace directory as their child working directory.
+
+Pool keys isolate canonicalized `workdir`, trust status, and SHA-256 digests of the effective sandbox policy, plugin configurations, and hook configurations. Concurrent sessions in the same workspace share one pooled instance, which evicts after going idle with zero active sessions and zero standing hooks.
 
 ## Client-Side `/login`
 

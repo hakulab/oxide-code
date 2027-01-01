@@ -5,7 +5,9 @@ sidebar:
   order: 2
 ---
 
-`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. Plugins should emit structured operational diagnostics via [`host/log`][host-log]. The host pipes raw plugin stderr to the log file at `INFO` (skipping blank lines) so diagnostics never corrupt the TUI, attaches the recent stderr tail to `WARN` or `ERROR` logs on startup failure or unexpected exit, and terminates the child process on exit.
+`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`.
+
+Plugins should emit structured operational diagnostics via [`host/log`][host-log]. The host pipes raw plugin stderr to the log file at `INFO` (skipping blank lines) so diagnostics never corrupt the TUI, attaches the recent stderr tail to `WARN` or `ERROR` logs on startup failure or unexpected exit, and terminates the child process on exit.
 
 ```mermaid
 ---
@@ -253,7 +255,8 @@ Response:
 For subprocess-backed plugins, `ox` monitors transport health and automatically restarts a plugin when its process crashes or closes stdio unexpectedly:
 
 - Concurrent callers hitting the same crashed generation share a single serialized restart attempt.
-- The host retries up to 5 consecutive times with exponential backoff (`1s`, `2s`, `4s`, `8s`, `16s`), re-running `initialize` on each new process. Once a plugin stays healthy for more than `60s`, the consecutive restart counter resets so isolated glitches during long sessions do not accumulate. After recovery, it replays the failed request at most once, and only when it was never dispatched to the dead process or is an explicitly read-only RPC such as a `tool/call` for a `read_only: true` tool, `command/list`, `prompt/sections`, or `attachment/convert`. Potentially mutating in-flight requests return the crash error without replaying.
+- The host retries up to 5 consecutive times with exponential backoff (`1s`, `2s`, `4s`, `8s`, `16s`), re-running `initialize` on each new process. Once a plugin stays healthy for more than `60s`, the consecutive restart counter resets so isolated glitches during long sessions do not accumulate.
+- After recovery, the host replays the failed request at most once, and only when it was never dispatched to the dead process or is an explicitly read-only RPC (such as `command/list`, `prompt/sections`, `attachment/convert`, or `tool/call` for a `read_only: true` tool). Potentially mutating in-flight requests return the crash error without replaying.
 - If all 5 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail, directing users to run `/plugin reload`.
 - Custom stream-backed clients and plugins explicitly closed via `shutdown` never auto-restart.
 - In interactive TUI sessions, restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/5)...`), and exhaustion appends a transcript notice and a persistent unavailable pill.
@@ -324,7 +327,9 @@ When a caller cancels an in-flight request (on user interrupt, dropped future, o
 }
 ```
 
-Plugins should abort any in-flight work associated with `id` when practical. A plugin that honors cancellation may reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`. The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`. Plugins may also send `$/cancelRequest` for in-flight `host/*` callback IDs, and the host cancels the matching callback token (as well as any remaining callbacks if the plugin disconnects).
+- **Plugin response**: Abort any in-flight work associated with `id` when practical, and either reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`.
+- **Host handling**: The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`.
+- **Callback cancellation**: Plugins may also send `$/cancelRequest` for in-flight `host/*` callback IDs. The host cancels the matching callback token, as well as any remaining callbacks if the plugin disconnects.
 
 ## Wire Compatibility and Schema Diff Gate
 

@@ -21,9 +21,18 @@ sidebar:
 ## End-User Perspective
 
 - **Native binary with predictable resources**: Compiles to a stripped Rust binary with low idle memory and no background updater daemon. See [Performance].
+
 - **Read-only, symlink-safe configuration**: Reads layered TOML from `$XDG_CONFIG_HOME/ox/` and `package_roots`, keeps workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`, never writes plaintext shell approvals into project config, supports corporate TLS (`extra_ca_certs`, `no_proxy`), and works cleanly with Nix and Git dotfiles. See [Configuration], [Project Trust], and [Nix].
+
 - **Deterministic prompts, skills, and MCP context**: Assembles `AGENTS.md` and `.ox/prompts/*.md` into named system prompt sections, loads `SKILL.md` via explicit matchers or `load_skill`, and defers MCP tool schemas by default. See [Skills] and [MCP Plugin].
-- **Transactional SQLite session workflows**: Persists transcripts and pre-edit file snapshots in SQLite with `/fork`, `/side`, and non-destructive `/compact` epochs that refresh instructions from disk, while `/btw` runs ephemeral side questions without modifying persisted history. In `/rewind`, pressing `Enter` rewinds the selected turn and later rows, optionally restoring workspace files, while pressing `f` in the picker forks a new branch preserving the original session history. OS-level tool sandboxing (`[sandbox]` in [Configuration] and [Permissions]) enforces boundaries for `bash` and built-in file tools, and an ACP-backed desktop GUI[^desktop-gui] is planned. See [Commands] and [Sessions].
+
+- **Transactional SQLite session workflows**: Persists transcripts and pre-edit file snapshots in SQLite (see [Commands] and [Sessions]):
+
+  - `/fork`, `/side`, and non-destructive `/compact` epochs branch or compact history while refreshing instructions from disk.
+  - `/btw` runs ephemeral side questions without modifying persisted history.
+  - In `/rewind`, pressing `Enter` rewinds the selected turn and later rows (optionally restoring workspace files), while pressing `f` forks a new branch preserving the original session history.
+
+- **OS-level tool sandboxing**: Enforces filesystem and execution boundaries for `bash` and built-in file tools via `[sandbox]` (see [Configuration] and [Permissions]), with an ACP-backed desktop GUI[^desktop-gui] planned.
 
 ## Plugin and Extension Author Perspective
 
