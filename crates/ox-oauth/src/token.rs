@@ -19,19 +19,6 @@ pub fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Computes the proactive refresh window (`min(max_window_secs, ttl / 2)` clamped to at least
-/// [`MIN_PROACTIVE_REFRESH_WINDOW_SECS`]).
-///
-/// Falls back to `max_window_secs` when `ttl_secs` is absent or zero.
-pub fn proactive_refresh_window_secs(ttl_secs: Option<u64>, max_window_secs: i64) -> i64 {
-    let max_window = max_window_secs.max(MIN_PROACTIVE_REFRESH_WINDOW_SECS);
-    let Some(ttl) = ttl_secs.filter(|&secs| secs > 0) else {
-        return max_window;
-    };
-    let half = i64::try_from(ttl / 2).unwrap_or(max_window);
-    half.clamp(MIN_PROACTIVE_REFRESH_WINDOW_SECS, max_window)
-}
-
 /// Returns whether a token with `expires_at`, `ttl_secs`, and `has_refresh_token` should be
 /// refreshed at `now_secs`.
 ///
@@ -55,6 +42,19 @@ pub fn needs_refresh(
     now_secs >= expires_at.saturating_sub(window)
 }
 
+/// Computes the proactive refresh window (`min(max_window_secs, ttl / 2)` clamped to at least
+/// [`MIN_PROACTIVE_REFRESH_WINDOW_SECS`]).
+///
+/// Falls back to `max_window_secs` when `ttl_secs` is absent or zero.
+pub fn proactive_refresh_window_secs(ttl_secs: Option<u64>, max_window_secs: i64) -> i64 {
+    let max_window = max_window_secs.max(MIN_PROACTIVE_REFRESH_WINDOW_SECS);
+    let Some(ttl) = ttl_secs.filter(|&secs| secs > 0) else {
+        return max_window;
+    };
+    let half = i64::try_from(ttl / 2).unwrap_or(max_window);
+    half.clamp(MIN_PROACTIVE_REFRESH_WINDOW_SECS, max_window)
+}
+
 /// Encodes `pairs` as an `application/x-www-form-urlencoded` body.
 pub fn encode_form_urlencoded(pairs: &[(&str, &str)]) -> String {
     let mut serializer = Serializer::new(String::new());
@@ -72,6 +72,19 @@ mod tests {
     #[test]
     fn unix_now_secs_returns_positive_epoch_timestamp() {
         assert!(unix_now_secs() > 1_700_000_000);
+    }
+
+    #[test]
+    fn needs_refresh_handles_no_expiry_non_refreshable_and_proactive_window() {
+        assert!(!needs_refresh(None, None, true, 1_000, 60));
+
+        // Non-refreshable token stays usable until exact expiry.
+        assert!(!needs_refresh(Some(1_010), Some(60), false, 1_000, 60));
+        assert!(needs_refresh(Some(1_010), Some(60), false, 1_010, 60));
+
+        // Refreshable short-lived token (ttl = 20s -> window = 10s).
+        assert!(!needs_refresh(Some(1_020), Some(20), true, 1_009, 60));
+        assert!(needs_refresh(Some(1_020), Some(20), true, 1_010, 60));
     }
 
     #[test]
@@ -97,19 +110,6 @@ mod tests {
             60
         );
         assert_eq!(proactive_refresh_window_secs(Some(3600), 300), 300);
-    }
-
-    #[test]
-    fn needs_refresh_handles_no_expiry_non_refreshable_and_proactive_window() {
-        assert!(!needs_refresh(None, None, true, 1_000, 60));
-
-        // Non-refreshable token stays usable until exact expiry.
-        assert!(!needs_refresh(Some(1_010), Some(60), false, 1_000, 60));
-        assert!(needs_refresh(Some(1_010), Some(60), false, 1_010, 60));
-
-        // Refreshable short-lived token (ttl = 20s -> window = 10s).
-        assert!(!needs_refresh(Some(1_020), Some(20), true, 1_009, 60));
-        assert!(needs_refresh(Some(1_020), Some(20), true, 1_010, 60));
     }
 
     #[test]

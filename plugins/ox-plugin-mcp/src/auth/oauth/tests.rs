@@ -18,7 +18,7 @@ use super::discovery::{
 use super::provider::needs_refresh;
 use super::token::{AuthCodeExchange, exchange_authorization_code};
 use super::{OAuthError, OAuthTokenProvider, run_interactive_auth_with_options};
-use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
+use crate::auth::token_store::{StoredToken, TokenStore, open_token_store, token_store_key};
 use crate::config::OAuthConfig;
 use crate::mcp::McpError;
 
@@ -298,34 +298,6 @@ async fn token_exchange_treats_zero_expires_in_as_immediately_expired() {
     assert!(needs_refresh(&stored, after));
 }
 
-#[test]
-fn needs_refresh_respects_non_refreshable_and_short_lived_tokens() {
-    let non_refreshable = StoredToken {
-        access_token: "tok".to_owned(),
-        refresh_token: None,
-        expires_at: Some(1_010),
-        ttl_secs: Some(60),
-        client_id: None,
-        client_secret: None,
-        token_endpoint: None,
-        scopes: None,
-    };
-    assert!(
-        !needs_refresh(&non_refreshable, 1_000),
-        "unexpired non-refreshable token must not be proactively purged"
-    );
-    assert!(needs_refresh(&non_refreshable, 1_010));
-
-    let short_refreshable = StoredToken {
-        refresh_token: Some("rt".to_owned()),
-        expires_at: Some(1_020),
-        ttl_secs: Some(20),
-        ..non_refreshable
-    };
-    assert!(!needs_refresh(&short_refreshable, 1_009));
-    assert!(needs_refresh(&short_refreshable, 1_010));
-}
-
 #[tokio::test]
 async fn interactive_auth_discovers_registers_validates_pkce_and_ignores_favicon() {
     let server = MockServer::start().await;
@@ -354,7 +326,7 @@ async fn interactive_auth_discovers_registers_validates_pkce_and_ignores_favicon
         .await;
 
     let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let client = reqwest::Client::new();
     let mcp_url = format!("{uri}/mcp");
 
@@ -421,100 +393,11 @@ async fn interactive_auth_discovers_registers_validates_pkce_and_ignores_favicon
 
     let key = token_store_key(&mcp_url, None);
     let reloaded = store
-        .load(&key)
+        .load(&key, &CancellationToken::new())
         .await
         .expect("reload")
         .expect("token persisted");
     assert_eq!(reloaded.access_token, "fresh-access-token");
-}
-
-#[tokio::test]
-async fn interactive_auth_ignores_missing_and_mismatched_state_before_valid_code() {
-    let server = MockServer::start().await;
-    let uri = server.uri();
-
-    Mock::given(method("GET"))
-        .and(path("/.well-known/oauth-authorization-server"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "issuer": uri,
-            "authorization_endpoint": format!("{uri}/authorize"),
-            "token_endpoint": format!("{uri}/token")
-        })))
-        .mount(&server)
-        .await;
-
-    Mock::given(method("POST"))
-        .and(path("/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "access_token": "valid-after-probe",
-            "token_type": "Bearer",
-            "expires_in": 3600
-        })))
-        .mount(&server)
-        .await;
-
-    let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
-    let client = reqwest::Client::new();
-    let oauth_cfg = OAuthConfig {
-        client_id: Some("static-client".to_owned()),
-        authorization_server: Some(uri.clone()),
-        ..OAuthConfig::default()
-    };
-
-    let (auth_url_tx, auth_url_rx) = tokio::sync::oneshot::channel::<String>();
-    let callback_client = client.clone();
-    let driver = tokio::spawn(async move {
-        let auth_url = auth_url_rx.await.expect("auth url");
-        let parsed = reqwest::Url::parse(&auth_url).expect("parse");
-        let redirect_uri = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "redirect_uri")
-            .map(|(_, v)| v.into_owned())
-            .expect("redirect_uri");
-        let state = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .map(|(_, v)| v.into_owned())
-            .expect("state");
-
-        let missing = callback_client
-            .get(format!("{redirect_uri}?code=no-state"))
-            .send()
-            .await
-            .expect("send missing state");
-        assert_eq!(missing.status().as_u16(), 400);
-
-        let wrong = callback_client
-            .get(format!("{redirect_uri}?code=abc&state=wrong-csrf-state"))
-            .send()
-            .await
-            .expect("send bad state");
-        assert_eq!(wrong.status().as_u16(), 400);
-
-        let valid = callback_client
-            .get(format!("{redirect_uri}?code=real-code&state={state}"))
-            .send()
-            .await
-            .expect("send valid callback");
-        assert_eq!(valid.status().as_u16(), 200);
-    });
-
-    let token = run_interactive_auth_with_options(
-        &format!("{uri}/mcp"),
-        &oauth_cfg,
-        &client,
-        &store,
-        Duration::from_secs(10),
-        &CancellationToken::new(),
-        |url| {
-            _ = auth_url_tx.send(url.to_owned());
-        },
-    )
-    .await
-    .expect("valid callback after invalid state probes must succeed");
-    driver.await.expect("driver");
-    assert_eq!(token.access_token, "valid-after-probe");
 }
 
 #[tokio::test]
@@ -546,7 +429,7 @@ async fn silent_refresh_serializes_concurrent_refreshers_and_purges_invalid_gran
         .await;
 
     let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let mcp_url = format!("{uri}/mcp");
     let key = token_store_key(&mcp_url, Some("cid"));
 
@@ -564,6 +447,7 @@ async fn silent_refresh_serializes_concurrent_refreshers_and_purges_invalid_gran
                 token_endpoint: Some(format!("{uri}/token")),
                 scopes: None,
             },
+            &CancellationToken::new(),
         )
         .await
         .expect("seed expired token");
@@ -609,7 +493,7 @@ async fn silent_refresh_serializes_concurrent_refreshers_and_purges_invalid_gran
         .expect_err("invalid_grant must require re-auth");
     assert!(matches!(err, McpError::AuthRequired { .. }));
     assert!(
-        store.load(&key).await.expect("load").is_none(),
+        store.load(&key, &cancel).await.expect("load").is_none(),
         "stale token must be purged on invalid_grant"
     );
 }
@@ -629,7 +513,7 @@ async fn silent_refresh_rejects_loopback_token_endpoint_for_remote_https_server(
         .await;
 
     let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let mcp_url = "https://mcp.example.com/mcp";
     let key = token_store_key(mcp_url, Some("cid"));
     store
@@ -645,6 +529,7 @@ async fn silent_refresh_rejects_loopback_token_endpoint_for_remote_https_server(
                 token_endpoint: Some(format!("{uri}/token")),
                 scopes: None,
             },
+            &CancellationToken::new(),
         )
         .await
         .expect("seed expired token");
@@ -687,7 +572,7 @@ async fn interactive_auth_rejects_non_s256_metadata() {
         .await;
 
     let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let oauth_cfg = OAuthConfig {
         client_id: Some("cid".to_owned()),
         authorization_server: Some(uri.clone()),
@@ -709,12 +594,11 @@ async fn interactive_auth_rejects_non_s256_metadata() {
 }
 
 #[tokio::test]
-async fn callback_validates_state_before_error_and_ignores_non_get() {
+async fn callback_maps_authorization_denied_error() {
     let (_dir, server, oauth_cfg, store) = setup_static_oauth_mock().await;
     let uri = server.uri();
     let client = reqwest::Client::new();
 
-    // Ignore non-GET and mismatched-state error probes and deny only when the state matches.
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let cb_client = client.clone();
     let driver = tokio::spawn(async move {
@@ -722,28 +606,14 @@ async fn callback_validates_state_before_error_and_ignores_non_get() {
         let redirect_uri = query_param(&parsed, "redirect_uri");
         let state = query_param(&parsed, "state");
 
-        let post = cb_client
-            .post(&redirect_uri)
-            .send()
-            .await
-            .expect("post probe");
-        assert_eq!(post.status().as_u16(), 405);
-
-        let bogus = cb_client
-            .get(format!("{redirect_uri}?error=access_denied&state=wrong"))
-            .send()
-            .await
-            .expect("bogus error probe");
-        assert_eq!(bogus.status().as_u16(), 400);
-
-        let real = cb_client
+        let resp = cb_client
             .get(format!(
                 "{redirect_uri}?error=access_denied&error_description=denied&state={state}"
             ))
             .send()
             .await
-            .expect("real error callback");
-        assert_eq!(real.status().as_u16(), 400);
+            .expect("denied callback");
+        assert_eq!(resp.status().as_u16(), 400);
     });
     let err = run_interactive_auth_with_options(
         &format!("{uri}/mcp"),
@@ -757,7 +627,7 @@ async fn callback_validates_state_before_error_and_ignores_non_get() {
         },
     )
     .await
-    .expect_err("real error must return AuthorizationDenied");
+    .expect_err("denied callback must return AuthorizationDenied");
     driver.await.expect("driver");
     assert!(matches!(err, OAuthError::AuthorizationDenied(msg) if msg.contains("access_denied")));
 }
@@ -868,7 +738,7 @@ async fn setup_static_oauth_mock() -> (TempDir, MockServer, OAuthConfig, TokenSt
         .await;
 
     let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let store = open_token_store(dir.path().join("tokens.json"));
     let oauth_cfg = OAuthConfig {
         client_id: Some("cid".to_owned()),
         authorization_server: Some(uri),

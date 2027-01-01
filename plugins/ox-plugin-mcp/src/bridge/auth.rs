@@ -7,7 +7,7 @@ use anyhow::anyhow;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::oauth::{OAuthError, run_interactive_auth, run_interactive_auth_with_options};
-use crate::auth::token_store::TokenStore;
+use crate::auth::token_store::{TokenStore, default_token_store};
 use crate::config::{HttpServerConfig, McpConfig, McpServerConfig};
 use crate::mcp::build_http_client;
 
@@ -70,7 +70,7 @@ pub(super) async fn run_oauth_for_http_server(
         .map_err(|err| OAuthError::Http(err.to_string()))?;
     let store = match token_store {
         Some(store) => store,
-        None => TokenStore::default_store()?,
+        None => default_token_store()?,
     };
     if let Some(hook) = oauth_url_hook {
         _ = run_interactive_auth_with_options(

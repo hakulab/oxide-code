@@ -8,9 +8,7 @@ use tokio_util::sync::CancellationToken;
 use super::discovery::{allows_loopback_http, discover_endpoints};
 use super::token::refresh_access_token;
 use super::{OAuthError, resolve_client_secret};
-use crate::auth::token_store::{
-    StoredToken, TokenStore, TokenStoreError, TokenStoreGuard, token_store_key,
-};
+use crate::auth::token_store::{StoredToken, TokenStore, TokenStoreGuard, token_store_key};
 use crate::config::OAuthConfig;
 use crate::mcp::{McpError, auth_required_message};
 
@@ -139,28 +137,26 @@ impl OAuthTokenProvider {
         rejected_access_token: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(String, u64), McpError> {
-        let store_key = self.store_key.clone();
-        let server_name = self.server_name.clone();
-        let server_url = self.server_url.clone();
-        let oauth_config = self.oauth_config.clone();
-        let http_client = self.http_client.clone();
-        let rejected = rejected_access_token.map(str::to_owned);
-        let refresh_cancel = cancel.clone();
-        let refresh_outcome: Result<StoredToken, OAuthRefreshOutcome> = self
-            .token_store
-            .with_exclusive_lock(cancel, move |guard| async move {
-                refresh_under_store_lock(
-                    guard,
-                    store_key,
-                    &server_url,
-                    &oauth_config,
-                    &http_client,
-                    rejected.as_deref(),
-                    &refresh_cancel,
-                )
-                .await
-            })
-            .await;
+        let guard = match self.token_store.lock(cancel).await {
+            Ok(guard) => guard,
+            Err(StoreError::Cancelled) => return Err(McpError::Cancelled),
+            Err(err) => {
+                return Err(McpError::AuthCommand {
+                    reason: err.to_string(),
+                });
+            }
+        };
+
+        let refresh_outcome = refresh_under_store_lock(
+            &guard,
+            &self.store_key,
+            &self.server_url,
+            &self.oauth_config,
+            &self.http_client,
+            rejected_access_token,
+            cancel,
+        )
+        .await;
 
         match refresh_outcome {
             Ok(token) => {
@@ -174,13 +170,12 @@ impl OAuthTokenProvider {
                 let mut state = self.state.lock().await;
                 state.token = None;
                 Err(McpError::AuthRequired {
-                    message: auth_required_message(&server_name),
-                    server: server_name,
+                    message: auth_required_message(&self.server_name),
+                    server: self.server_name.clone(),
                 })
             }
             Err(OAuthRefreshOutcome::Other(
-                OAuthError::Cancelled
-                | OAuthError::TokenStore(TokenStoreError::Store(StoreError::Cancelled)),
+                OAuthError::Cancelled | OAuthError::TokenStore(StoreError::Cancelled),
             )) => Err(McpError::Cancelled),
             Err(OAuthRefreshOutcome::Other(err)) => Err(McpError::AuthCommand {
                 reason: err.to_string(),
@@ -190,15 +185,15 @@ impl OAuthTokenProvider {
 }
 
 async fn refresh_under_store_lock(
-    guard: TokenStoreGuard,
-    store_key: String,
+    guard: &TokenStoreGuard,
+    store_key: &str,
     server_url: &str,
     oauth_config: &OAuthConfig,
     http_client: &reqwest::Client,
     rejected: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<StoredToken, OAuthRefreshOutcome> {
-    let Some(current) = guard.get(&store_key)? else {
+    let Some(current) = guard.get(store_key)? else {
         return Err(OAuthRefreshOutcome::AuthRequired);
     };
 
@@ -212,7 +207,7 @@ async fn refresh_under_store_lock(
     }
 
     let Some(refresh_token) = current.refresh_token.clone() else {
-        _ = guard.remove(&store_key)?;
+        _ = guard.remove(store_key)?;
         return Err(OAuthRefreshOutcome::AuthRequired);
     };
 
@@ -221,7 +216,7 @@ async fn refresh_under_store_lock(
         .clone()
         .or_else(|| current.client_id.clone());
     let Some(client_id) = client_id else {
-        _ = guard.remove(&store_key)?;
+        _ = guard.remove(store_key)?;
         return Err(OAuthRefreshOutcome::AuthRequired);
     };
 
@@ -265,11 +260,11 @@ async fn refresh_under_store_lock(
                 token_endpoint: Some(token_endpoint),
                 scopes: new_token.scopes.or(current.scopes),
             };
-            guard.set(store_key, merged.clone())?;
+            guard.set(store_key.to_owned(), merged.clone())?;
             Ok(merged)
         }
         Err(OAuthError::InvalidGrant) => {
-            _ = guard.remove(&store_key)?;
+            _ = guard.remove(store_key)?;
             Err(OAuthRefreshOutcome::AuthRequired)
         }
         Err(err) => Err(OAuthRefreshOutcome::Other(err)),
@@ -281,15 +276,9 @@ enum OAuthRefreshOutcome {
     Other(OAuthError),
 }
 
-impl From<TokenStoreError> for OAuthRefreshOutcome {
-    fn from(err: TokenStoreError) -> Self {
-        Self::Other(OAuthError::TokenStore(err))
-    }
-}
-
 impl From<StoreError> for OAuthRefreshOutcome {
     fn from(err: StoreError) -> Self {
-        Self::Other(OAuthError::TokenStore(TokenStoreError::from(err)))
+        Self::Other(OAuthError::TokenStore(err))
     }
 }
 

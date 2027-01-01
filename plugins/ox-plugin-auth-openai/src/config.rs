@@ -1,9 +1,9 @@
 //! Plugin configuration, endpoint URL validation, and hardened HTTP client construction.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ox_oauth::endpoint::{self, is_loopback_host};
 use ox_sys::xdg;
 use reqwest::Url;
 use reqwest::redirect::{Action, Attempt, Policy};
@@ -153,24 +153,8 @@ impl PluginConfig {
 /// Validates that `raw` is a syntactically valid `https://` URL, or an `http://` URL targeting a
 /// loopback host (`localhost`, `127.0.0.1`, `[::1]`).
 pub(crate) fn validate_endpoint_url(raw: &str, label: &'static str) -> Result<Url, ConfigError> {
-    let url = Url::parse(raw.trim()).map_err(|err| ConfigError::InvalidUrl {
-        label,
-        reason: err.to_string(),
-    })?;
-
-    match url.scheme() {
-        "https" => Ok(url),
-        "http" if is_loopback_url(&url) => Ok(url),
-        "http" => Err(ConfigError::InvalidUrl {
-            label,
-            reason: "plain HTTP is only permitted for loopback hosts (localhost, 127.0.0.1, [::1])"
-                .to_owned(),
-        }),
-        other => Err(ConfigError::InvalidUrl {
-            label,
-            reason: format!("unsupported URL scheme `{other}`"),
-        }),
-    }
+    endpoint::validate_endpoint_url(raw, true)
+        .map_err(|reason| ConfigError::InvalidUrl { label, reason })
 }
 
 /// Returns the honest plugin `User-Agent` header value (`oxide-code/<version>`).
@@ -209,26 +193,6 @@ fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
         && a.port_or_known_default() == b.port_or_known_default()
-}
-
-fn is_loopback_url(url: &Url) -> bool {
-    url.host_str().is_some_and(is_loopback_host)
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim();
-    if trimmed.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let bare = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(trimmed);
-    match bare.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4 == Ipv4Addr::LOCALHOST,
-        Ok(IpAddr::V6(v6)) => v6 == Ipv6Addr::LOCALHOST,
-        Err(_) => false,
-    }
 }
 
 #[cfg(test)]

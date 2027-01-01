@@ -2,31 +2,40 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::future::Future;
 use std::path::PathBuf;
-#[cfg(test)]
-use std::time::Duration;
 
-use ox_oauth::{LockedJsonMapGuard, LockedJsonMapStore, StoreError};
+use ox_oauth::{LockedJsonMapGuard, LockedJsonMapStore};
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio_util::sync::CancellationToken;
 
 /// Environment variable overriding the default token store file path (primarily for tests).
 pub(crate) const TOKEN_STORE_PATH_ENV: &str = "OX_MCP_TOKEN_STORE";
 
 const TOKENS_FIELD: &str = "tokens";
 
-/// Errors returned while reading, writing, or locking the OAuth token store.
+/// Error returned when no XDG state directory can be resolved for the default token store.
 #[derive(Debug, Error)]
-pub(crate) enum TokenStoreError {
-    /// Could not determine a state directory for persisting tokens.
-    #[error("unable to determine XDG state directory for OAuth token store")]
-    NoStateDir,
-    /// Underlying locked JSON store operation failed.
-    #[error(transparent)]
-    Store(#[from] StoreError),
+#[error("unable to determine XDG state directory for OAuth token store")]
+pub(crate) struct NoStateDirError;
+
+/// File-backed OAuth token store synchronized across processes via a sibling `.lock` file.
+pub(crate) type TokenStore = LockedJsonMapStore<StoredToken>;
+
+/// Exclusive lock guard permitting serialized read-modify-write operations on [`TokenStore`].
+pub(crate) type TokenStoreGuard = LockedJsonMapGuard<StoredToken>;
+
+/// Opens a token store backed by `path` using the `"tokens"` map field.
+pub(crate) const fn open_token_store(path: PathBuf) -> TokenStore {
+    TokenStore::new(path, TOKENS_FIELD)
+}
+
+/// Resolves the default token store path from `OX_MCP_TOKEN_STORE` or
+/// `$XDG_STATE_HOME/ox/mcp-tokens.json`.
+pub(crate) fn default_token_store() -> Result<TokenStore, NoStateDirError> {
+    let env_path = std::env::var_os(TOKEN_STORE_PATH_ENV);
+    let path = resolve_default_store_path(env_path.as_deref(), xdg::state_home())?;
+    Ok(open_token_store(path))
 }
 
 /// Persisted OAuth token bundle for a single MCP server and client identity.
@@ -79,82 +88,6 @@ impl fmt::Debug for StoredToken {
     }
 }
 
-/// Exclusive lock guard permitting serialized read-modify-write operations on [`TokenStore`].
-pub(crate) type TokenStoreGuard = LockedJsonMapGuard<StoredToken>;
-
-/// File-backed OAuth token store synchronized across processes via a sibling `.lock` file.
-#[derive(Debug, Clone)]
-pub(crate) struct TokenStore {
-    inner: LockedJsonMapStore<StoredToken>,
-}
-
-impl TokenStore {
-    /// Resolves the default token store path from `OX_MCP_TOKEN_STORE` or
-    /// `$XDG_STATE_HOME/ox/mcp-tokens.json`.
-    pub(crate) fn default_store() -> Result<Self, TokenStoreError> {
-        let env_path = std::env::var_os(TOKEN_STORE_PATH_ENV);
-        let path = resolve_default_store_path(env_path.as_deref(), xdg::state_home())?;
-        Ok(Self::new(path))
-    }
-
-    /// Creates a token store backed by `path`.
-    pub(crate) const fn new(path: PathBuf) -> Self {
-        Self {
-            inner: LockedJsonMapStore::new(path, TOKENS_FIELD),
-        }
-    }
-
-    /// Overrides the maximum duration to wait when acquiring the exclusive `.lock` file.
-    #[cfg(test)]
-    pub(crate) fn with_lock_timeout(mut self, timeout: Duration) -> Self {
-        self.inner = self.inner.with_lock_timeout(timeout);
-        self
-    }
-
-    /// Loads the stored token for `key` under an exclusive lock so concurrent refreshes cannot
-    /// expose stale state.
-    #[cfg(test)]
-    pub(crate) async fn load(&self, key: &str) -> Result<Option<StoredToken>, TokenStoreError> {
-        let cancel = CancellationToken::new();
-        Ok(self.inner.load(key, &cancel).await?)
-    }
-
-    /// Persists `token` under `key` with an exclusive lock and atomic `0600` write.
-    pub(crate) async fn save(&self, key: &str, token: StoredToken) -> Result<(), TokenStoreError> {
-        let cancel = CancellationToken::new();
-        Ok(self.inner.save(key, token, &cancel).await?)
-    }
-
-    /// Removes any stored token for `key` under an exclusive lock.
-    #[cfg(test)]
-    pub(crate) async fn delete(&self, key: &str) -> Result<bool, TokenStoreError> {
-        let cancel = CancellationToken::new();
-        Ok(self.inner.delete(key, &cancel).await?)
-    }
-
-    /// Runs `f` while holding an exclusive cross-process OS lock on `<path>.lock`.
-    ///
-    /// Callers must re-read disk state through [`TokenStoreGuard`] after entering `f` so
-    /// concurrent `ox` processes observe updates written by a preceding lock holder.
-    pub(crate) async fn with_exclusive_lock<T, E, Fut, F>(
-        &self,
-        cancel: &CancellationToken,
-        f: F,
-    ) -> Result<T, E>
-    where
-        E: From<TokenStoreError>,
-        F: FnOnce(TokenStoreGuard) -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-    {
-        let guard = self
-            .inner
-            .lock(cancel)
-            .await
-            .map_err(TokenStoreError::from)?;
-        f(guard).await
-    }
-}
-
 /// Computes the canonical token-store key from an MCP server URL and optional configured
 /// `client_id`.
 pub(crate) fn token_store_key(server_url: &str, client_id: Option<&str>) -> String {
@@ -184,24 +117,22 @@ pub(crate) fn normalize_resource_url(raw: &str) -> String {
 fn resolve_default_store_path(
     override_path: Option<&OsStr>,
     state_home: Option<PathBuf>,
-) -> Result<PathBuf, TokenStoreError> {
+) -> Result<PathBuf, NoStateDirError> {
     xdg::resolve_state_path_from(None, override_path, state_home, "mcp-tokens.json")
-        .ok_or(TokenStoreError::NoStateDir)
+        .ok_or(NoStateDirError)
 }
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
     use std::path::PathBuf;
-    use std::time::Duration;
 
-    use ox_oauth::StoreError;
     use tempfile::TempDir;
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        StoredToken, TokenStore, TokenStoreError, normalize_resource_url,
-        resolve_default_store_path, token_store_key,
+        StoredToken, normalize_resource_url, open_token_store, resolve_default_store_path,
+        token_store_key,
     };
 
     #[test]
@@ -255,22 +186,30 @@ mod tests {
                 .expect("empty override falls back to xdg"),
             PathBuf::from("/tmp/state/ox/mcp-tokens.json")
         );
-        let err = resolve_default_store_path(None, None).expect_err("missing state dir");
-        assert!(matches!(err, TokenStoreError::NoStateDir));
+        _ = resolve_default_store_path(None, None).expect_err("missing state dir");
     }
 
     #[tokio::test]
-    async fn token_store_roundtrips_under_tokens_field_and_surfaces_lock_errors() {
+    async fn open_token_store_roundtrips_under_tokens_field() {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("state").join("mcp-tokens.json");
-        let store =
-            TokenStore::new(store_path.clone()).with_lock_timeout(Duration::from_millis(80));
+        let store = open_token_store(store_path.clone());
         let key = token_store_key("https://mcp.example.com/v1/", Some("cli"));
+        let cancel = CancellationToken::new();
 
-        assert!(store.load(&key).await.expect("load empty").is_none());
+        assert!(
+            store
+                .load(&key, &cancel)
+                .await
+                .expect("load empty")
+                .is_none()
+        );
 
         let token = sample_token("tok-1");
-        store.save(&key, token.clone()).await.expect("save token");
+        store
+            .save(&key, token.clone(), &cancel)
+            .await
+            .expect("save token");
 
         let raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&store_path).expect("read json"))
@@ -278,22 +217,18 @@ mod tests {
         assert_eq!(raw["version"], 1);
         assert_eq!(raw["tokens"][&key]["access_token"], "tok-1");
 
-        let loaded = store.load(&key).await.expect("load saved");
+        let loaded = store.load(&key, &cancel).await.expect("load saved");
         assert_eq!(loaded, Some(token));
 
-        assert!(store.delete(&key).await.expect("delete existing"));
-        assert!(!store.delete(&key).await.expect("delete missing"));
-        assert!(store.load(&key).await.expect("load after delete").is_none());
-
-        let pre_cancelled = CancellationToken::new();
-        pre_cancelled.cancel();
-        let err = store
-            .with_exclusive_lock(&pre_cancelled, |_guard| async {
-                Ok::<(), TokenStoreError>(())
-            })
-            .await
-            .expect_err("pre-cancelled lock must fail");
-        assert!(matches!(err, TokenStoreError::Store(StoreError::Cancelled)));
+        assert!(store.delete(&key, &cancel).await.expect("delete existing"));
+        assert!(!store.delete(&key, &cancel).await.expect("delete missing"));
+        assert!(
+            store
+                .load(&key, &cancel)
+                .await
+                .expect("load after delete")
+                .is_none()
+        );
     }
 
     fn sample_token(access: &str) -> StoredToken {

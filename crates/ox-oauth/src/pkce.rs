@@ -41,17 +41,17 @@ pub fn generate_pkce_pair() -> Result<PkcePair, RandomError> {
     })
 }
 
-/// Computes the base64url-encoded SHA-256 PKCE `S256` challenge for `verifier`.
-pub fn s256_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest)
-}
-
 /// Generates a 32-byte CSPRNG base64url-encoded token without padding.
 pub fn generate_random_token() -> Result<String, RandomError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|err| RandomError(err.to_string()))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Computes the base64url-encoded SHA-256 PKCE `S256` challenge for `verifier`.
+pub fn s256_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
 }
 
 /// Compares two byte slices in constant time with respect to their contents.
@@ -85,20 +85,20 @@ mod tests {
     }
 
     #[test]
-    fn s256_challenge_matches_rfc_7636_test_vector() {
-        // RFC 7636 Appendix B test vector.
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-        assert_eq!(s256_challenge(verifier), expected);
-    }
-
-    #[test]
     fn generate_random_token_returns_distinct_43_char_tokens() {
         let first = generate_random_token().expect("first token");
         let second = generate_random_token().expect("second token");
         assert_eq!(first.len(), 43);
         assert_eq!(second.len(), 43);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn s256_challenge_matches_rfc_7636_test_vector() {
+        // RFC 7636 Appendix B test vector.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert_eq!(s256_challenge(verifier), expected);
     }
 
     #[test]

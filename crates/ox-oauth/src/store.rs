@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::future::Future;
 use std::io::ErrorKind;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -169,21 +168,6 @@ impl<T> LockedJsonMapStore<T> {
         })
     }
 
-    /// Runs `f` while holding an exclusive cross-process OS lock on `<path>.lock`.
-    pub async fn with_exclusive_lock<R, E, Fut, F>(
-        &self,
-        cancel: &CancellationToken,
-        f: F,
-    ) -> Result<R, E>
-    where
-        E: From<StoreError>,
-        F: FnOnce(LockedJsonMapGuard<T>) -> Fut,
-        Fut: Future<Output = Result<R, E>>,
-    {
-        let guard = self.lock(cancel).await?;
-        f(guard).await
-    }
-
     /// Reads the stored entry for `key` directly from disk without acquiring the `.lock` file.
     ///
     /// Safe because writes use atomic temp-file rename, so unlocked readers always observe a
@@ -321,12 +305,19 @@ mod tests {
         let entry = SampleEntry {
             access_token: "tok-1".to_owned(),
         };
+        let other = SampleEntry {
+            access_token: "tok-2".to_owned(),
+        };
 
         assert_eq!(store.load("k", &cancel).await.expect("load empty"), None);
         store
             .save("k", entry.clone(), &cancel)
             .await
             .expect("save entry");
+        store
+            .save("other", other.clone(), &cancel)
+            .await
+            .expect("save second entry");
 
         let dir_mode = fs::metadata(dir.path().join("nested"))
             .expect("dir meta")
@@ -348,6 +339,7 @@ mod tests {
                 .expect("parse json");
         assert_eq!(raw["version"], 1);
         assert_eq!(raw["tokens"]["k"]["access_token"], "tok-1");
+        assert_eq!(raw["tokens"]["other"]["access_token"], "tok-2");
 
         assert_eq!(store.load("k", &cancel).await.expect("load"), Some(entry));
         assert!(store.delete("k", &cancel).await.expect("delete existing"));
@@ -355,6 +347,13 @@ mod tests {
         assert_eq!(
             store.load("k", &cancel).await.expect("load after delete"),
             None
+        );
+        assert_eq!(
+            store
+                .load("other", &cancel)
+                .await
+                .expect("second key survives delete"),
+            Some(other)
         );
     }
 
@@ -418,7 +417,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lock_and_with_exclusive_lock_honor_timeout_and_cancellation() {
+    async fn lock_honors_timeout_and_cancellation() {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("tokens.json");
         let store: LockedJsonMapStore<SampleEntry> =
@@ -427,9 +426,10 @@ mod tests {
         let pre_cancelled = CancellationToken::new();
         pre_cancelled.cancel();
         let err = store
-            .with_exclusive_lock(&pre_cancelled, |_guard| async { Ok::<(), StoreError>(()) })
+            .lock(&pre_cancelled)
             .await
-            .expect_err("pre-cancelled lock must fail");
+            .err()
+            .expect("pre-cancelled lock must fail");
         assert!(matches!(err, StoreError::Cancelled));
 
         let _held = store

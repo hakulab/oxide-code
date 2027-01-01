@@ -6,6 +6,7 @@ mod token;
 
 use std::time::Duration;
 
+use ox_oauth::StoreError;
 use ox_oauth::callback::{CallbackError, LoopbackCallbackListener};
 use ox_oauth::pkce::{RandomError, generate_pkce_pair, generate_random_token};
 use thiserror::Error;
@@ -17,7 +18,7 @@ use self::discovery::{
 pub(crate) use self::provider::OAuthTokenProvider;
 use self::token::{AuthCodeExchange, exchange_authorization_code};
 use super::token_store::{
-    StoredToken, TokenStore, TokenStoreError, normalize_resource_url, token_store_key,
+    NoStateDirError, StoredToken, TokenStore, normalize_resource_url, token_store_key,
 };
 use crate::config::OAuthConfig;
 use crate::mcp::read_secret_file;
@@ -72,9 +73,12 @@ pub(crate) enum OAuthError {
     /// Failed to read a configured `client_secret_file`.
     #[error("failed to read OAuth client_secret_file: {0}")]
     SecretFile(String),
+    /// Could not determine a state directory for persisting tokens.
+    #[error(transparent)]
+    NoStateDir(#[from] NoStateDirError),
     /// Persistent token store operation failed.
     #[error(transparent)]
-    TokenStore(#[from] TokenStoreError),
+    TokenStore(#[from] StoreError),
 }
 
 impl From<CallbackError> for OAuthError {
@@ -144,11 +148,9 @@ where
     }
 
     let listener = LoopbackCallbackListener::bind("127.0.0.1", 0, "/callback")?;
-    let redirect_uri = format!(
-        "http://127.0.0.1:{}{}",
-        listener.port(),
-        listener.callback_path()
-    );
+    let port = listener.port();
+    let callback_path = listener.callback_path();
+    let redirect_uri = format!("http://127.0.0.1:{port}{callback_path}");
 
     let (client_id, registered_secret) = if let Some(id) = &oauth_config.client_id {
         (id.clone(), None)
@@ -231,7 +233,7 @@ where
     };
 
     let store_key = token_store_key(server_url, oauth_config.client_id.as_deref());
-    token_store.save(&store_key, stored.clone()).await?;
+    token_store.save(&store_key, stored.clone(), cancel).await?;
     Ok(stored)
 }
 

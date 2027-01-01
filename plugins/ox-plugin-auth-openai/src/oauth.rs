@@ -462,7 +462,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use ox_oauth::pkce::{generate_pkce_pair, s256_challenge};
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
     use wiremock::matchers::{method, path};
@@ -476,18 +475,13 @@ mod tests {
     use crate::test_support::{dummy_emitter, recording_emitter};
 
     #[test]
-    fn pkce_pair_and_authorize_url_include_required_parameters() {
-        let pkce = generate_pkce_pair().expect("generate PKCE pair");
-        assert!(pkce.verifier.len() >= 43);
-        assert!(pkce.challenge.len() >= 43);
-        assert_ne!(pkce.verifier, pkce.challenge);
-        assert_eq!(pkce.challenge, s256_challenge(&pkce.verifier));
-
+    fn authorize_url_includes_required_parameters() {
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
         let url = build_authorize_url(
             "https://auth.openai.com",
             "app_test",
             "http://localhost:1455/auth/callback",
-            &pkce.challenge,
+            challenge,
             "state-xyz",
         )
         .expect("build authorize URL");
@@ -505,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             query.get("code_challenge").map(String::as_str),
-            Some(pkce.challenge.as_str())
+            Some(challenge)
         );
         assert_eq!(
             query.get("code_challenge_method").map(String::as_str),

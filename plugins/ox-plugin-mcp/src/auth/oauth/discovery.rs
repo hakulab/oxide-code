@@ -1,7 +1,6 @@
 //! OAuth 2.1 endpoint URL validation, RFC 9728 / RFC 8414 metadata discovery, and RFC 7591 DCR.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
+use ox_oauth::endpoint::{self, is_loopback_url};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -54,29 +53,8 @@ pub(super) fn validate_oauth_endpoint_url(
     label: &'static str,
     allow_loopback_http: bool,
 ) -> Result<reqwest::Url, OAuthError> {
-    let url = reqwest::Url::parse(raw.trim()).map_err(|err| OAuthError::InvalidUrl {
-        label,
-        reason: err.to_string(),
-    })?;
-    match url.scheme() {
-        "https" => Ok(url),
-        "http" if allow_loopback_http && is_loopback_url(&url) => Ok(url),
-        "http" if is_loopback_url(&url) => Err(OAuthError::InvalidUrl {
-            label,
-            reason:
-                "loopback http:// OAuth endpoints are only permitted for loopback http:// servers"
-                    .to_owned(),
-        }),
-        "http" => Err(OAuthError::InvalidUrl {
-            label,
-            reason: "plain HTTP is only permitted for loopback hosts (localhost, 127.0.0.1, [::1])"
-                .to_owned(),
-        }),
-        other => Err(OAuthError::InvalidUrl {
-            label,
-            reason: format!("unsupported URL scheme `{other}`"),
-        }),
-    }
+    endpoint::validate_endpoint_url(raw, allow_loopback_http)
+        .map_err(|reason| OAuthError::InvalidUrl { label, reason })
 }
 
 /// Returns whether loopback `http://` OAuth endpoints are permitted for the configured server and
@@ -98,24 +76,6 @@ pub(super) fn allows_loopback_http(
 
 fn is_loopback_http_url(url: &reqwest::Url) -> bool {
     url.scheme() == "http" && is_loopback_url(url)
-}
-
-fn is_loopback_url(url: &reqwest::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    match bare.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4 == Ipv4Addr::LOCALHOST,
-        Ok(IpAddr::V6(v6)) => v6 == Ipv6Addr::LOCALHOST,
-        Err(_) => false,
-    }
 }
 
 pub(super) async fn discover_endpoints(

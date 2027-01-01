@@ -76,11 +76,51 @@ impl fmt::Debug for StoredToken {
 
 #[cfg(test)]
 mod tests {
-    use super::StoredToken;
+    use tempfile::TempDir;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{StoredToken, open_token_store};
+
+    #[tokio::test]
+    async fn open_token_store_roundtrips_under_accounts_field() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("openai-auth.json");
+        let store = open_token_store(path.clone());
+        let cancel = CancellationToken::new();
+        let token = sample_token();
+
+        store
+            .save("default", token.clone(), &cancel)
+            .await
+            .expect("save token");
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read json"))
+                .expect("parse json");
+        assert_eq!(raw["version"], 1);
+        assert_eq!(
+            raw["accounts"]["default"]["access_token"],
+            "secret-access-token-xyz"
+        );
+        assert_eq!(raw["accounts"]["default"]["account_id"], "acct_test");
+
+        let loaded = store.load("default", &cancel).await.expect("load token");
+        assert_eq!(loaded, Some(token));
+    }
 
     #[test]
     fn stored_token_debug_redacts_secrets() {
-        let token = StoredToken {
+        let token = sample_token();
+        let debug = format!("{token:?}");
+        assert!(!debug.contains("secret-access-token-xyz"));
+        assert!(!debug.contains("secret-refresh-token-abc"));
+        assert!(!debug.contains("secret-id-token-def"));
+        assert!(debug.contains("[REDACTED]"));
+        assert!(debug.contains("acct_test"));
+    }
+
+    fn sample_token() -> StoredToken {
+        StoredToken {
             access_token: "secret-access-token-xyz".to_owned(),
             refresh_token: Some("secret-refresh-token-abc".to_owned()),
             id_token: Some("secret-id-token-def".to_owned()),
@@ -91,12 +131,6 @@ mod tests {
             plan_type: Some("pro".to_owned()),
             issuer: Some("https://auth.openai.com".to_owned()),
             client_id: Some("app_test".to_owned()),
-        };
-        let debug = format!("{token:?}");
-        assert!(!debug.contains("secret-access-token-xyz"));
-        assert!(!debug.contains("secret-refresh-token-abc"));
-        assert!(!debug.contains("secret-id-token-def"));
-        assert!(debug.contains("[REDACTED]"));
-        assert!(debug.contains("acct_test"));
+        }
     }
 }

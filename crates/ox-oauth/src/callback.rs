@@ -94,7 +94,8 @@ impl LoopbackCallbackListener {
     ///
     /// Non-GET probes, unknown paths, and requests with a missing or mismatched `state` receive
     /// an HTTP error response and are ignored so local probes or browser reloads cannot abort an
-    /// in-flight login attempt.
+    /// in-flight login attempt. Dropping the returned future unblocks the background listener
+    /// thread immediately.
     pub async fn wait_for_code(
         self,
         expected_state: &str,
@@ -105,18 +106,24 @@ impl LoopbackCallbackListener {
             return Err(CallbackError::Cancelled);
         }
 
+        let local_cancel = cancel.child_token();
         let server = Arc::new(self.server);
         let cancel_server = Arc::clone(&server);
-        let cancel_watch = cancel.clone();
-        let cancel_guard = tokio::spawn(async move {
+        let cancel_watch = local_cancel.clone();
+        let watcher = tokio::spawn(async move {
             cancel_watch.cancelled().await;
             cancel_server.unblock();
         });
+        let _drop_guard = CallbackDropGuard {
+            cancel: local_cancel.clone(),
+            server: Arc::clone(&server),
+            watcher,
+        };
 
         let callback_path = self.callback_path;
         let expected_state = expected_state.to_owned();
-        let cancel_blocking = cancel.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let cancel_blocking = local_cancel;
+        tokio::task::spawn_blocking(move || {
             wait_for_callback_blocking(
                 &server,
                 &callback_path,
@@ -126,10 +133,7 @@ impl LoopbackCallbackListener {
             )
         })
         .await
-        .map_err(|err| CallbackError::Server(format!("callback server task failed: {err}")))?;
-
-        cancel_guard.abort();
-        result
+        .map_err(|err| CallbackError::Server(format!("callback server task failed: {err}")))?
     }
 }
 
@@ -140,6 +144,20 @@ pub fn format_host_port(host: &str, port: u16) -> String {
         format!("[{trimmed}]:{port}")
     } else {
         format!("{trimmed}:{port}")
+    }
+}
+
+struct CallbackDropGuard {
+    cancel: CancellationToken,
+    server: Arc<tiny_http::Server>,
+    watcher: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for CallbackDropGuard {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.server.unblock();
+        self.watcher.abort();
     }
 }
 
@@ -195,7 +213,8 @@ fn handle_callback_request(
         return Ok(CallbackOutcome::Ignore);
     }
 
-    let Ok(parsed) = Url::parse(&format!("http://127.0.0.1{}", request.url())) else {
+    let target = request.url();
+    let Ok(parsed) = Url::parse(&format!("http://127.0.0.1{target}")) else {
         respond_html(request, 400, "Invalid callback URL.");
         return Ok(CallbackOutcome::Ignore);
     };
@@ -282,41 +301,6 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{CallbackError, LoopbackCallbackListener, format_host_port};
-
-    async fn send_http_request(port: u16, method: &str, target: &str) -> u16 {
-        let mut stream = TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("connect to loopback listener");
-        let raw = format!(
-            "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(raw.as_bytes())
-            .await
-            .expect("write HTTP request");
-
-        let mut response = Vec::new();
-        _ = stream
-            .read_to_end(&mut response)
-            .await
-            .expect("read HTTP response");
-        let text = String::from_utf8_lossy(&response);
-        let status_line = text.lines().next().expect("HTTP status line");
-        status_line
-            .split_whitespace()
-            .nth(1)
-            .expect("HTTP status code")
-            .parse::<u16>()
-            .expect("numeric status code")
-    }
-
-    #[test]
-    fn format_host_port_brackets_bare_ipv6_addresses() {
-        assert_eq!(format_host_port("127.0.0.1", 8080), "127.0.0.1:8080");
-        assert_eq!(format_host_port("localhost", 1455), "localhost:1455");
-        assert_eq!(format_host_port("::1", 8080), "[::1]:8080");
-        assert_eq!(format_host_port("[::1]", 8080), "[::1]:8080");
-    }
 
     #[tokio::test]
     async fn bind_reports_addr_in_use_when_port_is_occupied() {
@@ -447,5 +431,40 @@ mod tests {
             .await
             .expect_err("cancel expected");
         assert!(matches!(err, CallbackError::Cancelled));
+    }
+
+    #[test]
+    fn format_host_port_brackets_bare_ipv6_addresses() {
+        assert_eq!(format_host_port("127.0.0.1", 8080), "127.0.0.1:8080");
+        assert_eq!(format_host_port("localhost", 1455), "localhost:1455");
+        assert_eq!(format_host_port("::1", 8080), "[::1]:8080");
+        assert_eq!(format_host_port("[::1]", 8080), "[::1]:8080");
+    }
+
+    async fn send_http_request(port: u16, method: &str, target: &str) -> u16 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect to loopback listener");
+        let raw = format!(
+            "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(raw.as_bytes())
+            .await
+            .expect("write HTTP request");
+
+        let mut response = Vec::new();
+        _ = stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read HTTP response");
+        let text = String::from_utf8_lossy(&response);
+        let status_line = text.lines().next().expect("HTTP status line");
+        status_line
+            .split_whitespace()
+            .nth(1)
+            .expect("HTTP status code")
+            .parse::<u16>()
+            .expect("numeric status code")
     }
 }
