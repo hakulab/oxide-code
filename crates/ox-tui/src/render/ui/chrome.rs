@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::hint_separator;
 use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
+use super::transcript;
 use crate::app::{
     App, AppStatus, SessionTarget, SideChatState, TaskState, TranscriptEntry,
     current_turn_running_tools, format_elapsed_compact,
@@ -32,6 +33,7 @@ use crate::style::theme::RenderCtx;
 
 const MAX_HINT_ROWS: usize = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 8;
+const MIN_SHARED_STEERING_COLS: usize = 16;
 const ACTIVITY_MESSAGE_GAP: usize = 2;
 const JUMP_PILL_GAP: usize = 2;
 const MIN_STATUS_MESSAGE_COLS: usize = 12;
@@ -58,62 +60,36 @@ impl StatusMessageKind {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SystemStatusLayout<'a> {
+enum BottomMessage<'a> {
     None,
-    MessageOnly(&'a StatusMessageParts<'a>),
-    ActivityOnly(&'a ActivityParts<'a>),
-    CoLocated {
-        activity: &'a ActivityParts<'a>,
-        message: &'a StatusMessageParts<'a>,
-    },
-    Stacked {
-        activity: &'a ActivityParts<'a>,
-        message: &'a StatusMessageParts<'a>,
-    },
+    Inline(&'a StatusMessageParts<'a>),
+    DedicatedRow(&'a StatusMessageParts<'a>),
 }
 
-impl SystemStatusLayout<'_> {
+#[derive(Clone, Copy)]
+pub(super) struct AboveInputChromePlan<'a> {
+    activity: Option<&'a ActivityParts<'a>>,
+    steering: Option<PendingSteeringPlan>,
+    message: BottomMessage<'a>,
+    height: u16,
+}
+
+impl AboveInputChromePlan<'_> {
     pub(super) const fn height(&self) -> u16 {
-        match self {
-            Self::Stacked { .. } => 2,
-            Self::None | Self::MessageOnly(_) | Self::ActivityOnly(_) | Self::CoLocated { .. } => 1,
-        }
+        self.height
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PendingSteeringPlan {
-    pub(super) visible_items: usize,
-    pub(super) overflow_count: usize,
-}
-
-impl PendingSteeringPlan {
-    pub(super) fn height(self) -> u16 {
-        let rows = self.visible_items + usize::from(self.overflow_count > 0);
-        u16::try_from(rows).unwrap_or(u16::MAX)
-    }
-}
-
-pub(super) fn plan_pending_steering(
-    queued_len: usize,
-    max_height: u16,
-) -> Option<PendingSteeringPlan> {
-    let cap = MAX_PENDING_STEERING_ROWS.min(usize::from(max_height));
-    if queued_len == 0 || cap == 0 {
-        return None;
-    }
-    if queued_len <= cap {
-        Some(PendingSteeringPlan {
-            visible_items: queued_len,
-            overflow_count: 0,
-        })
-    } else {
-        let visible_items = cap - 1;
-        Some(PendingSteeringPlan {
-            visible_items,
-            overflow_count: queued_len - visible_items,
-        })
-    }
+#[derive(Clone, Copy)]
+pub(super) struct AboveInputChromeRenderCtx<'a> {
+    pub(super) app: &'a App,
+    pub(super) ctx: RenderCtx<'a>,
+    pub(super) config: &'a TuiConfig,
+    pub(super) plan: AboveInputChromePlan<'a>,
+    pub(super) pending_steering: &'a [SteeringMessage],
+    pub(super) show_jump_pill: bool,
+    pub(super) chrome_area: Option<Rect>,
+    pub(super) transcript_area: Option<Rect>,
 }
 
 pub(super) fn render_header(
@@ -713,144 +689,238 @@ fn running_tool_label(name: &str) -> String {
     format!("Running {name}...")
 }
 
-pub(super) fn resolve_system_status_layout<'a>(
+pub(super) fn plan_above_input_chrome<'a>(
     activity: Option<&'a ActivityParts<'a>>,
+    queued_steering_len: usize,
     message: Option<&'a StatusMessageParts<'a>>,
-    width: u16,
-) -> SystemStatusLayout<'a> {
-    match (activity, message) {
-        (None, None) => SystemStatusLayout::None,
-        (None, Some(message)) => SystemStatusLayout::MessageOnly(message),
-        (Some(activity), None) => SystemStatusLayout::ActivityOnly(activity),
-        (Some(activity), Some(message)) => {
-            if activity.natural_width() + ACTIVITY_MESSAGE_GAP + message.natural_width()
-                <= usize::from(width)
+    rail_width: u16,
+    max_height: u16,
+) -> AboveInputChromePlan<'a> {
+    let rail_w = usize::from(rail_width);
+    let activity_rows = u16::from(activity.is_some());
+    let raw_steering_budget = max_height.saturating_sub(activity_rows);
+    let raw_steering = plan_pending_steering(queued_steering_len, raw_steering_budget);
+
+    let (steering, bottom_message) = if raw_steering.is_some() {
+        match message {
+            Some(msg)
+                if MIN_SHARED_STEERING_COLS + ACTIVITY_MESSAGE_GAP + msg.natural_width()
+                    <= rail_w =>
             {
-                SystemStatusLayout::CoLocated { activity, message }
-            } else if message.kind.can_stack() {
-                SystemStatusLayout::Stacked { activity, message }
-            } else {
-                SystemStatusLayout::ActivityOnly(activity)
+                (raw_steering, BottomMessage::Inline(msg))
             }
+            Some(msg) if msg.kind.can_stack() => {
+                let reduced_budget = raw_steering_budget.saturating_sub(1);
+                let reduced_steering = plan_pending_steering(queued_steering_len, reduced_budget);
+                let placement = if activity.is_none() && reduced_steering.is_none() {
+                    BottomMessage::Inline(msg)
+                } else {
+                    BottomMessage::DedicatedRow(msg)
+                };
+                (reduced_steering, placement)
+            }
+            _ => (raw_steering, BottomMessage::None),
         }
-    }
-}
-
-pub(super) fn place_system_status_jump_pill(
-    layout: SystemStatusLayout<'_>,
-    area: Rect,
-    pill_width: usize,
-) -> Option<Rect> {
-    let area_w = usize::from(area.width);
-    if area_w == 0 || area.height == 0 || pill_width == 0 {
-        return None;
-    }
-
-    let rail_area = inset_left(area, CHROME_LEFT_RAIL);
-    let left_inset = usize::from(rail_area.x.saturating_sub(area.x));
-    let rail_w = usize::from(rail_area.width);
-    let right_bound = area_w.saturating_sub(usize::from(area_w > 1));
-
-    let (row_y, activity, message) = match layout {
-        SystemStatusLayout::None => (area.y, None, None),
-        SystemStatusLayout::ActivityOnly(activity) => (area.y, Some(activity), None),
-        SystemStatusLayout::MessageOnly(message) => (area.y, None, Some(message)),
-        SystemStatusLayout::CoLocated { activity, message } => {
-            (area.y, Some(activity), Some(message))
-        }
-        SystemStatusLayout::Stacked { activity, .. } => {
-            let y = if area.height >= 2 {
-                area.y.saturating_add(1)
-            } else {
-                area.y
-            };
-            (y, Some(activity), None)
-        }
+    } else {
+        let placement = match (activity, message) {
+            (None, Some(msg)) => BottomMessage::Inline(msg),
+            (Some(act), Some(msg))
+                if act.natural_width() + ACTIVITY_MESSAGE_GAP + msg.natural_width() <= rail_w =>
+            {
+                BottomMessage::Inline(msg)
+            }
+            (Some(_), Some(msg)) if msg.kind.can_stack() && max_height >= 2 => {
+                BottomMessage::DedicatedRow(msg)
+            }
+            _ => BottomMessage::None,
+        };
+        (None, placement)
     };
 
-    let min_x = activity.map_or(left_inset, |activity| {
-        left_inset + activity.rendered_width(rail_w) + JUMP_PILL_GAP
-    });
-    let max_end = message.map_or(right_bound, |message| {
-        area_w.saturating_sub(message.natural_width().min(rail_w) + JUMP_PILL_GAP)
-    });
+    let left_rows = activity_rows.saturating_add(steering.map_or(0, PendingSteeringPlan::height));
+    let dedicated_rows = u16::from(matches!(bottom_message, BottomMessage::DedicatedRow(_)));
+    let height = left_rows.saturating_add(dedicated_rows).max(1);
 
-    if min_x.saturating_add(pill_width) > max_end {
+    AboveInputChromePlan {
+        activity,
+        steering,
+        message: bottom_message,
+        height,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PendingSteeringPlan {
+    pub(super) visible_items: usize,
+    pub(super) overflow_count: usize,
+}
+
+impl PendingSteeringPlan {
+    pub(super) fn height(self) -> u16 {
+        let rows = self.visible_items + usize::from(self.overflow_count > 0);
+        u16::try_from(rows).unwrap_or(u16::MAX)
+    }
+}
+
+pub(super) fn plan_pending_steering(
+    queued_len: usize,
+    max_height: u16,
+) -> Option<PendingSteeringPlan> {
+    let cap = MAX_PENDING_STEERING_ROWS.min(usize::from(max_height));
+    if queued_len == 0 || cap == 0 {
         return None;
     }
-
-    let centered_x = area_w.saturating_sub(pill_width) / 2;
-    let pill_x = centered_x.clamp(min_x, max_end - pill_width);
-    let x = area.x.saturating_add(u16::try_from(pill_x).ok()?);
-    let w = u16::try_from(pill_width).ok()?;
-    Some(Rect::new(x, row_y, w, 1))
+    if queued_len <= cap {
+        Some(PendingSteeringPlan {
+            visible_items: queued_len,
+            overflow_count: 0,
+        })
+    } else {
+        let visible_items = cap - 1;
+        Some(PendingSteeringPlan {
+            visible_items,
+            overflow_count: queued_len - visible_items,
+        })
+    }
 }
 
-pub(super) fn render_system_status_row(
-    layout: SystemStatusLayout<'_>,
-    ctx: RenderCtx<'_>,
-    ascii: bool,
+pub(super) fn render_above_input_chrome(
+    render: AboveInputChromeRenderCtx<'_>,
     frame: &mut Frame,
-    area: Rect,
     hits: &mut HitMap,
 ) {
-    if area.width == 0 || area.height == 0 {
+    let ascii = render.config.glyphs.is_ascii();
+    let Some(chrome_area) = render
+        .chrome_area
+        .filter(|area| area.width > 0 && area.height > 0)
+    else {
+        if render.show_jump_pill {
+            render_above_input_jump_pill(render, None, ascii, frame, hits);
+        }
         return;
-    }
-    let rail_area = inset_left(area, CHROME_LEFT_RAIL);
-    match layout {
-        SystemStatusLayout::None => {}
-        SystemStatusLayout::MessageOnly(message) => {
-            render_status_message(message, ctx, ascii, frame, rail_area, hits);
+    };
+
+    let rail_area = inset_left(chrome_area, CHROME_LEFT_RAIL);
+    let bottom_y = chrome_area.bottom() - 1;
+    let bottom_left_end =
+        render_above_input_left_flow(render, chrome_area, rail_area, bottom_y, ascii, frame);
+
+    let msg_x = match render.plan.message {
+        BottomMessage::Inline(msg) => {
+            let msg_start_x = bottom_left_end.map_or(rail_area.x, |left_end| {
+                left_end.saturating_add(u16::try_from(ACTIVITY_MESSAGE_GAP).unwrap_or(0))
+            });
+            let msg_w = rail_area.right().saturating_sub(msg_start_x);
+            let msg_area = Rect::new(msg_start_x, bottom_y, msg_w, 1);
+            render_status_message(msg, render.ctx, ascii, frame, msg_area, hits).map(|rect| rect.x)
         }
-        SystemStatusLayout::ActivityOnly(activity) => {
-            render_activity_indicator(activity, ctx, ascii, frame, rail_area);
+        BottomMessage::DedicatedRow(msg) => {
+            let msg_area = Rect::new(rail_area.x, bottom_y, rail_area.width, 1);
+            render_status_message(msg, render.ctx, ascii, frame, msg_area, hits).map(|rect| rect.x)
         }
-        SystemStatusLayout::CoLocated { activity, message } => {
-            render_activity_and_message_row(activity, message, ctx, ascii, frame, rail_area, hits);
-        }
-        SystemStatusLayout::Stacked { activity, message } => {
-            if area.height >= 2 {
-                let message_row = Rect::new(rail_area.x, rail_area.y, rail_area.width, 1);
-                let activity_row = Rect::new(
-                    rail_area.x,
-                    rail_area.y.saturating_add(1),
-                    rail_area.width,
-                    1,
-                );
-                render_status_message(message, ctx, ascii, frame, message_row, hits);
-                render_activity_indicator(activity, ctx, ascii, frame, activity_row);
-            } else {
-                render_activity_indicator(activity, ctx, ascii, frame, rail_area);
-            }
-        }
+        BottomMessage::None => None,
+    };
+
+    if render.show_jump_pill {
+        render_above_input_jump_pill(
+            render,
+            Some(BottomRailGeometry {
+                chrome_area,
+                rail_area,
+                bottom_y,
+                bottom_left_end,
+                msg_x,
+            }),
+            ascii,
+            frame,
+            hits,
+        );
     }
 }
 
-fn render_activity_and_message_row(
-    activity: &ActivityParts<'_>,
-    message: &StatusMessageParts<'_>,
-    ctx: RenderCtx<'_>,
+fn render_above_input_left_flow(
+    render: AboveInputChromeRenderCtx<'_>,
+    chrome_area: Rect,
+    rail_area: Rect,
+    bottom_y: u16,
     ascii: bool,
     frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let activity_w = u16::try_from(activity.natural_width())
-        .unwrap_or(area.width)
-        .min(area.width);
-    let activity_area = Rect::new(area.x, area.y, activity_w, area.height);
-    render_activity_indicator(activity, ctx, ascii, frame, activity_area);
+) -> Option<u16> {
+    let rail_w = usize::from(rail_area.width);
+    let left_limit_y = if matches!(render.plan.message, BottomMessage::DedicatedRow(_))
+        && chrome_area.height > 1
+    {
+        bottom_y
+    } else {
+        chrome_area.bottom()
+    };
+    let inline_right_reserve = match render.plan.message {
+        BottomMessage::Inline(msg) => ACTIVITY_MESSAGE_GAP.saturating_add(msg.natural_width()),
+        BottomMessage::None | BottomMessage::DedicatedRow(_) => 0,
+    };
 
-    let gap = u16::try_from(ACTIVITY_MESSAGE_GAP).unwrap_or(0);
-    let message_offset = activity_w.saturating_add(gap).min(area.width);
-    let message_area = Rect::new(
-        area.x.saturating_add(message_offset),
-        area.y,
-        area.width.saturating_sub(message_offset),
-        area.height,
-    );
-    render_status_message(message, ctx, ascii, frame, message_area, hits);
+    let mut next_y = chrome_area.y;
+    let mut bottom_left_end = None;
+
+    if let Some(activity) = render.plan.activity
+        && next_y < left_limit_y
+    {
+        let on_bottom = next_y == bottom_y;
+        let row_w = if on_bottom && inline_right_reserve > 0 {
+            u16::try_from(activity.natural_width())
+                .unwrap_or(rail_area.width)
+                .min(rail_area.width)
+        } else {
+            rail_area.width
+        };
+        let row_area = Rect::new(rail_area.x, next_y, row_w, 1);
+        render_activity_indicator(activity, render.ctx, ascii, frame, row_area);
+        if on_bottom {
+            let rendered_w = activity.rendered_width(usize::from(row_w));
+            let end_offset = u16::try_from(rendered_w).unwrap_or(row_w).min(row_w);
+            bottom_left_end = Some(rail_area.x.saturating_add(end_offset));
+        }
+        next_y = next_y.saturating_add(1);
+    }
+
+    if let Some(steering_plan) = render.plan.steering
+        && rail_w > 0
+        && next_y < left_limit_y
+    {
+        let available_rows = usize::from(left_limit_y.saturating_sub(next_y));
+        let visible_items = steering_plan
+            .visible_items
+            .min(render.pending_steering.len())
+            .min(available_rows);
+        let show_overflow = steering_plan.overflow_count > 0 && visible_items < available_rows;
+        let style = render.ctx.theme.chrome.muted;
+        let glyphs = &render.config.glyphs;
+        let mut att_idx = render.app.transcript_attachment_count();
+        let row_ctx = LeftFlowRowCtx {
+            rail_area,
+            bottom_y,
+            inline_right_reserve,
+            ascii,
+            style,
+        };
+
+        for item in &render.pending_steering[..visible_items] {
+            let row_spans = build_pending_steering_row(item, &mut att_idx, render.ctx, glyphs);
+            bottom_left_end =
+                render_left_flow_row(row_ctx, next_y, row_spans, frame).or(bottom_left_end);
+            next_y = next_y.saturating_add(1);
+        }
+
+        if show_overflow {
+            let ellipsis = ellipsis_str(ascii);
+            let overflow = format!("  {ellipsis} +{} more queued", steering_plan.overflow_count);
+            bottom_left_end =
+                render_left_flow_row(row_ctx, next_y, vec![Span::styled(overflow, style)], frame)
+                    .or(bottom_left_end);
+        }
+    }
+
+    bottom_left_end
 }
 
 pub(super) fn render_activity_indicator(
@@ -916,43 +986,6 @@ pub(super) fn render_activity_indicator(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-pub(super) fn render_pending_steering(
-    queued: &[SteeringMessage],
-    attachment_offset: usize,
-    plan: PendingSteeringPlan,
-    ctx: RenderCtx<'_>,
-    glyphs: &TuiGlyphsConfig,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let area = inset_left(area, CHROME_LEFT_RAIL);
-    let width = usize::from(area.width);
-    if queued.is_empty() || width == 0 || area.height == 0 {
-        return;
-    }
-
-    let ascii = glyphs.is_ascii();
-    let style = ctx.theme.chrome.muted;
-    let visible_items = plan.visible_items.min(queued.len());
-
-    let mut lines = Vec::with_capacity(visible_items + usize::from(plan.overflow_count > 0));
-    let mut att_idx = attachment_offset;
-    for item in &queued[..visible_items] {
-        let row_spans = build_pending_steering_row(item, &mut att_idx, ctx, glyphs);
-        let fitted = truncate_spans_to_width(row_spans, width, ascii, style);
-        lines.push(Line::from(fitted));
-    }
-
-    if plan.overflow_count > 0 {
-        let ellipsis = ellipsis_str(ascii);
-        let overflow = format!("  {ellipsis} +{} more queued", plan.overflow_count);
-        let fitted = truncate_to_width(&overflow, width, ascii);
-        lines.push(Line::from(Span::styled(fitted, style)));
-    }
-
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
 fn build_pending_steering_row(
     msg: &SteeringMessage,
     att_idx: &mut usize,
@@ -1002,6 +1035,103 @@ fn build_pending_steering_row(
         spans.push(Span::styled(prefix.to_owned(), muted));
         spans.extend(body_spans);
         spans
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LeftFlowRowCtx {
+    rail_area: Rect,
+    bottom_y: u16,
+    inline_right_reserve: usize,
+    ascii: bool,
+    style: Style,
+}
+
+fn render_left_flow_row(
+    row: LeftFlowRowCtx,
+    y: u16,
+    spans: Vec<Span<'static>>,
+    frame: &mut Frame,
+) -> Option<u16> {
+    let on_bottom = y == row.bottom_y;
+    let rail_w = usize::from(row.rail_area.width);
+    let budget = if on_bottom {
+        rail_w.saturating_sub(row.inline_right_reserve)
+    } else {
+        rail_w
+    };
+    let fitted = truncate_spans_to_width(spans, budget, row.ascii, row.style);
+    let rendered_w: usize = fitted.iter().map(Span::width).sum();
+    let row_area = Rect::new(row.rail_area.x, y, row.rail_area.width, 1);
+    frame.render_widget(Paragraph::new(Line::from(fitted)), row_area);
+    on_bottom.then(|| {
+        let end_offset = u16::try_from(rendered_w)
+            .unwrap_or(row.rail_area.width)
+            .min(row.rail_area.width);
+        row.rail_area.x.saturating_add(end_offset)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct BottomRailGeometry {
+    chrome_area: Rect,
+    rail_area: Rect,
+    bottom_y: u16,
+    bottom_left_end: Option<u16>,
+    msg_x: Option<u16>,
+}
+
+fn render_above_input_jump_pill(
+    render: AboveInputChromeRenderCtx<'_>,
+    geom: Option<BottomRailGeometry>,
+    ascii: bool,
+    frame: &mut Frame,
+    hits: &mut HitMap,
+) {
+    let (label, style) =
+        transcript::build_jump_to_bottom_pill(render.app.scroll_state(), render.ctx, ascii);
+
+    if let Some(geom) = geom {
+        let pill_w = u16::try_from(label.width()).unwrap_or(0);
+        let jump_gap = u16::try_from(JUMP_PILL_GAP).unwrap_or(0);
+        let min_x = geom
+            .bottom_left_end
+            .map_or(geom.rail_area.x, |end| end.saturating_add(jump_gap));
+        let max_end = geom.msg_x.map_or_else(
+            || {
+                geom.chrome_area
+                    .right()
+                    .saturating_sub(u16::from(geom.chrome_area.width > 1))
+            },
+            |x| x.saturating_sub(jump_gap),
+        );
+
+        if pill_w > 0 && min_x.saturating_add(pill_w) <= max_end {
+            let centered_x = geom
+                .chrome_area
+                .x
+                .saturating_add(geom.chrome_area.width.saturating_sub(pill_w) / 2);
+            let pill_x = centered_x.clamp(min_x, max_end - pill_w);
+            let pill_rect = Rect::new(pill_x, geom.bottom_y, pill_w, 1);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(label, style))),
+                pill_rect,
+            );
+            hits.push(pill_rect, HitTarget::JumpToBottom);
+            return;
+        }
+    }
+
+    if let Some(transcript_area) = render.transcript_area {
+        transcript::render_jump_to_bottom_pill_overlay(
+            &label,
+            style,
+            HitTarget::JumpToBottom,
+            ascii,
+            frame,
+            transcript_area,
+            hits,
+        );
     }
 }
 
@@ -1113,18 +1243,10 @@ fn steer_interrupt_hint(app: &App) -> Option<String> {
     let keymap = app.keymap();
     let label = if app.input().is_empty() {
         keymap.compact_label(CommandId::DismissOverlay).or_else(|| {
-            keymap
-                .sequences_for(CommandId::SteerInterrupt)
-                .into_iter()
-                .next()
-                .map(|seq| seq.to_string())
+            keymap.preferred_label(CommandId::SteerInterrupt, app.keyboard_enhancement())
         })
     } else {
-        keymap
-            .sequences_for(CommandId::SteerInterrupt)
-            .into_iter()
-            .next()
-            .map(|seq| seq.to_string())
+        keymap.preferred_label(CommandId::SteerInterrupt, app.keyboard_enhancement())
     };
     label.map(|label| format!("{label} send now"))
 }
@@ -1143,10 +1265,10 @@ pub(super) fn render_status_message(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-) {
+) -> Option<Rect> {
     let area_width = usize::from(area.width);
     if area_width == 0 || area.height == 0 {
-        return;
+        return None;
     }
 
     // Reserve 1 trailing column when space allows so wide glyphs in `prefix_spans` never clip the
@@ -1166,6 +1288,7 @@ pub(super) fn render_status_message(
         hits.push(pill_area, target);
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);
+    Some(pill_area)
 }
 
 fn fit_status_message_spans(

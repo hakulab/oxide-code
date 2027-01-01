@@ -50,6 +50,7 @@ pub(super) enum ModeSelection {
 pub(super) struct AppEnvironment {
     pub(super) workspace_trusted: Option<bool>,
     pub(super) sandbox_enabled: bool,
+    pub(super) keyboard_enhancement: bool,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) hint_store: Option<HintStore>,
     pub(super) history_store: Option<HistoryStore>,
@@ -67,6 +68,7 @@ impl Default for AppEnvironment {
         Self {
             workspace_trusted: None,
             sandbox_enabled: false,
+            keyboard_enhancement: false,
             session_store: None,
             hint_store: None,
             history_store: None,

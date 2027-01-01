@@ -540,6 +540,21 @@ impl App {
     }
 
     #[must_use]
+    pub const fn with_keyboard_enhancement(mut self, enabled: bool) -> Self {
+        self.env.keyboard_enhancement = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn keyboard_enhancement(&self) -> bool {
+        self.env.keyboard_enhancement
+    }
+
+    pub const fn set_keyboard_enhancement(&mut self, enabled: bool) {
+        self.env.keyboard_enhancement = enabled;
+    }
+
+    #[must_use]
     pub fn with_recent_sessions(mut self, mut sessions: Vec<SessionRecord>) -> Self {
         sessions.truncate(MAX_RECENT_SESSIONS);
         self.env.recent_sessions = sessions;
