@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2027-01-02
+
+### Added
+
+- _(core,acp,tui)_ Add live runtime concurrency throttling for parallel read-only tool calls via `/concurrency [N | unlimited]` (with single-token tab completion) and ACP `session/set_config_option` (`max_parallel_tool_calls`), applying mid-run updates to subsequent waves and propagating live to spawned subagents ([#2174](https://github.com/hakulab/oxide-code/pull/2174))
+- _(tui)_ Disable line wrapping in the `/diff` side pane and add horizontal scrolling (`Left` / `h`, `Right` / `l`, `0` to reset, horizontal mouse wheel) with overflow markers (`‹` / `›`, or `<` / `>` in ASCII mode), moving changed-file navigation to `[` and `]` ([#2173](https://github.com/hakulab/oxide-code/pull/2173))
+
+### Changed
+
+- _(tui)_ Unify above-input chrome into a top-down activity / steering layer and a bottom-anchored rail layer so system notices, action hints, tips, and jump-to-bottom pills stay pinned flush above the input box even with multiple queued steering messages, occlude underlying chrome behind floating overlays and their bottom gap, and show terminal-aware send-now hints (such as `Alt+Enter send now` when Kitty keyboard enhancement is unavailable) ([#2183](https://github.com/hakulab/oxide-code/pull/2183))
+- _(tui)_ Compact `/resume` session rows by dropping model IDs, omitting shared directory labels while disambiguating colliding basenames, shortening relative ages (`now`, `<N>m`, `<N>h`, `<N>d`), and unifying full-row selection highlights and semantic status colors across `/resume`, inspector, searchable lists, completion popups, and the task strip ([#2180](https://github.com/hakulab/oxide-code/pull/2180))
+- _(docs,previews)_ Upgrade the 6-act 4K hero demo to 60 fps with streaming side-chat replies, centered fading keyboard HUD pills, and smooth animated mouse pointer interactions, embed the MP4 natively in `README.md` (dropping the redundant animated WebP), and tighten user-facing reference docs, Mermaid diagrams, and the new TUI layer architecture guide ([#2177](https://github.com/hakulab/oxide-code/pull/2177), [#2182](https://github.com/hakulab/oxide-code/pull/2182), [#2183](https://github.com/hakulab/oxide-code/pull/2183), [#2185](https://github.com/hakulab/oxide-code/pull/2185), [#2187](https://github.com/hakulab/oxide-code/pull/2187))
+
+### Fixed
+
+- _(daemon,acp,tui)_ Fix daemon-mode `/rewind` and non-`Head` `/fork` support, keep the previous session attached when a switch fails, preserve daemon compaction error messages and cancellation, fail fast on concurrent daemon auto-start socket races, honor `ox run --resume` / `--continue` workspace matching and SIGINT / SIGTERM cancellation, and add structured daemon lifecycle and plugin shutdown logging (`ox doctor` now labels `stderr log:` distinctly from structured `ox.log`) ([#2175](https://github.com/hakulab/oxide-code/pull/2175), [#2178](https://github.com/hakulab/oxide-code/pull/2178))
+- _(core,plugins,acp)_ Verify adjacent file snapshot continuity before coalescing during rewind, omit root-only `exit_plan_mode` hints in subagents, atomically re-negotiate plugin manifests on restart / invoke, isolate `ox plugin test` XDG directories, forward `$/cancelRequest` into `ox-plugin-mcp` reconnects and `ox-plugin-auth-openai` operations, enforce `max_tokens` truncation checks in `ox-plugin-goal`, handle DST fall-back folds in `ox-plugin-schedule`, and enforce `timeout_secs` on detached ACP bash commands ([#2176](https://github.com/hakulab/oxide-code/pull/2176))
+
+[0.4.2]: https://github.com/hakulab/oxide-code/compare/v0.4.1...v0.4.2
+
 ## [0.4.1] - 2026-12-31
 
 ### Added
