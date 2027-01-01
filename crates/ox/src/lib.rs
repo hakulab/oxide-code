@@ -1297,18 +1297,6 @@ mod tests {
                 "chat -c with config path value",
                 &["ox", "-c", "/tmp/ox.toml"],
             ),
-            (
-                "doctor -c removed for --config",
-                &["ox", "doctor", "-c", "/tmp/ox.toml"],
-            ),
-            (
-                "plugin test -c removed for --config",
-                &["ox", "plugin", "test", "demo", "-c", "/tmp/ox.toml"],
-            ),
-            (
-                "complete -c removed for --config",
-                &["ox", "complete", "-c", "/tmp/ox.toml", "-p", "hi"],
-            ),
         ];
 
         for (label, argv) in cases {

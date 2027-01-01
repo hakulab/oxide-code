@@ -343,17 +343,74 @@ impl RequestKey {
     }
 }
 
-type InFlightMap = Arc<StdMutex<HashMap<RequestKey, (u64, CancellationToken)>>>;
+/// Generation-guarded registry of in-flight JSON-RPC requests keyed by wire ID.
+///
+/// Tracks active [`CancellationToken`]s for `$/cancelRequest` routing without letting a finishing
+/// older request evict a newer request that reused the same ID.
+#[derive(Debug, Default, Clone)]
+pub struct InFlightRequests {
+    entries: Arc<StdMutex<HashMap<RequestKey, (u64, CancellationToken)>>>,
+    next_generation: Arc<AtomicU64>,
+}
 
-struct InFlightGuard {
-    in_flight: InFlightMap,
+impl InFlightRequests {
+    /// Creates an empty in-flight request registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `cancel` under JSON-RPC request `id`, returning a guard that removes the entry on
+    /// drop unless superseded by a newer request with the same ID.
+    ///
+    /// Returns `None` when `id` is not a JSON integer or string.
+    #[must_use]
+    pub fn track(&self, id: &Value, cancel: CancellationToken) -> Option<InFlightGuard> {
+        let key = RequestKey::from_value(id)?;
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        _ = lock_unpoisoned(&self.entries).insert(key.clone(), (generation, cancel));
+        Some(InFlightGuard {
+            entries: Arc::clone(&self.entries),
+            key,
+            generation,
+        })
+    }
+
+    /// Cancels the in-flight request matching `id`, returning `true` when an entry was found.
+    pub fn cancel_id(&self, id: &Value) -> bool {
+        let Some(key) = RequestKey::from_value(id) else {
+            return false;
+        };
+        let token = lock_unpoisoned(&self.entries)
+            .get(&key)
+            .map(|(_, token)| token.clone());
+        let Some(token) = token else {
+            return false;
+        };
+        token.cancel();
+        true
+    }
+
+    /// Parses [`CancelRequestParams`] from `params` and cancels the matching in-flight request,
+    /// returning `true` when a tracked entry was cancelled.
+    pub fn cancel_from_params(&self, params: Value) -> bool {
+        serde_json::from_value::<CancelRequestParams>(params)
+            .is_ok_and(|cancel_params| self.cancel_id(&cancel_params.id))
+    }
+}
+
+/// Scope guard returned by [`InFlightRequests::track`] that unregisters the tracked request on
+/// drop.
+#[derive(Debug)]
+pub struct InFlightGuard {
+    entries: Arc<StdMutex<HashMap<RequestKey, (u64, CancellationToken)>>>,
     key: RequestKey,
     generation: u64,
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        let mut map = lock_unpoisoned(&self.in_flight);
+        let mut map = lock_unpoisoned(&self.entries);
         if map
             .get(&self.key)
             .is_some_and(|(entry_gen, _)| *entry_gen == self.generation)
@@ -440,7 +497,7 @@ where
 struct ServerLoopState {
     shutdown_token: CancellationToken,
     pending_callbacks: Option<PendingCallbackMap>,
-    in_flight: InFlightMap,
+    in_flight: InFlightRequests,
     tasks: JoinSet<()>,
     writer_tx: mpsc::UnboundedSender<OutboundFrame>,
     writer_task: tokio::task::JoinHandle<io::Result<()>>,
@@ -473,14 +530,13 @@ where
     let mut state = ServerLoopState {
         shutdown_token: CancellationToken::new(),
         pending_callbacks,
-        in_flight: Arc::new(StdMutex::new(HashMap::new())),
+        in_flight: InFlightRequests::new(),
         tasks: JoinSet::new(),
         writer_tx,
         writer_task: spawn_writer_task(writer, writer_rx),
         drain_timeout,
     };
 
-    let mut next_generation: u64 = 0;
     let mut pending_shutdown = None;
     let mut read_err = None;
 
@@ -518,12 +574,15 @@ where
             }
         };
 
-        let Some(ref id) = req.id else {
-            handle_cancel_notification(&state.in_flight, req);
+        let Some(id) = req.id.clone() else {
+            if req.method == CANCEL_REQUEST_METHOD {
+                _ = state
+                    .in_flight
+                    .cancel_from_params(req.params.unwrap_or(Value::Null));
+            }
             continue;
         };
 
-        let key = RequestKey::from_value(id);
         let cancel = state.shutdown_token.child_token();
 
         match handler(req, cancel.clone(), &notifications, peer_handle.as_ref()) {
@@ -542,17 +601,13 @@ where
             }
 
             ConcurrentAction::Spawn(fut) => {
-                let generation = next_generation;
-                next_generation = next_generation.wrapping_add(1);
-                spawn_request_task(
-                    &mut state.tasks,
-                    &state.in_flight,
-                    &state.writer_tx,
-                    key,
-                    generation,
-                    cancel,
-                    fut,
-                );
+                let guard = state.in_flight.track(&id, cancel);
+                let task_writer = state.writer_tx.clone();
+                _ = state.tasks.spawn(async move {
+                    let response = fut.await;
+                    drop(guard);
+                    _ = task_writer.send(OutboundFrame::Response(response));
+                });
             }
 
             ConcurrentAction::Ignore => {}
@@ -611,45 +666,6 @@ fn route_callback_response(pending: &PendingCallbackMap, resp: Response) {
     {
         _ = tx.send(resp);
     }
-}
-
-fn handle_cancel_notification(in_flight: &InFlightMap, req: Request) {
-    if req.method == CANCEL_REQUEST_METHOD
-        && let Ok(params) =
-            serde_json::from_value::<CancelRequestParams>(req.params.unwrap_or(Value::Null))
-        && let Some(key) = RequestKey::from_value(&params.id)
-        && let Some(token) = lock_unpoisoned(in_flight)
-            .get(&key)
-            .map(|(_, token)| token.clone())
-    {
-        token.cancel();
-    }
-}
-
-fn spawn_request_task(
-    tasks: &mut JoinSet<()>,
-    in_flight: &InFlightMap,
-    writer_tx: &mpsc::UnboundedSender<OutboundFrame>,
-    key: Option<RequestKey>,
-    generation: u64,
-    cancel: CancellationToken,
-    fut: Pin<Box<dyn Future<Output = Response> + Send>>,
-) {
-    if let Some(ref k) = key {
-        _ = lock_unpoisoned(in_flight).insert(k.clone(), (generation, cancel));
-    }
-    let task_in_flight = Arc::clone(in_flight);
-    let task_writer = writer_tx.clone();
-    _ = tasks.spawn(async move {
-        let guard = key.map(|k| InFlightGuard {
-            in_flight: task_in_flight,
-            key: k,
-            generation,
-        });
-        let response = fut.await;
-        drop(guard);
-        _ = task_writer.send(OutboundFrame::Response(response));
-    });
 }
 
 async fn finish_shutdown(

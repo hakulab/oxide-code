@@ -157,7 +157,17 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/reference/plugins/');
     await expect(page.locator('h1')).toHaveText('Official Plugins');
 
-    for (const plugin of ['compaction', 'guard', 'mcp', 'stats', 'statusline', 'tools'] as const) {
+    for (const plugin of [
+      'auth-openai',
+      'compaction',
+      'goal',
+      'guard',
+      'mcp',
+      'schedule',
+      'stats',
+      'statusline',
+      'tools',
+    ] as const) {
       await expect(
         page.locator(
           `a[href="https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-${plugin}/README.md"]`,

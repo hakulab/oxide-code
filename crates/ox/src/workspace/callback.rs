@@ -402,18 +402,15 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         mut params: HostNoticeParams,
     ) -> bool {
-        params.key.truncate(params.key.trim_end().len());
-        let leading_ws = params.key.len() - params.key.trim_start().len();
-        if leading_ws > 0 {
-            params.key.drain(..leading_ws);
-        }
-        if params.key.is_empty() {
+        let key = params.key.trim().to_owned();
+        if key.is_empty() {
             tracing::debug!(
                 plugin = plugin_name,
                 "ignoring host/notice notification with empty key"
             );
             return false;
         }
+        params.key = key;
         params.session_id = params
             .session_id
             .map(|sid| sid.trim().to_owned())

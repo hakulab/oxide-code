@@ -521,7 +521,7 @@ fn derive_project_root(cwd: &Path) -> Option<String> {
     if cwd.as_os_str().is_empty() {
         return None;
     }
-    let normalized = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let normalized = ox_sys::fs::canonicalize_best_effort(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let root = normalized
         .ancestors()
         .find(|dir| dir.join(".git").exists())

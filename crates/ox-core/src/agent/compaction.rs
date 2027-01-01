@@ -23,7 +23,7 @@ use crate::plugin::PluginManager;
 use crate::retry::BackoffPolicy;
 use crate::session::{CompactionInsert, SessionError, SessionStore, with_session_store};
 
-/// Output of a detached compaction run ready to be committed via [`Agent::commit_compaction`] or
+/// Output of a detached compaction run ready to be committed via
 /// [`Agent::commit_compaction_async`].
 pub struct PreparedCompaction {
     original_messages: Vec<Message>,
@@ -101,24 +101,6 @@ impl AutoCompactionGuard {
 }
 
 impl Agent {
-    /// Fires [`HookEvent::PreCompact`] hooks and returns any injected compaction guidance.
-    pub async fn run_pre_compact_hooks(
-        &self,
-        trigger: CompactionTrigger,
-        custom_instructions: Option<&str>,
-    ) -> Option<String> {
-        let session_id = self.runtime.session_id();
-        run_pre_compact_hooks_inner(
-            &self.runtime.hooks,
-            &self.runtime.tool_ctx.cwd,
-            self.runtime.tool_ctx.trusted,
-            session_id.as_deref(),
-            trigger,
-            custom_instructions,
-        )
-        .await
-    }
-
     /// Compacts `messages` in place, persisting a non-destructive compaction record when a
     /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] and
     /// [`AgentConfig::system_breakdown`] when a [`SystemPromptRefresher`] is configured.
@@ -141,8 +123,7 @@ impl Agent {
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
-    /// for [`Agent::commit_compaction`] or [`Agent::commit_compaction_async`], or `None` when
-    /// `cancel` fires first.
+    /// for [`Agent::commit_compaction_async`], or `None` when `cancel` fires first.
     pub fn compact_detached(
         &self,
         messages: Vec<Message>,
@@ -169,30 +150,6 @@ impl Agent {
                 output,
             }))
         }
-    }
-
-    /// Persists and applies a [`PreparedCompaction`] produced by [`Agent::compact_detached`].
-    ///
-    /// Returns [`CompactionError::Session`] wrapping [`SessionError::ConcurrentWrite`] when
-    /// `messages` diverged from the history snapshot `prepared` was computed from.
-    pub fn commit_compaction(
-        &mut self,
-        prepared: PreparedCompaction,
-        messages: &mut Vec<Message>,
-    ) -> Result<CompactionOutcome, CompactionError> {
-        self.ensure_compaction_matches_history(&prepared, messages)?;
-        let mut output = prepared.output;
-        if let Some((store, session_id)) = self.runtime.bound_session() {
-            let guard = lock_unpoisoned(&store);
-            persist_compaction_in_store(
-                &guard,
-                &session_id,
-                messages.as_slice(),
-                None,
-                &mut output,
-            )?;
-        }
-        Ok(self.finish_compaction_state(output, messages))
     }
 
     /// Persists and applies a [`PreparedCompaction`] without blocking an async worker thread.
@@ -505,7 +462,7 @@ fn refresh_system_prompt(
     }
 }
 
-async fn run_pre_compact_hooks_inner(
+pub(super) async fn run_pre_compact_hooks_inner(
     hooks: &HookRunner,
     cwd: &Path,
     trusted: Option<bool>,

@@ -3,18 +3,12 @@
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    format_context_label, format_cost_label, format_dir_label, format_git_parts, format_mode_label,
-    format_view_hint, has_explicit_color, mode_accent_style, render_bar, render_label_spans,
-    resolve_command_segment, resolve_context_usage, resolved_segment_override,
-    transparent_bar_style,
+    BarLayout, CollectedSlot, ParsedStatus, RenderContext, RenderedBar, SegmentSlot, render_bar,
+    render_label_spans, render_text_segment, transparent_bar_style,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
-use crate::config::{
-    ContextThresholds, ExpandedConfig, StatusLineConfig, StatusLineRow, StatusSegment,
-    StatusSegmentKind,
-};
-use crate::protocol::{HitRegionAction, ResolvedTheme, SessionMode, TranscriptViewMode};
+use crate::config::{StatusLineConfig, StatusLineRow, StatusSegment, StatusSegmentKind};
+use crate::protocol::{HitRegionAction, ResolvedTheme, SessionMode};
 
 struct PillSecondaryPart {
     label: String,
@@ -104,70 +98,28 @@ fn render_pill_segment(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> Option<(String, Option<String>, PillPayload)> {
-    let override_style = resolved_segment_override(segment, theme);
-    let mut compact_label = None;
-    let (label, default_bg, default_style, ansi_spans, is_plain) = match &segment.kind {
-        StatusSegmentKind::Model => {
-            let (bg, style) = pill_body_style(
-                theme.selected.bg,
-                theme.selected.fg,
-                true,
-                transparent_bar_style(theme),
-            );
-            (ctx.model_display.to_owned(), bg, style, Vec::new(), false)
-        }
-        StatusSegmentKind::Mode => {
-            let mode = ctx.session_mode?;
-            let label = format_mode_label(mode, ctx.ascii).to_owned();
-            let (bg, style) = match mode_accent_style(mode, theme) {
-                Some(accent) => accent_pill_style(accent, mode == SessionMode::Yolo, theme),
-                None => neutral_pill_style(theme),
-            };
-            (label, bg, style, Vec::new(), false)
-        }
-        StatusSegmentKind::Dir => {
-            let label = format_dir_label(ctx, config.dir)?;
-            let (bg, style) = neutral_pill_style(theme);
-            (label, bg, style, Vec::new(), false)
-        }
-        StatusSegmentKind::Git => {
-            let formatted = format_git_parts(ctx.env.git_info?, config.git, ctx)?;
-            let label = formatted.label();
-            let (bg, style) = neutral_pill_style(theme);
-            let spans = if has_explicit_color(override_style) {
-                Vec::new()
-            } else {
-                formatted.into_styled_spans(theme, bg)
-            };
-            (label, bg, style, spans, false)
-        }
-        StatusSegmentKind::Context => {
-            let (label, bg, style) = render_pill_context(config.context_thresholds, ctx, theme);
-            (label, bg, style, Vec::new(), false)
-        }
-        StatusSegmentKind::Cost => {
-            let (label, compact) = format_cost_label(config.cost, ctx)?;
-            compact_label = compact;
-            let (bg, style) = neutral_pill_style(theme);
-            (label, bg, style, Vec::new(), false)
-        }
-        StatusSegmentKind::Expanded => {
-            let (label, bg, style, is_plain) = render_pill_expanded(config.expanded, ctx, theme)?;
-            (label, bg, style, Vec::new(), is_plain)
-        }
-        StatusSegmentKind::Status => {
-            let (label, bg, style) = render_pill_status(ctx, theme)?;
-            (label, bg, style, Vec::new(), false)
-        }
-        StatusSegmentKind::Command(cmd) => {
-            let (plain, ansi_spans) = resolve_command_segment(cmd, ctx, override_style)?;
-            let (bg, style) = neutral_pill_style(theme);
-            (plain, bg, style, ansi_spans, false)
-        }
+    let (raw_label, compact_label, rendered) = render_text_segment(segment, config, ctx, theme)?;
+    let label = format_pill_label(&segment.kind, raw_label, ctx);
+
+    let (default_bg, default_style) = if rendered.is_plain {
+        (None, transparent_bar_style(theme).patch(theme.muted))
+    } else if matches!(segment.kind, StatusSegmentKind::Model) {
+        pill_body_style(
+            theme.selected.bg,
+            theme.selected.fg,
+            true,
+            transparent_bar_style(theme),
+        )
+    } else if let Some(bg) = rendered.semantic_bg {
+        let bold = matches!(segment.kind, StatusSegmentKind::Mode)
+            && ctx.session_mode == Some(SessionMode::Yolo);
+        pill_body_style(Some(bg), theme.selected.fg, bold, rendered.style)
+    } else {
+        neutral_pill_style(theme)
     };
 
-    let (pill_bg, body_style) = match override_style {
-        Some(ov) if is_plain => (None, default_style.patch(ov)),
+    let (pill_bg, body_style) = match rendered.override_style {
+        Some(ov) if rendered.is_plain => (None, default_style.patch(ov)),
         Some(ov) => {
             let patched = match (ov.bg, ov.fg) {
                 (Some(bg), None) => ov.fg(contrast_fg_for(bg, None)),
@@ -178,7 +130,15 @@ fn render_pill_segment(
         None => (default_bg, default_style),
     };
 
-    let secondary = render_pill_secondary(&segment.kind, ctx, theme);
+    let secondary = rendered.secondary.map(|sec| {
+        let (sec_bg, sec_style) = neutral_pill_style(theme);
+        PillSecondaryPart {
+            label: sec.label,
+            pill_bg: sec_bg,
+            body_style: sec_style,
+            action: sec.action,
+        }
+    });
 
     Some((
         label,
@@ -186,120 +146,33 @@ fn render_pill_segment(
         PillPayload {
             pill_bg,
             body_style,
-            ansi_spans,
-            override_style,
+            ansi_spans: rendered.ansi_spans,
+            override_style: rendered.override_style,
             secondary,
-            is_plain,
+            is_plain: rendered.is_plain,
         },
     ))
 }
 
-fn render_pill_context(
-    thresholds: ContextThresholds,
-    ctx: &RenderContext<'_>,
-    theme: &ResolvedTheme,
-) -> (String, Option<Color>, Style) {
-    let usage = resolve_context_usage(thresholds, ctx, theme);
-    let label = format_context_label(&usage, ctx, "");
-    let (bg, style) = match usage {
-        ContextUsage::Percent { tier_style, .. } => accent_pill_style(tier_style, false, theme),
-        ContextUsage::Tokens(_) => neutral_pill_style(theme),
-    };
-    (label, bg, style)
-}
-
-fn render_pill_expanded(
-    expanded_cfg: ExpandedConfig,
-    ctx: &RenderContext<'_>,
-    theme: &ResolvedTheme,
-) -> Option<(String, Option<Color>, Style, bool)> {
-    match ctx.transcript_view {
-        TranscriptViewMode::Normal => {
-            let label = format_view_hint(expanded_cfg, ctx)?;
-            let style = transparent_bar_style(theme).patch(theme.muted);
-            Some((label, None, style, true))
-        }
-        TranscriptViewMode::Expanded => {
-            let (bg, style) = neutral_pill_style(theme);
-            Some(("EXPANDED".to_owned(), bg, style, false))
-        }
-        TranscriptViewMode::Focus => {
-            let (bg, style) = accent_pill_style(theme.border_focused, false, theme);
-            Some(("FOCUS".to_owned(), bg, style, false))
-        }
-    }
-}
-
-fn render_pill_status(
-    ctx: &RenderContext<'_>,
-    theme: &ResolvedTheme,
-) -> Option<(String, Option<Color>, Style)> {
-    let (label, seg_style) = match ctx.status {
-        ParsedStatus::Idle => return None,
-        ParsedStatus::Thinking => (
-            if ctx.ascii {
-                "thinking".to_owned()
-            } else {
-                "◌ thinking".to_owned()
-            },
-            theme.tool_running,
-        ),
-        ParsedStatus::Streaming => (
-            if ctx.ascii {
-                "streaming".to_owned()
-            } else {
-                "▸ streaming".to_owned()
-            },
-            theme.tool_ok,
-        ),
-        ParsedStatus::RunningTool(name) => (
-            if ctx.ascii {
-                name.to_owned()
-            } else {
-                format!("› {name}")
-            },
-            theme.tool_running,
-        ),
-    };
-    let (bg, style) = accent_pill_style(seg_style, false, theme);
-    Some((label, bg, style))
-}
-
-fn render_pill_secondary(
-    kind: &StatusSegmentKind,
-    ctx: &RenderContext<'_>,
-    theme: &ResolvedTheme,
-) -> Option<PillSecondaryPart> {
+fn format_pill_label(kind: &StatusSegmentKind, label: String, ctx: &RenderContext<'_>) -> String {
     match kind {
-        StatusSegmentKind::Model => ctx.reasoning_effort.map(|effort| {
-            let (sec_bg, sec_style) = neutral_pill_style(theme);
-            PillSecondaryPart {
-                label: effort.to_owned(),
-                pill_bg: sec_bg,
-                body_style: sec_style,
-                action: Some(HitRegionAction::SlashCommand {
-                    command: "/effort".to_owned(),
-                }),
-            }
-        }),
-        StatusSegmentKind::Mode
-        | StatusSegmentKind::Dir
-        | StatusSegmentKind::Git
-        | StatusSegmentKind::Context
-        | StatusSegmentKind::Cost
-        | StatusSegmentKind::Expanded
-        | StatusSegmentKind::Status
-        | StatusSegmentKind::Command(_) => None,
+        StatusSegmentKind::Context if ctx.ascii => label
+            .strip_prefix("Ctx: ")
+            .map(str::to_owned)
+            .unwrap_or(label),
+        StatusSegmentKind::Status if !ctx.ascii => match ctx.status {
+            ParsedStatus::Thinking => format!("◌ {label}"),
+            ParsedStatus::Streaming => format!("▸ {label}"),
+            ParsedStatus::RunningTool(_) => format!("› {label}"),
+            ParsedStatus::Idle => label,
+        },
+        _ => label,
     }
 }
 
 fn neutral_pill_style(theme: &ResolvedTheme) -> (Option<Color>, Style) {
     let bar_style = transparent_bar_style(theme);
     pill_body_style(theme.border.fg, bar_style.fg, false, bar_style)
-}
-
-fn accent_pill_style(accent: Style, bold: bool, theme: &ResolvedTheme) -> (Option<Color>, Style) {
-    pill_body_style(accent.fg, theme.selected.fg, bold, accent)
 }
 
 fn pill_body_style(

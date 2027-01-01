@@ -94,16 +94,10 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let startup_session_mode = ws.runtime.extensions.session_mode;
     let factory = Arc::new(StandaloneAcpSessionFactory {
         base_ws: ws,
-        workspace_args: acp.workspace.clone(),
+        workspace_args: acp.workspace,
         pooled_plugins: Arc::clone(&pooled_plugins),
         session_store: session_store.clone(),
         session_db,
-        explicit_config: acp.workspace.provider.config,
-        explicit_system: acp.workspace.provider.system,
-        cli_reasoning_effort: acp.workspace.provider.reasoning_effort,
-        cli_mode: acp.workspace.mode,
-        max_turns: acp.workspace.max_turns,
-        trust_flag: acp.workspace.trust,
     });
 
     let mut host_config = SessionHostConfig::stdio(attachment_max_bytes);
@@ -136,7 +130,7 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
         }
     };
     if let Err(err) = resolve_initial_session_mode(
-        acp.workspace.mode,
+        factory.workspace_args.mode,
         startup_session_mode,
         Some(
             startup_lease
@@ -177,12 +171,6 @@ struct StandaloneAcpSessionFactory {
     pooled_plugins: Arc<PooledWorkspacePlugins>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_db: Option<PathBuf>,
-    explicit_config: Option<PathBuf>,
-    explicit_system: Option<String>,
-    cli_reasoning_effort: Option<ReasoningEffort>,
-    cli_mode: Option<SessionMode>,
-    max_turns: Option<usize>,
-    trust_flag: bool,
 }
 
 #[async_trait]
@@ -217,7 +205,7 @@ impl StandaloneAcpSessionFactory {
             None
         };
         let session_ws = resolved_ws.as_ref().unwrap_or(&self.base_ws);
-        let trust = resolve_session_trust(&workdir, self.trust_flag, req.untrusted);
+        let trust = resolve_session_trust(&workdir, self.workspace_args.trust, req.untrusted);
         let leased = self
             .pooled_plugins
             .acquire_session_plugins_for_workdir(session_ws, &workdir, trust)
@@ -231,12 +219,12 @@ impl StandaloneAcpSessionFactory {
         let options = AcpSessionOptions {
             session_store: self.session_store.as_ref(),
             session_db: self.session_db.as_deref(),
-            explicit_config: self.explicit_config.as_deref(),
-            explicit_system: self.explicit_system.as_deref(),
-            cli_reasoning_effort: self.cli_reasoning_effort,
-            cli_mode: self.cli_mode,
-            max_turns: self.max_turns,
-            trust_flag: self.trust_flag,
+            explicit_config: self.workspace_args.provider.config.as_deref(),
+            explicit_system: self.workspace_args.provider.system.as_deref(),
+            cli_reasoning_effort: self.workspace_args.provider.reasoning_effort,
+            cli_mode: self.workspace_args.mode,
+            max_turns: self.workspace_args.max_turns,
+            trust_flag: self.workspace_args.trust,
         };
         let session =
             create_session_for_workspace(session_ws, &plugins, options, req, host_callbacks)

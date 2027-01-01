@@ -1,9 +1,7 @@
 //! Persistent per-project composer prompt history backed by a private JSONL file.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use ox_core::sqlite::now_millis;
@@ -391,12 +389,7 @@ fn append_single_record(path: &Path, record: &HistoryRecord) -> io::Result<()> {
     let mut line = serde_json::to_string(record)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     line.push('\n');
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    ox_fs::set_private_file_mode(path)?;
+    let mut file = ox_fs::open_private_append(path)?;
     file.write_all(line.as_bytes())?;
     file.flush()
 }

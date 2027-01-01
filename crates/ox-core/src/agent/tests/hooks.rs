@@ -467,11 +467,18 @@ async fn pre_compact_hook_returns_compaction_guidance() {
         AgentConfig::new(TEST_MODEL),
     )
     .with_hooks(compact_hooks);
+    let session_id = agent.runtime.session_id();
     assert_eq!(
-        agent
-            .run_pre_compact_hooks(crate::compaction::CompactionTrigger::Manual, None)
-            .await
-            .as_deref(),
+        super::super::compaction::run_pre_compact_hooks_inner(
+            &agent.runtime.hooks,
+            &agent.runtime.tool_ctx.cwd,
+            agent.runtime.tool_ctx.trusted,
+            session_id.as_deref(),
+            crate::compaction::CompactionTrigger::Manual,
+            None,
+        )
+        .await
+        .as_deref(),
         Some("Keep error traces.")
     );
     let payload = std::fs::read_to_string(&recorded_input).expect("read PreCompact hook payload");

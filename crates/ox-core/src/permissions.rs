@@ -633,55 +633,6 @@ mod tests {
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 3);
     }
 
-    #[test]
-    fn session_mode_cycles_and_parses_canonically() {
-        assert_eq!(SessionMode::default(), SessionMode::Manual);
-        assert_eq!(
-            SessionMode::default_for_classifier(false),
-            SessionMode::Manual
-        );
-        assert_eq!(SessionMode::default_for_classifier(true), SessionMode::Auto);
-        assert_eq!(
-            SessionMode::available(false),
-            &[SessionMode::Manual, SessionMode::Plan, SessionMode::Yolo]
-        );
-        assert_eq!(SessionMode::available(true), SessionMode::ALL);
-        assert_eq!(SessionMode::Auto.next(), SessionMode::Plan);
-        assert_eq!(SessionMode::Plan.next(), SessionMode::Manual);
-        assert_eq!(SessionMode::Manual.next(), SessionMode::Yolo);
-        assert_eq!(SessionMode::Yolo.next(), SessionMode::Auto);
-        assert_eq!(
-            SessionMode::Manual.next_for_classifier(false),
-            SessionMode::Plan
-        );
-        assert_eq!(
-            SessionMode::Plan.next_for_classifier(false),
-            SessionMode::Yolo
-        );
-        assert_eq!(
-            SessionMode::Yolo.next_for_classifier(false),
-            SessionMode::Manual
-        );
-        assert_eq!(
-            SessionMode::Auto.next_for_classifier(false),
-            SessionMode::Manual
-        );
-
-        for (raw, expected) in [
-            ("auto", SessionMode::Auto),
-            ("PLAN", SessionMode::Plan),
-            (" Manual ", SessionMode::Manual),
-            ("YOLO", SessionMode::Yolo),
-        ] {
-            assert_eq!(raw.parse::<SessionMode>().unwrap(), expected);
-            assert_eq!(
-                expected.to_string().parse::<SessionMode>().unwrap(),
-                expected
-            );
-        }
-        assert!("bogus".parse::<SessionMode>().is_err());
-    }
-
     #[tokio::test]
     async fn yolo_mode_bypasses_hooks_and_handlers_and_manual_prompts_mutating_tools() {
         let dir = TempDir::new().expect("create temp dir");

@@ -332,7 +332,7 @@ Within protocol v1, wire messages follow strict additive-evolution rules:
 
 - **Unknown fields**: Ignored during deserialization.
 - **Forward-compatible variants**: Unrecognized `services[].state` values deserialize as `"unknown"`, and unrecognized tagged elements inside `ToolDisplay.blocks`, `StatusLineOutput.regions`, and `WireMessage.content` are skipped so older v1 hosts and plugins degrade cleanly while non-array values still fail deserialization.
-- **Additive changes**: Permitted within v1, including new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable.
+- **Additive changes**: Permitted within v1, including new optional fields with defaults, widening a field to nullable, and new enum or tagged-union variants for decoders that tolerate unknown variants (older hosts reject unknown hook events before negotiation).
 - **Breaking changes**: Rejected by the protocol v1 [schema compatibility gate][Testing], including removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`.
 
 ## Conformance Test Harness (`ox plugin test`)

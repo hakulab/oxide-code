@@ -22,31 +22,21 @@ pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
 
 /// Conversation compaction settings (`[compaction]` in `config.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct CompactionConfig {
     /// Whether automatic compaction runs when context fill reaches the effective threshold.
-    #[serde(default = "default_enabled")]
     pub enabled: bool,
     /// Percentage of the model context window (`0..=100`) that triggers automatic compaction.
-    #[serde(
-        default = "default_auto_compact_pct",
-        deserialize_with = "deserialize_auto_compact_pct"
-    )]
+    #[serde(deserialize_with = "deserialize_auto_compact_pct")]
     pub auto_compact_pct: u8,
     /// Maximum absolute token threshold for automatic compaction (`0` disables the ceiling).
-    #[serde(default = "default_threshold_tokens")]
     pub threshold_tokens: u64,
     /// Minimum token headroom reserved below the model context window.
-    #[serde(default = "default_reserve_tokens")]
     pub reserve_tokens: u64,
     /// Approximate token budget of recent messages preserved verbatim during compaction.
-    #[serde(default = "default_keep_recent_tokens")]
     pub keep_recent_tokens: u64,
     /// Maximum attempts per automatic compaction, including the first (`>= 1`).
-    #[serde(
-        default = "default_max_attempts",
-        deserialize_with = "deserialize_max_attempts"
-    )]
+    #[serde(deserialize_with = "deserialize_max_attempts")]
     pub max_attempts: u32,
     /// Optional idle duration in seconds after which interactive sessions run automatic compaction
     /// once per idle window when history exceeds `keep_recent_tokens`. `None` (or `0`) disables
@@ -63,7 +53,7 @@ pub struct CompactionConfig {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
-            enabled: default_enabled(),
+            enabled: true,
             auto_compact_pct: DEFAULT_AUTO_COMPACT_PCT,
             threshold_tokens: DEFAULT_THRESHOLD_TOKENS,
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
@@ -112,30 +102,6 @@ impl CompactionConfig {
             threshold
         }
     }
-}
-
-const fn default_enabled() -> bool {
-    true
-}
-
-const fn default_auto_compact_pct() -> u8 {
-    DEFAULT_AUTO_COMPACT_PCT
-}
-
-const fn default_threshold_tokens() -> u64 {
-    DEFAULT_THRESHOLD_TOKENS
-}
-
-const fn default_reserve_tokens() -> u64 {
-    DEFAULT_RESERVE_TOKENS
-}
-
-const fn default_keep_recent_tokens() -> u64 {
-    DEFAULT_KEEP_RECENT_TOKENS
-}
-
-const fn default_max_attempts() -> u32 {
-    DEFAULT_MAX_ATTEMPTS
 }
 
 fn deserialize_auto_compact_pct<'de, D>(deserializer: D) -> Result<u8, D::Error>

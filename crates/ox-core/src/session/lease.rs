@@ -231,20 +231,8 @@ impl Drop for PruneLeaseGuard {
 }
 
 fn lease_dir_for_db(db_path: &Path) -> PathBuf {
-    let canonical_db = fs::canonicalize(db_path).unwrap_or_else(|_| {
-        match (db_path.parent(), db_path.file_name()) {
-            (Some(parent), Some(name)) => {
-                let parent_dir = if parent.as_os_str().is_empty() {
-                    Path::new(".")
-                } else {
-                    parent
-                };
-                fs::canonicalize(parent_dir)
-                    .map_or_else(|_| db_path.to_path_buf(), |canon| canon.join(name))
-            }
-            _ => db_path.to_path_buf(),
-        }
-    });
+    let canonical_db =
+        ox_fs::canonicalize_best_effort(db_path).unwrap_or_else(|| db_path.to_path_buf());
     let mut os = canonical_db.into_os_string();
     os.push(".leases");
     PathBuf::from(os)

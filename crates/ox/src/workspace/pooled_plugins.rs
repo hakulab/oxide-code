@@ -211,7 +211,7 @@ impl PooledWorkspacePlugins {
         trust: TrustDecision,
     ) -> Result<SessionPluginLease> {
         let canonical_workdir =
-            std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+            ox_sys::fs::canonicalize_best_effort(workdir).unwrap_or_else(|| workdir.to_path_buf());
         let effective_plugins = ws
             .runtime
             .extensions

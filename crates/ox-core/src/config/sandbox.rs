@@ -61,31 +61,23 @@ impl From<BuiltinSandboxDefaults> for SandboxConfig {
     reason = "TOML [sandbox] table exposes independent boolean policy toggles"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct SandboxConfig {
     /// Whether OS-level sandboxing is enabled for subprocess execution.
-    #[serde(default = "default_enabled")]
     pub enabled: bool,
     /// Whether outbound network access is allowed inside the sandbox.
-    #[serde(default = "default_allow_network")]
     pub allow_network: bool,
     /// Whether existing developer tool cache subdirectories are added to writable roots.
-    #[serde(default = "default_allow_tool_caches")]
     pub allow_tool_caches: bool,
     /// Whether built-in file tools also enforce the sandbox path boundaries.
-    #[serde(default = "default_enforce_file_tools")]
     pub enforce_file_tools: bool,
     /// Linux sandbox backend selection mode (see [`LinuxSandboxBackend`]).
-    #[serde(default = "default_linux_backend")]
     pub linux_backend: LinuxSandboxBackend,
     /// Additional writable paths (absolute, `~/`, `$XDG_*_HOME`, or relative to `workdir`).
-    #[serde(default = "default_writable_paths")]
     pub writable_paths: Vec<PathBuf>,
     /// Subpaths kept read-only even when nested inside a writable root.
-    #[serde(default = "default_protected_subpaths")]
     pub protected_subpaths: Vec<PathBuf>,
     /// Sensitive paths blocked from both reads and writes.
-    #[serde(default = "default_deny_read_paths")]
     pub deny_read_paths: Vec<PathBuf>,
 }
 
@@ -198,38 +190,6 @@ fn builtin_sandbox_defaults() -> &'static SandboxConfig {
             .expect("bundled crates/ox-core/config/sandbox.toml must be valid");
         SandboxConfig::from(parsed.sandbox)
     })
-}
-
-fn default_enabled() -> bool {
-    builtin_sandbox_defaults().enabled
-}
-
-fn default_allow_network() -> bool {
-    builtin_sandbox_defaults().allow_network
-}
-
-fn default_allow_tool_caches() -> bool {
-    builtin_sandbox_defaults().allow_tool_caches
-}
-
-fn default_enforce_file_tools() -> bool {
-    builtin_sandbox_defaults().enforce_file_tools
-}
-
-fn default_linux_backend() -> LinuxSandboxBackend {
-    builtin_sandbox_defaults().linux_backend
-}
-
-fn default_writable_paths() -> Vec<PathBuf> {
-    builtin_sandbox_defaults().writable_paths.clone()
-}
-
-fn default_protected_subpaths() -> Vec<PathBuf> {
-    builtin_sandbox_defaults().protected_subpaths.clone()
-}
-
-fn default_deny_read_paths() -> Vec<PathBuf> {
-    builtin_sandbox_defaults().deny_read_paths.clone()
 }
 
 fn best_effort_canonicalize(path: &Path) -> PathBuf {

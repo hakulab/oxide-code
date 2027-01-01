@@ -407,11 +407,6 @@ impl App {
     }
 
     #[must_use]
-    pub fn root_session_mut(&mut self) -> &mut SessionViewState {
-        self.sessions.root_mut()
-    }
-
-    #[must_use]
     pub fn active_session(&self) -> &SessionViewState {
         self.sessions.active()
     }
@@ -426,12 +421,8 @@ impl App {
         self.sessions.get(target)
     }
 
-    #[must_use]
-    pub fn session_mut(&mut self, target: &SessionTarget) -> Option<&mut SessionViewState> {
-        self.sessions.get_mut(target)
-    }
-
-    pub fn ensure_session(
+    #[cfg(test)]
+    pub(crate) fn ensure_session(
         &mut self,
         target: SessionTarget,
         state: SessionViewState,

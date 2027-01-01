@@ -376,8 +376,9 @@ impl PluginClient {
     }
 
     /// Overrides the exponential backoff delays used for automatic restarts after crashes.
+    #[cfg(test)]
     #[must_use]
-    pub const fn with_restart_backoffs(
+    pub(crate) const fn with_restart_backoffs(
         mut self,
         backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
     ) -> Self {
@@ -662,14 +663,6 @@ impl PluginClient {
         };
         self.request_typed(METHOD_AUTH_RESOLVE, params, replay)
             .await
-    }
-
-    /// Starts an interactive provider authentication flow via `auth/login`.
-    pub async fn auth_login(
-        &self,
-        params: &AuthLoginParams,
-    ) -> Result<AuthLoginResult, PluginError> {
-        self.auth_login_cancellable(params, None).await
     }
 
     /// Starts an interactive provider authentication flow via `auth/login` with optional

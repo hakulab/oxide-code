@@ -577,8 +577,7 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
             r#"{"systemMessage":"shell note","hookSpecificOutput":{"updatedInput":{"step":1}}}"#,
         ),
     );
-    let mut runner = HookRunner::new(vec![shell_hook]);
-    runner.add_plugin(chaining_plugin);
+    let runner = HookRunner::new(vec![shell_hook]).with_plugins(vec![chaining_plugin]);
     assert!(!runner.is_empty());
 
     let matched = HookInput::pre_tool_use(dir.path(), "mcp__github__list", json!({ "step": 0 }));
@@ -809,7 +808,10 @@ async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
     ];
 
     for (label, hooks, expected) in cases {
-        let actual = HookRunner::new(hooks).evaluate_permission(&input).await;
+        let actual = HookRunner::new(hooks)
+            .evaluate_permission_cancellable(&input, input.permission_stage, None)
+            .await
+            .0;
         match expected {
             None => assert_eq!(actual, None, "case: {label}"),
             Some((expected_decision, expected_reason)) => {
@@ -904,8 +906,9 @@ async fn runner_plugin_permission_request_outcomes() {
 
         let outcome = HookRunner::new(Vec::new())
             .with_plugins(plugins)
-            .evaluate_permission(&input)
-            .await;
+            .evaluate_permission_cancellable(&input, input.permission_stage, None)
+            .await
+            .0;
 
         match expected {
             Some((expected_decision, expected_reason_substr)) => {
@@ -1192,8 +1195,9 @@ fn runner_emits_structured_tracing_events_by_severity() {
             )]);
             assert_eq!(
                 deny_runner
-                    .evaluate_permission(&perm)
+                    .evaluate_permission_cancellable(&perm, perm.permission_stage, None)
                     .await
+                    .0
                     .map(|o| o.decision),
                 Some(PermissionDecision::Deny)
             );

@@ -3325,12 +3325,15 @@ async fn auth_login_status_and_logout_round_trip_and_support_cancellation() {
     let client = connect_auth_rpc_peer(Arc::clone(&hang_login_seen)).await;
 
     let login = client
-        .auth_login(&AuthLoginParams {
-            provider: Some("primary".into()),
-            account: None,
-            method: Some("slow".into()),
-            no_browser: true,
-        })
+        .auth_login_cancellable(
+            &AuthLoginParams {
+                provider: Some("primary".into()),
+                account: None,
+                method: Some("slow".into()),
+                no_browser: true,
+            },
+            None,
+        )
         .await
         .expect("interactive auth_login must not hit default 50ms RPC timeout");
     assert!(login.authenticated);

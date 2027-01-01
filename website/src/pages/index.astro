@@ -67,7 +67,6 @@ const migrationCards = [
     class="hero-demo"
     aria-label="oxide-code terminal UI demo running an agent session"
     controls
-    autoplay
     loop
     muted
     playsinline
@@ -78,6 +77,11 @@ const migrationCards = [
   >
     <source src="/assets/demo/ox-demo.mp4" type="video/mp4" />
   </video>
+  <script is:inline>
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.querySelector('.hero-demo')?.play()?.catch(() => {});
+    }
+  </script>
 
   <CardGrid>
     <Card title="Minimal Rust Core" icon="rocket">
