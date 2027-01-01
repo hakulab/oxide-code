@@ -291,7 +291,21 @@ async fn run_conformance_suite(
     let callback: Arc<dyn HostCallback> = Arc::new(ConformanceHostCallback);
 
     let init_start = Instant::now();
-    let client = match PluginClient::spawn(plugin_cfg, callback).await {
+    let isolation_dir = match tempfile::TempDir::new() {
+        Ok(dir) => dir,
+        Err(err) => {
+            report.push(CheckResult {
+                name: "initialize".into(),
+                status: CheckStatus::Fail,
+                duration_ms: elapsed_ms(init_start),
+                detail: format!("failed to create isolated state directory: {err}"),
+            });
+            return report;
+        }
+    };
+    let isolated_cfg = with_isolated_xdg_env(plugin_cfg, isolation_dir.path());
+
+    let client = match PluginClient::spawn(&isolated_cfg, callback).await {
         Ok(client) => {
             let manifest = client.manifest();
             let negotiated = client.negotiated_protocol();
@@ -342,6 +356,21 @@ async fn run_conformance_suite(
     report.push(check_shutdown(&client).await);
 
     report
+}
+
+fn with_isolated_xdg_env(plugin_cfg: &PluginConfig, dir: &Path) -> PluginConfig {
+    let mut isolated = plugin_cfg.clone();
+    for (var, subdir) in [
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+    ] {
+        isolated.env.insert(
+            var.to_owned(),
+            dir.join(subdir).to_string_lossy().into_owned(),
+        );
+    }
+    isolated
 }
 
 async fn check_tools(client: &PluginClient) -> CheckResult {
@@ -1589,6 +1618,41 @@ mod tests {
         let res = check_shutdown(&client).await;
         assert_eq!(res.status, CheckStatus::Fail);
         assert!(res.detail.contains("shutdown failed"));
+    }
+
+    #[test]
+    fn with_isolated_xdg_env_overrides_host_xdg_directories() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let cfg = super::PluginConfig {
+            name: "demo".into(),
+            command: vec!["demo".into()],
+            enabled: Some(true),
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: std::collections::BTreeMap::from([
+                ("XDG_STATE_HOME".into(), "/host/state".into()),
+                ("CUSTOM_VAR".into(), "keep".into()),
+            ]),
+            config: Value::Null,
+        };
+
+        let isolated = super::with_isolated_xdg_env(&cfg, dir.path());
+        assert_eq!(
+            isolated.env.get("XDG_STATE_HOME").map(String::as_str),
+            Some(dir.path().join("state").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            isolated.env.get("XDG_DATA_HOME").map(String::as_str),
+            Some(dir.path().join("data").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            isolated.env.get("XDG_CACHE_HOME").map(String::as_str),
+            Some(dir.path().join("cache").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            isolated.env.get("CUSTOM_VAR").map(String::as_str),
+            Some("keep")
+        );
     }
 
     fn conformance_fixture_script() -> PathBuf {

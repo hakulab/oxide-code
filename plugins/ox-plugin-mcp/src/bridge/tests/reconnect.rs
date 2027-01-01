@@ -1164,6 +1164,24 @@ async fn cancelling_service_restart_returns_cancelled() {
         ox_jsonrpc::REQUEST_CANCELLED
     );
 
+    let err = bridge
+        .0
+        .lock()
+        .await
+        .resolve_client("svc")
+        .err()
+        .expect("cancelled reconnect must not leave server active");
+    assert!(
+        !err.message.contains("is reconnecting"),
+        "cancelled reconnect must record failed state, got: {}",
+        err.message
+    );
+    assert!(
+        err.message.contains("reconnect cancelled"),
+        "expected reconnect cancelled error, got: {}",
+        err.message
+    );
+
     bridge.shutdown().await;
 }
 

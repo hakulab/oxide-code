@@ -13,7 +13,8 @@ use ox_jsonrpc::unix::{
 use ox_jsonrpc::{read_line_capped, write_message};
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_dir, list_files_with_extension, read_optional,
+    atomic_write_private, ensure_private_dir, list_files_with_extension,
+    open_existing_private_lock_file, read_optional,
 };
 use ox_sys::process::is_pid_alive;
 use ox_sys::xdg;
@@ -614,11 +615,7 @@ fn remove_stale_files(record_path: Option<&Path>, socket_path: Option<&Path>) {
 }
 
 fn try_remove_unlocked_lock_file(lock_path: &Path) {
-    let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock_path)
-    else {
+    let Ok(file) = open_existing_private_lock_file(lock_path) else {
         return;
     };
     if file.try_lock().is_ok() {
@@ -739,4 +736,38 @@ async fn send_wire_request(
     })
     .await
     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "peer IPC request timed out"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use tempfile::tempdir;
+
+    use super::try_remove_unlocked_lock_file;
+
+    #[test]
+    fn try_remove_unlocked_lock_file_refuses_symlinks_and_removes_regular_files() {
+        let dir = tempdir().expect("tempdir");
+        let target = dir.path().join("target.txt");
+        fs::write(&target, b"keep").expect("write target");
+        let link = dir.path().join("peer.sock.lock");
+        symlink(&target, &link).expect("create symlink");
+
+        try_remove_unlocked_lock_file(&link);
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "symlink lock path must not be removed"
+        );
+        assert_eq!(fs::read(&target).expect("target intact"), b"keep");
+
+        let regular = dir.path().join("orphan.sock.lock");
+        fs::write(&regular, b"").expect("write regular lock");
+        try_remove_unlocked_lock_file(&regular);
+        assert!(
+            !regular.exists(),
+            "unlocked regular lock file must be removed"
+        );
+    }
 }

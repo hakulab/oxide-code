@@ -520,8 +520,7 @@ impl PluginClient {
             .request_typed("command/invoke", &params, CrashReplay::Forbid)
             .await?;
         if let Some(refreshed) = &output.manifest {
-            let mut guard = lock_unpoisoned(&self.state);
-            guard.manifest = Arc::new(refreshed.clone());
+            self.apply_refreshed_manifest(refreshed)?;
         }
         Ok(output)
     }
@@ -620,25 +619,31 @@ impl PluginClient {
         let parsed: ServiceRestartResult = self
             .request_typed(METHOD_SERVICE_RESTART, &params, CrashReplay::Forbid)
             .await?;
-        {
+        if let Some(refreshed) = &parsed.manifest {
+            self.apply_refreshed_manifest(refreshed)?;
+        } else {
             let mut guard = lock_unpoisoned(&self.state);
-            if let Some(refreshed) = &parsed.manifest {
-                guard.manifest = Arc::new(refreshed.clone());
+            let mut updated = (*guard.manifest).clone();
+            if let Some(existing) = updated
+                .services
+                .iter_mut()
+                .find(|entry| entry.name == parsed.service.name)
+            {
+                *existing = parsed.service.clone();
             } else {
-                let mut updated = (*guard.manifest).clone();
-                if let Some(existing) = updated
-                    .services
-                    .iter_mut()
-                    .find(|entry| entry.name == parsed.service.name)
-                {
-                    *existing = parsed.service.clone();
-                } else {
-                    updated.services.push(parsed.service.clone());
-                }
-                guard.manifest = Arc::new(updated);
+                updated.services.push(parsed.service.clone());
             }
+            guard.manifest = Arc::new(updated);
         }
         Ok(parsed)
+    }
+
+    fn apply_refreshed_manifest(&self, refreshed: &PluginManifest) -> Result<(), PluginError> {
+        let negotiated = negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, refreshed)?;
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.manifest = Arc::new(refreshed.clone());
+        guard.negotiated = negotiated;
+        Ok(())
     }
 
     /// Queries aggregated usage and spend totals via `stats/summary`.

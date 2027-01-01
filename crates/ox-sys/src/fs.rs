@@ -178,6 +178,14 @@ pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
     open_private_regular_file(path, &mut options)
 }
 
+/// Opens an existing private (`0o600`) regular file at `path` for read/write without following
+/// symlinks (`O_NOFOLLOW`).
+pub fn open_existing_private_lock_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    open_private_regular_file(path, &mut options)
+}
+
 /// Acquires an exclusive advisory lock on a private (`0o600`, `O_NOFOLLOW`) lock file at
 /// `lock_path`, polling until `timeout` elapses and returning [`ErrorKind::TimedOut`] on expiry.
 pub fn acquire_private_lock(lock_path: &Path, timeout: Duration) -> io::Result<File> {

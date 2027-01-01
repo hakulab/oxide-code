@@ -88,7 +88,7 @@ impl McpBridge {
             )));
         }
         if !already_initialized {
-            let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs, None)).await;
+            let manifest = Box::pin(Self::initialize_locked_lifecycle(bridge, logs, cancel)).await;
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Err(request_cancelled());
             }
@@ -112,19 +112,13 @@ impl McpBridge {
                 let service = find_service_status(&manifest, name, "server status unavailable");
                 return Ok((service, manifest));
             }
-            let Some(raw_server_config) = guard.config.servers.get(name) else {
+            let Some((server_config, deferred, old_client)) =
+                guard.detach_server_for_reconnect(name)
+            else {
                 return Err(RpcError::invalid_params(format!(
                     "unknown MCP server `{name}`"
                 )));
             };
-            let deferred = guard.config.should_defer_tools(raw_server_config);
-            let server_config = guard.config.resolve_server(raw_server_config);
-            let old_client = guard.clients.remove(name);
-            guard.failed_servers.remove(name);
-            guard.tools_by_server.remove(name);
-            guard.commands_by_server.remove(name);
-            guard.rebuild_tools();
-            guard.rebuild_commands();
             let token_store = guard.token_store.clone();
             let shutdown_token = guard.shutdown_token.clone();
             (
@@ -144,14 +138,16 @@ impl McpBridge {
             }
         }
 
+        let linked_cancel = link_cancellation(&shutdown_token, cancel);
         let outcome = Box::pin(initialize_server(
             name,
             &server_config,
             deferred,
             token_store,
-            &shutdown_token,
+            &linked_cancel.token,
         ))
         .await;
+        drop(linked_cancel);
 
         let mut guard = bridge.lock().await;
         if guard.is_shutting_down() {
@@ -161,13 +157,46 @@ impl McpBridge {
             }
             return Err(RpcError::invalid_request("bridge is shutting down"));
         }
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            guard.record_cancelled_reconnect(name);
+            drop(guard);
+            if let Ok(output) = outcome {
+                output.client.shutdown().await;
+            }
+            return Err(request_cancelled());
+        }
         let service = guard.apply_restart_outcome(name.to_owned(), outcome, logs);
         let manifest = guard.build_manifest();
         drop(guard);
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
-            return Err(request_cancelled());
-        }
         Ok((service, manifest))
+    }
+
+    fn detach_server_for_reconnect(
+        &mut self,
+        name: &str,
+    ) -> Option<(McpServerConfig, bool, Option<Arc<McpClient>>)> {
+        let raw_server_config = self.config.servers.get(name)?;
+        let deferred = self.config.should_defer_tools(raw_server_config);
+        let server_config = self.config.resolve_server(raw_server_config);
+        let old_client = self.clients.remove(name);
+        self.failed_servers.remove(name);
+        self.tools_by_server.remove(name);
+        self.commands_by_server.remove(name);
+        self.rebuild_tools();
+        self.rebuild_commands();
+        Some((server_config, deferred, old_client))
+    }
+
+    fn record_cancelled_reconnect(&mut self, name: &str) {
+        self.failed_servers.insert(
+            name.to_owned(),
+            ServerFailure {
+                state: PluginServiceState::Failed,
+                message: "reconnect cancelled".to_owned(),
+            },
+        );
+        self.rebuild_tools();
+        self.rebuild_commands();
     }
 
     fn apply_restart_outcome(

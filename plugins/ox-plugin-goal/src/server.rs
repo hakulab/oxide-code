@@ -474,10 +474,12 @@ async fn evaluate_active_goal(
             .call::<_, HostCompleteResult>(HOST_METHOD_COMPLETE, &complete_params, Some(ctx.cancel))
             .await
         {
-            Ok(completion) => match parse_verdict(&completion.content) {
-                Ok(verdict) => return commit_goal_verdict(ctx, &identity, &verdict).await,
-                Err(err) => format!("invalid verifier verdict: {err:#}"),
-            },
+            Ok(completion) => {
+                match parse_verdict(&completion.content, completion.stop_reason.as_deref()) {
+                    Ok(verdict) => return commit_goal_verdict(ctx, &identity, &verdict).await,
+                    Err(err) => format!("invalid verifier verdict: {err:#}"),
+                }
+            }
             Err(err) if err.code == REQUEST_CANCELLED => return Err(err),
             Err(err) => {
                 let message = &err.message;
@@ -827,7 +829,7 @@ async fn evaluate_completeness_gate(
         }
     };
 
-    let verdict = match parse_verdict(&completion.content) {
+    let verdict = match parse_verdict(&completion.content, completion.stop_reason.as_deref()) {
         Ok(verdict) => verdict,
         Err(err) => {
             emit_log(

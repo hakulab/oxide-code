@@ -80,14 +80,14 @@ where
                     id,
                     &state_dispatch,
                     parse_optional_params::<AuthAccountParams>(METHOD_AUTH_STATUS, params),
-                    move |provider, _, parsed| async move { provider.status(&parsed).await },
+                    move |provider, _, parsed| async move { provider.status(&parsed, &cancel).await },
                 ),
 
                 METHOD_AUTH_LOGOUT => spawn_auth_rpc(
                     id,
                     &state_dispatch,
                     parse_optional_params::<AuthAccountParams>(METHOD_AUTH_LOGOUT, params),
-                    move |provider, _, parsed| async move { provider.logout(&parsed).await },
+                    move |provider, _, parsed| async move { provider.logout(&parsed, &cancel).await },
                 ),
 
                 "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),

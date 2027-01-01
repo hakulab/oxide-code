@@ -125,26 +125,21 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
             Ok(()) => {}
 
             Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    format!("Unix socket is already in use: {}", path.display()),
-                ));
+                if lock_path_matches_fd(&lock_path, &candidate)? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!("Unix socket is already in use: {}", path.display()),
+                    ));
+                }
+                continue;
             }
 
             Err(TryLockError::Error(err)) => return Err(err),
         }
 
         let candidate = LockGuard(candidate);
-        let fd_meta = candidate.0.metadata()?;
-        match std::fs::symlink_metadata(&lock_path) {
-            Ok(path_meta)
-                if path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino() =>
-            {
-                break candidate;
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
+        if lock_path_matches_fd(&lock_path, &candidate.0)? {
+            break candidate;
         }
     };
     lock_file.0.set_permissions(Permissions::from_mode(0o600))?;
@@ -174,6 +169,15 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
+}
+
+fn lock_path_matches_fd(lock_path: &Path, file: &File) -> io::Result<bool> {
+    let fd_meta = file.metadata()?;
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(path_meta) => Ok(path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn socket_parent_dir(path: &Path) -> Option<&Path> {
@@ -954,6 +958,43 @@ mod tests {
             .await
             .expect("server should exit on shutdown token")
             .expect("server ok");
+    }
+
+    #[tokio::test]
+    async fn bind_private_unix_listener_retries_when_contended_lock_is_unlinked() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("race.sock");
+        let lock_path = lock_path_for(&sock_path);
+
+        // Hold an exclusive lock on the lock file and unlink it, simulating a concurrent pruner
+        // that holds the lock briefly while removing an orphan lock file.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("create lock");
+        held.try_lock().expect("lock");
+        assert!(
+            super::lock_path_matches_fd(&lock_path, &held).expect("same inode"),
+            "linked lock file should match its open fd"
+        );
+
+        std::fs::remove_file(&lock_path).expect("unlink lock while held");
+        assert!(
+            !super::lock_path_matches_fd(&lock_path, &held).expect("unlinked inode"),
+            "unlinked lock file must not match its open fd"
+        );
+
+        // Binding should succeed by creating and locking a fresh inode even while `held` stays open.
+        let (_listener, _guard) =
+            bind_private_unix_listener(&sock_path).expect("bind after unlink");
+        assert!(
+            !super::lock_path_matches_fd(&lock_path, &held).expect("replaced inode"),
+            "replaced lock file must not match the old unlinked fd"
+        );
+        drop(held);
     }
 
     fn assert_mode(path: &Path, expected: u32) {

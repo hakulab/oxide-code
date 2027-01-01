@@ -78,9 +78,17 @@ impl CronExpr {
             .to_zoned_datetime(tz.clone())
             .datetime();
 
-        // Start from the earlier of `start_dt` and `next_min_dt` (minute-aligned) so a fall-back
-        // DST transition from 01:59 EDT to 01:00 EST still visits 01:00..01:59 EST.
-        let base_dt = start_dt.min(next_min_dt);
+        // Start from the earliest of `start_dt`, `next_min_dt`, and any upcoming transition's
+        // post-transition civil time so searching from inside the first side of a DST fold
+        // (such as 01:45 EDT) still visits earlier repeated wall-clock times (01:00..01:44 EST).
+        let mut base_dt = start_dt.min(next_min_dt);
+        if let Some(transition) = tz.following(start_ts).next() {
+            let transition_dt = transition
+                .timestamp()
+                .to_zoned_datetime(tz.clone())
+                .datetime();
+            base_dt = base_dt.min(transition_dt);
+        }
         let max_year = base_dt.year().saturating_add(MAX_SEARCH_YEARS);
         let mut cursor = base_dt.date().at(base_dt.hour(), base_dt.minute(), 0, 0);
         let mut best_fold: Option<i64> = None;
@@ -447,6 +455,11 @@ mod tests {
             .next_fire_after(first_130, &ny)
             .expect("second 1:30");
         assert_eq!(second_130, ts_ms("2026-11-01T06:30:00Z"));
+        // Searching mid-fold after 01:45 EDT (05:45Z) still finds 01:30 EST (06:30Z).
+        assert_eq!(
+            fold_job.next_fire_after(ts_ms("2026-11-01T05:45:00Z"), &ny),
+            Some(ts_ms("2026-11-01T06:30:00Z"))
+        );
 
         // Every-minute job across 01:59 EDT advances to 01:00 EST (06:00Z) without skipping.
         let every_min = CronExpr::parse("* * * * *").expect("parse every min");

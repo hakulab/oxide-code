@@ -894,7 +894,8 @@ fn plan_mode_blocked_output(
         return None;
     }
     Some(ToolOutput::error(format_plan_mode_tool_disabled(
-        name, true,
+        name,
+        ctx.runtime.is_root_agent(),
     )))
 }
 

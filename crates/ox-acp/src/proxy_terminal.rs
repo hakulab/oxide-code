@@ -63,6 +63,7 @@ struct ProxiedTerminalEntry {
     client_terminal_id: String,
     description: Option<String>,
     finished: Option<TerminalExitStatus>,
+    timeout_cancel: Option<CancellationToken>,
 }
 
 enum ResolvedTerminalTarget {
@@ -114,6 +115,7 @@ impl ProxiedTerminalRegistry {
                 client_terminal_id,
                 description,
                 finished: None,
+                timeout_cancel: None,
             },
         );
         task_id
@@ -158,11 +160,69 @@ impl ProxiedTerminalRegistry {
     fn mark_finished(&self, task_id: &str, status: TerminalExitStatus) {
         if let Some(entry) = lock_unpoisoned(&self.terminals).get_mut(task_id) {
             entry.finished = Some(status);
+            if let Some(cancel) = entry.timeout_cancel.take() {
+                cancel.cancel();
+            }
         }
     }
 
+    fn cancel_timeout(&self, task_id: &str) {
+        if let Some(entry) = lock_unpoisoned(&self.terminals).get_mut(task_id)
+            && let Some(cancel) = entry.timeout_cancel.take()
+        {
+            cancel.cancel();
+        }
+    }
+
+    fn schedule_background_timeout(self: &Arc<Self>, task_id: String, timeout: Duration) {
+        let cancel = CancellationToken::new();
+        {
+            let mut terminals = lock_unpoisoned(&self.terminals);
+            let Some(entry) = terminals.get_mut(&task_id) else {
+                return;
+            };
+            if let Some(prev) = entry.timeout_cancel.replace(cancel.clone()) {
+                prev.cancel();
+            }
+        }
+        let weak_registry = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(timeout) => {}
+            }
+            let Some(registry) = weak_registry.upgrade() else {
+                return;
+            };
+            let target = {
+                let mut terminals = lock_unpoisoned(&registry.terminals);
+                let Some(entry) = terminals.get_mut(&task_id) else {
+                    return;
+                };
+                entry.timeout_cancel = None;
+                entry
+                    .finished
+                    .is_none()
+                    .then(|| (entry.owner_client, entry.client_terminal_id.clone()))
+            };
+            let Some((owner_client, client_terminal_id)) = target else {
+                return;
+            };
+            if let Some(rpc) = registry.router.rpc_for_client(owner_client) {
+                registry.kill_best_effort(&rpc, &client_terminal_id).await;
+            }
+        });
+    }
+
     fn remove(&self, task_id: &str) -> Option<ProxiedTerminalEntry> {
-        lock_unpoisoned(&self.terminals).remove(task_id)
+        let removed = lock_unpoisoned(&self.terminals).remove(task_id);
+        if let Some(entry) = &removed
+            && let Some(cancel) = &entry.timeout_cancel
+        {
+            cancel.cancel();
+        }
+        removed
     }
 
     /// Invalidates all client-owned terminals belonging to `client_id` when that client
@@ -175,7 +235,11 @@ impl ProxiedTerminalRegistry {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &removed {
-            terminals.remove(id);
+            if let Some(entry) = terminals.remove(id)
+                && let Some(cancel) = entry.timeout_cancel
+            {
+                cancel.cancel();
+            }
         }
         drop(terminals);
         if !removed.is_empty() {
@@ -240,6 +304,9 @@ impl ProxiedTerminalRegistry {
             guard.drain().map(|(_, entry)| entry).collect()
         };
         for entry in entries {
+            if let Some(cancel) = entry.timeout_cancel {
+                cancel.cancel();
+            }
             let Some(rpc) = self.router.rpc_for_client(entry.owner_client) else {
                 continue;
             };
@@ -248,6 +315,16 @@ impl ProxiedTerminalRegistry {
             }
             self.release_best_effort(&rpc, &entry.client_terminal_id)
                 .await;
+        }
+    }
+}
+
+impl Drop for ProxiedTerminalRegistry {
+    fn drop(&mut self) {
+        for entry in lock_unpoisoned(&self.terminals).values_mut() {
+            if let Some(cancel) = entry.timeout_cancel.take() {
+                cancel.cancel();
+            }
         }
     }
 }
@@ -385,6 +462,12 @@ impl Tool for AcpBashTool {
         );
 
         if args.run_in_background {
+            if let Some(timeout_secs) = args.timeout_secs {
+                self.registry.schedule_background_timeout(
+                    task_id.clone(),
+                    Duration::from_secs(timeout_secs),
+                );
+            }
             return Ok(format_background_started(
                 &task_id,
                 &args.command,
@@ -710,6 +793,7 @@ impl Tool for AcpBashStopTool {
                 return fallback.execute(ctx, raw_args).await;
             }
         };
+        self.registry.cancel_timeout(task_id);
         let mut kill_err = None;
         if entry.finished.is_none() {
             match rpc
@@ -1409,5 +1493,100 @@ mod tests {
 
         assert!(term_registry.get(&task1).is_none());
         assert!(term_registry.get(&task2).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_bash_enforces_timeout_secs_and_cancels_on_stop() {
+        let router = Arc::new(CapabilityRouter::new("s-bg-timeout".to_owned(), true));
+        let (writer, mut rx, _closed) = OutboundWriter::channel();
+        let pending = Arc::new(PendingClientRpcRegistry::new());
+        router.attach_client(
+            1,
+            AcpClientCapabilities {
+                terminal: true,
+                ..Default::default()
+            },
+            ClientRpcHandle::new("s-bg-timeout".to_owned(), writer, Arc::clone(&pending)),
+        );
+
+        let term_registry = Arc::new(ProxiedTerminalRegistry::new(Arc::clone(&router)));
+        let bash = Arc::new(AcpBashTool::new(Arc::clone(&term_registry)));
+        let bash_stop = Arc::new(AcpBashStopTool::new(Arc::clone(&term_registry)));
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        // Background command with `timeout_secs: 2` triggers `terminal/kill` upon expiry.
+        let t1 = tokio::spawn({
+            let bash = Arc::clone(&bash);
+            let ctx = ctx.clone();
+            async move {
+                bash.execute(
+                    &ctx,
+                    json!({ "command": "sleep 60", "run_in_background": true, "timeout_secs": 2 }),
+                )
+                .await
+            }
+        });
+        let create1 =
+            serde_json::from_str::<Value>(&rx.recv().await.expect("create1")).expect("json");
+        assert!(pending.resolve(RpcResponse::ok(
+            create1["id"].clone(),
+            json!({ "terminalId": "bg-1" }),
+        )));
+        _ = t1.await.expect("join t1").expect("t1 ok");
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let kill1 = serde_json::from_str::<Value>(&rx.recv().await.expect("kill1")).expect("json");
+        assert_eq!(kill1["method"], "terminal/kill");
+        assert_eq!(kill1["params"]["terminalId"], "bg-1");
+        assert!(pending.resolve(RpcResponse::ok(kill1["id"].clone(), json!({}))));
+
+        // Background command stopped before its timeout cancels the scheduled kill.
+        let t2 = tokio::spawn({
+            let bash = Arc::clone(&bash);
+            let ctx = ctx.clone();
+            async move {
+                bash.execute(
+                    &ctx,
+                    json!({ "command": "sleep 60", "run_in_background": true, "timeout_secs": 5 }),
+                )
+                .await
+            }
+        });
+        let create2 =
+            serde_json::from_str::<Value>(&rx.recv().await.expect("create2")).expect("json");
+        assert!(pending.resolve(RpcResponse::ok(
+            create2["id"].clone(),
+            json!({ "terminalId": "bg-2" }),
+        )));
+        let out2 = t2.await.expect("join t2").expect("t2 ok");
+        let task2 = out2
+            .content
+            .lines()
+            .find_map(|line| line.strip_prefix("task_id: "))
+            .expect("task2")
+            .to_owned();
+
+        let stop2 = tokio::spawn({
+            let bash_stop = Arc::clone(&bash_stop);
+            let ctx = ctx.clone();
+            async move { bash_stop.execute(&ctx, json!({ "task_id": task2 })).await }
+        });
+        let stop_kill =
+            serde_json::from_str::<Value>(&rx.recv().await.expect("stop kill")).expect("json");
+        assert_eq!(stop_kill["method"], "terminal/kill");
+        assert!(pending.resolve(RpcResponse::ok(stop_kill["id"].clone(), json!({}))));
+        let stop_release =
+            serde_json::from_str::<Value>(&rx.recv().await.expect("stop release")).expect("json");
+        assert_eq!(stop_release["method"], "terminal/release");
+        assert!(pending.resolve(RpcResponse::ok(stop_release["id"].clone(), json!({}))));
+        stop2.await.expect("join stop2").expect("stop2 ok");
+
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            rx.try_recv().is_err(),
+            "stopped background task must not emit a duplicate timeout kill"
+        );
     }
 }

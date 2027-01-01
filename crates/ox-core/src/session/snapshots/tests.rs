@@ -272,7 +272,10 @@ fn coalesces_multiple_edits_and_deleted_then_recreated_paths() {
         .plan_file_restore("s1", RewindTarget::BeforeActiveUserTurn(0))
         .expect("plan t0");
     assert_eq!(plan_t0.entries.len(), 1);
-    assert!(!plan_t0.has_conflicts());
+    assert_eq!(
+        plan_t0.entries[0].conflict,
+        Some(RestoreConflict::DeletedExternally)
+    );
     assert!(matches!(
         plan_t0.entries[0].op,
         RestoreOp::RestoreContent { .. }
@@ -286,10 +289,78 @@ fn coalesces_multiple_edits_and_deleted_then_recreated_paths() {
     assert_eq!(plan_t1.entries[0].op, RestoreOp::DeleteCreated);
 
     let report = store
-        .execute_file_restore(&plan_t0, ConflictPolicy::SkipConflicting)
+        .execute_file_restore(&plan_t0, ConflictPolicy::OverwriteConflicting)
         .expect("restore v0");
     assert_eq!(report.restored_count(), 1);
     assert_eq!(fs::read(&file).expect("read"), b"v0");
+}
+
+#[test]
+fn rewind_coalescing_reports_conflict_on_intervening_user_edit() {
+    let dir = tempdir().expect("tempdir");
+    let store = SessionStore::open_in_memory().expect("open");
+    store
+        .create_session("s1", "Demo", TEST_MODEL, "/tmp")
+        .expect("create");
+
+    let file = dir.path().join("created.txt");
+    fs::write(&file, b"agent-edit-after-user").expect("write final");
+
+    store
+        .record_file_snapshots("s1", "c1", &[new_file_snapshot(&file, b"agent-v1")])
+        .expect("record c1");
+    store
+        .append_message("s1", &Message::user("create file"))
+        .expect("u1");
+    store
+        .append_message(
+            "s1",
+            &assistant_with_tool_calls(vec![("c1", "write", json!({}))]),
+        )
+        .expect("a1");
+
+    let s2 = vec![staged_existing_snapshot(
+        &file,
+        b"user-edited-between-turns",
+        0o644,
+        b"agent-edit-after-user",
+    )];
+    store
+        .record_file_snapshots("s1", "c2", &s2)
+        .expect("record c2");
+    cleanup_staged_file_snapshots(&s2);
+    store
+        .append_message("s1", &Message::user("edit file"))
+        .expect("u2");
+    store
+        .append_message(
+            "s1",
+            &assistant_with_tool_calls(vec![("c2", "edit", json!({}))]),
+        )
+        .expect("a2");
+
+    let plan = store
+        .plan_file_restore("s1", RewindTarget::BeforeActiveUserTurn(0))
+        .expect("plan");
+    assert_eq!(plan.entries.len(), 1);
+    assert_eq!(plan.entries[0].op, RestoreOp::DeleteCreated);
+    assert_eq!(
+        plan.entries[0].conflict,
+        Some(RestoreConflict::ModifiedExternally {
+            expected_sha256: sha256_hex(b"agent-v1"),
+            actual_sha256: sha256_hex(b"user-edited-between-turns"),
+        })
+    );
+
+    let report = store
+        .execute_file_restore(&plan, ConflictPolicy::SkipConflicting)
+        .expect("skip conflict");
+    assert_eq!(report.skipped_conflict_count(), 1);
+    assert_eq!(report.deleted_count(), 0);
+    assert_eq!(
+        fs::read(&file).expect("preserved"),
+        b"agent-edit-after-user"
+    );
 }
 
 #[test]

@@ -730,17 +730,18 @@ fn load_bash_commands_in_range(
 fn build_planned_entries(
     snapshots: &[FileSnapshotRecord],
 ) -> Result<Vec<PlannedFileRestore>, SessionError> {
-    let mut coalesced: BTreeMap<PathBuf, (&FileSnapshotRecord, &FileSnapshotRecord)> =
-        BTreeMap::new();
+    let mut coalesced: BTreeMap<PathBuf, Vec<&FileSnapshotRecord>> = BTreeMap::new();
     for record in snapshots {
         coalesced
             .entry(record.path.clone())
-            .and_modify(|(_, latest)| *latest = record)
-            .or_insert((record, record));
+            .or_default()
+            .push(record);
     }
 
     let mut entries = Vec::with_capacity(coalesced.len());
-    for (path, (earliest, latest)) in coalesced {
+    for (path, records) in coalesced {
+        let earliest = records[0];
+        let latest = records[records.len() - 1];
         let op = if !earliest.existed {
             RestoreOp::DeleteCreated
         } else if earliest.oversized {
@@ -759,7 +760,7 @@ fn build_planned_entries(
         };
 
         let expected_post_sha256 = latest.post_sha256.clone();
-        let conflict = match sha256_file_streaming(&path)? {
+        let disk_conflict = match sha256_file_streaming(&path)? {
             DiskFileHash::Regular(actual_sha256) if actual_sha256 == expected_post_sha256 => None,
             DiskFileHash::Regular(actual_sha256) => Some(RestoreConflict::ModifiedExternally {
                 expected_sha256: expected_post_sha256.clone(),
@@ -768,6 +769,7 @@ fn build_planned_entries(
             DiskFileHash::NotFound => Some(RestoreConflict::DeletedExternally),
             DiskFileHash::NotRegularFile => Some(RestoreConflict::NotRegularFile),
         };
+        let conflict = disk_conflict.or_else(|| continuity_conflict(&records));
 
         entries.push(PlannedFileRestore {
             path,
@@ -778,6 +780,32 @@ fn build_planned_entries(
     }
 
     Ok(entries)
+}
+
+fn continuity_conflict(records: &[&FileSnapshotRecord]) -> Option<RestoreConflict> {
+    for pair in records.windows(2) {
+        let prev = pair[0];
+        let next = pair[1];
+        if !next.existed {
+            return Some(RestoreConflict::DeletedExternally);
+        }
+        match next.pre_blob_sha256.as_deref() {
+            Some(pre_sha) if pre_sha == prev.post_sha256 => {}
+            Some(pre_sha) => {
+                return Some(RestoreConflict::ModifiedExternally {
+                    expected_sha256: prev.post_sha256.clone(),
+                    actual_sha256: pre_sha.to_owned(),
+                });
+            }
+            None => {
+                return Some(RestoreConflict::ModifiedExternally {
+                    expected_sha256: prev.post_sha256.clone(),
+                    actual_sha256: String::new(),
+                });
+            }
+        }
+    }
+    None
 }
 
 enum DiskFileHash {

@@ -1241,6 +1241,55 @@ async fn plan_mode_filters_tools_injects_guidance_and_gates_exit_plan_mode_on_us
 }
 
 #[tokio::test]
+async fn non_root_plan_mode_omits_exit_plan_mode_guidance_and_tool_hint() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "write", json!({})),
+        text_turn("done planning"),
+    ]));
+
+    let mut registry = ToolRegistry::new();
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    registry.register(Arc::new(CountingWriteTool(Arc::clone(&write_calls))));
+
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.session_mode = super::super::SessionMode::Plan;
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(registry),
+        ToolContext::new(dir.path()).with_agent_id("worker-1"),
+        config,
+    );
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("plan as subagent")],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    let requests = wire.recorded_requests();
+    let system = requests[0].system.as_deref().expect("plan mode system");
+    assert!(system.contains("## Plan Mode"));
+    assert!(!system.contains(crate::tools::EXIT_PLAN_MODE_TOOL_NAME));
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "c1"
+            && content.contains("disabled in Plan mode")
+            && !content.contains(crate::tools::EXIT_PLAN_MODE_TOOL_NAME)
+    )));
+    assert_eq!(write_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn exit_plan_mode_fails_closed_without_handler_even_with_allow_hook() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let wire = Arc::new(ScriptedWire::from_turns([

@@ -75,6 +75,14 @@ pub const PLAN_MODE_GUIDANCE: &str = indoc! {"
     summary to request user confirmation before leaving Plan mode."
 };
 
+const PLAN_MODE_SUBAGENT_GUIDANCE: &str = indoc! {"
+    ## Plan Mode
+
+    You are currently in Plan mode (read-only). Inspect the codebase, analyze requirements, and \
+    formulate a concrete implementation plan without modifying files or executing mutating \
+    commands."
+};
+
 /// Default maximum number of [`HookEvent::Stop`] blocks allowed in a single run.
 ///
 /// [`HookEvent::Stop`]: crate::hooks::HookEvent::Stop
@@ -1340,6 +1348,7 @@ impl LoopState {
         let req = build_turn_request(
             &self.config,
             mode,
+            self.ctx.runtime.is_root_agent(),
             wire_messages,
             tools,
             self.ctx.runtime.prompt_cache_key(),
@@ -1581,6 +1590,7 @@ async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option
 fn build_turn_request(
     config: &AgentConfig,
     session_mode: SessionMode,
+    is_root_agent: bool,
     messages: Vec<Message>,
     tools: ActiveToolSpecs,
     prompt_cache_key: String,
@@ -1590,7 +1600,12 @@ fn build_turn_request(
         append_system_context(&mut system, catalog);
     }
     if session_mode == SessionMode::Plan {
-        append_system_context(&mut system, PLAN_MODE_GUIDANCE);
+        let guidance = if is_root_agent {
+            PLAN_MODE_GUIDANCE
+        } else {
+            PLAN_MODE_SUBAGENT_GUIDANCE
+        };
+        append_system_context(&mut system, guidance);
     }
     Request {
         model: config.model.clone(),
