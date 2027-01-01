@@ -195,8 +195,6 @@ impl McpBridge {
                 message: "reconnect cancelled".to_owned(),
             },
         );
-        self.rebuild_tools();
-        self.rebuild_commands();
     }
 
     fn apply_restart_outcome(

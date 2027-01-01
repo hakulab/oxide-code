@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -619,7 +620,17 @@ fn try_remove_unlocked_lock_file(lock_path: &Path) {
         return;
     };
     if file.try_lock().is_ok() {
-        _ = fs::remove_file(lock_path);
+        let same_inode = file
+            .metadata()
+            .and_then(|fd_meta| {
+                fs::symlink_metadata(lock_path).map(|path_meta| {
+                    path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino()
+                })
+            })
+            .unwrap_or(false);
+        if same_inode {
+            _ = fs::remove_file(lock_path);
+        }
         // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
         _ = file.unlock();
     }

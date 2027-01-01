@@ -789,20 +789,11 @@ fn continuity_conflict(records: &[&FileSnapshotRecord]) -> Option<RestoreConflic
         if !next.existed {
             return Some(RestoreConflict::DeletedExternally);
         }
-        match next.pre_blob_sha256.as_deref() {
-            Some(pre_sha) if pre_sha == prev.post_sha256 => {}
-            Some(pre_sha) => {
-                return Some(RestoreConflict::ModifiedExternally {
-                    expected_sha256: prev.post_sha256.clone(),
-                    actual_sha256: pre_sha.to_owned(),
-                });
-            }
-            None => {
-                return Some(RestoreConflict::ModifiedExternally {
-                    expected_sha256: prev.post_sha256.clone(),
-                    actual_sha256: String::new(),
-                });
-            }
+        if next.pre_blob_sha256.as_deref() != Some(prev.post_sha256.as_str()) {
+            return Some(RestoreConflict::ModifiedExternally {
+                expected_sha256: prev.post_sha256.clone(),
+                actual_sha256: next.pre_blob_sha256.clone().unwrap_or_default(),
+            });
         }
     }
     None

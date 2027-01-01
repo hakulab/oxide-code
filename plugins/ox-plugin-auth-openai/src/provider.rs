@@ -7,7 +7,7 @@ use ox_protocol::plugin::{
     AuthResolveResult, AuthStatusResult, ProviderWireHints,
 };
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{ConfigError, ORIGINATOR, PluginConfig, build_http_client, plugin_user_agent};
@@ -106,11 +106,7 @@ impl AuthProvider {
             None
         };
 
-        let _refresh_guard = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            guard = self.refresh_lock.lock() => guard,
-        };
+        let _refresh_guard = self.lock_refresh(cancel).await?;
 
         let now = unix_now_secs();
         let rejected_access_token = if let Some(token) = self.store.read_unlocked(&key)? {
@@ -296,11 +292,7 @@ impl AuthProvider {
         let stored = build_stored_token(&self.config, token_resp)?;
         let key = account_key(params.account.as_deref());
         {
-            let _refresh_guard = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(ProviderError::Cancelled),
-                guard = self.refresh_lock.lock() => guard,
-            };
+            let _refresh_guard = self.lock_refresh(cancel).await?;
             self.store.save(&key, stored.clone(), cancel).await?;
         }
 
@@ -424,11 +416,7 @@ impl AuthProvider {
         }
         let key = account_key(params.account.as_deref());
         let removed = {
-            let _refresh_guard = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(ProviderError::Cancelled),
-                guard = self.refresh_lock.lock() => guard,
-            };
+            let _refresh_guard = self.lock_refresh(cancel).await?;
             self.store.delete(&key, cancel).await?
         };
         let message = if removed {
@@ -440,6 +428,17 @@ impl AuthProvider {
             logged_out: removed,
             message: Some(message.to_owned()),
         })
+    }
+
+    async fn lock_refresh(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<MutexGuard<'_, ()>, ProviderError> {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(ProviderError::Cancelled),
+            guard = self.refresh_lock.lock() => Ok(guard),
+        }
     }
 
     fn build_resolve_result(&self, token: &StoredToken) -> AuthResolveResult {
@@ -1642,58 +1641,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn status_and_logout_honor_cancellation() {
+    async fn status_honors_cancellation_while_waiting_on_store_lock() {
         let dir = TempDir::new().expect("tempdir");
         let store_path = dir.path().join("openai-auth.json");
         let store = TokenStore::new(store_path.clone());
-        let provider = Arc::new(
-            AuthProvider::new(PluginConfig {
-                issuer: "https://auth.openai.com".to_owned(),
-                client_id: "app_test".to_owned(),
-                store_path: Some(store_path),
-                ..PluginConfig::default()
-            })
-            .expect("provider"),
-        );
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: "https://auth.openai.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
 
         let _store_held = store
             .lock(&CancellationToken::new())
             .await
             .expect("hold store lock");
 
-        let status_cancel = CancellationToken::new();
-        let status_cancel_task = status_cancel.clone();
-        let provider_status = Arc::clone(&provider);
-        let status_task = tokio::spawn(async move {
-            provider_status
-                .status(&AuthAccountParams::default(), &status_cancel_task)
-                .await
-        });
-        tokio::task::yield_now().await;
-        status_cancel.cancel();
-        let status_err = tokio::time::timeout(Duration::from_secs(2), status_task)
+        let cancel = CancellationToken::new();
+        let params = AuthAccountParams::default();
+        let mut status_fut = Box::pin(provider.status(&params, &cancel));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            status_fut.as_mut().poll(&mut cx).is_pending(),
+            "status should park while store lock is held"
+        );
+
+        cancel.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(2), status_fut)
             .await
             .expect("cancelled status timed out")
-            .expect("join status")
             .expect_err("cancelled status must fail");
-        assert!(matches!(status_err, ProviderError::Cancelled));
+        assert!(matches!(err, ProviderError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn logout_honors_cancellation_while_waiting_on_refresh_lock() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("openai-auth.json");
+        let provider = AuthProvider::new(PluginConfig {
+            issuer: "https://auth.openai.com".to_owned(),
+            client_id: "app_test".to_owned(),
+            store_path: Some(store_path),
+            ..PluginConfig::default()
+        })
+        .expect("provider");
 
         let _refresh_held = provider.refresh_lock.lock().await;
-        let logout_cancel = CancellationToken::new();
-        let logout_cancel_task = logout_cancel.clone();
-        let provider_logout = Arc::clone(&provider);
-        let logout_task = tokio::spawn(async move {
-            provider_logout
-                .logout(&AuthAccountParams::default(), &logout_cancel_task)
-                .await
-        });
-        tokio::task::yield_now().await;
-        logout_cancel.cancel();
-        let logout_err = tokio::time::timeout(Duration::from_secs(2), logout_task)
-            .await
-            .expect("cancelled logout timed out")
-            .expect("join logout")
-            .expect_err("cancelled logout must fail");
-        assert!(matches!(logout_err, ProviderError::Cancelled));
+        let cancel = CancellationToken::new();
+        let params = AuthAccountParams::default();
+        let mut logout_fut = Box::pin(provider.logout(&params, &cancel));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            logout_fut.as_mut().poll(&mut cx).is_pending(),
+            "logout should park while refresh_lock is held"
+        );
+
+        cancel.cancel();
+        let err = logout_fut.await.expect_err("cancelled logout must fail");
+        assert!(matches!(err, ProviderError::Cancelled));
     }
 }

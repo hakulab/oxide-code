@@ -145,10 +145,10 @@ where
 /// When `stop_reason` is `"max_tokens"` (trimmed, case-insensitive), enables strict truncation
 /// mode so truncated prose or decoy JSON fragments are rejected.
 pub fn parse_verdict(raw: &str, stop_reason: Option<&str>) -> Result<GoalVerdict> {
-    let options = LlmJsonOptions {
-        strict_truncation: is_max_tokens(stop_reason),
-    };
-    match parse_llm_json_with_options::<GoalVerdict>(raw, options) {
+    match parse_llm_json_with_options::<GoalVerdict>(
+        raw,
+        LlmJsonOptions::for_stop_reason(stop_reason),
+    ) {
         Ok(verdict) => Ok(normalize_verdict(verdict)),
         Err(LlmJsonError::Empty) => bail!("verifier returned an empty response"),
         Err(LlmJsonError::ThinkingOnly) => {
@@ -158,10 +158,6 @@ pub fn parse_verdict(raw: &str, stop_reason: Option<&str>) -> Result<GoalVerdict
             bail!("verifier response did not contain a valid goal verdict JSON object")
         }
     }
-}
-
-fn is_max_tokens(stop_reason: Option<&str>) -> bool {
-    stop_reason.is_some_and(|reason| reason.trim().eq_ignore_ascii_case("max_tokens"))
 }
 
 fn normalize_verdict(mut verdict: GoalVerdict) -> GoalVerdict {
@@ -468,14 +464,19 @@ mod tests {
             VerdictKind::Completed
         );
 
-        let truncated_with_decoy =
-            r#"<think>Example {"verdict": "completed", "reason": "ok"} still thinking..."#;
-        assert!(
-            parse_verdict(truncated_with_decoy, Some("max_tokens")).is_err(),
-            "max_tokens must reject decoy JSON inside unclosed thinking"
+        let prose_with_decoy = r#"Considering example {"verdict": "completed", "reason": "ok"} before final verdict..."#;
+        assert_eq!(
+            parse_verdict(prose_with_decoy, None)
+                .expect("non-truncated prose JSON should parse")
+                .verdict,
+            VerdictKind::Completed
         );
         assert!(
-            parse_verdict(truncated_with_decoy, Some(" MAX_TOKENS ")).is_err(),
+            parse_verdict(prose_with_decoy, Some("max_tokens")).is_err(),
+            "max_tokens must reject prose-embedded decoy JSON"
+        );
+        assert!(
+            parse_verdict(prose_with_decoy, Some(" MAX_TOKENS ")).is_err(),
             "stop_reason check must be trimmed and case-insensitive"
         );
     }

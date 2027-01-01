@@ -912,6 +912,7 @@ fn elapsed_ms(start: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -921,7 +922,7 @@ mod tests {
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
         HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
         HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
-        HostCallback as _, PluginCommand, PluginHookSubscription, PluginManifest,
+        HostCallback as _, PluginCommand, PluginConfig, PluginHookSubscription, PluginManifest,
         RPC_METHOD_NOT_FOUND, RpcError, ToolCallResult, ToolDefinition,
     };
     use ox_core::prompt::PromptSection;
@@ -933,7 +934,7 @@ mod tests {
         CheckStatus, ConformanceHostCallback, LIVENESS_PROBE, POST_CANCEL_PROBE, PluginTestArgs,
         check_attachment_converter, check_cancellation, check_commands, check_compaction,
         check_hooks, check_malformed_request, check_prompt_sections, check_shutdown, check_tools,
-        resolve_target_plugin, run_plugin_test,
+        resolve_target_plugin, run_plugin_test, with_isolated_xdg_env,
     };
 
     #[tokio::test]
@@ -1622,21 +1623,21 @@ mod tests {
 
     #[test]
     fn with_isolated_xdg_env_overrides_host_xdg_directories() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let cfg = super::PluginConfig {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg = PluginConfig {
             name: "demo".into(),
             command: vec!["demo".into()],
             enabled: Some(true),
             timeout_ms: None,
             startup_timeout_ms: None,
-            env: std::collections::BTreeMap::from([
+            env: BTreeMap::from([
                 ("XDG_STATE_HOME".into(), "/host/state".into()),
                 ("CUSTOM_VAR".into(), "keep".into()),
             ]),
             config: Value::Null,
         };
 
-        let isolated = super::with_isolated_xdg_env(&cfg, dir.path());
+        let isolated = with_isolated_xdg_env(&cfg, dir.path());
         assert_eq!(
             isolated.env.get("XDG_STATE_HOME").map(String::as_str),
             Some(dir.path().join("state").to_string_lossy().as_ref())

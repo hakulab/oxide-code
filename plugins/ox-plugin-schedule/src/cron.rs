@@ -69,19 +69,11 @@ impl CronExpr {
     pub(crate) fn next_fire_after(&self, after_ms: i64, tz: &TimeZone) -> Option<i64> {
         let start_ts = Timestamp::from_millisecond(after_ms).ok()?;
         let start_dt = start_ts.to_zoned_datetime(tz.clone()).datetime();
-        let next_min_ms = after_ms
-            .div_euclid(60_000)
-            .checked_add(1)?
-            .checked_mul(60_000)?;
-        let next_min_dt = Timestamp::from_millisecond(next_min_ms)
-            .ok()?
-            .to_zoned_datetime(tz.clone())
-            .datetime();
 
-        // Start from the earliest of `start_dt`, `next_min_dt`, and any upcoming transition's
-        // post-transition civil time so searching from inside the first side of a DST fold
-        // (such as 01:45 EDT) still visits earlier repeated wall-clock times (01:00..01:44 EST).
-        let mut base_dt = start_dt.min(next_min_dt);
+        // Start from the earlier of `start_dt` and any upcoming transition's post-transition civil
+        // time so searching from inside the first side of a DST fold (such as 01:45 EDT) still
+        // visits earlier repeated wall-clock times (01:00..01:44 EST).
+        let mut base_dt = start_dt;
         if let Some(transition) = tz.following(start_ts).next() {
             let transition_dt = transition
                 .timestamp()

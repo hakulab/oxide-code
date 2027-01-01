@@ -638,14 +638,6 @@ impl PluginClient {
         Ok(parsed)
     }
 
-    fn apply_refreshed_manifest(&self, refreshed: &PluginManifest) -> Result<(), PluginError> {
-        let negotiated = negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, refreshed)?;
-        let mut guard = lock_unpoisoned(&self.state);
-        guard.manifest = Arc::new(refreshed.clone());
-        guard.negotiated = negotiated;
-        Ok(())
-    }
-
     /// Queries aggregated usage and spend totals via `stats/summary`.
     pub async fn stats_summary(
         &self,
@@ -759,6 +751,14 @@ impl PluginClient {
             }
             Err(err) => Err(err),
         }
+    }
+
+    fn apply_refreshed_manifest(&self, refreshed: &PluginManifest) -> Result<(), PluginError> {
+        let negotiated = negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, refreshed)?;
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.manifest = Arc::new(refreshed.clone());
+        guard.negotiated = negotiated;
+        Ok(())
     }
 
     async fn from_transport(
