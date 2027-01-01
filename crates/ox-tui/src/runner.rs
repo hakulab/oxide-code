@@ -122,6 +122,7 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     sync_agent_context_metadata(&agent, &mut app);
     let mut guard = TerminalGuard::enter(app.mouse_capture())?;
     let keyboard_enhancement = guard.keyboard_enhancement();
+    app.set_keyboard_enhancement(keyboard_enhancement);
     let mut events = EventStream::new();
     let mut signals = unix_signal_stream()?;
     let model_resolver = app.model_resolver();
@@ -163,6 +164,7 @@ pub async fn run_tui_daemon(
     let doctor_runner = app.take_doctor_runner();
     let mut guard = TerminalGuard::enter(app.mouse_capture())?;
     let keyboard_enhancement = guard.keyboard_enhancement();
+    app.set_keyboard_enhancement(keyboard_enhancement);
     let handshake =
         DaemonRunnerHost::connect(client, options, doctor_runner, keyboard_enhancement).await?;
     let mut host = apply_daemon_handshake(handshake, &mut app, pick_on_start);

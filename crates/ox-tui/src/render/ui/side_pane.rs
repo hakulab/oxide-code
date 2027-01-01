@@ -248,7 +248,7 @@ fn render_narrow_fullscreen(
     .areas(frame_area);
     render_pane_content(ctx, frame, side_area, hits);
     if let Some(notice) = notice {
-        render_status_message(notice, ctx.render, ascii, frame, notice_area, hits);
+        _ = render_status_message(notice, ctx.render, ascii, frame, notice_area, hits);
     }
     if used_sl_h > 0 {
         render_statusline_with_hits(ctx.app, frame, sl_area, hits);

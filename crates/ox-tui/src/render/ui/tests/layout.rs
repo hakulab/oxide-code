@@ -882,14 +882,16 @@ fn render_activity_indicator_shows_waiting_for_approval_while_busy_with_permissi
         reply_tx,
     ));
 
-    let waiting_screen = render_to_string(&app, 90, 20);
+    let waiting_buf = render_buffer(&app, 90, 20);
+    let waiting_screen = buffer_text(&waiting_buf);
+    let input_y = u16::try_from(find_row(&waiting_screen, "MANUAL")).expect("row fits u16");
     assert!(
-        waiting_screen.contains("Waiting for approval... (10s)"),
-        "busy permission prompt should show Waiting for approval... with plain elapsed:\n{waiting_screen}"
+        waiting_screen.contains("Permission Required"),
+        "permission prompt overlay should be visible:\n{waiting_screen}"
     );
     assert!(
-        !waiting_screen.contains("(turn 10s)"),
-        "Waiting for approval... must not use `(turn ...)` elapsed prefix:\n{waiting_screen}"
+        row_text(&waiting_buf, input_y - 1).trim().is_empty(),
+        "permission prompt overlay must occlude the 1-row gap above input:\n{waiting_screen}"
     );
     assert!(
         !waiting_screen.contains("background"),
@@ -1721,13 +1723,19 @@ fn system_status_row_priority_colocation_and_narrow_suppression() {
         Some(HitTarget::NoticeBar)
     );
 
-    // Clearing the notice reveals ActionHint co-located with activity, with no NoticeBar hit.
+    // Clearing the notice reveals ActionHint co-located on the bottom steering row, with no
+    // NoticeBar hit.
     app.notices_mut().remove("test.notice");
     let with_action_hint = render_buffer(&app, 100, 14);
     let with_action_hint_text = buffer_text(&with_action_hint);
     let (ax, ay) = find_text(&with_action_hint, "Esc send now");
     let (_, act_y) = find_text(&with_action_hint, "Thinking...");
-    assert_eq!(ay, act_y, "activity and action hint should co-locate");
+    let (_, queued_y) = find_text(&with_action_hint, "↳ Queued: queued work");
+    assert_eq!(queued_y, act_y + 1);
+    assert_eq!(
+        ay, queued_y,
+        "action hint should pin to the bottom pending steering row"
+    );
     assert!(!with_action_hint_text.contains("Try /stats"));
     assert_ne!(
         app.hit_map().borrow().hit_test(ax, ay),
@@ -1767,6 +1775,7 @@ fn system_status_row_priority_colocation_and_narrow_suppression() {
         "narrow busy viewport must suppress ActionHint instead of stacking:\n{narrow_action}"
     );
 
+    while tx.pop_last().is_some() {}
     app.notices_mut().upsert(Notice::new(
         "test.stack",
         NoticeSeverity::Warn,
@@ -1774,12 +1783,16 @@ fn system_status_row_priority_colocation_and_narrow_suppression() {
     ));
     let narrow_notice = render_to_string(&app, 32, 14);
     assert_eq!(
+        find_row(&narrow_notice, "Thinking...") + 1,
+        find_row(&narrow_notice, "Stacking notice"),
+        "Notice must stack below activity onto a dedicated bottom row when narrow:\n{narrow_notice}"
+    );
+    assert_eq!(
         find_row(&narrow_notice, "Stacking notice") + 1,
-        find_row(&narrow_notice, "Thinking..."),
-        "Notice must stack above activity when narrow:\n{narrow_notice}"
+        find_row(&narrow_notice, "MANUAL"),
+        "Stacked Notice must sit flush above input:\n{narrow_notice}"
     );
     app.notices_mut().remove("test.stack");
-    while tx.pop_last().is_some() {}
 
     // Narrow idle Tip drops `· Esc dismiss` before truncating the tip body.
     app.apply_agent_event(AgentEvent::Done {
@@ -2393,8 +2406,8 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
     let narrow_activity_y = find_row(&narrow, "Thinking...");
     let narrow_input_y = find_row(&narrow, "Working...");
     assert!(
-        narrow_notice_y < narrow_activity_y && narrow_activity_y < narrow_input_y,
-        "narrow terminal should stack NoticeBar above ActivityIndicator above input in:\n{narrow}"
+        narrow_activity_y < narrow_notice_y && narrow_notice_y < narrow_input_y,
+        "narrow terminal should stack ActivityIndicator above NoticeBar above input in:\n{narrow}"
     );
 }
 
@@ -2426,8 +2439,8 @@ fn notice_bar_stacks_when_detach_hint_widens_activity_indicator() {
     let medium_notice_y = find_row(&medium, "proxy/db: failed");
     let medium_activity_y = find_row(&medium, "Ctrl+B Ctrl+B background");
     assert!(
-        medium_notice_y < medium_activity_y,
-        "medium terminal should stack NoticeBar above activity + detach hint:\n{medium}"
+        medium_activity_y < medium_notice_y,
+        "medium terminal should stack activity + detach hint above NoticeBar:\n{medium}"
     );
 }
 
@@ -3324,7 +3337,7 @@ fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt(
         app.set_active_steering(Some(tx));
     };
 
-    let mut default_app = test_app();
+    let mut default_app = test_app().with_keyboard_enhancement(true);
     setup(&mut default_app);
     let default_buf = render_buffer(&default_app, 80, 14);
     let (_, default_y) = find_text(&default_buf, "Thinking...");
@@ -3332,27 +3345,27 @@ fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt(
     let default_row = row_text(&default_buf, default_y);
     let queued_row = row_text(&default_buf, queued_y);
     assert!(
-        default_row.trim_end().ends_with("Esc send now"),
-        "default hint should show Esc send now: {default_row:?}"
+        !default_row.contains("Esc send now"),
+        "activity row should not carry bottom-pinned send-now hint: {default_row:?}"
     );
     assert!(
-        !queued_row.contains("Esc send now"),
-        "queued row should not duplicate interrupt hint: {queued_row:?}"
+        queued_row.trim_end().ends_with("Esc send now"),
+        "bottom queued row should show Esc send now: {queued_row:?}"
     );
     assert_eq!(
         queued_y,
         default_y + 1,
-        "queued steering row should sit directly below SystemStatusRow"
+        "queued steering row should sit directly below activity"
     );
 
     // Drafting switches the hint to the steer-interrupt binding so it advertises draft submission.
     type_text(&mut default_app, "draft");
     let drafting_buf = render_buffer(&default_app, 80, 14);
-    let (_, drafting_y) = find_text(&drafting_buf, "Thinking...");
+    let (_, drafting_y) = find_text(&drafting_buf, "↳ Queued: follow up");
     let drafting_row = row_text(&drafting_buf, drafting_y);
     assert!(
         drafting_row.trim_end().ends_with("Ctrl+Enter send now"),
-        "non-empty composer should advertise steer-interrupt binding: {drafting_row:?}"
+        "non-empty composer with keyboard enhancement should advertise Ctrl+Enter: {drafting_row:?}"
     );
 
     // Read-only sessions hide the send-now hint.
@@ -3385,10 +3398,12 @@ fn pending_steering_hint_uses_dismiss_overlay_and_falls_back_to_steer_interrupt(
         let cfg = crate::input::keymap::parse_keybindings_table(table)
             .expect("custom keybindings should parse");
         let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
-        let mut custom_app = test_app().with_keymap(keymap);
+        let mut custom_app = test_app()
+            .with_keymap(keymap)
+            .with_keyboard_enhancement(true);
         setup(&mut custom_app);
         let buf = render_buffer(&custom_app, 80, 14);
-        let (_, y) = find_text(&buf, "Thinking...");
+        let (_, y) = find_text(&buf, "↳ Queued: follow up");
         let row = row_text(&buf, y);
         match expected_hint {
             Some(hint) => assert!(
@@ -4218,19 +4233,274 @@ fn jump_pill_falls_back_on_narrow_terminal_and_places_on_stacked_activity_row() 
 
     let stacked_buf = render_buffer(&narrow_app, 48, 16);
     let (_, stacked_notice_row) = find_text(&stacked_buf, "proxy/db: failed");
-    let (stacked_act_col, stacked_act_row) = find_text(&stacked_buf, "Thinking... (5s)");
+    let (_, stacked_act_row) = find_text(&stacked_buf, "Thinking... (5s)");
     let (stacked_pill_col, stacked_pill_row) = find_text(&stacked_buf, JUMP_PILL);
-    let stacked_act_end = stacked_act_col + display_width_u16("Thinking... (5s)");
 
     assert_eq!(
-        stacked_notice_row + 1,
-        stacked_act_row,
-        "48 cols should stack notice on row 0 above activity on row 1"
+        stacked_act_row + 1,
+        stacked_notice_row,
+        "48 cols should place activity on row 0 above dedicated notice row 1"
+    );
+    assert!(
+        stacked_pill_row < stacked_act_row,
+        "crowded dedicated notice row should fall back jump pill to transcript overlay"
+    );
+    assert_eq!(stacked_pill_col, 48 - pill_w - 1);
+
+    // When a dedicated notice row still leaves room on its left, jump pill co-locates on row 1.
+    narrow_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_jump".into(),
+        name: "inspect_workspace".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    narrow_app.notices_mut().remove("svc.down");
+    narrow_app.notices_mut().upsert(Notice::new(
+        "svc.short",
+        NoticeSeverity::Warn,
+        "Plugin warning",
+    ));
+    let roomy_buf = render_buffer(&narrow_app, 42, 16);
+    let (short_notice_col, short_notice_row) = find_text(&roomy_buf, "⚠ Plugin warning");
+    let (_, short_act_row) = find_text(&roomy_buf, "Running inspect_workspace...");
+    let unread_pill = " ↓ 1 new message ";
+    let (roomy_pill_col, roomy_pill_row) = find_text(&roomy_buf, unread_pill);
+    assert_eq!(short_act_row + 1, short_notice_row);
+    assert_eq!(roomy_pill_row, short_notice_row);
+    assert!(roomy_pill_col + display_width_u16(unread_pill) + 2 <= short_notice_col);
+}
+
+#[test]
+fn pending_steering_multi_row_pins_hint_to_last_row_and_preserves_chip_style() {
+    let png = attachment_from_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        "image/png",
+        Some("shot.png".into()),
+        1024,
+    )
+    .expect("encode png");
+
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(
+        SteeringMessage::text("first queued row gets full rail width without reservation"),
+        SteeringMode::Queue,
+    )
+    .expect("queue first");
+    tx.send(
+        SteeringMessage::blocks(vec![
+            png,
+            ContentBlock::Text {
+                text: "and trailing overflow text that must truncate cleanly".into(),
+            },
+        ]),
+        SteeringMode::Queue,
+    )
+    .expect("queue second");
+    app.set_active_steering(Some(tx));
+
+    let buf = render_buffer(&app, 70, 14);
+    let screen = buffer_text(&buf);
+    let (_, act_y) = find_text(&buf, "Thinking...");
+    let (_, first_y) = find_text(
+        &buf,
+        "↳ Queued: first queued row gets full rail width without reservation",
+    );
+    let (chip_x, second_y) = find_text(&buf, "[◫ Image #1: shot.png]");
+    let (hint_x, hint_y) = find_text(&buf, "Esc send now");
+    let input_y = u16::try_from(find_row(&screen, "MANUAL")).expect("row fits u16");
+
+    assert_eq!(first_y, act_y + 1);
+    assert_eq!(second_y, first_y + 1);
+    assert_eq!(hint_y, second_y, "hint must pin to the last steering row");
+    assert_eq!(
+        second_y + 1,
+        input_y,
+        "last steering row sits flush above input"
+    );
+    assert!(
+        !row_text(&buf, first_y).contains("Esc send now"),
+        "earlier steering row must not carry the bottom-rail hint"
+    );
+    assert!(
+        row_text(&buf, second_y).contains('…'),
+        "long last steering row must truncate to fit the inline hint"
+    );
+    assert!(
+        chip_x + display_width_u16("[◫ Image #1: shot.png]") + 2 <= hint_x,
+        "attachment chip and inline hint must not overlap"
+    );
+    assert_cell_style(
+        &buf[(chip_x, second_y)],
+        app.theme().attachment_chip_style(),
+        "truncated last steering row",
+        "attachment chip",
+    );
+}
+
+#[test]
+fn wide_notice_stacks_below_pending_steering_with_notice_bar_hit() {
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(SteeringMessage::text("queued one"), SteeringMode::Queue)
+        .expect("queue one");
+    tx.send(SteeringMessage::text("queued two"), SteeringMode::Queue)
+        .expect("queue two");
+    app.set_active_steering(Some(tx));
+    app.notices_mut().upsert(Notice::new(
+        "test.wide",
+        NoticeSeverity::Warn,
+        "Wide plugin warning that forces a dedicated footer",
+    ));
+
+    let buf = render_buffer(&app, 46, 16);
+    let screen = buffer_text(&buf);
+    let (_, act_y) = find_text(&buf, "Thinking...");
+    let (_, q1_y) = find_text(&buf, "↳ Queued: queued one");
+    let (_, q2_y) = find_text(&buf, "↳ Queued: queued two");
+    let (nx, ny) = find_text(&buf, "⚠ Wide plugin");
+    let input_y = u16::try_from(find_row(&screen, "MANUAL")).expect("row fits u16");
+
+    assert_eq!(q1_y, act_y + 1);
+    assert_eq!(q2_y, q1_y + 1);
+    assert_eq!(
+        ny,
+        q2_y + 1,
+        "wide notice must stack below pending steering"
     );
     assert_eq!(
-        stacked_pill_row, stacked_act_row,
-        "Stacked layout should place jump pill on row 1 alongside Thinking..."
+        ny + 1,
+        input_y,
+        "dedicated notice footer must sit flush above input"
     );
-    assert!(stacked_pill_col >= stacked_act_end + 2);
-    assert!(stacked_pill_col + pill_w < 48);
+    assert_eq!(
+        app.hit_map().borrow().hit_test(nx, ny),
+        Some(HitTarget::NoticeBar)
+    );
+
+    // Tight height budget reduces steering rows by 1 so MIN_TRANSCRIPT_ROWS is preserved.
+    let tight_buf = render_buffer(&app, 46, 9);
+    let tight_screen = buffer_text(&tight_buf);
+    let (_, tight_ny) = find_text(&tight_buf, "⚠ Wide plugin");
+    let tight_input_y = u16::try_from(find_row(&tight_screen, "MANUAL")).expect("row fits u16");
+    assert_eq!(tight_ny + 1, tight_input_y);
+    assert!(
+        app.viewport_height() >= 3,
+        "dedicated notice row must preserve MIN_TRANSCRIPT_ROWS, got {}",
+        app.viewport_height()
+    );
+}
+
+#[test]
+fn pending_steering_colocates_jump_pill_and_hint_and_falls_back_when_crowded() {
+    let mut app = app_with_scrollable_history();
+    app.submit_user_message("check status".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(SteeringMessage::text("short item"), SteeringMode::Queue)
+        .expect("queue steering");
+    app.set_active_steering(Some(tx.clone()));
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let pill_w = display_width_u16(JUMP_PILL);
+    let wide_buf = render_buffer(&app, 100, 16);
+    let (q_x, q_y) = find_text(&wide_buf, "↳ Queued: short item");
+    let (pill_x, pill_y) = find_text(&wide_buf, JUMP_PILL);
+    let (hint_x, hint_y) = find_text(&wide_buf, "Esc send now");
+    let q_end = q_x + display_width_u16("↳ Queued: short item");
+
+    assert_eq!(
+        pill_y, q_y,
+        "wide viewport should place jump pill on bottom steering row"
+    );
+    assert_eq!(hint_y, q_y);
+    assert!(pill_x >= q_end + 2);
+    assert!(pill_x + pill_w + 2 <= hint_x);
+    assert_eq!(
+        app.hit_map().borrow().hit_test(pill_x + 1, pill_y),
+        Some(HitTarget::JumpToBottom)
+    );
+
+    // Crowded viewport falls back jump pill to transcript overlay while keeping hint on bottom row.
+    let crowded_buf = render_buffer(&app, 48, 16);
+    let (_, act_y) = find_text(&crowded_buf, "Thinking...");
+    let (_, crowded_q_y) = find_text(&crowded_buf, "↳ Queued: short item");
+    let (_, crowded_hint_y) = find_text(&crowded_buf, "Esc send now");
+    let (crowded_pill_x, crowded_pill_y) = find_text(&crowded_buf, JUMP_PILL);
+
+    assert_eq!(crowded_hint_y, crowded_q_y);
+    assert!(
+        crowded_pill_y < act_y,
+        "crowded bottom steering row should fall back jump pill to transcript overlay"
+    );
+    assert_eq!(crowded_pill_x, 48 - pill_w - 1);
+}
+
+#[test]
+fn floating_panel_occludes_gap_row_above_input_visually_and_in_hit_map() {
+    let mut app = test_app();
+    app.notices_mut().upsert(Notice::new(
+        "test.occlude",
+        NoticeSeverity::Warn,
+        "Background notice behind overlay",
+    ));
+
+    let base_buf = render_buffer(&app, 80, 14);
+    let (nx, ny) = find_text(&base_buf, "⚠ Background notice behind overlay");
+    assert_eq!(
+        app.hit_map().borrow().hit_test(nx, ny),
+        Some(HitTarget::NoticeBar)
+    );
+
+    app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
+    let overlay_buf = render_buffer(&app, 80, 14);
+    let gap_row = row_text(&overlay_buf, ny);
+
+    assert!(
+        gap_row.trim().is_empty(),
+        "floating panel gap row above input must clear underlying chrome: {gap_row:?}"
+    );
+    assert_eq!(
+        app.hit_map().borrow().hit_test(nx, ny),
+        Some(HitTarget::OverlaySurface),
+        "floating panel gap row must occlude underlying NoticeBar hit target"
+    );
+}
+
+#[test]
+fn drafting_steer_interrupt_hint_prefers_alt_enter_without_keyboard_enhancement() {
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(SteeringMessage::text("follow up"), SteeringMode::Queue)
+        .expect("queue steering");
+    app.set_active_steering(Some(tx));
+    type_text(&mut app, "draft");
+
+    let plain_buf = render_buffer(&app, 80, 14);
+    let (_, q_y) = find_text(&plain_buf, "↳ Queued: follow up");
+    assert!(
+        row_text(&plain_buf, q_y)
+            .trim_end()
+            .ends_with("Alt+Enter send now"),
+        "without keyboard enhancement, drafting should advertise Alt+Enter send now: {:?}",
+        row_text(&plain_buf, q_y)
+    );
+
+    app.set_keyboard_enhancement(true);
+    let enhanced_buf = render_buffer(&app, 80, 14);
+    let (_, enhanced_q_y) = find_text(&enhanced_buf, "↳ Queued: follow up");
+    assert!(
+        row_text(&enhanced_buf, enhanced_q_y)
+            .trim_end()
+            .ends_with("Ctrl+Enter send now"),
+        "with keyboard enhancement, drafting should advertise Ctrl+Enter send now: {:?}",
+        row_text(&enhanced_buf, enhanced_q_y)
+    );
 }

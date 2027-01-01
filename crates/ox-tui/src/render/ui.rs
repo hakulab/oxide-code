@@ -21,15 +21,14 @@ mod welcome;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use ratatui::text::Line;
+use ratatui::widgets::Clear;
 
 use self::chrome::{
-    PendingSteeringPlan, SystemStatusLayout, build_activity_parts, build_status_message_parts,
-    place_system_status_jump_pill, plan_pending_steering, prepare_contextual_hint,
-    prepared_hint_height, render_header, render_hints, render_pending_steering,
-    render_session_breadcrumb, render_system_status_row, resolve_system_status_layout,
+    AboveInputChromePlan, AboveInputChromeRenderCtx, ActivityParts, StatusMessageParts,
+    build_activity_parts, build_status_message_parts, plan_above_input_chrome,
+    prepare_contextual_hint, prepared_hint_height, render_above_input_chrome, render_header,
+    render_hints, render_session_breadcrumb,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
@@ -56,8 +55,7 @@ enum ResolvedSlot {
     Configured(LayoutSlot),
     SessionBreadcrumb,
     SystemStatusGap,
-    SystemStatusRow,
-    PendingSteering,
+    AboveInputChrome,
     BackgroundTaskStrip,
     StatuslineGap,
 }
@@ -67,8 +65,7 @@ struct LayoutPlanInputs<'a> {
     session_breadcrumb: bool,
     hint_height: u16,
     system_status_gap: bool,
-    system_status_height: u16,
-    pending_steering_rows: u16,
+    above_input_height: u16,
     input_height: u16,
     task_strip_height: u16,
     statusline_gap: bool,
@@ -93,8 +90,7 @@ impl LayoutPlanInputs<'_> {
         }
         rows.saturating_add(u16::from(self.session_breadcrumb))
             .saturating_add(u16::from(self.system_status_gap))
-            .saturating_add(self.system_status_height)
-            .saturating_add(self.pending_steering_rows)
+            .saturating_add(self.above_input_height)
             .saturating_add(self.task_strip_height)
             .saturating_add(u16::from(self.statusline_gap))
     }
@@ -293,7 +289,6 @@ fn render_main_layout(
         theme: app.theme(),
         expanded: app.expanded(),
     };
-    let ascii = config.glyphs.is_ascii();
     let pending_steering = app.pending_steering();
     let has_explicit_hints_slot = config.layout.slots.contains(&LayoutSlot::Hints);
     let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
@@ -306,22 +301,17 @@ fn render_main_layout(
         !pending_steering.is_empty(),
         !has_explicit_hints_slot,
     );
-    let status_row_width = inset_left(root_area, CHROME_LEFT_RAIL).width;
-    let system_status = resolve_system_status_layout(
-        activity_parts.as_ref(),
-        status_message.as_ref(),
-        status_row_width,
-    );
 
     let hint = has_explicit_hints_slot
         .then(|| prepare_contextual_hint(app, ctx, config))
         .flatten();
-    let (slots, constraints, pending_steering_plan, task_strip_plan) = plan_main_layout(
+    let (slots, constraints, chrome_plan, task_strip_plan) = plan_main_layout(
         app,
         config,
         root_area,
         prepared_hint_height(hint.as_deref()),
-        system_status,
+        activity_parts.as_ref(),
+        status_message.as_ref(),
         pending_steering.len(),
     );
     let areas = Layout::vertical(constraints).split(root_area);
@@ -331,11 +321,7 @@ fn render_main_layout(
             ctx,
             config,
             show_side_badge,
-            ascii,
             hint: hint.as_deref(),
-            system_status,
-            pending_steering: &pending_steering,
-            pending_steering_plan,
             task_strip_plan: task_strip_plan.as_ref(),
         },
         &slots,
@@ -344,17 +330,20 @@ fn render_main_layout(
         hits,
     );
 
-    if show_jump_pill {
-        render_main_jump_pill(
+    render_above_input_chrome(
+        AboveInputChromeRenderCtx {
             app,
-            system_status,
-            (slots_out.system_status, slots_out.transcript),
             ctx,
-            ascii,
-            frame,
-            hits,
-        );
-    }
+            config,
+            plan: chrome_plan,
+            pending_steering: &pending_steering,
+            show_jump_pill,
+            chrome_area: slots_out.above_input_chrome,
+            transcript_area: slots_out.transcript,
+        },
+        frame,
+        hits,
+    );
 
     render_floating_pass(
         FloatingPassCtx {
@@ -370,17 +359,18 @@ fn render_main_layout(
     );
 }
 
-fn plan_main_layout(
+fn plan_main_layout<'a>(
     app: &App,
     config: &TuiConfig,
     root_area: Rect,
     hint_height: u16,
-    system_status: SystemStatusLayout<'_>,
+    activity: Option<&'a ActivityParts<'a>>,
+    status_message: Option<&'a StatusMessageParts<'a>>,
     pending_steering_len: usize,
 ) -> (
     Vec<ResolvedSlot>,
     Vec<Constraint>,
-    Option<PendingSteeringPlan>,
+    AboveInputChromePlan<'a>,
     Option<TaskStripPlan>,
 ) {
     let show_root_perm_banner = *app.focused_target() == SessionTarget::Root
@@ -391,19 +381,25 @@ fn plan_main_layout(
         session_breadcrumb: *app.focused_target() != SessionTarget::Root || show_root_perm_banner,
         hint_height,
         system_status_gap: false,
-        system_status_height: system_status.height(),
-        pending_steering_rows: 0,
+        above_input_height: 0,
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
         task_strip_height: 0,
         statusline_gap: false,
         statusline_height: statusline_height(app),
     };
-    let steering_budget = root_area
+    let chrome_budget = root_area
         .height
-        .saturating_sub(layout_inputs.reserved_rows());
-    let pending_steering_plan = plan_pending_steering(pending_steering_len, steering_budget);
-    layout_inputs.pending_steering_rows =
-        pending_steering_plan.map_or(0, PendingSteeringPlan::height);
+        .saturating_sub(layout_inputs.reserved_rows())
+        .max(1);
+    let rail_width = inset_left(root_area, CHROME_LEFT_RAIL).width;
+    let chrome_plan = plan_above_input_chrome(
+        activity,
+        pending_steering_len,
+        status_message,
+        rail_width,
+        chrome_budget,
+    );
+    layout_inputs.above_input_height = chrome_plan.height();
     let task_strip_budget = root_area
         .height
         .saturating_sub(layout_inputs.reserved_rows());
@@ -418,18 +414,14 @@ fn plan_main_layout(
         && layout_inputs.task_strip_height > 0
         && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
     let (slots, constraints) = build_layout_plan(&layout_inputs);
-    (slots, constraints, pending_steering_plan, task_strip_plan)
+    (slots, constraints, chrome_plan, task_strip_plan)
 }
 
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
     let config = inputs.config;
     let above_input = [
         (inputs.system_status_gap, ResolvedSlot::SystemStatusGap),
-        (true, ResolvedSlot::SystemStatusRow),
-        (
-            inputs.pending_steering_rows > 0,
-            ResolvedSlot::PendingSteering,
-        ),
+        (true, ResolvedSlot::AboveInputChrome),
     ];
     let below_input = [(
         inputs.task_strip_height > 0,
@@ -495,8 +487,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             | ResolvedSlot::SystemStatusGap
             | ResolvedSlot::StatuslineGap => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) => Constraint::Length(inputs.hint_height),
-            ResolvedSlot::SystemStatusRow => Constraint::Length(inputs.system_status_height),
-            ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),
+            ResolvedSlot::AboveInputChrome => Constraint::Length(inputs.above_input_height),
             ResolvedSlot::BackgroundTaskStrip => Constraint::Length(inputs.task_strip_height),
         })
         .collect();
@@ -519,11 +510,7 @@ struct MainSlotsCtx<'a> {
     ctx: RenderCtx<'a>,
     config: &'a TuiConfig,
     show_side_badge: bool,
-    ascii: bool,
     hint: Option<&'a [Line<'static>]>,
-    system_status: SystemStatusLayout<'a>,
-    pending_steering: &'a [ox_core::agent::SteeringMessage],
-    pending_steering_plan: Option<PendingSteeringPlan>,
     task_strip_plan: Option<&'a TaskStripPlan>,
 }
 
@@ -575,29 +562,8 @@ fn render_main_slots(
             ResolvedSlot::Configured(LayoutSlot::Hints) => {
                 render_hints(render.hint, frame, area);
             }
-            ResolvedSlot::SystemStatusRow => {
-                slots_out.system_status = Some(area);
-                render_system_status_row(
-                    render.system_status,
-                    render.ctx,
-                    render.ascii,
-                    frame,
-                    area,
-                    hits,
-                );
-            }
-            ResolvedSlot::PendingSteering => {
-                if let Some(plan) = render.pending_steering_plan {
-                    render_pending_steering(
-                        render.pending_steering,
-                        render.app.transcript_attachment_count(),
-                        plan,
-                        render.ctx,
-                        &render.config.glyphs,
-                        frame,
-                        area,
-                    );
-                }
+            ResolvedSlot::AboveInputChrome => {
+                slots_out.above_input_chrome = Some(area);
             }
             ResolvedSlot::BackgroundTaskStrip => {
                 if let Some(plan) = render.task_strip_plan {
@@ -623,40 +589,8 @@ fn render_main_slots(
 struct MainSlotAreas {
     header: Option<Rect>,
     transcript: Option<Rect>,
-    system_status: Option<Rect>,
+    above_input_chrome: Option<Rect>,
     input: Option<Rect>,
-}
-
-fn render_main_jump_pill(
-    app: &App,
-    system_status: SystemStatusLayout<'_>,
-    (system_status_area, transcript_area): (Option<Rect>, Option<Rect>),
-    ctx: RenderCtx<'_>,
-    ascii: bool,
-    frame: &mut Frame,
-    hits: &mut HitMap,
-) {
-    let (label, style) = transcript::build_jump_to_bottom_pill(app.scroll_state(), ctx, ascii);
-    if let Some(status_area) = system_status_area
-        && let Some(pill_rect) =
-            place_system_status_jump_pill(system_status, status_area, label.width())
-    {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(label, style))),
-            pill_rect,
-        );
-        hits.push(pill_rect, HitTarget::JumpToBottom);
-    } else if let Some(transcript_area) = transcript_area {
-        transcript::render_jump_to_bottom_pill_overlay(
-            &label,
-            style,
-            HitTarget::JumpToBottom,
-            ascii,
-            frame,
-            transcript_area,
-            hits,
-        );
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -712,7 +646,15 @@ fn render_floating_pass(pass: FloatingPassCtx<'_>, frame: &mut Frame, hits: &mut
                 .max(top_bound_y)
         };
         let float_rect = Rect::new(root_area.x, y, root_area.width, h);
-        frame.render_widget(Clear, float_rect);
+        let occlude_y = if below_input { top_bound_y } else { y };
+        let occlude_rect = Rect::new(
+            root_area.x,
+            occlude_y,
+            root_area.width,
+            h.saturating_add(gap),
+        );
+        frame.render_widget(Clear, occlude_rect);
+        hits.push(occlude_rect, HitTarget::OverlaySurface);
         prepared.render(frame, float_rect, hits);
         return;
     }
