@@ -1,5 +1,5 @@
-//! Prompt safety and inline-trigger boundary helpers shared across `ox-core`, frontends, and
-//! plugins.
+//! Prompt safety, template rendering, and inline-trigger boundary helpers shared across `ox-core`,
+//! frontends, and plugins.
 
 use std::borrow::Cow;
 
@@ -213,13 +213,13 @@ mod tests {
     #[test]
     fn render_template_substitutes_known_placeholders_and_preserves_unknown_or_invalid() {
         let rendered = render_template(
-            "cwd={{cwd}}, spaced={{  model  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x",
-            &[("cwd", "/repo"), ("model", "gpt-5")],
+            "cwd={{cwd}}, spaced={{  model  }}, digit={{var_2}}, utf8=中文{{var_2}}🔥, empty={{}}, blank={{  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x",
+            &[("cwd", "/repo"), ("model", "test-model"), ("var_2", "ok")],
         );
 
         assert_eq!(
             rendered,
-            "cwd=/repo, spaced=gpt-5, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x"
+            "cwd=/repo, spaced=test-model, digit=ok, utf8=中文ok🔥, empty={{}}, blank={{  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x"
         );
     }
 

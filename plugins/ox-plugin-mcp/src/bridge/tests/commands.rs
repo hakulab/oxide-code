@@ -70,7 +70,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
         client.send_json(request).await;
         lines.push(client.read_json().await);
     }
-    lines.push(client.shutdown_and_join(6).await);
+    lines.push(client.shutdown_and_join().await);
 
     assert_eq!(lines.len(), 6);
     assert_eq!(lines[0]["result"]["commands"][0]["name"], json!("mcp"));

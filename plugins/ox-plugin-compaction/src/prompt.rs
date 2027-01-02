@@ -133,7 +133,6 @@ mod tests {
     use std::path::Path;
 
     use indoc::{formatdoc, indoc};
-    use ox_protocol::prompt::render_template;
     use tempfile::tempdir;
 
     use super::{PromptInputs, resolve_compaction_prompt};
@@ -376,12 +375,5 @@ mod tests {
         assert!(rendered.contains("MODEL=test-model"));
         assert!(rendered.contains("ESC={{cwd}}"));
         assert!(rendered.contains("UNKNOWN={{unknown}}"));
-
-        let nonrec = render_template(
-            "{{default}}",
-            &[("default", "keep {{cwd}} literal"), ("cwd", "/repo")],
-        );
-
-        assert_eq!(nonrec, "keep {{cwd}} literal");
     }
 }

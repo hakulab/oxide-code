@@ -38,7 +38,8 @@ impl DuplexRpcClient {
         (client, server_read, server_write)
     }
 
-    /// Overrides the per-read timeout used by [`Self::read_frame`] and [`Self::call`].
+    /// Overrides the per-read and join timeout used by [`Self::read_frame_opt`],
+    /// [`Self::read_frame`], [`Self::read_parsed_frame`], [`Self::call`], and [`Self::shutdown`].
     #[must_use]
     pub const fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -86,16 +87,6 @@ impl DuplexRpcClient {
         self.writer.shutdown().await
     }
 
-    /// Reads the next NDJSON line from the server within the configured timeout, returning `None`
-    /// on clean EOF.
-    async fn read_line_opt(&mut self) -> io::Result<Option<String>> {
-        tokio::time::timeout(self.timeout, self.reader.read_line())
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "timed out reading JSON-RPC frame")
-            })?
-    }
-
     /// Reads and parses the next JSON-RPC frame from the server within the configured timeout,
     /// returning `None` on clean EOF.
     pub async fn read_frame_opt(&mut self) -> io::Result<Option<Value>> {
@@ -114,8 +105,7 @@ impl DuplexRpcClient {
         })
     }
 
-    /// Reads the next JSON-RPC frame and classifies it as a [`ParsedFrame`] (request, notification,
-    /// or response).
+    /// Reads the next JSON-RPC frame and classifies it as a [`ParsedFrame`].
     pub async fn read_parsed_frame(&mut self) -> io::Result<ParsedFrame> {
         let line = self.read_line_opt().await?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::UnexpectedEof, "server closed output stream")
@@ -175,5 +165,13 @@ impl DuplexRpcClient {
             .map_err(|err| io::Error::other(format!("server task panicked: {err}")))?
             .map_err(|err| io::Error::other(err.to_string()))?;
         Ok(resp)
+    }
+
+    async fn read_line_opt(&mut self) -> io::Result<Option<String>> {
+        tokio::time::timeout(self.timeout, self.reader.read_line())
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "timed out reading JSON-RPC frame")
+            })?
     }
 }

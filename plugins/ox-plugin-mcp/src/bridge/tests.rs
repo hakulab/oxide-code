@@ -8,7 +8,7 @@ use std::path::Path;
 
 use ox_jsonrpc::IncomingRequest;
 use ox_jsonrpc::testing::DuplexRpcClient;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -96,18 +96,13 @@ impl TestStdioClient {
             .expect("read stdio JSON-RPC frame")
     }
 
-    async fn shutdown_and_join(mut self, id: u64) -> Value {
-        self.rpc
-            .send_request_with_id(json!(id), "shutdown", json!({}))
+    async fn shutdown_and_join(self) -> Value {
+        let resp = self
+            .rpc
+            .shutdown(self.server_task)
             .await
-            .expect("write shutdown");
-        let resp = self.read_json().await;
-        drop(self.rpc);
-        self.server_task
-            .await
-            .expect("join serve task")
-            .expect("serve succeeds");
-        resp
+            .expect("shutdown succeeds");
+        serde_json::to_value(resp).expect("serialize shutdown response")
     }
 }
 

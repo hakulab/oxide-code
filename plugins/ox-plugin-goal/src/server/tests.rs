@@ -227,11 +227,12 @@ impl TestHarness {
     }
 
     async fn shutdown(self) {
-        _ = self
+        let resp = self
             .rpc
             .shutdown(self.server)
             .await
             .expect("server exited cleanly");
+        _ = resp.into_result().expect("shutdown ok");
     }
 }
 

@@ -25,6 +25,11 @@ fn spawn_guard(
     (rpc.with_timeout(Duration::from_secs(30)), server)
 }
 
+async fn shutdown_guard(rpc: DuplexRpcClient, server: tokio::task::JoinHandle<anyhow::Result<()>>) {
+    let resp = rpc.shutdown(server).await.expect("clean shutdown");
+    _ = resp.into_result().expect("shutdown ok");
+}
+
 async fn read_json(rpc: &mut DuplexRpcClient) -> Value {
     rpc.read_frame().await.expect("read frame")
 }
@@ -103,9 +108,7 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
     assert!(result.block);
     assert_eq!(result.reason.as_deref(), Some("Destructive rm command"));
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -163,9 +166,7 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
         );
     }
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -251,9 +252,7 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
         Some("Tests green.\nChecked.")
     );
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -310,9 +309,7 @@ async fn malformed_verdict_logs_warn_and_honors_on_error_policy() {
             serde_json::from_value(hook_resp.into_result().expect("hook ok")).expect("hook result");
         assert_eq!(result.block, expect_block, "policy={policy_str}");
 
-        send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-        _ = read_json(&mut rpc).await;
-        server.await.expect("join").expect("clean shutdown");
+        shutdown_guard(rpc, server).await;
     }
 }
 
@@ -400,9 +397,7 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     assert!(second_result.block);
     assert_eq!(second_result.reason.as_deref(), Some("Blocked on retry"));
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 async fn read_hook_result(rpc: &mut DuplexRpcClient) -> PluginHookResult {
@@ -511,9 +506,7 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
         );
     }
 
-    send_json(&mut rpc, &Request::new(7, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 async fn read_request(rpc: &mut DuplexRpcClient) -> Request {
@@ -621,9 +614,7 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
         Some(ox_protocol::plugin::PermissionDecision::Ask)
     );
 
-    send_json(&mut rpc, &Request::new(6, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -680,9 +671,7 @@ async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded
         "inline Layer 1 ask_paths = [] should replace default.toml ask_paths"
     );
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -803,9 +792,7 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
         );
     }
 
-    send_json(&mut rpc, &Request::new(8, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -913,9 +900,7 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
         Some(ox_protocol::plugin::PermissionDecision::Allow)
     );
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1014,9 +999,7 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
         .expect("permission_decision_reason");
     assert_redacted_max_tokens(&reason, "fake_bearer_secret_999");
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1076,9 +1059,7 @@ async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
     let reason = blocked_result.reason.expect("block reason");
     assert_redacted_max_tokens(&reason, "fake_prompt_secret_456");
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 async fn read_log_message(rpc: &mut DuplexRpcClient) -> String {
@@ -1188,9 +1169,7 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
     .await;
     _ = read_hook_result(&mut rpc).await;
 
-    send_json(&mut rpc, &Request::new(8, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1265,9 +1244,7 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
             && !r.contains("manual confirmation required")
     }));
 
-    send_json(&mut rpc, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1340,9 +1317,7 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
     .await;
     assert!(!read_hook_result(&mut rpc).await.block);
 
-    send_json(&mut rpc, &Request::new(6, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1398,9 +1373,7 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
         Some(REQUEST_CANCELLED)
     );
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1498,9 +1471,7 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
         serde_json::from_value(read_json(&mut rpc).await).expect("slow classifier response");
     assert_eq!(slow_resp.id, json!(2));
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1585,9 +1556,7 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
         Some(PermissionDecision::Ask)
     );
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1687,9 +1656,7 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
             .any(|h| h.event == HookEvent::PreToolUse)
     );
 
-    send_json(&mut rpc, &Request::new(9, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1771,9 +1738,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     );
     assert_eq!(disabled_manifest.hooks, Vec::new());
 
-    send_json(&mut rpc, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1842,9 +1807,7 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
         "overlay allow without global rules must fall through with no decision"
     );
 
-    send_json(&mut rpc, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1940,9 +1903,7 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
         );
     }
 
-    send_json(&mut rpc, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2011,9 +1972,7 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
         );
     }
 
-    send_json(&mut rpc, &Request::new(6, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2082,9 +2041,7 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
         "unexpected paused reason: {paused_reason:?}"
     );
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -2174,9 +2131,7 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
         Some(PermissionDecision::Allow)
     );
 
-    send_json(&mut rpc, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2260,9 +2215,7 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
         diag.details
     );
 
-    send_json(&mut rpc, &Request::new(2, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2358,9 +2311,7 @@ async fn commands_and_mcp_resolve_deterministically_without_llm() {
         );
     }
 
-    send_json(&mut rpc, &Request::new(8, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2425,9 +2376,7 @@ async fn unmatched_command_and_mcp_fall_through_to_classifier() {
     .await;
     assert_eq!(read_permission_decision(&mut rpc).await, None);
 
-    send_json(&mut rpc, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut rpc).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 async fn read_permission_decision(rpc: &mut DuplexRpcClient) -> Option<PermissionDecision> {
