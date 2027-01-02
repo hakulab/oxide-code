@@ -225,7 +225,7 @@ impl SkillRegistry {
     }
 
     /// Discovers `*/SKILL.md` files across `roots` in precedence order, returning both the loaded
-    /// [`SkillRegistry`] and any per-root or per-entry [`SkillError`] diagnostics.
+    /// [`SkillRegistry`] and any per-root or per-entry `SkillError` diagnostics.
     #[must_use]
     pub fn discover_with_diagnostics(roots: &[PathBuf]) -> SkillDiscovery {
         let mut registry = Self::new();

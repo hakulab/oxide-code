@@ -1357,7 +1357,7 @@ impl GuardConfig {
 
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
     /// `enabled`, `session_modes`, `ask_paths`, `deny_paths`, `[commands]`, or `[mcp]`, stamping
-    /// every overlay rule with [`RuleOrigin::ProjectOverlay`], and ignoring project `allow_paths`,
+    /// every overlay rule with `RuleOrigin::ProjectOverlay`, and ignoring project `allow_paths`,
     /// `[commands].allow*`, `[mcp].allow*`, and `[auto_classifier]` definitions so global config
     /// remains authoritative.
     pub fn merge_overlay(&mut self, overlay: Self) {
