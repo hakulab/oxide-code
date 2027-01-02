@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::submit::PromoteSteeringOutcome;
 use crate::app::dock::{DOCK_RESIZE_STEP, DockSlot, PaneKind};
-use crate::app::types::DETACH_CONFIRM_WINDOW;
+use crate::app::types::{DETACH_CONFIRM_WINDOW, NoticeSurface};
 use crate::app::{
     App, AppAction, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, OverlayKind,
     PendingChord, PendingQuit, QuitConfirmKey, SessionTarget, TaskId,
@@ -140,7 +140,7 @@ impl App {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
                 self.clear_pending_chord_at(now);
-                return self.handle_fullscreen_key(key, now);
+                return self.handle_fullscreen_key(key);
             }
             FocusTarget::Overlay => {
                 self.clear_pending_chord_at(now);
@@ -256,11 +256,7 @@ impl App {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
                 match self.fullscreen.as_mut() {
-                    Some(
-                        FullscreenMode::Rewind(_)
-                        | FullscreenMode::Resume(_)
-                        | FullscreenMode::PluginView(_),
-                    ) => {
+                    Some(FullscreenMode::Rewind(_)) => {
                         _ = self.take_fullscreen();
                         self.last_click = None;
                     }
@@ -277,6 +273,14 @@ impl App {
                 return match self.dock.slot(slot).active {
                     Some(PaneKind::SideChat) => self.handle_side_chat_interrupt(),
                     Some(PaneKind::Diff) => self.handle_diff_pane_interrupt(),
+                    Some(PaneKind::Sessions) => {
+                        self.close_resume_picker();
+                        None
+                    }
+                    Some(PaneKind::PluginView) => {
+                        self.close_plugin_view();
+                        None
+                    }
                     Some(PaneKind::Agents) | None => {
                         self.set_normal_focus(NormalFocus::Primary);
                         None
@@ -385,6 +389,16 @@ impl App {
             Some(PaneKind::SideChat) => self.handle_side_chat_key(key, now),
             Some(PaneKind::Diff) => self.handle_diff_pane_single_key(key),
             Some(PaneKind::Agents) => self.handle_agents_pane_single_key(slot, key),
+            Some(PaneKind::Sessions) => {
+                if !self.has_resume_inline_prompt() {
+                    self.clear_fullscreen_notice_for(NoticeSurface::Sessions);
+                }
+                self.handle_resume_key(key, now)
+            }
+            Some(PaneKind::PluginView) => {
+                self.clear_fullscreen_notice_for(NoticeSurface::PluginView);
+                self.handle_plugin_view_key(key)
+            }
             None => {
                 self.set_normal_focus(NormalFocus::Primary);
                 None
@@ -392,32 +406,13 @@ impl App {
         }
     }
 
-    fn handle_fullscreen_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
-        if !self.has_fullscreen_inline_prompt() {
-            self.clear_fullscreen_notice();
-        }
+    fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        self.clear_fullscreen_notice_for(NoticeSurface::Fullscreen);
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
-            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
-            Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key),
             Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_key(key),
             None => None,
-        }
-    }
-
-    const fn has_fullscreen_inline_prompt(&self) -> bool {
-        match &self.fullscreen {
-            Some(FullscreenMode::Resume(state)) => {
-                state.confirm_delete.is_some() || state.renaming.is_some()
-            }
-            Some(
-                FullscreenMode::Rewind(_)
-                | FullscreenMode::TaskPreview(_)
-                | FullscreenMode::PluginView(_)
-                | FullscreenMode::EntryViewer(_),
-            )
-            | None => false,
         }
     }
 
@@ -509,6 +504,19 @@ impl App {
                 chords: candidate,
             },
             KeyMatch::Prefix => {
+                if matches!(
+                    self.focus_target(),
+                    FocusTarget::Normal(NormalFocus::Dock(_))
+                ) && !self.can_detach_running_task()
+                    && self
+                        .keymap
+                        .is_prefix_only_for(&candidate, CommandId::DetachTask)
+                {
+                    return ChordStep::None {
+                        had_pending,
+                        fallback,
+                    };
+                }
                 let next_detach_chord = self
                     .can_detach_running_task()
                     .then(|| {

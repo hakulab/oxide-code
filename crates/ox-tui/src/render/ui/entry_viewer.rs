@@ -485,7 +485,10 @@ fn render_footer(
         frame,
         area,
         |frame, hint_area| {
-            if let Some(notice) = view.app.fullscreen_notice() {
+            if let Some(notice) = view
+                .app
+                .fullscreen_notice_for(crate::app::NoticeSurface::Fullscreen)
+            {
                 render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
             } else {
                 let nav = nav_vertical_key(ascii);

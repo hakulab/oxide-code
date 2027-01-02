@@ -5,7 +5,16 @@ sidebar:
   order: 3
 ---
 
-The interactive TUI renders each frame in a deterministic z-order stack so transient status indicators, queued steering messages, and floating panels compose without shifting the transcript or leaking mouse events. See [`ui.rs`][tui-ui] and [`chrome.rs`][tui-chrome] for the layout implementation and exact sizing constants.
+The interactive TUI combines an orthogonal 2D dock layout with a deterministic vertical z-order layer stack inside the primary canvas so dock panes, transient status indicators, queued steering messages, and floating panels compose without shifting the transcript or leaking mouse events. See [`ui.rs`][tui-ui], [`dock.rs`][tui-dock-render], [`app/dock.rs`][tui-dock-state], and [`chrome.rs`][tui-chrome] for the layout implementation and exact sizing constants.
+
+## 2D Dock Layout
+
+Before painting the primary conversation canvas, [`compute_dock_layout`][tui-dock-render] partitions the terminal frame around `primary` using fixed `left`, `right`, and `bottom` dock slots without nested split trees.
+
+- **Outer horizontal split**: Side docks split horizontally first (`left | primary + bottom | right`) so `left` and `right` span the full terminal height and never form divider T-junctions. Each open dock slot renders a shared frame with clickable pane tabs, a close button, and a draggable 1-cell divider.
+- **Responsive breakpoint demotion**: When terminal width falls below `[tui.layout].side_breakpoint` (clamped to the physical minimum required to keep `primary` and a side dock readable), active `left` or `right` panes project into the `bottom` dock as a pure layout transform without mutating saved slot assignments. Widening the terminal restores the original side placement automatically.
+- **Short-terminal fallback**: When terminal height cannot fit `primary` above the bottom dock (whether on a narrow terminal with demoted side panes or a wide terminal with a bottom-docked pane, including the taller minimum readable height reserved for `PluginView`), a focused dock pane takes over the full frame via `narrow_fullscreen` while keeping the notice bar and statusline intact.
+- **Composition with vertical layers**: The vertical z-order stack below runs inside `layout.primary`. Opening a modal overlay routes focus to the overlay layer and clears `narrow_fullscreen` so approval dialogs and pickers always render unobstructed. Whenever the `Agents` pane is visibly docked, the in-canvas background task strip suppresses itself to avoid duplicating active task rows.
 
 ## Z-Order Layer Stack
 
@@ -63,4 +72,6 @@ The transcript slot always keeps a 3-row minimum height before dynamic chrome sl
 [Mid-Stream Steering]: ../reference/core/steering.md
 [TUI Reference]: ../reference/tui/tui.md
 [tui-chrome]: ../../crates/ox-tui/src/render/ui/chrome.rs
+[tui-dock-render]: ../../crates/ox-tui/src/render/ui/dock.rs
+[tui-dock-state]: ../../crates/ox-tui/src/app/dock.rs
 [tui-ui]: ../../crates/ox-tui/src/render/ui.rs

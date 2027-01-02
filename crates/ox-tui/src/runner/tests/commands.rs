@@ -57,7 +57,7 @@ use super::super::{
 };
 use super::{TestHost, test_forked_session};
 use crate::app::{
-    AUTH_LOGIN_NOTICE_KEY, App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, PluginLoadKind,
+    AUTH_LOGIN_NOTICE_KEY, App, AppAction, BUSY_COMMAND_NOTICE_KEY, PluginLoadKind,
     SESSION_ARCHIVE_NOTICE_KEY, TranscriptEntry,
 };
 use crate::clipboard::ClipboardContent;
@@ -1041,8 +1041,8 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
 
     assert_eq!(app.entries(), []);
     assert!(matches!(
-        app.fullscreen(),
-        Some(crate::app::FullscreenMode::PluginView(state))
+        app.plugin_view(),
+        Some(state)
             if state.plugin_name == "ox-stats"
                 && state.command_name == "stats"
                 && state.active_tab == 0
@@ -1079,8 +1079,8 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
 
     assert_eq!(app.entries(), []);
     assert!(matches!(
-        app.fullscreen(),
-        Some(crate::app::FullscreenMode::PluginView(state))
+        app.plugin_view(),
+        Some(state)
             if state.active_tab == 1
                 && state.scroll.offset() == 0
                 && state.view.active_filter.as_deref() == Some("all")
@@ -1121,7 +1121,8 @@ async fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_ta
     )
     .await;
 
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Info { title, body, streaming: false, .. })
@@ -1332,8 +1333,8 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
         .await
     );
     assert!(matches!(
-        app.fullscreen(),
-        Some(FullscreenMode::PluginView(s)) if s.view.active_filter.as_deref() == Some("initial") && s.rendered_viewport == (104, 25) && s.requested_viewport == Some((120, 30))
+        app.plugin_view(),
+        Some(s) if s.view.active_filter.as_deref() == Some("initial") && s.rendered_viewport == (104, 25) && s.requested_viewport == Some((120, 30))
     ));
 
     assert!(
@@ -1348,8 +1349,8 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
         .await
     );
     assert!(matches!(
-        app.fullscreen(),
-        Some(FullscreenMode::PluginView(s)) if s.view.active_filter.as_deref() == Some("resized") && s.rendered_viewport == (120, 30) && s.requested_viewport.is_none()
+        app.plugin_view(),
+        Some(s) if s.view.active_filter.as_deref() == Some("resized") && s.rendered_viewport == (120, 30) && s.requested_viewport.is_none()
     ));
 
     let (plugin, command, args, missing_gen) = app
@@ -1370,8 +1371,8 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
         },
     );
     assert!(matches!(
-        app.fullscreen(),
-        Some(FullscreenMode::PluginView(state)) if state.requested_viewport.is_none()
+        app.plugin_view(),
+        Some(state) if state.requested_viewport.is_none()
     ));
     assert!(
         app.begin_plugin_view_resize((140, 36)).is_some(),

@@ -407,6 +407,14 @@ const fn default_diff_slot() -> DockSlot {
     DockSlot::Right
 }
 
+const fn default_sessions_slot() -> DockSlot {
+    DockSlot::Right
+}
+
+const fn default_plugin_view_slot() -> DockSlot {
+    DockSlot::Bottom
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiPanePlacementConfig {
@@ -416,6 +424,10 @@ pub struct TuiPanePlacementConfig {
     pub side_chat: DockSlot,
     #[serde(default = "default_diff_slot")]
     pub diff: DockSlot,
+    #[serde(default = "default_sessions_slot")]
+    pub sessions: DockSlot,
+    #[serde(default = "default_plugin_view_slot")]
+    pub plugin_view: DockSlot,
 }
 
 impl Default for TuiPanePlacementConfig {
@@ -424,6 +436,8 @@ impl Default for TuiPanePlacementConfig {
             agents: default_agents_slot(),
             side_chat: default_side_chat_slot(),
             diff: default_diff_slot(),
+            sessions: default_sessions_slot(),
+            plugin_view: default_plugin_view_slot(),
         }
     }
 }

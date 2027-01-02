@@ -3,85 +3,85 @@ source: crates/ox-tui/src/render/ui/tests/narrow.rs
 expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ---
 === width 100 ===
-⌕  Search sessions by title, id, model, or path...                    Current Folder   Active  (1/1)
-─────────────────────────────────────────────┬──────────────────────────────────────────────────────
-›  Implement narrow-width respons… [current] │ Implement narrow-width responsive TUI chrome fitting
-   now · 1 msg                               │ across all surfaces  (session-long-1)
-                                             │
-                                             │ ❯ hello narrow world
-                                             │
-                                             │
-                                             │
-                                             │
-─────────────────────────────────────────────┴──────────────────────────────────────────────────────
-↑/↓ · Tab scope · Shift+Tab filter · Enter resume · Ctrl+D delete · Ctrl+A archive · Esc close
+Type a prompt below and press Enter to begin (/help for        │╭ Sessions ───────────────────── × ╮
+commands).                                                     ││ ⌕  Sear…   Current Folder  (1/1) │
+                                                               ││ ──────────────────────────────── │
+                                                               ││ ›  Implement narrow-w… [current] │
+                                                               ││    now · 1 msg                   │
+                                                               ││                                  │
+                                                               ││                                  │
+                                                               ││                                  │
+                                                               ││                                  │
+─────────────────────────────────────────────────────── MANUAL ││ ──────────────────────────────── │
+❯ Ask anything... (/help)                                      ││ ↑/↓ · Enter resume · Esc close   │
+───────────────────────────────────────────────────────────────│╰──────────────────────────────────╯
 
 === width 80 ===
-⌕  Search...                                      Current Folder   Active  (1/1)
-────────────────────────────────────────────────────────────────────────────────
-›  Implement narrow-width responsive TUI chrome fitting across all su… [current]
-   now · 1 msg
-
-
-
-
-
-
-────────────────────────────────────────────────────────────────────────────────
-↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close
+╭ Sessions ───────────────────────────────────────────────────────────────── × ╮
+│ ⌕  Search...                                  Current Folder   Active  (1/1) │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ›  Implement narrow-width responsive TUI chrome fitting across al… [current] │
+│    now · 1 msg                                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === width 60 ===
-⌕  Search...                  Current Folder   Active  (1/1)
-────────────────────────────────────────────────────────────
-›  Implement narrow-width responsive TUI chrome f… [current]
-   now · 1 msg
-
-
-
-
-
-
-────────────────────────────────────────────────────────────
-↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Esc close
+╭ Sessions ───────────────────────────────────────────── × ╮
+│ ⌕  Search...              Current Folder   Active  (1/1) │
+│ ──────────────────────────────────────────────────────── │
+│ ›  Implement narrow-width responsive TUI chro… [current] │
+│    now · 1 msg                                           │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│ ──────────────────────────────────────────────────────── │
+│ ↑/↓ · Tab scope · Enter resume · Ctrl+F fork · Esc close │
+╰──────────────────────────────────────────────────────────╯
 
 === width 50 ===
-⌕  Search...        Current Folder   Active  (1/1)
-──────────────────────────────────────────────────
-›  Implement narrow-width responsive TU… [current]
-   now · 1 msg
-
-
-
-
-
-
-──────────────────────────────────────────────────
-↑/↓ · Tab scope · Enter resume · Esc close
+╭ Sessions ─────────────────────────────────── × ╮
+│ ⌕  Search...    Current Folder   Active  (1/1) │
+│ ────────────────────────────────────────────── │
+│ ›  Implement narrow-width responsiv… [current] │
+│    now · 1 msg                                 │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│ ────────────────────────────────────────────── │
+│ ↑/↓ · Tab scope · Enter resume · Esc close     │
+╰────────────────────────────────────────────────╯
 
 === width 40 ===
-⌕  Search...       Current Folder  (1/1)
-────────────────────────────────────────
-›  Implement narrow-width res… [current]
-   now · 1 msg
-
-
-
-
-
-
-────────────────────────────────────────
-↑/↓ · Enter resume · Esc close
+╭ Sessions ───────────────────────── × ╮
+│ ⌕  Search...   Current Folder  (1/1) │
+│ ──────────────────────────────────── │
+│ ›  Implement narrow-width… [current] │
+│    now · 1 msg                       │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│ ──────────────────────────────────── │
+│ ↑/↓ · Enter resume · Esc close       │
+╰──────────────────────────────────────╯
 
 === width 20 ===
-⌕  Search...   (1/1)
-────────────────────
-›  Implem… [current]
-   now · 1 msg
-
-
-
-
-
-
-────────────────────
-↑/↓ · Enter resume
+╭ Sessions ───── × ╮
+│ ⌕  Search… (1/1) │
+│ ──────────────── │
+│ ›  Implement na… │
+│    now · 1 msg   │
+│                  │
+│                  │
+│                  │
+│                  │
+│ ──────────────── │
+│ Enter resume     │
+╰──────────────────╯

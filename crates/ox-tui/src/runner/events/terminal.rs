@@ -7,7 +7,7 @@ use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::time::Instant;
 
-use crate::app::{App, AppAction, FullscreenMode};
+use crate::app::{App, AppAction};
 use crate::runner::actions::{handle_app_action, spawn_recap};
 use crate::runner::{
     LoopContext, LoopControl, LoopState, RunnerHost, SignalEvent, SyncOutputBackend,
@@ -98,7 +98,12 @@ where
                 ctx.state.active_idle_compact.cancel_and_clear();
                 ctx.app.record_activity(now);
             }
-            let Some(action) = ctx.app.handle_mouse(mouse) else {
+            let action = ctx.app.handle_mouse(mouse);
+            if ctx.app.needs_plugin_view_resize(ctx.state.terminal_size) {
+                ctx.state.plugin_view_resize_deadline =
+                    Some(Instant::now() + PLUGIN_VIEW_RESIZE_DEBOUNCE);
+            }
+            let Some(action) = action else {
                 return Ok(LoopControl::Continue);
             };
             handle_app_action(ctx, action).await
@@ -122,7 +127,7 @@ where
         Event::Resize(width, height) => {
             ctx.app.cancel_mouse_gesture();
             ctx.state.terminal_size = (width, height);
-            if matches!(ctx.app.fullscreen(), Some(FullscreenMode::PluginView(_))) {
+            if ctx.app.is_plugin_view_open() {
                 ctx.state.plugin_view_resize_deadline =
                     Some(Instant::now() + PLUGIN_VIEW_RESIZE_DEBOUNCE);
             }
@@ -175,7 +180,11 @@ where
     {
         return Ok(LoopControl::Break);
     }
-    drain_pending_app_actions(ctx).await
+    let control = drain_pending_app_actions(ctx).await?;
+    if ctx.app.needs_plugin_view_resize(ctx.state.terminal_size) {
+        ctx.state.plugin_view_resize_deadline = Some(Instant::now() + PLUGIN_VIEW_RESIZE_DEBOUNCE);
+    }
+    Ok(control)
 }
 
 fn maybe_spawn_return_recap<B: Backend, H: RunnerHost<B>>(

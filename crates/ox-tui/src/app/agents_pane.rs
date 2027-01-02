@@ -113,8 +113,7 @@ impl App {
 
     #[must_use]
     pub fn is_agents_pane_focused(&self) -> bool {
-        matches!(self.focus_target(), FocusTarget::Normal(NormalFocus::Dock(slot))
-            if self.dock.slot(slot).active == Some(PaneKind::Agents))
+        self.is_dock_pane_focused(PaneKind::Agents)
     }
 
     pub fn toggle_agents_pane(&mut self) {
@@ -131,17 +130,10 @@ impl App {
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 return;
             }
-            _ = self.dock.close_pane(PaneKind::Agents);
-            if focused_here {
-                self.set_normal_focus(NormalFocus::Primary);
-            }
-            self.flush_ui_state();
+            self.close_dock_pane_and_refocus(PaneKind::Agents);
             return;
         }
-        let default_slot = self.tui_config.layout.panes.agents;
-        let slot = self.dock.open_pane(PaneKind::Agents, default_slot);
-        self.set_normal_focus(NormalFocus::Dock(slot));
-        self.flush_ui_state();
+        _ = self.open_and_focus_dock_pane(PaneKind::Agents);
     }
 
     /// Projects active sessions and background tasks into ordered rows for the `Agents` sidebar:

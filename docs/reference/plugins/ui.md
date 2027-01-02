@@ -59,11 +59,11 @@ The statusline payload shares the `glyphs` object and style format with plugin v
 
 Width-only statusline resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
 
-## Fullscreen Plugin View Shell
+## Plugin View Shell
 
-When `command/invoke` returns a `view` object alongside `content` and `mode`, the interactive TUI parses, clamps, and caches the ANSI lines into a fullscreen interactive shell. Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
+When `command/invoke` returns a `view` object alongside `content` and `mode`, the interactive TUI parses, clamps, and caches the ANSI lines into the dockable `PluginView` shell (expanding to the full frame when terminal height cannot fit the bottom dock). Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
 
-![Fullscreen plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
+![Plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
 
 Plugins can also return clickable `file://` links to self-contained offline HTML reports (for example [`/stats`][Stats Plugin] `report`), adapting automatically to light and dark color schemes:
 

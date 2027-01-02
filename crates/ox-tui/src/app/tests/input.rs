@@ -1666,9 +1666,9 @@ fn ctrl_c_dismisses_fullscreen_overlays_and_triggers_in_priority_order() {
 
     type_text(&mut app, "/resume");
     app.handle_key_at(key(KeyCode::Enter), t0);
-    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
+    assert!(app.is_resume_picker_open());
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
     assert_eq!(app.quit_confirm_hint(), None);
 
     app.open_overlay(Overlay::confirm("Confirm?", "Proceed?"));

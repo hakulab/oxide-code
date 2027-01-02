@@ -737,6 +737,10 @@ pub struct PluginViewState {
     pub rendered_viewport: (u16, u16),
     /// Terminal `(width, height)` of an in-flight resize refresh, if any.
     pub requested_viewport: Option<(u16, u16)>,
+    /// Computed inner body `(width, height)` for which the cached lines were rendered.
+    pub(crate) rendered_body_size: (u16, u16),
+    /// Computed inner body `(width, height)` of an in-flight resize refresh, if any.
+    pub(crate) requested_body_size: Option<(u16, u16)>,
     /// Monotonic generation for dropping stale resize results.
     pub generation: u64,
     /// Zero-based index into `view.tabs`.
@@ -783,8 +787,16 @@ impl LocalNotice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeSurface {
+    Fullscreen,
+    Sessions,
+    PluginView,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FullscreenNotice {
+    pub(crate) surface: NoticeSurface,
     pub severity: NoticeSeverity,
     pub message: String,
     pub expires_at: Instant,
@@ -853,8 +865,6 @@ pub struct EntryViewerState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FullscreenMode {
     Rewind(RewindState),
-    Resume(ResumeState),
-    PluginView(PluginViewState),
     TaskPreview(TaskPreviewState),
     EntryViewer(EntryViewerState),
 }
@@ -867,7 +877,7 @@ impl FullscreenMode {
             Self::EntryViewer(state) => {
                 matches!(state.return_to.as_deref(), Some(Self::Rewind(_)))
             }
-            Self::Resume(_) | Self::PluginView(_) | Self::TaskPreview(_) => false,
+            Self::TaskPreview(_) => false,
         }
     }
 }

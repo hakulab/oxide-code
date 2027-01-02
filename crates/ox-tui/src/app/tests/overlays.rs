@@ -2134,19 +2134,9 @@ fn host_select_guards_permission_fullscreen_displacement_cancel_and_teardown() {
     assert!(perm_app.has_active_permission_overlay());
 
     // Fullscreen view open rejects host/select immediately.
-    let mut fs_app = test_app();
-    let view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
-        "title": "Stats",
-        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
-    }))
-    .expect("valid view");
-    fs_app.open_plugin_view(
-        "stats".into(),
-        "stats".into(),
-        view,
-        String::new(),
-        (80, 24),
-    );
+    let mut fs_app = test_app().with_messages(vec![ox_core::message::Message::user("turn 1")]);
+    type_text(&mut fs_app, "/rewind");
+    assert_eq!(fs_app.handle_key(key(KeyCode::Enter)), None);
     let (fs_tx, mut fs_rx) = tokio::sync::oneshot::channel();
     fs_app.open_host_select(sample_params(), fs_tx);
     assert_eq!(
@@ -2220,19 +2210,9 @@ fn host_list_commands_returns_live_commands_and_allowlisted_actions() {
 
 #[test]
 fn open_overlay_closes_fullscreen_so_permission_prompts_are_not_stalled() {
-    let mut app = test_app();
-    let view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
-        "title": "Stats",
-        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
-    }))
-    .expect("valid view");
-    app.open_plugin_view(
-        "stats".into(),
-        "stats".into(),
-        view,
-        String::new(),
-        (80, 24),
-    );
+    let mut app = test_app().with_messages(vec![ox_core::message::Message::user("turn 1")]);
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(app.fullscreen().is_some());
 
     app.open_overlay(Overlay::info("Plugin output", "done", false));
@@ -2256,19 +2236,10 @@ fn open_overlay_closes_fullscreen_so_permission_prompts_are_not_stalled() {
 
 #[test]
 fn open_overlay_while_fullscreen_has_queued_permission_preserves_queue_until_dismiss() {
-    let mut app = test_app();
-    let view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
-        "title": "Stats",
-        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
-    }))
-    .expect("valid view");
-    app.open_plugin_view(
-        "stats".into(),
-        "stats".into(),
-        view,
-        String::new(),
-        (80, 24),
-    );
+    let mut app = test_app().with_messages(vec![ox_core::message::Message::user("turn 1")]);
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.fullscreen().is_some());
     let (reply_tx, mut reply_rx) = tokio::sync::oneshot::channel();
     app.permissions
         .queued

@@ -4069,9 +4069,7 @@ async fn plugin_view_resize_debounces_60ms_and_catches_up_after_apply() {
     );
     assert_eq!(*viewports.lock().expect("lock"), vec![(120, 36)]);
 
-    let Some(FullscreenMode::PluginView(pv)) = app.fullscreen() else {
-        panic!("expected open PluginView");
-    };
+    let pv = app.plugin_view().expect("expected open PluginView");
     let gen1 = pv.generation;
 
     // A pending resize debounce defers post-apply catch-up until that debounce fires.

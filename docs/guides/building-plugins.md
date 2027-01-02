@@ -107,7 +107,7 @@ While handling an in-flight request or asynchronously after `initialize`, a plug
 [Plugin Protocol]: ../reference/plugins/protocol.md
 [Plugin UI]: ../reference/plugins/ui.md
 [Plugin-to-Host Callbacks]: ../reference/plugins/protocol.md#plugin-to-host-callbacks
-[plugin-ui-views]: ../reference/plugins/ui.md#fullscreen-plugin-view-shell
+[plugin-ui-views]: ../reference/plugins/ui.md#plugin-view-shell
 [proto-attachment-convert]: ../reference/plugins/methods.md#attachmentconvert
 [proto-command-invoke]: ../reference/plugins/methods.md#commandinvoke
 [proto-command-list]: ../reference/plugins/methods.md#commandlist

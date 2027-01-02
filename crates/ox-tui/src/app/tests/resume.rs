@@ -3,16 +3,11 @@ use ox_core::message::Message;
 use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionStore};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
-use super::super::{
-    App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeRow, ResumeState, TranscriptEntry,
-};
+use super::super::{App, AppAction, ResumePreviewTarget, ResumeRow, ResumeState, TranscriptEntry};
 use super::{ctrl, key, test_app, test_app_with_sessions, type_text};
 
 fn resume_state(app: &App) -> &ResumeState {
-    match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state,
-        _ => panic!("expected FullscreenMode::Resume"),
-    }
+    app.resume().expect("expected open resume picker")
 }
 
 fn open_resume_picker(app: &mut App) {
@@ -33,7 +28,8 @@ fn resume_command_with_id_switches_directly_without_fullscreen() {
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::SwitchSession("s-peer".into()))
     );
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
 }
 
 #[test]
@@ -77,10 +73,10 @@ fn resume_picker_filters_by_query_and_clears_query_before_closing_on_esc() {
 
     app.handle_key(key(KeyCode::Esc));
     assert_eq!(resume_state(&app).query, "");
-    assert!(app.fullscreen().is_some());
+    assert!(app.is_resume_picker_open());
 
     app.handle_key(key(KeyCode::Esc));
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
 }
 
 #[test]
@@ -161,7 +157,8 @@ fn resume_picker_reports_missing_session_store() {
     let mut app = test_app();
     type_text(&mut app, "/resume");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("no session store configured")
@@ -174,7 +171,8 @@ fn resume_picker_is_blocked_while_busy() {
     app.submit_user_message("working".into(), Vec::new());
     let entry_count = app.entries().len();
     app.open_resume_picker(Vec::new());
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
     assert_eq!(app.entries().len(), entry_count);
     let notice = app
         .notices()
@@ -183,7 +181,8 @@ fn resume_picker_is_blocked_while_busy() {
     assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
     assert!(notice.message.contains("busy"));
     app.open_resume_from_store();
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
 }
 
 #[test]
@@ -355,7 +354,8 @@ fn resume_picker_backspace_edits_query_and_ctrl_f_forks_selected_session() {
             title: None,
         })
     );
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
 }
 
 #[test]
@@ -593,13 +593,15 @@ fn resume_picker_expands_archived_epochs_and_forks_on_enter_and_ctrl_f() {
         app.handle_key(key(KeyCode::Enter)),
         Some(expected_fork.clone())
     );
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
 
     open_resume_picker(&mut app);
     app.handle_key(key(KeyCode::Right));
     app.handle_key(key(KeyCode::Right));
     assert_eq!(app.handle_key(ctrl('f')), Some(expected_fork));
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
+    assert!(app.resume().is_none());
 }
 
 #[test]

@@ -12,11 +12,14 @@ use unicode_width::UnicodeWidthStr as _;
 use super::agents_pane::{AgentsPaneRenderCtx, render_agents_pane};
 use super::chrome::{build_notice_parts, render_status_message};
 use super::diff_pane::{DiffPaneRenderCtx, render_diff_pane};
-use super::primitives::bordered_block;
+use super::plugin_view::{PluginViewRenderCtx, render_plugin_view};
+use super::primitives::{bordered_block, split_fullscreen_frame};
 use super::render_main_layout;
+use super::resume::{ResumeRenderCtx, render_resume};
 use super::side_chat::{SideChatRenderCtx, render_side_chat};
-use crate::app::{App, DockSlot, DockState, FocusTarget, NormalFocus, PaneKind};
+use crate::app::{App, DockSlot, DockState, FocusTarget, NormalFocus, NoticeSurface, PaneKind};
 use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::plugin_render::plugin_view_body_size;
 use crate::render::statusline::{render_statusline_with_hits, statusline_height};
 use crate::style::config::{LayoutSlot, TuiConfig, TuiLayoutConfig};
 use crate::style::theme::RenderCtx;
@@ -24,6 +27,7 @@ use crate::style::theme::RenderCtx;
 pub(crate) const MIN_SIDE_DOCK_COLS: u16 = 16;
 pub(crate) const MIN_PRIMARY_ROWS: u16 = 10;
 pub(crate) const MIN_BOTTOM_DOCK_ROWS: u16 = 6;
+pub(crate) const MIN_PLUGIN_VIEW_BOTTOM_ROWS: u16 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DockLayout {
@@ -37,7 +41,8 @@ pub struct DockLayout {
     pub left_divider: Option<Rect>,
     pub right_divider: Option<Rect>,
     pub bottom_divider: Option<Rect>,
-    /// Set on narrow, short terminals when a focused dock pane takes over the frame.
+    /// Set when terminal height cannot fit the bottom dock and a focused dock pane takes over the
+    /// full frame.
     pub narrow_fullscreen: Option<DockSlot>,
     /// True when [`PaneKind::Agents`] is visibly docked in a non-empty slot rect.
     pub agents_docked_visible: bool,
@@ -46,6 +51,23 @@ pub struct DockLayout {
 }
 
 impl DockLayout {
+    #[must_use]
+    fn narrow_fullscreen_for(state: &DockState, slot: DockSlot) -> Self {
+        Self {
+            primary: Rect::ZERO,
+            left: None,
+            right: None,
+            bottom: None,
+            bottom_source: None,
+            left_divider: None,
+            right_divider: None,
+            bottom_divider: None,
+            narrow_fullscreen: Some(slot),
+            agents_docked_visible: state.slot(slot).active == Some(PaneKind::Agents),
+            is_wide: false,
+        }
+    }
+
     #[must_use]
     pub const fn slot_rect(&self, slot: DockSlot) -> Option<Rect> {
         match slot {
@@ -146,7 +168,14 @@ pub fn compute_dock_layout(
         demoted_side
     };
     let (primary, bottom_divider, bottom, bottom_source) =
-        split_center_with_bottom(center, bottom_candidate, state.bottom.ratio);
+        split_center_with_bottom(center, state, bottom_candidate);
+
+    if bottom.is_none()
+        && let NormalFocus::Dock(slot) = focus
+        && bottom_candidate == Some(slot)
+    {
+        return DockLayout::narrow_fullscreen_for(state, slot);
+    }
 
     let agents_docked_visible = is_agents_visible(state, left, right, bottom_source, None);
 
@@ -183,7 +212,7 @@ fn compute_narrow_layout(
 
     if let Some(source) = bottom_candidate {
         let (primary, bottom_divider, bottom, bottom_source) =
-            split_center_with_bottom(frame_area, Some(source), state.bottom.ratio);
+            split_center_with_bottom(frame_area, state, Some(source));
         if bottom.is_some() {
             let agents_docked_visible = is_agents_visible(state, None, None, bottom_source, None);
             return DockLayout {
@@ -204,20 +233,7 @@ fn compute_narrow_layout(
         if let NormalFocus::Dock(slot) = focus
             && state.slot(slot).is_renderable()
         {
-            let agents_docked_visible = state.slot(slot).active == Some(PaneKind::Agents);
-            return DockLayout {
-                primary: Rect::ZERO,
-                left: None,
-                right: None,
-                bottom: None,
-                bottom_source: None,
-                left_divider: None,
-                right_divider: None,
-                bottom_divider: None,
-                narrow_fullscreen: Some(slot),
-                agents_docked_visible,
-                is_wide: false,
-            };
+            return DockLayout::narrow_fullscreen_for(state, slot);
         }
     }
 
@@ -287,26 +303,35 @@ fn resolve_side_widths(
     }
 }
 
+fn min_bottom_dock_rows(state: &DockState, source: DockSlot) -> u16 {
+    if state.slot(source).active == Some(PaneKind::PluginView) {
+        MIN_PLUGIN_VIEW_BOTTOM_ROWS
+    } else {
+        MIN_BOTTOM_DOCK_ROWS
+    }
+}
+
 fn split_center_with_bottom(
     center: Rect,
+    state: &DockState,
     source: Option<DockSlot>,
-    bottom_ratio: f32,
 ) -> (Rect, Option<Rect>, Option<Rect>, Option<DockSlot>) {
     let Some(source) = source else {
         return (center, None, None, None);
     };
+    let min_bottom = min_bottom_dock_rows(state, source);
     if center.height
         < MIN_PRIMARY_ROWS
-            .saturating_add(MIN_BOTTOM_DOCK_ROWS)
+            .saturating_add(min_bottom)
             .saturating_add(1)
     {
         return (center, None, None, None);
     }
-    let desired_h = scale_u16(center.height, bottom_ratio, MIN_BOTTOM_DOCK_ROWS);
+    let desired_h = scale_u16(center.height, state.bottom.ratio, min_bottom);
     let max_bottom = center
         .height
         .saturating_sub(MIN_PRIMARY_ROWS.saturating_add(1));
-    let bottom_h = desired_h.clamp(MIN_BOTTOM_DOCK_ROWS, max_bottom);
+    let bottom_h = desired_h.clamp(min_bottom, max_bottom);
     let primary_h = center.height.saturating_sub(bottom_h.saturating_add(1));
 
     let primary = Rect::new(center.x, center.y, center.width, primary_h);
@@ -363,6 +388,44 @@ pub(super) struct DockFrame<'a> {
 }
 
 #[must_use]
+fn narrow_fullscreen_statusline_height(app: &App, cfg: &TuiLayoutConfig, frame_height: u16) -> u16 {
+    let sl_h = if cfg.slots.contains(&LayoutSlot::Statusline) {
+        statusline_height(app)
+    } else {
+        0
+    };
+    if sl_h > 0 && frame_height > sl_h {
+        sl_h
+    } else {
+        0
+    }
+}
+
+#[must_use]
+pub(crate) fn plugin_view_dock_body_size(app: &App, terminal_size: (u16, u16)) -> (u16, u16) {
+    let frame_area = Rect::new(0, 0, terminal_size.0, terminal_size.1);
+    let mut projected = app.dock().clone();
+    let cfg = &app.tui_config().layout;
+    let target_slot = projected.open_pane(PaneKind::PluginView, cfg.panes.plugin_view);
+    let layout = compute_dock_layout(frame_area, &projected, NormalFocus::Dock(target_slot), cfg);
+    let slot_area = if layout.narrow_fullscreen == Some(target_slot) {
+        let used_sl_h = narrow_fullscreen_statusline_height(app, cfg, frame_area.height);
+        Rect::new(
+            frame_area.x,
+            frame_area.y,
+            frame_area.width,
+            frame_area.height.saturating_sub(used_sl_h),
+        )
+    } else if layout.bottom_source == Some(target_slot) {
+        layout.bottom.unwrap_or(frame_area)
+    } else {
+        layout.slot_rect(target_slot).unwrap_or(frame_area)
+    };
+    let inner = bordered_block(Borders::ALL, true, Style::default(), true, 1).inner(slot_area);
+    plugin_view_body_size((inner.width, inner.height))
+}
+
+#[must_use]
 pub fn statusline_slot_width(app: &App, terminal_width: u16) -> u16 {
     let focus = match app.focus_target() {
         FocusTarget::Normal(normal) => normal,
@@ -405,7 +468,11 @@ pub(super) fn render_docked_workspace(
         app.side_chat().is_some() && !app.dock().is_pane_active(PaneKind::SideChat);
     let show_side_badge = hidden_side_chat
         || (!layout.is_wide
-            && (app.side_chat().is_some() || app.is_diff_pane_open() || app.is_agents_pane_open()));
+            && (app.side_chat().is_some()
+                || app.is_diff_pane_open()
+                || app.is_agents_pane_open()
+                || app.is_resume_picker_open()
+                || app.is_plugin_view_open()));
     render_main_layout(
         app,
         config,
@@ -456,16 +523,7 @@ fn render_narrow_fullscreen(
 ) {
     let ascii = config.glyphs.is_ascii();
     let notice_parts = build_notice_parts(app, ctx, config);
-    let sl_h = if config.layout.slots.contains(&LayoutSlot::Statusline) {
-        statusline_height(app)
-    } else {
-        0
-    };
-    let used_sl_h = if sl_h > 0 && frame_area.height > sl_h {
-        sl_h
-    } else {
-        0
-    };
+    let used_sl_h = narrow_fullscreen_statusline_height(app, &config.layout, frame_area.height);
     let notice = notice_parts
         .as_ref()
         .filter(|_| frame_area.height > used_sl_h.saturating_add(1));
@@ -585,6 +643,40 @@ fn render_dock_slot(
                         wide,
                     },
                     frame,
+                    hits,
+                );
+            }
+        }
+        PaneKind::Sessions => {
+            if let Some(state) = app.resume() {
+                let [content_area, footer_area] = split_fullscreen_frame(pane.inner);
+                render_resume(
+                    ResumeRenderCtx {
+                        app,
+                        state,
+                        render: pane.ctx,
+                        config,
+                    },
+                    frame,
+                    content_area,
+                    footer_area,
+                    hits,
+                );
+            }
+        }
+        PaneKind::PluginView => {
+            if let Some(state) = app.plugin_view() {
+                let [content_area, footer_area] = split_fullscreen_frame(pane.inner);
+                render_plugin_view(
+                    PluginViewRenderCtx {
+                        state,
+                        notice: app.fullscreen_notice_for(NoticeSurface::PluginView),
+                        render: pane.ctx,
+                        config,
+                    },
+                    frame,
+                    content_area,
+                    footer_area,
                     hits,
                 );
             }

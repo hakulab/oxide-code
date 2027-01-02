@@ -1,10 +1,15 @@
-//! Fullscreen interactive plugin view state and keyboard dispatch.
+//! Dockable interactive plugin view state and keyboard dispatch.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, AppAction, FullscreenMode, PluginViewState, TopScrollState};
+use super::dispatch::is_help_shortcut;
+use super::dock::PaneKind;
+use super::types::NoticeSurface;
+use super::{App, AppAction, NO_PLUGIN_VIEW_NOTICE, PluginViewState, TopScrollState};
 use crate::input::dismiss::DismissPolicy;
+use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab};
+use crate::render::ui::plugin_view_dock_body_size;
 
 impl PluginViewState {
     pub(crate) fn new(
@@ -13,6 +18,7 @@ impl PluginViewState {
         view: CachedPluginView,
         last_args: String,
         rendered_viewport: (u16, u16),
+        rendered_body_size: (u16, u16),
         generation: u64,
     ) -> Self {
         Self {
@@ -22,6 +28,8 @@ impl PluginViewState {
             last_args,
             rendered_viewport,
             requested_viewport: None,
+            rendered_body_size,
+            requested_body_size: None,
             generation,
             active_tab: 0,
             scroll: TopScrollState::new(),
@@ -116,8 +124,9 @@ impl PluginViewState {
     }
 
     #[must_use]
-    fn needs_resize_refresh(&self, viewport: (u16, u16)) -> bool {
+    fn needs_resize_refresh(&self, viewport: (u16, u16), body_size: (u16, u16)) -> bool {
         self.requested_viewport.unwrap_or(self.rendered_viewport) != viewport
+            || self.requested_body_size.unwrap_or(self.rendered_body_size) != body_size
     }
 
     pub(crate) fn invoke_action(&self, args: String) -> AppAction {
@@ -130,6 +139,27 @@ impl PluginViewState {
 }
 
 impl App {
+    #[must_use]
+    pub fn is_plugin_view_open(&self) -> bool {
+        self.plugin_view.is_some() && self.dock.is_pane_active(PaneKind::PluginView)
+    }
+
+    #[must_use]
+    pub fn is_plugin_view_focused(&self) -> bool {
+        self.plugin_view.is_some() && self.is_dock_pane_focused(PaneKind::PluginView)
+    }
+
+    #[must_use]
+    pub(crate) fn needs_plugin_view_resize(&self, viewport: (u16, u16)) -> bool {
+        if !self.is_plugin_view_open() {
+            return false;
+        }
+        let body_size = plugin_view_dock_body_size(self, viewport);
+        self.plugin_view
+            .as_ref()
+            .is_some_and(|state| state.needs_resize_refresh(viewport, body_size))
+    }
+
     /// Updates in place (clamping `active_tab` and resetting scroll) when
     /// `(plugin_name, command_name)` already matches, and ignores views with no tabs or while a
     /// blocking permission prompt is active or queued.
@@ -149,7 +179,8 @@ impl App {
             return;
         }
         let generation = self.next_plugin_view_generation();
-        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut()
+        let body_size = plugin_view_dock_body_size(self, viewport);
+        if let Some(state) = self.plugin_view.as_mut()
             && state.plugin_name == plugin_name
             && state.command_name == command_name
         {
@@ -158,21 +189,48 @@ impl App {
             state.last_args = args;
             state.rendered_viewport = viewport;
             state.requested_viewport = None;
+            state.rendered_body_size = body_size;
+            state.requested_body_size = None;
             state.generation = generation;
             state.scroll.reset();
+        } else {
+            self.clear_overlay();
+            self.last_click = None;
+            self.active_session_mut().composer.clear_trigger();
+            self.plugin_view = Some(PluginViewState::new(
+                plugin_name,
+                command_name,
+                view,
+                args,
+                viewport,
+                body_size,
+                generation,
+            ));
+            self.clear_fullscreen_notice_for(NoticeSurface::PluginView);
+        }
+        _ = self.open_and_focus_dock_pane(PaneKind::PluginView);
+    }
+
+    pub fn close_plugin_view(&mut self) {
+        let had_view = self.plugin_view.take().is_some();
+        self.clear_fullscreen_notice_for(NoticeSurface::PluginView);
+        self.last_click = None;
+        self.close_dock_pane_and_refocus(PaneKind::PluginView);
+        if had_view && self.overlay.is_none() && self.permissions.active.is_none() {
+            self.promote_next_permission();
+        }
+    }
+
+    pub fn toggle_plugin_view_pane(&mut self) {
+        if self.is_plugin_view_open() {
+            self.close_plugin_view();
             return;
         }
-        self.clear_overlay();
-        self.last_click = None;
-        self.active_session_mut().composer.clear_trigger();
-        self.set_fullscreen(FullscreenMode::PluginView(PluginViewState::new(
-            plugin_name,
-            command_name,
-            view,
-            args,
-            viewport,
-            generation,
-        )));
+        if self.plugin_view.is_some() {
+            _ = self.open_and_focus_dock_pane(PaneKind::PluginView);
+            return;
+        }
+        self.push_notice("layout", NoticeSeverity::Info, NO_PLUGIN_VIEW_NOTICE);
     }
 
     fn next_plugin_view_generation(&mut self) -> u64 {
@@ -185,19 +243,19 @@ impl App {
         &mut self,
         viewport: (u16, u16),
     ) -> Option<(String, String, String, u64)> {
-        let needs_refresh = matches!(
-            self.fullscreen(),
-            Some(FullscreenMode::PluginView(state)) if state.needs_resize_refresh(viewport)
-        );
+        let body_size = plugin_view_dock_body_size(self, viewport);
+        let needs_refresh = self
+            .plugin_view
+            .as_ref()
+            .is_some_and(|state| state.needs_resize_refresh(viewport, body_size));
         if !needs_refresh {
             return None;
         }
         let generation = self.next_plugin_view_generation();
-        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() else {
-            return None;
-        };
+        let state = self.plugin_view.as_mut()?;
         state.generation = generation;
         state.requested_viewport = Some(viewport);
+        state.requested_body_size = Some(body_size);
         Some((
             state.plugin_name.clone(),
             state.command_name.clone(),
@@ -213,12 +271,13 @@ impl App {
         command_name: &str,
         expected_generation: u64,
     ) {
-        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut()
+        if let Some(state) = self.plugin_view.as_mut()
             && state.plugin_name == plugin_name
             && state.command_name == command_name
             && state.generation == expected_generation
         {
             state.requested_viewport = None;
+            state.requested_body_size = None;
         }
     }
 
@@ -237,7 +296,8 @@ impl App {
             self.clear_plugin_view_resize_request(plugin_name, command_name, expected_generation);
             return false;
         }
-        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() else {
+        let body_size = plugin_view_dock_body_size(self, viewport);
+        let Some(state) = self.plugin_view.as_mut() else {
             return false;
         };
         if state.plugin_name != plugin_name
@@ -259,67 +319,64 @@ impl App {
         state.last_args = args;
         state.rendered_viewport = viewport;
         state.requested_viewport = None;
+        state.rendered_body_size = body_size;
+        state.requested_body_size = None;
         true
     }
 
     pub(super) fn handle_plugin_view_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         if DismissPolicy::EscOrQ.matches(key) {
-            _ = self.take_fullscreen();
-            self.last_click = None;
+            self.close_plugin_view();
             return None;
         }
         match (key.code, key.modifiers) {
+            _ if is_help_shortcut(key) => {
+                self.open_help_overlay(None);
+                None
+            }
             (KeyCode::Tab | KeyCode::Right | KeyCode::Char('l'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                if let Some(state) = self.plugin_view.as_mut() {
                     state.next_tab();
                 }
                 None
             }
 
             (KeyCode::BackTab, _) | (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                if let Some(state) = self.plugin_view.as_mut() {
                     state.prev_tab();
                 }
                 None
             }
 
             (KeyCode::Char(ch @ '1'..='9'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                if let Some(state) = self.plugin_view.as_mut() {
                     state.select_tab(usize::from((ch as u8) - b'1'));
                 }
                 None
             }
 
             (KeyCode::Char('t' | 'f' | ']'), KeyModifiers::NONE) => {
-                let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() else {
-                    return None;
-                };
+                let state = self.plugin_view.as_ref()?;
                 state.cycle_filter_action(true)
             }
 
             (KeyCode::Char('['), KeyModifiers::NONE) => {
-                let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() else {
-                    return None;
-                };
+                let state = self.plugin_view.as_ref()?;
                 state.cycle_filter_action(false)
             }
 
             (KeyCode::Char('c' | 'y'), KeyModifiers::NONE) => {
-                let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() else {
-                    return None;
-                };
+                let state = self.plugin_view.as_ref()?;
                 state.copy_action()
             }
 
             (KeyCode::Char('r'), KeyModifiers::NONE) => {
-                let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() else {
-                    return None;
-                };
+                let state = self.plugin_view.as_ref()?;
                 Some(state.refresh_action())
             }
 
             _ => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() {
+                if let Some(state) = self.plugin_view.as_ref() {
                     _ = state.scroll.handle_scroll_key(key);
                 }
                 None

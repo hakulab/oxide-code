@@ -801,7 +801,7 @@ Response:
 [plugin-manifest]: protocol.md#initialize
 [plugin-ui-render-context]: ui.md#shared-render-context
 [plugin-ui-tooldisplay]: ui.md#semantic-tool-display-blocks
-[plugin-ui-views]: ui.md#fullscreen-plugin-view-shell
+[plugin-ui-views]: ui.md#plugin-view-shell
 [Project Trust]: ../core/trust.md
 [prompt-sections]: #promptsections
 [prompt-suggest]: #promptsuggest

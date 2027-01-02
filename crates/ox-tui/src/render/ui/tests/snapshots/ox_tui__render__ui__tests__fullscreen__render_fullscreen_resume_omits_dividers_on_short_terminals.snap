@@ -2,8 +2,8 @@
 source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot(&app, 110, 5)"
 ---
-⌕  Search sessions by title, id, model, or path...                              Current Folder   Active  (1/1)
-──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
-›  Short Viewport                                 │ Short Viewport  (s-short)
-──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ · Tab scope · Shift+Tab filter · Enter resume · Ctrl+F fork · Ctrl+D delete · Ctrl+A archive · Esc close
+Type a prompt below and press Enter to begin (/help for commands).   │╭ Sessions ───────────────────────── × ╮
+                                                                     ││ ⌕  Search...   Current Folder  (1/1) │
+                                                                     ││ ›  Short Viewport                    │
+                                                                     ││ ↑/↓ · Enter resume · Esc close       │
+───────────────────────────────────────────────────────────── MANUAL │╰──────────────────────────────────────╯

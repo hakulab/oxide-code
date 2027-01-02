@@ -473,6 +473,7 @@ fn busy_guards_reject_mutating_slash_commands() {
         app.set_input(cmd.into());
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None, "{cmd}");
         assert!(app.fullscreen().is_none(), "{cmd}");
+        assert!(!app.is_resume_picker_open(), "{cmd}");
         assert_eq!(
             app.entries().len(),
             entry_count,

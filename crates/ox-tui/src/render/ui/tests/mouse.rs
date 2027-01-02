@@ -453,7 +453,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
 
 #[test]
 fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
-    let cases = [("wide", 120u16, 20u16), ("narrow", 80u16, 20u16)];
+    let cases = [("wide", 120u16, 30u16), ("narrow", 80u16, 30u16)];
     let base = Instant::now();
 
     for (label, width, height) in cases {
@@ -512,7 +512,10 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
             Some(AppAction::SwitchSession(row2_id)),
             "{label}: double-click within 400ms must switch session"
         );
-        assert!(app.fullscreen().is_none(), "{label}: closes fullscreen");
+        assert!(
+            !app.is_resume_picker_open(),
+            "{label}: closes docked sessions pane"
+        );
 
         let third_click = app.click_at(
             left_click(row2_col, row2_row),
@@ -584,7 +587,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
 fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm() {
     let store = make_resume_store();
     let mut app = open_resume_app(Arc::clone(&store));
-    let buf = render_buffer(&app, 120, 18);
+    let buf = render_buffer(&app, 120, 30);
     let (scope_col, scope_row) = find_text(&buf, " Current Folder ");
 
     assert_eq!(app.click(left_click(scope_col, scope_row)), None);
@@ -592,16 +595,16 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     assert!(state.all_projects);
     assert_eq!(state.filtered_sessions().len(), 4);
 
-    let buf = render_buffer(&app, 120, 18);
+    let buf = render_buffer(&app, 120, 30);
     let (all_col, all_row) = find_text(&buf, " All Projects ");
     assert_eq!(app.click(left_click(all_col, all_row)), None);
     assert!(!resume_state(&app).all_projects);
 
-    let buf = render_buffer(&app, 120, 18);
+    let buf = render_buffer(&app, 120, 30);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
     assert_eq!(app.click(left_click(beta_col, beta_row)), None);
 
-    let buf = render_buffer(&app, 120, 18);
+    let buf = render_buffer(&app, 120, 30);
     let (del_col, del_row) = find_text(&buf, "Ctrl+D delete");
     assert_eq!(app.click(left_click(del_col, del_row)), None);
     assert_eq!(
@@ -652,7 +655,7 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     let buf = render_buffer(&app, 120, 18);
     let (close_col, close_row) = find_text(&buf, "Esc close");
     assert_eq!(app.click(left_click(close_col, close_row)), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
 }
 
 #[test]
@@ -660,11 +663,11 @@ fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
     let store = make_resume_store();
     let mut app = open_resume_app(Arc::clone(&store));
 
-    let buf = render_buffer(&app, 140, 18);
+    let buf = render_buffer(&app, 140, 30);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
     assert_eq!(app.click(left_click(beta_col, beta_row)), None);
 
-    let buf = render_buffer(&app, 140, 18);
+    let buf = render_buffer(&app, 140, 30);
     let (archive_col, archive_row) = find_text(&buf, "Ctrl+A archive");
     assert_eq!(app.click(left_click(archive_col, archive_row)), None);
     assert!(
@@ -678,7 +681,7 @@ fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
             .is_some()
     );
 
-    let buf = render_buffer(&app, 140, 18);
+    let buf = render_buffer(&app, 140, 30);
     let (badge_col, badge_row) = find_text(&buf, " Active ");
     assert_eq!(app.click(left_click(badge_col, badge_row)), None);
     assert_eq!(
@@ -686,7 +689,7 @@ fn resume_picker_archive_badge_and_footer_action_toggle_archived_state() {
         ox_core::session::SessionArchiveFilter::Archived
     );
 
-    let buf = render_buffer(&app, 140, 18);
+    let buf = render_buffer(&app, 140, 30);
     let (unarchive_col, unarchive_row) = find_text(&buf, "Ctrl+A unarchive");
     assert_eq!(app.click(left_click(unarchive_col, unarchive_row)), None);
     assert!(
@@ -715,8 +718,7 @@ fn resume_picker_filter_chips_right_align_style_overrides_and_fallback_without_b
     let buf = render_buffer(&app, 120, 18);
     let (scope_col, scope_row) = find_text(&buf, " Current Folder ");
     let (archive_col, archive_row) = find_text(&buf, " Active ");
-    assert_eq!(scope_row, 0);
-    assert_eq!(archive_row, 0);
+    assert_eq!(scope_row, archive_row);
     assert_eq!(
         buf[(scope_col, scope_row)].bg,
         expected_bg,
@@ -732,9 +734,10 @@ fn resume_picker_filter_chips_right_align_style_overrides_and_fallback_without_b
         app.theme().chrome.muted.fg.unwrap_or_default(),
         "default scope chip should use muted foreground"
     );
-    let search_row = row_text(&buf, 0);
+    let search_row = row_text(&buf, scope_row);
+    let inner_search = search_row.trim_end_matches('│').trim_end();
     assert!(
-        search_row.ends_with(" Current Folder   Active  (3/4)"),
+        inner_search.ends_with(" Current Folder   Active  (3/4)"),
         "chips and count should be right-aligned on search bar: {search_row:?}"
     );
 
@@ -763,13 +766,14 @@ fn resume_picker_filter_chips_right_align_style_overrides_and_fallback_without_b
     // VS16 emoji queries do not underflow search-bar padding and keep right-aligned chips intact.
     let mut emoji_app = open_resume_app(store);
     type_text(&mut emoji_app, &"⚠️❤️".repeat(25));
-    for width in [120u16, 80, 50, 40, 20] {
+    for width in [120u16, 80, 54, 40, 20] {
         let buf = render_buffer(&emoji_app, width, 16);
-        let row0 = row_text(&buf, 0);
-        if width >= 50 {
+        let row1 = row_text(&buf, 1);
+        let inner = row1.trim_end_matches('│').trim_end();
+        if width >= 54 {
             assert!(
-                row0.ends_with(" Current Folder   Active  (0/4)"),
-                "width {width} should keep right-aligned chips for VS16 query: {row0:?}"
+                inner.ends_with(" Current Folder   Active  (0/4)"),
+                "width {width} should keep right-aligned chips for VS16 query: {row1:?}"
             );
         }
     }
@@ -824,13 +828,13 @@ fn resume_picker_chevron_click_toggles_expand_and_collapse() {
         .unwrap();
     let mut app = open_resume_app(store);
 
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (chevron_col, chevron_row) = find_text(&buf, "▸");
 
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
     assert!(resume_state(&app).expanded_sessions.contains("s-third"));
 
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (chevron_col, chevron_row) = find_text(&buf, "▾");
 
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
@@ -847,16 +851,16 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
         .unwrap();
     let mut app = open_resume_app(Arc::clone(&store));
 
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (chevron_col, chevron_row) = find_text(&buf, "▸");
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
 
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (epoch_col, epoch_row) = find_text(&buf, "Epoch 1");
     let base = Instant::now();
     assert_eq!(app.click_at(left_click(epoch_col, epoch_row), base), None);
 
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (fork_col, fork_row) = find_text(&buf, "Enter/Ctrl+F fork");
     let footer_fork = app.click_at(
         left_click(fork_col, fork_row),
@@ -868,14 +872,14 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
         title: Some("Gamma Session (epoch 1)".into()),
     };
     assert_eq!(footer_fork, Some(expected.clone()));
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
 
     let mut app = open_resume_app(store);
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (chevron_col, chevron_row) = find_text(&buf, "▸");
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
 
-    let buf = render_buffer(&app, 120, 20);
+    let buf = render_buffer(&app, 120, 30);
     let (epoch_col, epoch_row) = find_text(&buf, "Epoch 1");
     assert_eq!(app.click_at(left_click(epoch_col, epoch_row), base), None);
     let dbl_action = app.click_at(
@@ -883,7 +887,7 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
         base + Duration::from_millis(200),
     );
     assert_eq!(dbl_action, Some(expected));
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_resume_picker_open());
 }
 
 #[test]
@@ -1333,7 +1337,7 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
         "clicking /diff should dispatch RefreshDiff, got {diff_action:?}"
     );
 
-    // Clicking /resume opens the fullscreen resume picker.
+    // Clicking /resume opens the docked Sessions picker.
     let (mut resume_app, _store) =
         test_app_with_sessions([SessionSeed::new("s-1").working_dir("/repo/ox")]);
     resume_app = resume_app
@@ -1344,10 +1348,9 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     let buf = render_buffer(&resume_app, 80, 14);
     let (resume_col, _) = find_text(&buf, "repo");
     assert_eq!(resume_app.click(left_click(resume_col, status_row)), None);
-    let resume_fullscreen = resume_app.fullscreen();
     assert!(
-        matches!(resume_fullscreen, Some(FullscreenMode::Resume(_))),
-        "clicking /resume should open FullscreenMode::Resume, got {resume_fullscreen:?}"
+        resume_app.is_resume_picker_open(),
+        "clicking /resume should open docked Sessions pane"
     );
 }
 
@@ -1741,7 +1744,7 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
     assert_eq!(app.click(left_click(preview_col, preview_row)), None);
     assert_eq!(resume_state(&app).show_preview, !was_preview);
 
-    let buf2 = render_buffer(&app, 126, 24);
+    let buf2 = render_buffer(&app, 134, 24);
     let (rename_col, rename_row) = find_text(&buf2, "Ctrl+R rename");
     assert_eq!(app.click(left_click(rename_col, rename_row)), None);
     assert!(resume_state(&app).renaming.is_some());
@@ -3245,21 +3248,25 @@ fn make_resume_store() -> Arc<Mutex<SessionStore>> {
 }
 
 fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
+    let mut cfg = TuiConfig {
+        show_welcome: false,
+        ..TuiConfig::default()
+    };
+    cfg.layout.panes.sessions = crate::app::DockSlot::Bottom;
+    cfg.layout.docks.bottom.ratio = 0.50;
     let mut app = test_app()
+        .with_tui_config(cfg)
         .with_cwd("/work/proj-a")
         .with_session_id("s-third")
         .with_session_store(store);
     type_text(&mut app, "/resume");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
+    assert!(app.is_resume_picker_open());
     app
 }
 
 fn resume_state(app: &App) -> &ResumeState {
-    match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state,
-        _ => panic!("expected resume fullscreen"),
-    }
+    app.resume().expect("expected open resume picker")
 }
 
 fn make_rewind_app() -> App {

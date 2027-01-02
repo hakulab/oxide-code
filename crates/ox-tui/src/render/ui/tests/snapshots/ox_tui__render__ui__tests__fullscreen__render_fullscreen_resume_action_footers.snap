@@ -3,55 +3,55 @@ source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot_matrix([(\"rename_footer\", rename_footer),\n(\"delete_footer\", delete_footer),\n(\"active_delete_notice\", active_delete_notice),])"
 ---
 === rename_footer ===
-? s-empty                                                            [Current Folder] [Active] (1/3)
----------------------------------------------+------------------------------------------------------
-> Empty Session                              | Empty Session  (s-empty)
-  now | 0 msgs                               |
-                                             | No messages in this session yet.
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
----------------------------------------------+------------------------------------------------------
-Rename: Empty Session_  (Enter save | Esc cancel)
+ oxide-code v0.4.2 | test-model | sandbox off                  |+ Sessions --------------------- x +
+ 0 plugins | 0 skills                                          || ? empty   [Current Folder] (1/3) |
+                                                               || -------------------------------- |
+ /help commands | /resume sessions | /model switch             || > Empty Session                  |
+                                                               ||   now | 0 msgs                   |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+------------------------------------------------------- MANUAL || -------------------------------- |
+> Ask anything... (/help)                                      || Rename: Empty Session_           |
+---------------------------------------------------------------|+----------------------------------+
 
 === delete_footer ===
-? s-empty                                                            [Current Folder] [Active] (1/3)
----------------------------------------------+------------------------------------------------------
-> Empty Session                              | Empty Session  (s-empty)
-  now | 0 msgs                               |
-                                             | No messages in this session yet.
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
----------------------------------------------+------------------------------------------------------
-Delete session s-empty? [y/N]
+ oxide-code v0.4.2 | test-model | sandbox off                  |+ Sessions --------------------- x +
+ 0 plugins | 0 skills                                          || ? empty   [Current Folder] (1/3) |
+                                                               || -------------------------------- |
+ /help commands | /resume sessions | /model switch             || > Empty Session                  |
+                                                               ||   now | 0 msgs                   |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+------------------------------------------------------- MANUAL || -------------------------------- |
+> Ask anything... (/help)                                      || Delete session s-empty? [y/N]    |
+---------------------------------------------------------------|+----------------------------------+
 
 === active_delete_notice ===
-? s-active                                                           [Current Folder] [Active] (1/3)
----------------------------------------------+------------------------------------------------------
-> (untitled) [current]                       | (untitled)  (s-active)
-  now | 1 msg | 1 branch                     |
-                                             | > only one
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
----------------------------------------------+------------------------------------------------------
-! Cannot delete the active session.
+ oxide-code v0.4.2 | test-model | sandbox off                  |+ Sessions --------------------- x +
+ 0 plugins | 0 skills                                          || ? ctive   [Current Folder] (1/3) |
+                                                               || -------------------------------- |
+ /help commands | /resume sessions | /model switch             || > (untitled) [current]           |
+                                                               ||   now | 1 msg | 1 branch         |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+                                                               ||                                  |
+------------------------------------------------------- MANUAL || -------------------------------- |
+> Ask anything... (/help)                                      || ! Cannot delete the active se... |
+---------------------------------------------------------------|+----------------------------------+
