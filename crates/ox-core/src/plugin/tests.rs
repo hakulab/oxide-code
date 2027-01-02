@@ -373,6 +373,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         description: "Old".into(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let client = ScriptedPlugin::new(manifest)
         .on_request("command/list", |_| {
@@ -427,6 +428,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         mode: PluginCommandOutputMode::Prompt,
         view: None,
         manifest: None,
+        context_tags: Vec::new(),
     };
     for trusted in [None, Some(false), Some(true)] {
         let output = client
@@ -587,6 +589,7 @@ async fn list_commands_falls_back_on_method_not_found_and_propagates_other_rpc_e
         description: "Say hello".into(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let fallback_client = ScriptedPlugin::new(static_manifest.clone())
         .connect()
@@ -633,14 +636,16 @@ async fn prompt_sections_returns_dynamic_rpc_sections() {
     let params = PromptSectionsParams {
         cwd: Some(PathBuf::from("/workspace/demo")),
         trusted: Some(true),
+        pinned_context: Vec::new(),
     };
 
-    let sections = client.prompt_sections(&params).await.unwrap();
+    let result = client.prompt_sections(&params).await.unwrap();
 
     assert_eq!(
-        sections,
+        result.sections,
         vec![PromptSection::new("plugin_dynamic", "Dynamic body.")]
     );
+    assert_eq!(result.context_tags, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -654,14 +659,15 @@ async fn prompt_sections_falls_back_on_method_not_found_and_propagates_other_rpc
         .await
         .unwrap();
 
-    let sections = fallback_client
+    let result = fallback_client
         .prompt_sections(&PromptSectionsParams::default())
         .await
         .unwrap();
     assert_eq!(
-        sections,
+        result.sections,
         vec![PromptSection::new("plugin_static", "Static body.")]
     );
+    assert_eq!(result.context_tags, Vec::<String>::new());
 
     let failing_client = ScriptedPlugin::new(test_manifest("err"))
         .on_request("prompt/sections", |_| {
@@ -700,6 +706,7 @@ async fn refresh_dynamic_prompt_sections_returns_sections_when_enabled() {
     let params = PromptSectionsParams {
         cwd: Some(PathBuf::from("/workspace/demo")),
         trusted: Some(true),
+        pinned_context: Vec::new(),
     };
 
     let sections = client.refresh_dynamic_prompt_sections(&params).await;
@@ -3319,6 +3326,7 @@ async fn plugin_client_and_plugin_tool_propagate_file_changes() {
                         is_error: false,
                         display: None,
                         file_changes: vec![reply_snapshot.clone()],
+                        context_tags: Vec::new(),
                     })
                     .expect("serialize tool result"),
                 )

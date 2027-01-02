@@ -2910,6 +2910,7 @@ async fn spawn_stats_view_plugin_with_hooks(
         description: "Show usage stats".to_owned(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let manifest_init = manifest.clone();
     let plugin = Arc::new(

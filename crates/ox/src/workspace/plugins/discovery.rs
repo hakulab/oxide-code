@@ -58,6 +58,13 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_startup_timeout_ms: None,
     },
     OfficialPluginSpec {
+        name: "skills",
+        binary: "ox-plugin-skills",
+        policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
+        default_startup_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "stats",
         binary: "ox-plugin-stats",
         policy: AutoEnablePolicy::Always,
@@ -489,6 +496,64 @@ pub(in crate::workspace) fn inject_tools_sandbox_config(
             obj.insert("sandbox".to_owned(), spec_value.clone());
             if let Some(bin_val) = &bin_value {
                 obj.insert("ox_bin".to_owned(), bin_val.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct SkillsConfigInjection<'a> {
+    pub(crate) workdir: &'a Path,
+    pub(crate) trust: TrustDecision,
+    pub(crate) user_skills_dir: Option<&'a Path>,
+    pub(crate) package_skill_dirs: &'a [PathBuf],
+    pub(crate) include_global_roots: Option<bool>,
+    pub(crate) inline_trigger: Option<&'a str>,
+}
+
+pub(crate) fn inject_skills_config(
+    plugins: &mut [PluginConfig],
+    inputs: &SkillsConfigInjection<'_>,
+) -> Result<()> {
+    let cwd_value =
+        serde_json::to_value(inputs.workdir).context("failed to serialize skills cwd")?;
+    let user_dir_value = inputs
+        .user_skills_dir
+        .map(|dir| serde_json::to_value(dir).context("failed to serialize user_skills_dir"))
+        .transpose()?;
+    let pkg_dirs_value = serde_json::to_value(inputs.package_skill_dirs)
+        .context("failed to serialize package_skill_dirs")?;
+
+    for plugin in plugins.iter_mut() {
+        if plugin.name != "skills" {
+            continue;
+        }
+        if !plugin.config.is_object() {
+            plugin.config = Value::Object(serde_json::Map::new());
+        }
+        if let Some(obj) = plugin.config.as_object_mut() {
+            obj.insert("cwd".to_owned(), cwd_value.clone());
+            obj.insert(
+                "trusted".to_owned(),
+                Value::Bool(inputs.trust == TrustDecision::Allowed),
+            );
+            if let Some(user_dir) = &user_dir_value {
+                obj.insert("user_skills_dir".to_owned(), user_dir.clone());
+            }
+            obj.insert("package_skill_dirs".to_owned(), pkg_dirs_value.clone());
+            if let Some(include_global) = inputs.include_global_roots {
+                obj.insert(
+                    "include_global_roots".to_owned(),
+                    Value::Bool(include_global),
+                );
+            }
+            if let Some(trigger) = inputs.inline_trigger
+                && !obj.contains_key("inline_trigger")
+            {
+                obj.insert(
+                    "inline_trigger".to_owned(),
+                    Value::String(trigger.to_owned()),
+                );
             }
         }
     }

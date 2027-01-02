@@ -27,6 +27,9 @@ pub(super) enum ExecutedOutcome {
     Allow {
         system_message: Option<String>,
         updated_input: Option<Value>,
+        context_tags: Vec<String>,
+        preserved_context: Option<String>,
+        preserved_context_tags: Vec<String>,
     },
     Block {
         reason: String,
@@ -140,6 +143,9 @@ fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
             outcome: ExecutedOutcome::Allow {
                 system_message: None,
                 updated_input: None,
+                context_tags: Vec::new(),
+                preserved_context: None,
+                preserved_context_tags: Vec::new(),
             },
             permission: None,
             exit_code: Some(0),
@@ -158,7 +164,14 @@ fn executed_hook_from_fields(
     hook_specific_output: Option<HookSpecificOutput>,
     exit_code: Option<i32>,
 ) -> ExecutedHook {
-    let (additional_context, updated_input, permission) = match hook_specific_output {
+    let (
+        additional_context,
+        updated_input,
+        permission,
+        context_tags,
+        preserved_context,
+        preserved_context_tags,
+    ) = match hook_specific_output {
         Some(specific) => {
             let permission = specific
                 .permission_decision
@@ -170,10 +183,13 @@ fn executed_hook_from_fields(
                 specific.additional_context,
                 specific.updated_input,
                 permission,
+                specific.context_tags,
+                specific.preserved_context,
+                specific.preserved_context_tags,
             )
         }
 
-        None => (None, None, None),
+        None => (None, None, None, Vec::new(), None, Vec::new()),
     };
 
     let system_message = match (envelope_system_message, additional_context) {
@@ -187,6 +203,9 @@ fn executed_hook_from_fields(
         outcome: ExecutedOutcome::Allow {
             system_message,
             updated_input,
+            context_tags,
+            preserved_context,
+            preserved_context_tags,
         },
         permission,
         exit_code,

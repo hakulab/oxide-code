@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -12,7 +11,6 @@ use ox_core::agent::{AgentEvent, AgentStopReason, SessionMode};
 use ox_core::client::{ReasoningEffort, StopReason, Usage};
 use ox_core::message::Message;
 use ox_core::session::{SessionRecord, SessionStore, SessionSummary};
-use ox_core::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
 use ox_daemon::DaemonSessionInfo;
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
@@ -21,8 +19,9 @@ use ox_plugin_stats::{
 use ox_plugin_statusline::git::GitInfo;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::preview_support::{
-    ActiveTrigger, CachedPluginView, CommandId, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
-    HintContext, Overlay, TriggerCandidate, render, render_statusline,
+    ActiveTrigger, CachedPluginView, CommandId, DaemonCommandSpec, DiffFile, DiffFileStatus,
+    DiffScope, DiffSnapshot, HintContext, Overlay, PluginCommandTarget, TriggerCandidate, render,
+    render_statusline,
 };
 use ox_tui::{App, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config};
 use ox_tui_svg::{CanvasPalette, InputOverlay, SvgOptions, render_buffer_to_svg};
@@ -1080,19 +1079,21 @@ fn build_trigger_completion_svg() -> String {
 }
 
 fn build_welcome_svg() -> String {
-    let mut registry = SkillRegistry::new();
-    for name in ["benchmarks", "code-layout", "rust", "tui-previews"] {
-        _ = registry.register(Skill {
-            name: name.to_owned(),
-            description: format!("{name} skill"),
-            path: PathBuf::from(format!(".agents/skills/{name}/SKILL.md")),
-            activation: SkillActivation::OnDemand,
-            user_invocable: true,
-            on_files: Vec::new(),
-            on_tools: Vec::new(),
-            on_match: SkillMatchMode::Any,
-        });
-    }
+    let preview_skills: Vec<DaemonCommandSpec> =
+        ["benchmarks", "code-layout", "rust", "tui-previews"]
+            .into_iter()
+            .map(|name| DaemonCommandSpec {
+                name: format!("skills:{name}"),
+                description: format!("{name} skill"),
+                usage: None,
+                requires_args: false,
+                plugin_target: Some(PluginCommandTarget {
+                    plugin: "skills".to_owned(),
+                    command: name.to_owned(),
+                }),
+                inline_trigger: Some("$".to_owned()),
+            })
+            .collect();
     let recent: Vec<SessionRecord> = preview_resume_summaries(PREVIEW_RESUME_NOW_MS)
         .into_iter()
         .map(|s| SessionRecord {
@@ -1111,8 +1112,8 @@ fn build_welcome_svg() -> String {
     let mut app = base_app(mocha_theme(), false)
         .with_provider("google")
         .with_sandbox_enabled(true)
-        .with_skills(&Arc::new(registry))
         .with_recent_sessions(recent);
+    app.set_daemon_commands(preview_skills);
     app.set_wall_clock_ms_override(Some(PREVIEW_RESUME_NOW_MS));
     app.set_plugin_count_override(Some(3));
 

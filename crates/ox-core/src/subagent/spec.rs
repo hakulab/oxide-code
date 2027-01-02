@@ -19,8 +19,6 @@ use crate::session::SessionRecord;
 #[cfg(doc)]
 use crate::session::SessionStore;
 #[cfg(doc)]
-use crate::skills::SkillRegistry;
-#[cfg(doc)]
 use crate::tools::ToolContext;
 
 /// Default maximum nesting depth for subagent delegation.
@@ -100,8 +98,8 @@ pub struct SpawnSpec {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional system instruction override.
     pub system_prompt: Option<String>,
-    /// Skill names pinned at session start from the spawner's [`SkillRegistry`].
-    pub pinned_skills: Vec<String>,
+    /// Pinned context identifiers preloaded at session start (for example profile skill names).
+    pub pinned_context: Vec<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
     pub allowed_tools: Option<Vec<String>>,
     /// Keeps only tools declaring [`ToolSpec::read_only`] as `true` before `allowed_tools` is
@@ -139,7 +137,7 @@ impl SpawnSpec {
             model: None,
             reasoning_effort: None,
             system_prompt: None,
-            pinned_skills: Vec::new(),
+            pinned_context: Vec::new(),
             allowed_tools: None,
             read_only: false,
             fire_hooks: true,

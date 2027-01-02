@@ -20,7 +20,6 @@ pub mod plugin;
 pub mod prompt;
 pub mod retry;
 pub mod session;
-pub mod skills;
 pub mod sqlite;
 pub mod subagent;
 #[cfg(any(test, feature = "test-support"))]

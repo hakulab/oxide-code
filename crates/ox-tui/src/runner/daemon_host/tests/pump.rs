@@ -2818,7 +2818,7 @@ async fn pump_steering_queue_recall_promote_and_observer_guards() {
         content: vec![ContentBlock::Text {
             text: "go".to_owned(),
         }],
-        loaded_skills: Vec::new(),
+        context_tags: Vec::new(),
         display_content: None,
     };
     _ = handle_app_action(&mut ctx, submit).await.expect("submit");

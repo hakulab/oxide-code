@@ -41,7 +41,6 @@ use ox_core::permissions::{
     AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode, SessionPermissionCache,
 };
 use ox_core::session::{SessionArchiveFilter, SessionRecord, SessionStore};
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
 use ox_protocol::tui::TranscriptViewMode;
 use ratatui::buffer::Buffer;
@@ -587,7 +586,11 @@ impl App {
 
     #[must_use]
     pub fn skill_count(&self) -> usize {
-        self.env.skills.as_deref().map_or(0, SkillRegistry::len)
+        self.commands
+            .specs()
+            .into_iter()
+            .filter(|spec| spec.inline_trigger.is_some())
+            .count()
     }
 
     /// Overrides the plugin count displayed in the welcome screen when the TUI client does not
@@ -947,7 +950,8 @@ impl App {
         self.root_busy.store(busy, Ordering::Release);
     }
 
-    pub(crate) fn set_daemon_commands(&mut self, commands: Vec<DaemonCommandSpec>) {
+    #[doc(hidden)]
+    pub fn set_daemon_commands(&mut self, commands: Vec<DaemonCommandSpec>) {
         _ = self.commands.replace_daemon_commands(commands);
     }
 
@@ -994,15 +998,6 @@ impl App {
 
     pub(crate) fn take_peer_handle(&mut self) -> Option<PeerSessionHandle> {
         self.peer_handle.take().map(|handle| *handle)
-    }
-
-    #[must_use]
-    pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
-        if !self.is_daemon_mode() {
-            self.commands.register_skills(skills);
-        }
-        self.env.skills = Some(Arc::clone(skills));
-        self
     }
 
     #[must_use]

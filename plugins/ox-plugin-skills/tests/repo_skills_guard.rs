@@ -1,9 +1,9 @@
-//! Guard verifying that repository and bundled skills parse cleanly.
+//! Guards verifying that repository and bundled skills parse cleanly.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use ox_plugin_skills::{SKILL_FILENAME, SkillActivation, SkillRegistry};
 
 #[test]
 fn repo_skills_parse_cleanly() {
@@ -18,6 +18,40 @@ fn bundled_skills_parse_cleanly() {
             .join("default")
             .join("skills"),
     );
+}
+
+#[test]
+fn official_default_package_skills_are_discovered() {
+    let skills_root = workspace_root()
+        .join("packages")
+        .join("default")
+        .join("skills");
+    let discovery = SkillRegistry::discover_with_diagnostics(&[skills_root]);
+
+    assert!(
+        discovery.diagnostics.is_empty(),
+        "unexpected skill discovery diagnostics: {:?}",
+        discovery.diagnostics
+    );
+
+    let expected = [("feedback", true), ("goal", false)];
+    assert_eq!(
+        discovery.registry.len(),
+        expected.len(),
+        "unexpected bundled skill count in packages/default/skills"
+    );
+
+    for (name, expected_user_invocable) in expected {
+        let skill = discovery
+            .registry
+            .get(name)
+            .unwrap_or_else(|| panic!("expected bundled skill `{name}` to be discovered"));
+        assert_eq!(skill.activation, SkillActivation::OnDemand);
+        assert_eq!(
+            skill.user_invocable, expected_user_invocable,
+            "unexpected user_invocable value for bundled skill `{name}`"
+        );
+    }
 }
 
 fn assert_skills_dir_parses_cleanly(skills_root: &Path) {
@@ -68,6 +102,6 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .expect("crates/ox-core must live two levels below workspace root")
+        .expect("plugins/ox-plugin-skills must live two levels below workspace root")
         .to_path_buf()
 }

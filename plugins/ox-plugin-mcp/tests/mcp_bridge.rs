@@ -107,7 +107,7 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
         .prompt_sections(&PromptSectionsParams::default())
         .await
         .expect("query prompt/sections");
-    assert_eq!(rpc_sections, *manifest_sections);
+    assert_eq!(rpc_sections.sections, *manifest_sections);
 
     let output = client
         .call_tool(

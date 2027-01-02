@@ -1358,6 +1358,7 @@ fn check_hooks_deduplicates_subscriptions_and_reports_source_on_error_and_classi
                     stage: None,
                 },
             ],
+            services: Vec::new(),
             status: PluginProbeStatus::Ready,
         },
         PluginProbeResult {
@@ -1365,6 +1366,7 @@ fn check_hooks_deduplicates_subscriptions_and_reports_source_on_error_and_classi
             manifest_name: None,
             permission_classifier: false,
             hooks: Vec::new(),
+            services: Vec::new(),
             status: PluginProbeStatus::Failed("spawn failed".to_owned()),
         },
     ];
@@ -1426,6 +1428,7 @@ fn check_hooks_ignores_permission_request_plugin_without_classifier_capability()
                 on_error: HookErrorPolicy::Allow,
                 stage: None,
             }],
+            services: Vec::new(),
             status: PluginProbeStatus::Ready,
         }],
         dir.path(),
@@ -2035,6 +2038,7 @@ fn sample_guard_probe() -> PluginProbeResult {
                 stage: None,
             },
         ],
+        services: Vec::new(),
         status: PluginProbeStatus::Ready,
     }
 }

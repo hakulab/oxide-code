@@ -2291,6 +2291,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-skills"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "globset",
+ "indoc",
+ "ox-jsonrpc",
+ "ox-protocol",
+ "ox-sys",
+ "saphyr",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.31",
+ "tokio",
+ "tracing",
+ "unicode-general-category",
+ "unicode-width",
+]
+
+[[package]]
 name = "ox-plugin-stats"
 version = "0.4.2"
 dependencies = [

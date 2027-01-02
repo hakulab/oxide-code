@@ -450,6 +450,7 @@ mod tests {
                 description: "Show stats".into(),
                 default_keybinding: None,
                 arguments: Vec::new(),
+                inline_trigger: None,
             }],
             hooks: vec![PluginHookSubscription {
                 event: HookEvent::PreToolUse,

@@ -1,5 +1,6 @@
 //! Session and turn lifecycle hook helpers for [`Agent`](super::Agent).
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use ox_sys::sync::lock_unpoisoned;
@@ -42,6 +43,7 @@ pub(super) struct SessionStartOutcome {
 pub(super) async fn run_session_start_hooks(
     ctx: &RunContext,
     messages: &mut [Message],
+    active_context_tags: &mut HashSet<String>,
     prompt_origin: SteeringOrigin,
     external_cancel: Option<&CancellationToken>,
 ) -> SessionStartOutcome {
@@ -104,7 +106,7 @@ pub(super) async fn run_session_start_hooks(
                     session_start_context,
                 };
             }
-            outcome = run_user_prompt_submit_hook(ctx, user_msg) => outcome,
+            outcome = run_user_prompt_submit_hook(ctx, user_msg, active_context_tags) => outcome,
         };
         if let UserPromptHookOutcome::Block { reason } = outcome {
             run_session_end_hook(ctx).await;
@@ -133,37 +135,53 @@ pub(super) async fn run_session_start_hooks(
 pub(super) async fn run_user_prompt_submit_hook(
     ctx: &RunContext,
     user_msg: &mut Message,
+    active_context_tags: &mut HashSet<String>,
 ) -> UserPromptHookOutcome {
     if !ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit) {
         return UserPromptHookOutcome::Allow;
     }
 
     let prompt = message_text(user_msg).unwrap_or_default();
+    let mut sorted_tags: Vec<String> = active_context_tags.iter().cloned().collect();
+    sorted_tags.sort();
     match ctx
         .runtime
         .hooks
         .run(
             &HookInput::user_prompt_submit(&ctx.runtime.tool_ctx.cwd, prompt)
                 .with_trusted(ctx.runtime.tool_ctx.trusted)
-                .with_session_id(ctx.session_id()),
+                .with_session_id(ctx.session_id())
+                .with_active_context_tags(sorted_tags),
         )
         .await
     {
         HookOutcome::Block { reason } => UserPromptHookOutcome::Block { reason },
 
         HookOutcome::Allow {
-            system_message: Some(msg),
+            system_message,
+            context_tags,
             ..
         } => {
-            user_msg.content.push(ContentBlock::Text { text: msg });
+            if let Some(msg) = system_message {
+                if !context_tags.is_empty() && user_msg.display.is_none() {
+                    user_msg.display = Some(Box::new(MessageDisplay::UserPrompt {
+                        content: user_msg.content.clone(),
+                    }));
+                }
+                user_msg.content.push(ContentBlock::Text { text: msg });
+            }
+            for tag in context_tags {
+                if !tag.is_empty() {
+                    active_context_tags.insert(tag.clone());
+                    if !user_msg.context_tags.contains(&tag) {
+                        user_msg.context_tags.push(tag);
+                    }
+                }
+            }
             UserPromptHookOutcome::Allow
         }
 
-        HookOutcome::Allow {
-            system_message: None,
-            ..
-        }
-        | HookOutcome::Error { .. } => UserPromptHookOutcome::Allow,
+        HookOutcome::Error { .. } => UserPromptHookOutcome::Allow,
     }
 }
 
@@ -198,6 +216,9 @@ pub(super) async fn run_stop_hook(
         return HookOutcome::Allow {
             system_message: None,
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         };
     }
 

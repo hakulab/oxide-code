@@ -26,7 +26,6 @@ use ox_core::session::{
     ConflictPolicy, FileRestoreOutcome, FileRestoreReport, RewindTarget, SessionError,
     SessionStore, is_user_turn, with_session_store,
 };
-use ox_core::skills::format_skill_prompt;
 use ox_core::subagent::{AgentSpawner, SpawnSpec};
 use ox_jsonrpc::RpcError;
 use ox_protocol::session::{
@@ -128,10 +127,7 @@ impl SessionWorker {
         }
     }
 
-    async fn parse_or_queue_prompt(
-        &mut self,
-        mut queued: QueuedPrompt,
-    ) -> Option<ParsedPromptAction> {
+    async fn parse_or_queue_prompt(&mut self, queued: QueuedPrompt) -> Option<ParsedPromptAction> {
         let parsed = leading_prompt_text(&queued.user_message)
             .and_then(|text| parse_headless_command(&self.command_catalog, text));
         let Some(parsed) = parsed else {
@@ -182,29 +178,7 @@ impl SessionWorker {
                     None
                 }
 
-                HeadlessCommandAction::Skill { name, args } => {
-                    match self.session.agent().skills().load_body(&name) {
-                        Ok(body) => {
-                            replace_leading_text(
-                                &mut queued.user_message,
-                                format_skill_prompt(&name, &body, &args),
-                            );
-                            if !queued.user_message.loaded_skills.contains(&name) {
-                                queued.user_message.loaded_skills.push(name);
-                            }
-                            self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                        }
-                        Err(err) => {
-                            let msg = format!("Failed to load skill `{name}`: {err}");
-                            _ = self
-                                .finish_command_reply(&queued.reply_to, queued.id, &msg)
-                                .await;
-                        }
-                    }
-                    None
-                }
-
-                _ => unreachable!("only Compact and Skill are queued actions"),
+                _ => unreachable!("only Compact is a queued action"),
             },
         }
     }
@@ -459,7 +433,6 @@ impl SessionWorker {
 
             HeadlessCommandAction::Compact { .. }
             | HeadlessCommandAction::Doctor
-            | HeadlessCommandAction::Skill { .. }
             | HeadlessCommandAction::Plugin { .. } => {
                 unreachable!(
                     "non-immediate or async actions are routed before execute_immediate_command"
@@ -530,6 +503,11 @@ impl SessionWorker {
 
                     PluginCommandOutputMode::Prompt => {
                         replace_leading_text(&mut queued.user_message, output.content);
+                        for tag in output.context_tags {
+                            if !queued.user_message.context_tags.contains(&tag) {
+                                queued.user_message.context_tags.push(tag);
+                            }
+                        }
                         self.prompt_queue.push_back(QueuedWork::Prompt(queued));
                         self.is_worker_closed()
                     }
@@ -602,6 +580,7 @@ impl SessionWorker {
                         enqueue_plugin_prompt_result(
                             queued,
                             output.content,
+                            output.context_tags,
                             &session_id,
                             &cmd_tx,
                             &task_cancel,
@@ -1046,6 +1025,7 @@ impl SessionWorker {
                             description: output.description,
                             view: output.view,
                             manifest_refreshed: output.manifest.is_some(),
+                            context_tags: output.context_tags,
                         })
                         .expect("serialize invoke plugin command result");
                         _ = send_result_with_writer(&reply_to, &session_id, id, payload).await;
@@ -1248,6 +1228,7 @@ impl PreparedPluginCommand {
         PromptSectionsParams {
             cwd: self.context.cwd.clone(),
             trusted: self.trusted,
+            pinned_context: Vec::new(),
         }
     }
 }
@@ -1308,6 +1289,7 @@ async fn run_spawned_plugin_command(
 async fn enqueue_plugin_prompt_result(
     mut queued: QueuedPrompt,
     content: String,
+    context_tags: Vec<String>,
     session_id: &str,
     cmd_tx: &mpsc::WeakUnboundedSender<SessionCommand>,
     task_cancel: &CancellationToken,
@@ -1319,6 +1301,11 @@ async fn enqueue_plugin_prompt_result(
         return;
     }
     replace_leading_text(&mut queued.user_message, content);
+    for tag in context_tags {
+        if !queued.user_message.context_tags.contains(&tag) {
+            queued.user_message.context_tags.push(tag);
+        }
+    }
     let reply_to = queued.reply_to.clone();
     let unsent = match cmd_tx.upgrade() {
         Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {

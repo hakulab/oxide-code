@@ -792,6 +792,7 @@ async fn plugin_prompt_command_cancels_active_idle_compaction() {
                 mode: PluginCommandOutputMode::Prompt,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
         })),
         &mut app,
@@ -972,7 +973,7 @@ fn mock_compaction_outcome() -> CompactionOutcome {
             ..CompactionMetadata::default()
         },
         trigger: CompactionTrigger::Auto,
-        active_skills: Vec::new(),
+        preserved_context_tags: Vec::new(),
     }
 }
 

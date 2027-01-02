@@ -476,8 +476,11 @@ async fn pre_compact_hook_returns_compaction_guidance() {
             session_id.as_deref(),
             crate::compaction::CompactionTrigger::Manual,
             None,
+            Vec::new(),
+            Vec::new(),
         )
         .await
+        .guidance
         .as_deref(),
         Some("Keep error traces.")
     );

@@ -35,6 +35,10 @@ pub struct PluginCommand {
     /// Optional argument declarations accepted by `command/invoke`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<PluginCommandArg>,
+    /// Optional inline trigger prefix (for example `"$"`) that activates completion and prompt
+    /// invocation in interactive frontends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline_trigger: Option<String>,
 }
 
 /// Result returned by a plugin in response to `command/list`.
@@ -348,4 +352,8 @@ pub struct PluginCommandOutput {
     /// commands, or prompt sections.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<PluginManifest>,
+    /// Context tags introduced into the session when [`Self::mode`] is
+    /// [`PluginCommandOutputMode::Prompt`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tags: Vec<String>,
 }

@@ -83,13 +83,13 @@ impl App {
 
             CommandEffect::SubmitPrompt {
                 text,
-                loaded_skills,
+                context_tags,
                 display_text,
             } => self.guard_writable_idle(
                 "Cannot submit prompt while the agent is busy.",
                 AppAction::Submit {
                     content: vec![ContentBlock::Text { text }],
-                    loaded_skills,
+                    context_tags,
                     display_content: display_text.map(|text| vec![ContentBlock::Text { text }]),
                 },
             ),

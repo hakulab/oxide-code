@@ -11,7 +11,6 @@ use ox_core::message::Message;
 use ox_core::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
 };
-use ox_core::skills::SkillRegistry;
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::SessionSeed;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
@@ -23,7 +22,7 @@ use super::super::{
     App, AppAction, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, test_app, test_app_with_sessions, type_text};
-use crate::input::command::{CommandEffect, LocalEffect};
+use crate::input::command::{CommandEffect, DaemonCommandSpec, LocalEffect, PluginCommandTarget};
 use crate::input::inspector::{InspectorActionKind, InspectorStatus};
 use crate::input::keymap::{CommandId, KeyChord, KeybindingsConfig, Keymap};
 use crate::input::overlay::{HelpSource, Overlay, OverlayOutcome, PermissionChoice};
@@ -35,7 +34,6 @@ use crate::style::config::{InputBorderStyle, TuiConfig};
 use crate::style::theme::Theme;
 use crate::test_support::{
     buffer_text, enqueue_bash_permission, enqueue_permission, spawn_subagent_event,
-    write_test_skill,
 };
 
 #[test]
@@ -156,9 +154,8 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
 }
 
 #[test]
-fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
-    let (_temp, skills) = review_skill_registry();
-    let mut app = test_app().with_skills(&skills);
+fn completion_popup_navigates_inserts_and_submits_inline_skill_token() {
+    let mut app = app_with_review_skill();
 
     type_text(&mut app, "please $rev");
     assert!(app.active_trigger().is_some());
@@ -169,26 +166,24 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
     type_text(&mut app, "$HOME");
     let Some(AppAction::Submit {
         content,
-        loaded_skills,
+        context_tags,
         ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected submit action");
     };
-    assert_eq!(loaded_skills, vec!["review"]);
-    assert_eq!(content.len(), 1);
-    let ox_core::message::ContentBlock::Text { text: submitted } = &content[0] else {
-        panic!("expected combined skill and prompt text block");
-    };
-    assert!(submitted.contains(r#"<skill name="review">"#));
-    assert!(submitted.contains("Check edge cases carefully."));
-    assert!(submitted.ends_with("\n\nplease $review $HOME"));
+    assert_eq!(context_tags, Vec::<String>::new());
+    assert_eq!(
+        content,
+        vec![ox_core::message::ContentBlock::Text {
+            text: "please $review $HOME".to_owned(),
+        }]
+    );
 }
 
 #[test]
-fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
-    let (_temp, skills) = review_skill_registry();
-    let mut app = test_app().with_skills(&skills);
+fn completion_popup_completes_inline_skill_after_cjk_text() {
+    let mut app = app_with_review_skill();
 
     type_text(&mut app, "用$rev");
     let trigger = app.active_trigger().expect("cjk inline skill trigger");
@@ -199,23 +194,17 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
     assert!(app.active_trigger().is_none());
 
     type_text(&mut app, "检查");
-    let Some(AppAction::Submit {
-        content,
-        loaded_skills,
-        ..
-    }) = app.handle_key(key(KeyCode::Enter))
-    else {
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected submit action");
     };
-    assert_eq!(loaded_skills, vec!["review"]);
-    let [ox_core::message::ContentBlock::Text { text: submitted }] = content.as_slice() else {
-        panic!("expected single text block, got {content:?}");
-    };
-    assert!(submitted.contains(r#"<skill name="review">"#));
-    assert!(submitted.contains("Check edge cases carefully."));
-    assert!(submitted.ends_with("用$review 检查"));
+    assert_eq!(
+        content,
+        vec![ox_core::message::ContentBlock::Text {
+            text: "用$review 检查".to_owned(),
+        }]
+    );
 
-    let mut mid_app = test_app().with_skills(&skills);
+    let mut mid_app = app_with_review_skill();
     type_text(&mut mid_app, "用$rev检查");
     assert_eq!(mid_app.handle_key(key(KeyCode::Left)), None);
     assert_eq!(mid_app.handle_key(key(KeyCode::Left)), None);
@@ -229,7 +218,7 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
     assert_eq!(mid_app.input(), "用$review 检查");
     assert_eq!(mid_app.cursor(), "用$review ".len());
 
-    let mut exact_app = test_app().with_skills(&skills);
+    let mut exact_app = app_with_review_skill();
     type_text(&mut exact_app, "用$review");
     let exact_trigger = exact_app
         .active_trigger()
@@ -243,32 +232,24 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
     let Some(AppAction::Submit { content, .. }) = exact_app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected submit action on exact-match enter");
     };
-    let [
-        ox_core::message::ContentBlock::Text {
-            text: exact_submitted,
-        },
-    ] = content.as_slice()
-    else {
-        panic!("expected single text block, got {content:?}");
-    };
-    assert!(exact_submitted.contains(r#"<skill name="review">"#));
-    assert!(exact_submitted.ends_with("用$review"));
+    assert_eq!(
+        content,
+        vec![ox_core::message::ContentBlock::Text {
+            text: "用$review".to_owned(),
+        }]
+    );
 
-    let mut direct_app = test_app().with_skills(&skills);
+    let mut direct_app = app_with_review_skill();
     type_text(&mut direct_app, "用$review检查");
     let Some(AppAction::Submit { content, .. }) = direct_app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected direct submit action");
     };
-    let [
-        ox_core::message::ContentBlock::Text {
-            text: direct_submitted,
-        },
-    ] = content.as_slice()
-    else {
-        panic!("expected single text block, got {content:?}");
-    };
-    assert!(direct_submitted.contains(r#"<skill name="review">"#));
-    assert!(direct_submitted.ends_with("用$review检查"));
+    assert_eq!(
+        content,
+        vec![ox_core::message::ContentBlock::Text {
+            text: "用$review检查".to_owned(),
+        }]
+    );
 }
 
 #[test]
@@ -647,7 +628,6 @@ fn permission_typing_guard_steer_shell_and_trigger_submits() {
     assert!(!shell_ok.is_guarded());
 
     // Completion: Tab and non-command `$rev` Enter arm, whereas line-start `/he` Enter clears.
-    let (_temp, skills) = review_skill_registry();
     for (name, typed, accept_key, expected_input) in [
         ("Tab trigger", "/he", key(KeyCode::Tab), "/help "),
         (
@@ -657,7 +637,7 @@ fn permission_typing_guard_steer_shell_and_trigger_submits() {
             "please $review ",
         ),
     ] {
-        let mut h = GuardHarness::from_app(test_app().with_skills(&skills));
+        let mut h = GuardHarness::from_app(app_with_review_skill());
         h.type_str(typed);
         assert!(h.app.active_trigger().is_some(), "case `{name}`");
         h.advance(PERMISSION_TYPING_RECENCY + Duration::from_millis(50));
@@ -668,7 +648,7 @@ fn permission_typing_guard_steer_shell_and_trigger_submits() {
         assert!(h.is_guarded(), "case `{name}` must arm guard");
     }
 
-    let mut slash = GuardHarness::from_app(test_app().with_skills(&skills));
+    let mut slash = GuardHarness::from_app(app_with_review_skill());
     slash.type_str("/he");
     assert!(slash.app.active_trigger().is_some());
     slash.advance_ms(50);
@@ -1710,39 +1690,7 @@ fn context_overlay_refreshes_live_on_turn_usage() {
 
 #[test]
 fn help_overlay_filters_deterministically_and_dispatches_actions() {
-    let temp = TempDir::new().expect("create tempdir");
-    write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review code changes
-            user-invocable: true
-            ---
-            Review carefully.
-        "},
-    );
-    write_test_skill(
-        temp.path(),
-        "rust-rules",
-        indoc! {"
-            ---
-            name: rust-rules
-            description: Rust editing conventions
-            activation: always
-            user-invocable: false
-            on-files:
-              - \"**/*.rs\"
-            on-tools:
-              - edit
-            on-match: any
-            ---
-            Follow Rust rules.
-        "},
-    );
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = test_app().with_skills(&skills);
+    let mut app = app_with_review_skill();
 
     // `/help skill` opens pre-populated and ranks Skill entries ahead of description mentions.
     type_text(&mut app, "/help skill");
@@ -1751,59 +1699,26 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
         panic!("expected help overlay");
     };
     let filtered = overlay.filtered_help_entries();
-    assert!(filtered.len() >= 2);
     assert_eq!(filtered[0].source, HelpSource::Skill);
     assert!(
         filtered
             .iter()
-            .any(|e| e.name == "/review" && e.action.is_some())
-    );
-    let rust_rules = filtered
-        .iter()
-        .find(|e| e.name == "rust-rules")
-        .expect("non-user-invocable skill entry");
-    assert!(rust_rules.action.is_none());
-    assert_eq!(
-        rust_rules.meta,
-        vec![
-            "Activation: always (model-invocable only)",
-            "On files: **/*.rs",
-            "On tools: edit",
-            "Match mode: any",
-        ]
+            .any(|e| e.name == "/skills:review" && e.action.is_some())
     );
 
-    // Mouse wheel moves selection and clicking a non-actionable skill row keeps the overlay open.
-    assert_eq!(
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 10,
-            row: 5,
-            modifiers: KeyModifiers::NONE,
-        }),
-        None
-    );
-    assert!(matches!(
-        app.overlay(),
-        Some(Overlay::Help { list, .. }) if list.selected == 1
-    ));
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).expect("terminal");
     terminal
         .draw(|frame| crate::render::ui::render(&app, frame))
         .expect("draw help overlay");
     let now = Instant::now();
-    let (rust_col, rust_row) =
-        crate::test_support::find_text(terminal.backend().buffer(), "rust-rules");
-    assert_eq!(left_click_at(&mut app, rust_col, rust_row, now), None);
-    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
 
     // Clicking an actionable skill row prefills `/<skill> `.
     let (review_col, review_row) =
-        crate::test_support::find_text(terminal.backend().buffer(), "/review");
+        crate::test_support::find_text(terminal.backend().buffer(), "/skills:review");
     assert_eq!(left_click_at(&mut app, review_col, review_row, now), None);
     assert!(app.overlay().is_none());
-    assert_eq!(app.input(), "/review ");
+    assert_eq!(app.input(), "/skills:review ");
 
     // Selecting an immediate no-arg command (`/palette`) runs it directly.
     app.open_help_overlay(Some("palette"));
@@ -1912,22 +1827,20 @@ fn format_permission_arguments_filters_orders_and_preserves_full_payload() {
     );
 }
 
-fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {
-    let temp = TempDir::new().expect("create tempdir");
-    write_test_skill(
-        temp.path(),
-        "review",
-        indoc! {"
-            ---
-            name: review
-            description: Review changes
-            ---
-
-            Check edge cases carefully.
-        "},
-    );
-    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    (temp, skills)
+fn app_with_review_skill() -> App {
+    let mut app = test_app();
+    app.set_daemon_commands(vec![DaemonCommandSpec {
+        name: "skills:review".to_owned(),
+        description: "Review changes".to_owned(),
+        usage: None,
+        requires_args: false,
+        plugin_target: Some(PluginCommandTarget {
+            plugin: "skills".to_owned(),
+            command: "review".to_owned(),
+        }),
+        inline_trigger: Some("$".to_owned()),
+    }]);
+    app
 }
 
 fn left_click_at(app: &mut App, column: u16, row: u16, now: Instant) -> Option<AppAction> {

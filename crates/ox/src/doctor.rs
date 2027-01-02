@@ -27,12 +27,15 @@ use self::hooks::check_hooks;
 use self::network::check_tls_proxy;
 use self::sandbox::check_sandbox;
 use self::storage::{check_session_storage, check_stats_storage};
-use self::workspace::{check_instructions, check_plugins, check_prompts, check_skills};
+use self::workspace::{
+    check_instructions, check_plugins, check_prompts, check_skills_from_plugins,
+};
 use crate::logging;
 use crate::runtime::{resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
-    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, collect_referenced_auth_plugins,
-    merge_inline_plugin_tables, resolve_effective_plugins_with_ctx, resolve_workspace_trust,
+    PluginDiscoveryContext, ProcessPluginDiscoveryEnv, SkillsConfigInjection,
+    collect_referenced_auth_plugins, inject_skills_config, merge_inline_plugin_tables,
+    resolve_effective_plugins_with_ctx, resolve_workspace_trust,
 };
 
 /// CLI flags for `ox doctor`.
@@ -237,13 +240,6 @@ pub(super) async fn collect_report_with_env(
         trust,
     ));
 
-    checks.push(check_skills(
-        effective_config,
-        &workdir,
-        trust,
-        doctor_env.include_global_skill_roots,
-    ));
-
     checks.push(check_prompts(
         effective_config,
         user_loaded_config
@@ -339,8 +335,33 @@ async fn collect_plugin_and_hook_checks(
         xdg_config_home: doctor_env.xdg_config_home.as_deref(),
         referenced_auth_plugins: &referenced_auth_plugins,
     };
-    let effective_plugins = resolve_effective_plugins_with_ctx(&configured_plugins, &discovery_ctx);
+    let mut effective_plugins =
+        resolve_effective_plugins_with_ctx(&configured_plugins, &discovery_ctx);
+    let user_skills_dir = effective_config.and_then(|loaded| loaded.skills_dir.as_deref());
+    let package_skill_dirs = effective_config
+        .map(LoadedConfig::package_skill_dirs)
+        .unwrap_or_default();
+    let inline_trigger = effective_config.and_then(|loaded| {
+        loaded
+            .config
+            .tui
+            .get("triggers")
+            .and_then(|v| v.get("skill"))
+            .and_then(toml::Value::as_str)
+    });
+    _ = inject_skills_config(
+        &mut effective_plugins,
+        &SkillsConfigInjection {
+            workdir,
+            trust,
+            user_skills_dir,
+            package_skill_dirs: &package_skill_dirs,
+            include_global_roots: Some(doctor_env.include_global_skill_roots),
+            inline_trigger,
+        },
+    );
     let (plugin_checks, plugin_probes) = check_plugins(&effective_plugins, workdir).await;
+    checks.push(check_skills_from_plugins(&plugin_probes));
     checks.extend(plugin_checks);
 
     let configured_hooks: &[HookConfig] =

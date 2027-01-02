@@ -414,7 +414,7 @@ pub struct PluginRestartStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubmit {
     pub content: Vec<ContentBlock>,
-    pub loaded_skills: Vec<String>,
+    pub context_tags: Vec<String>,
     pub display_content: Option<Vec<ContentBlock>>,
 }
 
@@ -433,7 +433,7 @@ pub(crate) enum PluginLoadKind {
 pub enum AppAction {
     Submit {
         content: Vec<ContentBlock>,
-        loaded_skills: Vec<String>,
+        context_tags: Vec<String>,
         display_content: Option<Vec<ContentBlock>>,
     },
     Steer {

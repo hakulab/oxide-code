@@ -54,13 +54,14 @@ pub use ox_protocol::plugin::{
     PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
     PluginCommandOutputMode, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus, PluginHint,
     PluginHookResult, PluginHookSubscription, PluginManifest, PluginNoticeSeverity,
-    PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch, ProviderWireHints,
-    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
-    ServiceRestartResult, SessionContextSnapshot, StatsSummaryParams, StatsSummaryResult,
-    StatsWindow, TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult,
-    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
-    ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock,
-    WireMessage, WireRole, negotiate_protocol,
+    PluginServiceState, PluginServiceStatus, PromptSectionsParams, PromptSectionsResult,
+    ProtocolVersionMismatch, ProviderWireHints, REQUEST_CANCELLED, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, StatsSummaryParams, StatsSummaryResult, StatsWindow, TaskCancelParams,
+    TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
+    ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
+    negotiate_protocol,
 };
 
 /// Stable `host/notice` key used when forwarding `auth/challenge` notifications.
@@ -80,8 +81,8 @@ pub use self::protocol::PluginError;
 #[async_trait]
 pub trait HostCallback: Send + Sync {
     /// Handles a plugin-initiated JSON-RPC request such as `host/log`, `host/ask_permission`,
-    /// `host/invoke_tool`, `host/complete`, `ui/select`, `ui/confirm`, `ui/input`, `ui/notify`, or
-    /// `session/list`.
+    /// `host/invoke_tool`, `host/complete`, `host/emit_hint`, `host/notice`,
+    /// `host/standing_state`, `host/enqueue_prompt`, `host/send_message`, or `host/list_peers`.
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError>;
 
     /// Handles a plugin-initiated JSON-RPC request with a [`CancellationToken`] that fires when
@@ -466,6 +467,7 @@ impl PluginClient {
             is_error: parsed.is_error,
             display: parsed.display,
             file_changes: parsed.file_changes,
+            context_tags: parsed.context_tags,
         })
     }
 
@@ -554,21 +556,25 @@ impl PluginClient {
     /// Queries the plugin's dynamic system prompt sections via optional `prompt/sections`.
     ///
     /// If the plugin does not implement `prompt/sections` (returns `-32601`), falls back to the
-    /// static sections advertised in [`PluginManifest::prompt_sections`].
+    /// static sections advertised in [`PluginManifest::prompt_sections`] with empty
+    /// [`PromptSectionsResult::context_tags`].
     pub async fn prompt_sections(
         &self,
         params: &PromptSectionsParams,
-    ) -> Result<Vec<PromptSection>, PluginError> {
+    ) -> Result<PromptSectionsResult, PluginError> {
         match self
             .request_typed::<_, PromptSectionsResult>("prompt/sections", params, CrashReplay::Allow)
             .await
         {
-            Ok(parsed) => Ok(parsed.sections),
+            Ok(parsed) => Ok(parsed),
 
             Err(PluginError::Rpc {
                 code: RPC_METHOD_NOT_FOUND,
                 ..
-            }) => Ok(self.manifest().prompt_sections.clone()),
+            }) => Ok(PromptSectionsResult {
+                sections: self.manifest().prompt_sections.clone(),
+                context_tags: Vec::new(),
+            }),
 
             Err(err) => Err(err),
         }
@@ -591,7 +597,7 @@ impl PluginClient {
             return None;
         }
         match self.prompt_sections(params).await {
-            Ok(sections) => Some(sections),
+            Ok(result) => Some(result.sections),
             Err(err) => {
                 let plugin = self.name();
                 tracing::warn!(

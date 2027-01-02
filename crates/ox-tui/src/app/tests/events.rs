@@ -1270,7 +1270,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
             img.clone(),
         ]
     );
-    assert_eq!(merged.loaded_skills, vec!["review", "lint"]);
+    assert_eq!(merged.context_tags, vec!["review", "lint"]);
 
     let mut att_boundary = test_app();
     att_boundary.begin_plugin_load(crate::app::PluginLoadKind::Startup);

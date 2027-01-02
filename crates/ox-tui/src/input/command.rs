@@ -15,7 +15,6 @@ use ox_core::commands::{
 };
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
-use ox_core::skills::SkillRegistry;
 
 use crate::app::TranscriptEntry;
 use crate::input::overlay::Overlay;
@@ -103,7 +102,7 @@ pub enum CommandEffect {
     OpenResume(Option<String>),
     SubmitPrompt {
         text: String,
-        loaded_skills: Vec<String>,
+        context_tags: Vec<String>,
         display_text: Option<String>,
     },
     /// Ephemeral read-only side question that does not modify conversation history.
@@ -177,6 +176,8 @@ pub struct DaemonCommandSpec {
     pub requires_args: bool,
     /// Authoritative plugin invocation target from `_meta` when backed by a daemon plugin.
     pub plugin_target: Option<PluginCommandTarget>,
+    /// Optional inline trigger prefix (for example `"$"`).
+    pub inline_trigger: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -208,6 +209,7 @@ impl CommandRegistry {
             requires_args: false,
             source: CommandSource::BuiltIn,
             execution: CommandExecution::Immediate,
+            inline_trigger: None,
         };
         self.register_with_context(spec, move |args, _| handler(args));
     }
@@ -247,6 +249,7 @@ impl CommandRegistry {
                 cmd.usage,
                 cmd.requires_args,
                 cmd.target,
+                cmd.inline_trigger,
             );
         }
 
@@ -280,6 +283,7 @@ impl CommandRegistry {
                     spec.usage,
                     spec.requires_args,
                     target,
+                    spec.inline_trigger,
                 );
             } else {
                 let cmd_name = name.clone();
@@ -289,8 +293,9 @@ impl CommandRegistry {
                         description: spec.description,
                         usage: spec.usage,
                         requires_args: spec.requires_args,
-                        source: CommandSource::Skill,
+                        source: CommandSource::BuiltIn,
                         execution: CommandExecution::Queued,
+                        inline_trigger: spec.inline_trigger,
                     },
                     move |args, _| {
                         let text = if args.is_empty() {
@@ -300,7 +305,7 @@ impl CommandRegistry {
                         };
                         CommandEffect::SubmitPrompt {
                             text,
-                            loaded_skills: Vec::new(),
+                            context_tags: Vec::new(),
                             display_text: None,
                         }
                     },
@@ -317,51 +322,6 @@ impl CommandRegistry {
         for name in std::mem::take(&mut self.daemon_commands) {
             self.commands.remove(&name);
         }
-    }
-
-    /// Registers `user_invocable` skills as `/<name>`, skipping collisions with existing commands
-    /// or aliases. Returns the count added.
-    pub fn register_skills(&mut self, skills: &Arc<SkillRegistry>) -> usize {
-        let mut registered = 0;
-        for skill in skills.user_invocable() {
-            if self.commands.contains_key(&skill.name) || self.aliases.contains_key(&skill.name) {
-                continue;
-            }
-
-            let skill_name = skill.name.clone();
-            let registry = Arc::clone(skills);
-            self.register_with_context(
-                CommandSpec {
-                    name: skill.name.clone(),
-                    description: skill.description.clone(),
-                    usage: None,
-                    requires_args: false,
-                    source: CommandSource::Skill,
-                    execution: CommandExecution::Queued,
-                },
-                move |args, ctx| match registry.load_body(&skill_name) {
-                    Ok(body) => {
-                        let prefix = ctx.command_prefix;
-                        let display = if args.is_empty() {
-                            format!("{prefix}{skill_name}")
-                        } else {
-                            format!("{prefix}{skill_name} {args}")
-                        };
-                        CommandEffect::SubmitPrompt {
-                            text: ox_core::skills::format_skill_prompt(&skill_name, &body, args),
-                            loaded_skills: vec![skill_name.clone()],
-                            display_text: Some(display),
-                        }
-                    }
-
-                    Err(err) => CommandEffect::system_message(format!(
-                        "failed to load skill `{skill_name}`: {err}"
-                    )),
-                },
-            );
-            registered += 1;
-        }
-        registered
     }
 
     /// Returns all aliases targeting `target` in alphabetical order.
@@ -425,6 +385,7 @@ impl CommandRegistry {
         usage: Option<String>,
         requires_args: bool,
         target: PluginCommandTarget,
+        inline_trigger: Option<String>,
     ) {
         let plugin = target.plugin.clone();
         let command = target.command.clone();
@@ -436,6 +397,7 @@ impl CommandRegistry {
                 requires_args,
                 source: CommandSource::Plugin(target),
                 execution: CommandExecution::Immediate,
+                inline_trigger,
             },
             move |args, _| CommandEffect::InvokePluginCommand {
                 plugin: plugin.clone(),

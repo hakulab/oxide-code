@@ -352,6 +352,7 @@ impl McpClient {
                         required: arg.required.unwrap_or(false),
                     })
                     .collect(),
+                inline_trigger: None,
             })
             .collect())
     }

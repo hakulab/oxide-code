@@ -1,22 +1,19 @@
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::client::ReasoningEffort;
 use ox_core::session::{SessionRecord, SessionStore};
-use ox_core::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
-use tempfile::tempdir;
 
 use super::{render_buffer, render_snapshot, render_snapshot_matrix, render_to_string};
 use crate::app::{App, AppAction, PluginLoadKind};
+use crate::input::command::{DaemonCommandSpec, PluginCommandTarget};
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::StatuslineSlashCommand;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
-use crate::test_support::{TEST_WALL_CLOCK_MS, find_text, mock_plugin, write_test_skill};
+use crate::test_support::{TEST_WALL_CLOCK_MS, find_text, mock_plugin};
 
 #[test]
 fn welcome_screen_responsive_and_state_matrix() {
@@ -25,15 +22,15 @@ fn welcome_screen_responsive_and_state_matrix() {
     let mut loading_app = App::new(TEST_MODEL)
         .with_app_version("0.3.0")
         .with_provider("google")
-        .with_sandbox_enabled(false)
-        .with_skills(&sample_skills(2));
+        .with_sandbox_enabled(false);
+    loading_app.set_daemon_commands(sample_skills(2));
     loading_app.set_wall_clock_ms_override(Some(TEST_WALL_CLOCK_MS));
     loading_app.begin_plugin_load(PluginLoadKind::Startup);
 
     let mut unavailable_app = App::new(TEST_MODEL)
         .with_app_version("0.3.0")
-        .with_sandbox_enabled(false)
-        .with_skills(&sample_skills(1));
+        .with_sandbox_enabled(false);
+    unavailable_app.set_daemon_commands(sample_skills(1));
     unavailable_app.set_wall_clock_ms_override(Some(TEST_WALL_CLOCK_MS));
     unavailable_app.set_plugin_count_override(Some(1));
     unavailable_app.mark_plugin_unavailable("broken-mcp".to_owned());
@@ -406,33 +403,8 @@ fn welcome_screen_refreshes_recent_sessions_and_filters_active() {
 
 #[test]
 fn welcome_screen_reflects_discovered_skill_count() {
-    let dir = tempdir().expect("create tempdir");
-    write_test_skill(
-        dir.path(),
-        "alpha",
-        indoc! {"
-            ---
-            name: alpha
-            description: Alpha skill
-            ---
-            Alpha instructions
-        "},
-    );
-    write_test_skill(
-        dir.path(),
-        "beta",
-        indoc! {"
-            ---
-            name: beta
-            description: Beta skill
-            ---
-            Beta instructions
-        "},
-    );
-    let registry = Arc::new(SkillRegistry::discover(&[dir.path().to_path_buf()]));
-    let app = App::new(TEST_MODEL)
-        .with_app_version("0.3.0")
-        .with_skills(&registry);
+    let mut app = App::new(TEST_MODEL).with_app_version("0.3.0");
+    app.set_daemon_commands(sample_skills(2));
     assert_eq!(app.skill_count(), 2);
 
     let rendered = render_to_string(&app, 100, 16);
@@ -528,28 +500,27 @@ fn welcome_app() -> App {
         .with_provider("google")
         .with_reasoning_effort(ReasoningEffort::Medium)
         .with_sandbox_enabled(true)
-        .with_skills(&sample_skills(3))
         .with_recent_sessions(sample_recent_sessions());
+    app.set_daemon_commands(sample_skills(3));
     app.set_wall_clock_ms_override(Some(TEST_WALL_CLOCK_MS));
     app.set_plugin_count_override(Some(2));
     app
 }
 
-fn sample_skills(count: usize) -> Arc<SkillRegistry> {
-    let mut registry = SkillRegistry::new();
-    for idx in 0..count {
-        _ = registry.register(Skill {
-            name: format!("skill-{idx}"),
+fn sample_skills(count: usize) -> Vec<DaemonCommandSpec> {
+    (0..count)
+        .map(|idx| DaemonCommandSpec {
+            name: format!("skills:skill-{idx}"),
             description: format!("Skill {idx}"),
-            path: PathBuf::from(format!(".agents/skills/skill-{idx}/SKILL.md")),
-            activation: SkillActivation::OnDemand,
-            user_invocable: true,
-            on_files: Vec::new(),
-            on_tools: Vec::new(),
-            on_match: SkillMatchMode::Any,
-        });
-    }
-    Arc::new(registry)
+            usage: None,
+            requires_args: false,
+            plugin_target: Some(PluginCommandTarget {
+                plugin: "skills".to_owned(),
+                command: format!("skill-{idx}"),
+            }),
+            inline_trigger: Some("$".to_owned()),
+        })
+        .collect()
 }
 
 fn sample_recent_sessions() -> Vec<SessionRecord> {

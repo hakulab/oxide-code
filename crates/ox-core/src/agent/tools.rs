@@ -1,7 +1,6 @@
-//! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
+//! Tool execution, permission gating, hooks, and context-tag propagation for [`Agent`](super::Agent).
 
 use std::collections::{HashSet, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -12,7 +11,7 @@ use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use super::tool_output::cap_tool_output;
-use super::{AgentEvent, CachedPinnedSkills, DetachHandle, RunContext, append_system_context};
+use super::{AgentEvent, DetachHandle, RunContext};
 use crate::hooks::{HookEvent, HookInput, HookOutcome, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, ToolSpec};
@@ -22,7 +21,6 @@ use crate::permissions::{
     format_plan_mode_tool_disabled,
 };
 use crate::session::cleanup_staged_file_snapshots;
-use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
     EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolContext, ToolError, ToolOutput,
     ToolProgressSink, execute_load_tool_schemas_filtered, exit_plan_mode_spec,
@@ -127,8 +125,8 @@ struct WavePreFlight {
 }
 
 struct ToolBatchState<'a> {
-    loaded_skills: &'a mut HashSet<String>,
-    batch_loaded_skills: Vec<String>,
+    active_context_tags: &'a mut HashSet<String>,
+    batch_context_tags: Vec<String>,
     last_assistant_message: Option<&'a str>,
     user_prompt: Option<&'a str>,
     model: Option<&'a str>,
@@ -138,16 +136,25 @@ struct ToolBatchState<'a> {
 }
 
 impl ToolBatchState<'_> {
-    fn record_loaded_skill(&mut self, name: String) {
-        self.loaded_skills.insert(name.clone());
-        if !self.batch_loaded_skills.contains(&name) {
-            self.batch_loaded_skills.push(name);
+    fn record_context_tag(&mut self, tag: String) {
+        if tag.is_empty() {
+            return;
         }
+        self.active_context_tags.insert(tag.clone());
+        if !self.batch_context_tags.contains(&tag) {
+            self.batch_context_tags.push(tag);
+        }
+    }
+
+    fn sorted_active_context_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = self.active_context_tags.iter().cloned().collect();
+        tags.sort();
+        tags
     }
 }
 
 pub(super) struct ToolBatchParams<'a> {
-    pub(super) loaded_skills: &'a mut HashSet<String>,
+    pub(super) active_context_tags: &'a mut HashSet<String>,
     pub(super) tool_calls: Vec<(String, String, Value)>,
     pub(super) last_assistant_message: Option<&'a str>,
     pub(super) user_prompt: Option<&'a str>,
@@ -159,7 +166,7 @@ pub(super) struct ToolBatchParams<'a> {
 
 pub(super) struct ToolBatchResult {
     pub(super) tool_results: Vec<ContentBlock>,
-    pub(super) batch_loaded_skills: Vec<String>,
+    pub(super) batch_context_tags: Vec<String>,
     pub(super) closed: bool,
 }
 
@@ -168,7 +175,7 @@ pub(super) async fn execute_tools(
     params: ToolBatchParams<'_>,
 ) -> ToolBatchResult {
     let ToolBatchParams {
-        loaded_skills,
+        active_context_tags,
         tool_calls,
         last_assistant_message,
         user_prompt,
@@ -178,8 +185,8 @@ pub(super) async fn execute_tools(
         detach,
     } = params;
     let mut state = ToolBatchState {
-        loaded_skills,
-        batch_loaded_skills: Vec::new(),
+        active_context_tags,
+        batch_context_tags: Vec::new(),
         last_assistant_message,
         user_prompt,
         model,
@@ -199,7 +206,7 @@ pub(super) async fn execute_tools(
             if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
                 return ToolBatchResult {
                     tool_results,
-                    batch_loaded_skills: state.batch_loaded_skills,
+                    batch_context_tags: state.batch_context_tags,
                     closed: true,
                 };
             }
@@ -223,7 +230,7 @@ pub(super) async fn execute_tools(
         if !keep_open {
             return ToolBatchResult {
                 tool_results,
-                batch_loaded_skills: state.batch_loaded_skills,
+                batch_context_tags: state.batch_context_tags,
                 closed: true,
             };
         }
@@ -231,47 +238,9 @@ pub(super) async fn execute_tools(
 
     ToolBatchResult {
         tool_results,
-        batch_loaded_skills: state.batch_loaded_skills,
+        batch_context_tags: state.batch_context_tags,
         closed: false,
     }
-}
-
-pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
-    skills
-        .always_active()
-        .into_iter()
-        .map(|skill| skill.name.clone())
-        .collect()
-}
-
-pub(super) fn load_pinned_skills(
-    skills: &SkillRegistry,
-    pinned: &[String],
-    preloaded: &HashSet<String>,
-) -> CachedPinnedSkills {
-    let mut names = Vec::new();
-    let mut block = None;
-    for raw_name in pinned {
-        let name = raw_name.trim();
-        if name.is_empty() || preloaded.contains(name) || names.iter().any(|seen| seen == name) {
-            continue;
-        }
-        match skills.load_body(name) {
-            Ok(body) => {
-                let formatted = format_loaded_skill(name, &body);
-                append_system_context(&mut block, &formatted);
-                names.push(name.to_owned());
-            }
-            Err(err) => {
-                tracing::warn!(
-                    skill = name,
-                    error = %err,
-                    "skipping missing or unreadable pinned skill"
-                );
-            }
-        }
-    }
-    CachedPinnedSkills { names, block }
 }
 
 async fn execute_parallel_wave(
@@ -491,7 +460,9 @@ async fn dispatch_parallel_wave(
             while let Some((ready, mut dispatched)) = in_flight.next().await {
                 let ReadyCall { idx, invocation } = ready;
                 let read_only = invocation.call.read_only();
-                let post_context = run_post_tool_hooks(
+                drain_tool_context_tags(state, &mut dispatched.output);
+                let active_tags = state.sorted_active_context_tags();
+                let post_output = run_post_tool_hooks(
                     ctx,
                     state.last_assistant_message,
                     &invocation.call.name,
@@ -499,17 +470,15 @@ async fn dispatch_parallel_wave(
                     &dispatched.output,
                     read_only,
                     dispatched.duration_ms,
+                    active_tags,
                 )
                 .await;
 
                 finalize_tool_output(
-                    ctx,
                     state,
-                    &invocation.call.name,
-                    &invocation.arguments,
                     &mut dispatched.output,
                     invocation.pre_context,
-                    post_context,
+                    post_output,
                 );
                 let (block, sent) = send_tool_result(
                     ctx,
@@ -786,7 +755,9 @@ async fn run_single_tool(
     let mut dispatched =
         dispatch_allowed_tool(ctx, state.cancel, state.detach, call, arguments).await;
     activate_deferred_tools(ctx, dispatched.activated_deferred);
-    let post_context = run_post_tool_hooks(
+    drain_tool_context_tags(state, &mut dispatched.output);
+    let active_tags = state.sorted_active_context_tags();
+    let post_output = run_post_tool_hooks(
         ctx,
         state.last_assistant_message,
         name,
@@ -794,18 +765,11 @@ async fn run_single_tool(
         &dispatched.output,
         read_only,
         dispatched.duration_ms,
+        active_tags,
     )
     .await;
 
-    finalize_tool_output(
-        ctx,
-        state,
-        name,
-        arguments,
-        &mut dispatched.output,
-        pre_context,
-        post_context,
-    );
+    finalize_tool_output(state, &mut dispatched.output, pre_context, post_output);
     dispatched.output
 }
 
@@ -1071,6 +1035,26 @@ async fn ingest_and_cleanup_file_snapshots(
     .await;
 }
 
+#[derive(Default)]
+struct PostToolHookOutput {
+    system_message: Option<String>,
+    context_tags: Vec<String>,
+}
+
+fn drain_tool_context_tags(state: &mut ToolBatchState<'_>, output: &mut ToolOutput) {
+    let tags = std::mem::take(&mut output.context_tags);
+    if output.is_error {
+        return;
+    }
+    for tag in tags {
+        state.record_context_tag(tag);
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PostToolUse hook payload requires tool invocation metadata and active context tags"
+)]
 async fn run_post_tool_hooks(
     ctx: &RunContext,
     last_assistant_message: Option<&str>,
@@ -1079,9 +1063,10 @@ async fn run_post_tool_hooks(
     out: &ToolOutput,
     read_only: Option<bool>,
     duration_ms: u64,
-) -> Option<String> {
+    active_context_tags: Vec<String>,
+) -> PostToolHookOutput {
     if !ctx.runtime.hooks.has_hooks_for(HookEvent::PostToolUse) {
-        return None;
+        return PostToolHookOutput::default();
     }
     let post_input = HookInput::post_tool_use(
         &ctx.runtime.tool_ctx.cwd,
@@ -1095,105 +1080,43 @@ async fn run_post_tool_hooks(
     .with_session_mode(ctx.session_mode())
     .with_tool_read_only(read_only)
     .with_last_assistant_message(last_assistant_message.map(str::to_owned))
-    .with_duration_ms(duration_ms);
+    .with_duration_ms(duration_ms)
+    .with_active_context_tags(active_context_tags);
     match ctx.runtime.hooks.run(&post_input).await {
-        HookOutcome::Allow { system_message, .. } => system_message,
-        HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+        HookOutcome::Allow {
+            system_message,
+            context_tags,
+            ..
+        } => PostToolHookOutput {
+            system_message,
+            context_tags,
+        },
+        HookOutcome::Block { .. } | HookOutcome::Error { .. } => PostToolHookOutput::default(),
     }
 }
 
 fn finalize_tool_output(
-    ctx: &RunContext,
     state: &mut ToolBatchState<'_>,
-    name: &str,
-    arguments: &Value,
     out: &mut ToolOutput,
     pre_context: Option<String>,
-    post_context: Option<String>,
+    post_output: PostToolHookOutput,
 ) {
-    record_explicit_skill_load(state, name, arguments, out);
     if let Some(pre) = pre_context {
         append_tool_context(&mut out.content, &pre);
     }
-    if let Some(post) = post_context {
-        append_tool_context(&mut out.content, &post);
-    }
-    if !out.is_error {
-        append_matching_skills(
-            &ctx.runtime.skills,
-            &ctx.runtime.tool_ctx.cwd,
-            state,
-            name,
-            arguments,
-            &mut out.content,
-        );
-    }
-}
-
-fn record_explicit_skill_load(
-    state: &mut ToolBatchState<'_>,
-    tool_name: &str,
-    arguments: &Value,
-    output: &mut ToolOutput,
-) {
-    if tool_name == LOAD_SKILL_TOOL_NAME
-        && !output.is_error
-        && let Some(loaded_name) = arguments
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    {
-        state.record_loaded_skill(loaded_name.to_owned());
-        // Hooks can redirect a load. Preserve the effective name without changing signed calls.
-        output.content = format_skill_block(loaded_name, &output.content);
-    }
-}
-
-fn append_matching_skills(
-    skills: &SkillRegistry,
-    cwd: &Path,
-    state: &mut ToolBatchState<'_>,
-    tool_name: &str,
-    arguments: &Value,
-    content: &mut String,
-) {
-    if skills.is_empty() {
-        return;
-    }
-
-    let file_path = extract_file_path(arguments, cwd);
-    for skill in skills.matching_skills(tool_name, file_path) {
-        if state.loaded_skills.contains(&skill.name) {
-            continue;
+    let all_tags_already_active = !post_output.context_tags.is_empty()
+        && post_output
+            .context_tags
+            .iter()
+            .all(|tag| state.active_context_tags.contains(tag));
+    if !all_tags_already_active {
+        if let Some(post) = post_output.system_message {
+            append_tool_context(&mut out.content, &post);
         }
-        if let Ok(body) = skills.load_body(&skill.name) {
-            state.record_loaded_skill(skill.name.clone());
-            append_tool_context(content, &format_loaded_skill(&skill.name, &body));
+        for tag in post_output.context_tags {
+            state.record_context_tag(tag);
         }
     }
-}
-
-fn extract_file_path<'a>(arguments: &'a Value, cwd: &Path) -> Option<&'a str> {
-    let raw = arguments
-        .get("path")
-        .or_else(|| arguments.get("file_path"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?;
-    (!is_directory_path(raw, cwd)).then_some(raw)
-}
-
-fn is_directory_path(raw: &str, cwd: &Path) -> bool {
-    let path = Path::new(raw);
-    raw.ends_with(['/', '\\'])
-        || raw.ends_with("/.")
-        || raw.ends_with("\\.")
-        || path.file_name().is_none()
-        || cwd.join(path).is_dir()
-}
-
-fn format_loaded_skill(name: &str, body: &str) -> String {
-    format_skill_block(name, body.trim_end())
 }
 
 fn append_tool_context(content: &mut String, ctx: &str) {

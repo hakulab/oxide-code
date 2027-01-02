@@ -19,8 +19,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    anthropic_text_sse, anthropic_tool_call_sse, ensure_tools_plugin_built, isolated_ox_cmd,
-    run_blocking_output, sse_response, write_mock_config,
+    anthropic_text_sse, anthropic_tool_call_sse, ensure_skills_plugin_built,
+    ensure_tools_plugin_built, isolated_ox_cmd, run_blocking_output, sse_response,
+    write_mock_config,
 };
 
 #[tokio::test]
@@ -269,6 +270,7 @@ async fn run_with_hooks() {
 
 #[tokio::test]
 async fn run_without_trust_ignores_project_local_ox_overrides() {
+    ensure_skills_plugin_built();
     let harness = CliHarness::new().await;
 
     let ox_dir = harness.path().join(".ox");

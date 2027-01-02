@@ -171,7 +171,7 @@ pub(in crate::runner) async fn apply_compact_outcome<B: Backend, H: RunnerHost<B
         {
             let messages = app.submit_user_blocks_with_display(
                 pending.content,
-                pending.loaded_skills,
+                pending.context_tags,
                 pending.display_content,
             );
             start_agent_turn(app, messages, &mut state.active_turn, host).await;

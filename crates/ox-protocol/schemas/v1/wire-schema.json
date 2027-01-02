@@ -892,6 +892,10 @@
             "description": "Short description shown in command palettes or help output.",
             "type": "string"
           },
+          "inline_trigger": {
+            "description": "Optional inline trigger prefix (for example `\"$\"`) that activates completion and prompt\ninvocation in interactive frontends.",
+            "type": ["string", "null"]
+          },
           "name": {
             "description": "Command name (without leading slash).",
             "type": "string"
@@ -2088,6 +2092,13 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Structured JSON payload delivered to a command hook on stdin or a plugin via `hook/invoke`.",
     "properties": {
+      "active_context_tags": {
+        "description": "Context tags already active in the current session, when firing\n[`HookEvent::UserPromptSubmit`], [`HookEvent::PostToolUse`], or [`HookEvent::PreCompact`].",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "agent_profile": {
         "description": "Active agent profile name for the turn, when firing [`HookEvent::TurnEnd`].",
         "type": ["string", "null"]
@@ -2136,6 +2147,13 @@
           }
         ],
         "description": "Active evaluation stage when firing [`HookEvent::PermissionRequest`]."
+      },
+      "pinned_context": {
+        "description": "Pinned context identifiers configured for the session, when firing\n[`HookEvent::PreCompact`].",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "prompt": {
         "description": "User prompt text, when firing [`HookEvent::UserPromptSubmit`] or [`HookEvent::Stop`].",
@@ -2273,6 +2291,13 @@
         "description": "Optional additional context or system message from the hook.",
         "type": ["string", "null"]
       },
+      "contextTags": {
+        "description": "Context tags introduced into the session by this hook output.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "permissionDecision": {
         "anyOf": [
           {
@@ -2287,6 +2312,17 @@
       "permissionDecisionReason": {
         "description": "Optional human-readable reason for [`Self::permission_decision`].",
         "type": ["string", "null"]
+      },
+      "preservedContext": {
+        "description": "Optional verbatim block preserved verbatim after compaction (honored on\n[`HookEvent::PreCompact`]).",
+        "type": ["string", "null"]
+      },
+      "preservedContextTags": {
+        "description": "Context tags represented by [`Self::preserved_context`] (honored on\n[`HookEvent::PreCompact`]).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "updatedInput": {
         "description": "Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`])."
@@ -3208,6 +3244,10 @@
         "description": "Short description shown in command palettes or help output.",
         "type": "string"
       },
+      "inline_trigger": {
+        "description": "Optional inline trigger prefix (for example `\"$\"`) that activates completion and prompt\ninvocation in interactive frontends.",
+        "type": ["string", "null"]
+      },
       "name": {
         "description": "Command name (without leading slash).",
         "type": "string"
@@ -3632,6 +3672,10 @@
             "description": "Short description shown in command palettes or help output.",
             "type": "string"
           },
+          "inline_trigger": {
+            "description": "Optional inline trigger prefix (for example `\"$\"`) that activates completion and prompt\ninvocation in interactive frontends.",
+            "type": ["string", "null"]
+          },
           "name": {
             "description": "Command name (without leading slash).",
             "type": "string"
@@ -3999,6 +4043,13 @@
         "description": "Rendered prompt or text returned by the command.",
         "type": "string"
       },
+      "context_tags": {
+        "description": "Context tags introduced into the session when [`Self::mode`] is\n[`PluginCommandOutputMode::Prompt`].",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "description": {
         "description": "Optional short description of the rendered command output.",
         "type": ["string", "null"]
@@ -4211,6 +4262,13 @@
             "description": "Optional additional context or system message from the hook.",
             "type": ["string", "null"]
           },
+          "contextTags": {
+            "description": "Context tags introduced into the session by this hook output.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "permissionDecision": {
             "anyOf": [
               {
@@ -4225,6 +4283,17 @@
           "permissionDecisionReason": {
             "description": "Optional human-readable reason for [`Self::permission_decision`].",
             "type": ["string", "null"]
+          },
+          "preservedContext": {
+            "description": "Optional verbatim block preserved verbatim after compaction (honored on\n[`HookEvent::PreCompact`]).",
+            "type": ["string", "null"]
+          },
+          "preservedContextTags": {
+            "description": "Context tags represented by [`Self::preserved_context`] (honored on\n[`HookEvent::PreCompact`]).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "updatedInput": {
             "description": "Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`])."
@@ -4566,6 +4635,10 @@
           "description": {
             "description": "Short description shown in command palettes or help output.",
             "type": "string"
+          },
+          "inline_trigger": {
+            "description": "Optional inline trigger prefix (for example `\"$\"`) that activates completion and prompt\ninvocation in interactive frontends.",
+            "type": ["string", "null"]
           },
           "name": {
             "description": "Command name (without leading slash).",
@@ -5261,6 +5334,13 @@
         "description": "Optional working directory for the current session.",
         "type": ["string", "null"]
       },
+      "pinned_context": {
+        "description": "Optional pinned context identifiers requested for preload (for example subagent profile\nskill names).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "trusted": {
         "description": "Whether the host trusts `cwd` to load project-local instructions or configuration.",
         "type": ["boolean", "null"]
@@ -5290,6 +5370,13 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Result returned by a plugin in response to `prompt/sections`.",
     "properties": {
+      "context_tags": {
+        "description": "Context tags preloaded into the session by the returned prompt sections.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "sections": {
         "default": [],
         "description": "Dynamic system prompt sections returned by the plugin.",
@@ -5881,6 +5968,10 @@
           "description": {
             "description": "Short description shown in command palettes or help output.",
             "type": "string"
+          },
+          "inline_trigger": {
+            "description": "Optional inline trigger prefix (for example `\"$\"`) that activates completion and prompt\ninvocation in interactive frontends.",
+            "type": ["string", "null"]
           },
           "name": {
             "description": "Command name (without leading slash).",
@@ -7673,6 +7764,13 @@
       "content": {
         "description": "Text output returned to the model.",
         "type": "string"
+      },
+      "context_tags": {
+        "description": "Context tags introduced into the session by this tool result.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "display": {
         "description": "Optional opaque structured presentation payload for UI hosts."

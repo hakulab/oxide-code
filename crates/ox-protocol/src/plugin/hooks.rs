@@ -85,6 +85,17 @@ pub struct HookSpecificOutput {
     /// Optional human-readable reason for [`Self::permission_decision`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_decision_reason: Option<String>,
+    /// Context tags introduced into the session by this hook output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tags: Vec<String>,
+    /// Optional verbatim block preserved verbatim after compaction (honored on
+    /// [`HookEvent::PreCompact`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserved_context: Option<String>,
+    /// Context tags represented by [`Self::preserved_context`] (honored on
+    /// [`HookEvent::PreCompact`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preserved_context_tags: Vec<String>,
 }
 
 /// Token usage and optional cost summary attached to [`HookEvent::TurnEnd`] payloads.
@@ -203,6 +214,14 @@ pub struct HookInput {
     /// Bounded recent conversation messages, when firing [`HookEvent::Stop`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_messages: Vec<WireMessage>,
+    /// Context tags already active in the current session, when firing
+    /// [`HookEvent::UserPromptSubmit`], [`HookEvent::PostToolUse`], or [`HookEvent::PreCompact`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_context_tags: Vec<String>,
+    /// Pinned context identifiers configured for the session, when firing
+    /// [`HookEvent::PreCompact`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_context: Vec<String>,
 }
 
 impl HookInput {
@@ -463,6 +482,20 @@ impl HookInput {
         self
     }
 
+    /// Attaches context tags currently active in the session to this hook payload.
+    #[must_use]
+    pub fn with_active_context_tags(mut self, tags: Vec<String>) -> Self {
+        self.active_context_tags = tags;
+        self
+    }
+
+    /// Attaches pinned context identifiers configured for the session to this hook payload.
+    #[must_use]
+    pub fn with_pinned_context(mut self, pinned: Vec<String>) -> Self {
+        self.pinned_context = pinned;
+        self
+    }
+
     fn bare(event: HookEvent, cwd: impl Into<PathBuf>) -> Self {
         Self {
             event,
@@ -493,6 +526,8 @@ impl HookInput {
             is_subagent: None,
             agent_profile: None,
             recent_messages: Vec::new(),
+            active_context_tags: Vec::new(),
+            pinned_context: Vec::new(),
         }
     }
 }

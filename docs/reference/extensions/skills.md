@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-`ox` discovers `SKILL.md` skill files from ordered search roots and exposes them through progressive disclosure and deterministic auto-loading.
+`ox` discovers `SKILL.md` skill files through the official [`ox-plugin-skills`][Official Plugins] plugin from ordered search roots and exposes them through progressive disclosure, slash commands, inline triggers, and deterministic auto-loading.
 
 ## Search Roots
 
@@ -55,21 +55,21 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 
 - **Prompt index**: When on-demand skills are registered, `ox` injects a deterministic `- <name>: <description>` list into the system prompt (excluding `activation: always` skills), and omits the index when none exist.
 
-- **On-demand loading**: The built-in `load_skill` tool accepts `{ "name": string }` and reads the matching `SKILL.md` without its frontmatter. The agent wraps the Markdown body in a `<skill name="...">` block identifying the skill actually loaded, including when a hook redirects the call. Unknown skill names return a tool error.
+- **On-demand loading**: `ox-plugin-skills` registers the `load_skill` tool, which accepts `{ "name": string }` and reads the matching `SKILL.md` without its frontmatter. The tool wraps the Markdown body in a `<skill name="...">` block and attaches a `skill:<name>` context tag so active history tracks loaded skills. Unknown skill names return a tool error.
 
-- **Session-start injection**: `ox` renders `<skill name="...">...</skill>` blocks for `activation: always` skills in name order before the on-demand index in the `skills` [prompt section][System Prompt] (so `prompts/skills.md` overrides apply uniformly), and pre-marks them loaded so matchers do not re-inject them.
+- **Session-start injection**: `ox-plugin-skills` renders `<skill name="...">...</skill>` blocks for `activation: always` skills and any profile `pinned_context` skills in name order before the on-demand index in the `skills` [prompt section][System Prompt] (so `prompts/skills.md` overrides apply uniformly), and returns their `skill:<name>` context tags so matchers do not re-inject them.
 
-- **Matcher-driven injection**: Evaluated after each successful tool call:
+- **Matcher-driven injection**: Evaluated through a `PostToolUse` hook after each successful tool call:
 
   - `on-files` matches against `path` / `file_path` arguments pointing to files (skipping directories), and `on-tools` matches against the tool name.
   - When both `on-files` and `on-tools` are set, `on-match` controls combination (`all` by default requires both, `any` fires on either). When only one matcher is set, `on-match` has no effect.
-  - Unloaded matching skills append to the tool result and deduplicate across active uncompacted history, while compacted-away skills re-fire after compaction (see [Compaction]).
+  - Unloaded matching skills append to the tool result with `context_tags` and deduplicate across active uncompacted history, while compacted-away skills re-fire after compaction unless preserved by `PreCompact` (see [Compaction]).
 
-- **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing [commands][Commands] or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
+- **User-invocable slash commands and inline triggers**: `ox-plugin-skills` registers each `user-invocable: true` skill as a plugin command (`/skills:<name>` or unique bare `/<name>`) advertising `inline_trigger` (default `"$"`), plus a `/skills` listing command. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt with its `skill:<name>` context tag, and inline `$<name>` tokens expand in `UserPromptSubmit`.
 
 [Bundled Resource Packages]: packages.md#bundled-resource-packages
-[Commands]: ../tui/commands.md
 [Compaction]: ../core/compaction.md#deterministic-preservation
+[Official Plugins]: ../plugins/index.md
 [Package Roots]: packages.md#package-roots
 [Project Trust]: ../core/trust.md
 [System Prompt]: ../core/system-prompt.md

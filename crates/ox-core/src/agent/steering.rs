@@ -49,8 +49,8 @@ pub struct SteeringMessage {
     pub content: Vec<ContentBlock>,
     /// Source of this steering message.
     pub origin: SteeringOrigin,
-    /// Host-tracked skill names expanded into this steering message.
-    pub loaded_skills: Vec<String>,
+    /// Host-tracked context tags introduced by this steering message.
+    pub context_tags: Vec<String>,
     /// Host-tracked display metadata for rendering or recalling this steering message.
     pub display: Option<Box<MessageDisplay>>,
 }
@@ -62,7 +62,7 @@ impl SteeringMessage {
         Self {
             content: Message::user_blocks(content).content,
             origin: SteeringOrigin::User,
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display: None,
         }
     }
@@ -79,7 +79,7 @@ impl SteeringMessage {
         Self {
             content: Message::user_with_attachments(text, attachments).content,
             origin: SteeringOrigin::User,
-            loaded_skills: Vec::new(),
+            context_tags: Vec::new(),
             display: None,
         }
     }
@@ -92,10 +92,10 @@ impl SteeringMessage {
         msg
     }
 
-    /// Attaches host-tracked skill names expanded into this steering message.
+    /// Attaches host-tracked context tags introduced by this steering message.
     #[must_use]
-    pub fn with_loaded_skills(mut self, loaded_skills: Vec<String>) -> Self {
-        self.loaded_skills = loaded_skills;
+    pub fn with_context_tags(mut self, context_tags: Vec<String>) -> Self {
+        self.context_tags = context_tags;
         self
     }
 
@@ -140,8 +140,8 @@ impl SteeringMessage {
 
     /// Converts this steering payload into a wire-neutral user [`Message`].
     pub fn to_message(&self) -> Message {
-        let mut message = Message::user_blocks(self.content.clone())
-            .with_loaded_skills(self.loaded_skills.clone());
+        let mut message =
+            Message::user_blocks(self.content.clone()).with_context_tags(self.context_tags.clone());
         message.display.clone_from(&self.display);
         message
     }
@@ -149,7 +149,7 @@ impl SteeringMessage {
     /// Consumes this steering payload and converts it into a wire-neutral user [`Message`].
     #[must_use]
     pub fn into_message(self) -> Message {
-        let mut message = Message::user_blocks(self.content).with_loaded_skills(self.loaded_skills);
+        let mut message = Message::user_blocks(self.content).with_context_tags(self.context_tags);
         message.display = self.display;
         message
     }
@@ -357,7 +357,11 @@ impl LoopState {
                 let outcome = tokio::select! {
                     biased;
                     () = crate::cancelled_or_pending(self.external_cancel.as_ref()) => return Err(()),
-                    outcome = run_user_prompt_submit_hook(&self.ctx, &mut message) => outcome,
+                    outcome = run_user_prompt_submit_hook(
+                        &self.ctx,
+                        &mut message,
+                        &mut self.active_context_tags,
+                    ) => outcome,
                 };
                 if self.ctx.tx.is_closed() {
                     return Err(());
@@ -398,8 +402,8 @@ impl LoopState {
                 }
             }
             self.messages.push(message.clone());
-            self.loaded_skills
-                .extend(message.loaded_skills.iter().cloned());
+            self.active_context_tags
+                .extend(message.context_tags.iter().cloned());
             injected += 1;
             if self
                 .ctx

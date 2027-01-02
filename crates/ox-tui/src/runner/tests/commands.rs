@@ -99,7 +99,7 @@ fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
         metadata,
         trigger: CompactionTrigger::Manual,
         compacted_prefix_len: 2,
-        active_skills: Vec::new(),
+        preserved_context_tags: Vec::new(),
     };
     apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)), 0);
     assert_eq!(app.messages(), compacted_messages.as_slice());
@@ -498,6 +498,7 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
         mode: PluginCommandOutputMode::Markdown,
         view: None,
         manifest: None,
+        context_tags: Vec::new(),
     };
     let client = mock_command_plugin("ox-demo", "ping", expected.clone()).await;
     let mut app = App::new("test-model").with_plugins(vec![client]);
@@ -559,6 +560,7 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
             ],
         })),
         manifest: None,
+        context_tags: Vec::new(),
     };
     let client = mock_command_plugin("ox-stats", "stats", expected).await;
     let mut app = App::new(TEST_MODEL).with_plugins(vec![client]);
@@ -680,6 +682,7 @@ async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_err
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
             Some(("/ox-stats:stats", "## Custom Stats")),
             None,
@@ -693,6 +696,7 @@ async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_err
                 mode: PluginCommandOutputMode::System,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
             None,
             Some(TranscriptEntry::System("done".into())),
@@ -797,6 +801,7 @@ async fn apply_plugin_command_outcome_uses_trimmed_markdown_description_as_title
                     mode: PluginCommandOutputMode::Markdown,
                     view: None,
                     manifest: None,
+                    context_tags: Vec::new(),
                 }),
             },
             &mut active_turn,
@@ -848,6 +853,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
                 mode: PluginCommandOutputMode::Prompt,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
         },
         &mut active_turn,
@@ -876,6 +882,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
             mode: PluginCommandOutputMode::Prompt,
             view: None,
             manifest: None,
+            context_tags: Vec::new(),
         }),
     };
     let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -993,6 +1000,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
         },
         &mut active_turn,
@@ -1028,6 +1036,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
         },
         &mut active_turn,
@@ -1068,6 +1077,7 @@ async fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_ta
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
         },
         &mut active_turn,
@@ -1126,6 +1136,7 @@ async fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifes
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: Some(manifest),
+                context_tags: Vec::new(),
             }),
         },
         &mut active_turn,
@@ -1265,6 +1276,7 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
+                context_tags: Vec::new(),
             }),
         };
 
@@ -1434,6 +1446,7 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
             mode: PluginCommandOutputMode::System,
             view: None,
             manifest: None,
+            context_tags: Vec::new(),
         },
     )
     .await;
@@ -2115,6 +2128,7 @@ async fn mock_command_plugin(
             description: "Mock command".into(),
             default_keybinding: None,
             arguments: Vec::new(),
+            inline_trigger: None,
         }],
         ..PluginManifest::new(name, "0.1.0")
     };

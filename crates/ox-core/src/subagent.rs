@@ -30,12 +30,11 @@ use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::ToolSpec;
 use crate::message::{ContentBlock, Message, Role};
 use crate::permissions::SessionMode;
-use crate::plugin::PluginManager;
+use crate::plugin::{PluginManager, PromptSectionsParams};
 use crate::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
     with_session_store,
 };
-use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 
 pub use self::resolver::{
@@ -108,7 +107,6 @@ pub struct AgentSpawner {
     default_compaction: CompactionConfig,
     current_depth: usize,
     hooks: HookRunner,
-    skills: Arc<SkillRegistry>,
     plugins: Option<Arc<PluginManager>>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
@@ -145,7 +143,6 @@ impl AgentSpawner {
             default_compaction: CompactionConfig::default(),
             current_depth: 0,
             hooks: HookRunner::default(),
-            skills: Arc::new(SkillRegistry::new()),
             plugins: None,
             attachment_resolver: None,
             permission_handler: None,
@@ -162,7 +159,7 @@ impl AgentSpawner {
     }
 
     /// Creates an [`AgentSpawner`] inheriting wire, tools, model defaults, system prompt, hooks,
-    /// skills, attachment resolver, and session store from `agent`.
+    /// plugins, attachment resolver, and session store from `agent`.
     pub fn from_agent(agent: &Agent) -> Self {
         let config = agent.config();
         let mut spawner = Self::new(
@@ -174,8 +171,7 @@ impl AgentSpawner {
         .with_max_turns(config.max_turns)
         .with_max_stop_blocks(config.max_stop_blocks)
         .with_max_parallel_tool_calls(config.max_parallel_tool_calls)
-        .with_hooks(agent.hooks().clone())
-        .with_skills(Arc::clone(agent.skills()));
+        .with_hooks(agent.hooks().clone());
 
         spawner.default_context_window = config.context_window;
         spawner.default_max_output_tokens = config.max_output_tokens;
@@ -257,13 +253,6 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_hooks(mut self, hooks: HookRunner) -> Self {
         self.hooks = hooks;
-        self
-    }
-
-    /// Attaches a [`SkillRegistry`] for always-active and pinned skills in spawned agents.
-    #[must_use]
-    pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
-        self.skills = skills;
         self
     }
 
@@ -451,7 +440,7 @@ impl AgentSpawner {
         options: RunOptions,
         session_guard: Option<&SpawnSessionGuard>,
     ) -> Result<(Agent, SpawnRun), SpawnError> {
-        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
+        let (target, config) = self.prepare_spawn(spec).await?;
         let persisted_session_id = self
             .resolve_session_id_guarded(
                 &spec.persistence,
@@ -472,6 +461,31 @@ impl AgentSpawner {
         let prompt = std::mem::take(&mut spec.prompt);
         let run = SpawnRun::start(&agent, target, messages, prompt, options);
         Ok((agent, run))
+    }
+
+    async fn prepare_spawn(
+        &self,
+        spec: &SpawnSpec,
+    ) -> Result<(ResolvedModelTarget, AgentConfig), SpawnError> {
+        let (target, mut config) = self.prepare_spawn_target_and_config(spec)?;
+        if let Some(plugins) = &self.plugins
+            && (matches!(spec.context, SpawnContext::Fresh) || !spec.pinned_context.is_empty())
+        {
+            let params = PromptSectionsParams {
+                cwd: Some(spec.cwd.clone()),
+                trusted: spec.trusted.or(self.trusted),
+                pinned_context: spec.pinned_context.clone(),
+            };
+            let (sections, context_tags) = plugins.collect_prompt_sections(&params).await;
+            for section in sections {
+                let body = section.content.trim();
+                if !body.is_empty() {
+                    append_system_context(&mut config.system, body);
+                }
+            }
+            config.preloaded_context_tags = context_tags;
+        }
+        Ok((target, config))
     }
 
     fn start_agent_sync(
@@ -549,8 +563,7 @@ impl AgentSpawner {
             tool_ctx = tool_ctx.with_session_id(session_id);
         }
 
-        let mut agent = Agent::new(Arc::clone(&target.wire), child_tools, tool_ctx, config)
-            .with_skills(Arc::clone(&self.skills));
+        let mut agent = Agent::new(Arc::clone(&target.wire), child_tools, tool_ctx, config);
         if matches!(spec.context, SpawnContext::Fresh) {
             agent = agent.with_deferred_tool_catalog();
         }
@@ -905,7 +918,7 @@ impl AgentSpawner {
             .system_prompt
             .clone()
             .or_else(|| is_fork.then(|| self.default_system.clone()).flatten());
-        config.pinned_skills.clone_from(&spec.pinned_skills);
+        config.pinned_context.clone_from(&spec.pinned_context);
         config.max_turns = spec.max_turns.or(self.default_max_turns);
         config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
         config.max_parallel_tool_calls = self.default_max_parallel_tool_calls;

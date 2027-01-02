@@ -213,6 +213,9 @@ async fn runner_allows_and_delivers_json_stdin() {
         HookOutcome::Allow {
             system_message: None,
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
 
@@ -259,6 +262,9 @@ async fn runner_parses_hook_specific_output_and_chains_updated_input() {
                 .into(),
             ),
             updated_input: Some(json!({ "command": "echo safe" })),
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
     let recorded: HookInput = serde_json::from_slice(&std::fs::read(capture).expect("read stdin"))
@@ -282,6 +288,9 @@ async fn runner_ignores_non_json_stdout_on_exit_zero() {
         HookOutcome::Allow {
             system_message: None,
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
 }
@@ -587,6 +596,9 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
         HookOutcome::Allow {
             system_message: Some("shell note\nplugin note".into()),
             updated_input: Some(json!({ "step": 2 })),
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
 
@@ -596,6 +608,9 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
         HookOutcome::Allow {
             system_message: None,
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
 }
@@ -736,6 +751,9 @@ async fn failing_allow_hook_continues_to_remaining_command_and_plugin_hooks() {
         HookOutcome::Allow {
             system_message: None,
             updated_input: Some(json!({ "command": "echo safe" })),
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
 }
@@ -974,6 +992,9 @@ async fn runner_without_plugin_excludes_named_plugin_only() {
         HookOutcome::Allow {
             system_message: Some("observed".into()),
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
 }
@@ -1386,6 +1407,9 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
         HookOutcome::Allow {
             system_message: None,
             updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
         }
     );
     let events = captured.lock().expect("lock captured");

@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
-use indoc::indoc;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify, watch};
@@ -24,7 +23,6 @@ use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, ToolSpec};
 use crate::permissions::{SessionMode, SessionPermissionCache};
 use crate::plugin::PluginHookSubscription;
-use crate::skills::SkillRegistry;
 use crate::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool, TEST_MODEL,
@@ -1040,27 +1038,33 @@ async fn dropping_event_stream_mid_wave_aborts_in_flight_tools_and_preserves_rep
 }
 
 #[tokio::test]
-async fn parallel_wave_deduplicates_matching_skills_and_activates_deferred_tools_in_call_order() {
+async fn parallel_wave_deduplicates_matching_context_tags_and_activates_deferred_tools_in_call_order()
+ {
     let dir = tempdir().expect("create tempdir");
     std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").expect("write a.rs");
     std::fs::write(dir.path().join("b.rs"), "fn b() {}\n").expect("write b.rs");
 
-    let skills_root = dir.path().join("skills");
-    let rust_skill_dir = skills_root.join("rust-guide");
-    std::fs::create_dir_all(&rust_skill_dir).expect("create skill dir");
-    std::fs::write(
-        rust_skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: rust-guide
-            description: Rust guidance
-            on-files: '*.rs'
-            ---
-            Follow Rust 2024 conventions.
-        "},
-    )
-    .expect("write SKILL.md");
-    let skills = Arc::new(SkillRegistry::discover(&[skills_root]));
+    let mut manifest = test_manifest("skills-hook");
+    manifest.hooks.push(PluginHookSubscription {
+        event: HookEvent::PostToolUse,
+        matchers: Vec::new(),
+        on_error: HookErrorPolicy::Allow,
+        stage: None,
+    });
+    let hook_plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Result(json!({
+                    "systemMessage": "<skill name=\"rust-guide\">\nFollow Rust 2024 conventions.\n</skill>",
+                    "hookSpecificOutput": {
+                        "contextTags": ["skill:rust-guide"],
+                    }
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect post-tool hook plugin"),
+    );
 
     let fast_done = Arc::new(Notify::new());
     let mut tools = ToolRegistry::new();
@@ -1088,7 +1092,7 @@ async fn parallel_wave_deduplicates_matching_skills_and_activates_deferred_tools
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(tools)
         .build()
-        .with_skills(skills);
+        .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![hook_plugin]));
 
     let events: Vec<AgentEvent> = agent
         .run(

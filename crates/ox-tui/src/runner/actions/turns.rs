@@ -25,7 +25,7 @@ use crate::runner::{
 pub(super) async fn handle_submit_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
     content: Vec<ContentBlock>,
-    loaded_skills: Vec<String>,
+    context_tags: Vec<String>,
     display_content: Option<Vec<ContentBlock>>,
 ) where
     B: Backend,
@@ -35,11 +35,11 @@ pub(super) async fn handle_submit_action<B, H>(
     cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if ctx.app.is_loading_plugins() {
         ctx.app
-            .queue_pending_submit(content, loaded_skills, display_content);
+            .queue_pending_submit(content, context_tags, display_content);
     } else {
         let messages =
             ctx.app
-                .submit_user_blocks_with_display(content, loaded_skills, display_content);
+                .submit_user_blocks_with_display(content, context_tags, display_content);
         start_agent_turn(ctx.app, messages, &mut ctx.state.active_turn, ctx.host).await;
     }
 }

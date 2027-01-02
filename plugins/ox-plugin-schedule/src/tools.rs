@@ -136,12 +136,14 @@ pub(crate) fn handle_tool_call(engine: &ScheduleEngine, params: &ToolCallParams)
             is_error: false,
             display: None,
             file_changes: Vec::new(),
+            context_tags: Vec::new(),
         },
         Err(err) => ToolCallResult {
             content: format!("{err:#}"),
             is_error: true,
             display: None,
             file_changes: Vec::new(),
+            context_tags: Vec::new(),
         },
     }
 }

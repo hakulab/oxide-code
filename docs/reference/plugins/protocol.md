@@ -202,7 +202,7 @@ Each entry in `tools` accepts these optional fields:
 - `subagent_only` (`boolean`, default `false`): When `true`, the host excludes the tool from the root agent's tool registry and exposes it only to spawned subagents (still subject to `read_only` and `allowed_tools` filtering).
 - `display_arg` (`string`, optional): Argument property name whose value summarizes the call in UI headers while running. The host extracts strings, string arrays (joined with `", "`), numbers, or booleans, normalizes to one line (max 120 chars), and omits `display_arg` from model provider requests.
 
-`command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
+`command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. Commands may also declare `inline_trigger` (for example `"$"`) so frontends offer inline completion alongside slash commands, and return `context_tags` with `mode: "prompt"` outputs. See [Commands] for TUI slash-command namespacing and resolution rules.
 
 Each entry in `services` (omitted when empty) reports the health of a sub-service managed by the plugin:
 

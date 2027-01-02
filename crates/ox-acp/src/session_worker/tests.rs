@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
-use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, DetachHandle,
     PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, SteeringOrigin,
@@ -944,6 +943,7 @@ async fn connect_permission_plugin(
         description: "Run guarded command".to_owned(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let callback: Arc<dyn HostCallback> = Arc::new(PermissionBridgingCallback {
         handler: perm_handler,
@@ -1040,7 +1040,7 @@ async fn setup_gated_doctor_and_plugin(
     ]))));
     worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
     worker.command_catalog =
-        HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
+        HeadlessCommandCatalog::build(true, &[("slow".to_owned(), manifest.commands)]);
     (
         client,
         doctor_started,
@@ -1064,7 +1064,7 @@ async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
     ]))));
     worker.session = AcpSession::new(agent);
     worker.command_catalog =
-        HeadlessCommandCatalog::build(false, None, &[("perm".to_owned(), manifest.commands)]);
+        HeadlessCommandCatalog::build(false, &[("perm".to_owned(), manifest.commands)]);
 
     let worker_task = tokio::spawn(worker.run());
     cmd_tx
@@ -1241,6 +1241,7 @@ async fn connect_gated_plugin(
         description: "Wait until released".to_owned(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let manifest_init = manifest.clone();
     let client = Arc::new(
@@ -1491,7 +1492,7 @@ async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes
     ]))));
     worker.session = AcpSession::new(agent);
     worker.command_catalog =
-        HeadlessCommandCatalog::build(false, None, &[("slow".to_owned(), manifest.commands)]);
+        HeadlessCommandCatalog::build(false, &[("slow".to_owned(), manifest.commands)]);
 
     assert_eq!(
         worker
@@ -1557,7 +1558,7 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
     ]))));
     worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
     worker.command_catalog =
-        HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
+        HeadlessCommandCatalog::build(true, &[("slow".to_owned(), manifest.commands)]);
 
     assert_eq!(
         worker
@@ -1653,7 +1654,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
     ]))));
     worker.session = AcpSession::new(agent);
     worker.command_catalog =
-        HeadlessCommandCatalog::build(false, None, &[("perm".to_owned(), manifest.commands)]);
+        HeadlessCommandCatalog::build(false, &[("perm".to_owned(), manifest.commands)]);
 
     let (stream_tx, agent_stream) = unbounded_agent_stream();
     let (steering_tx, _steering_rx) = steering_channel();
@@ -1746,7 +1747,7 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
     ]))));
     worker.session = AcpSession::new(agent).with_doctor_runner(doctor_runner);
     worker.command_catalog =
-        HeadlessCommandCatalog::build(true, None, &[("perm".to_owned(), manifest.commands)]);
+        HeadlessCommandCatalog::build(true, &[("perm".to_owned(), manifest.commands)]);
 
     let doctor_writer = writer.clone();
     let doctor_task = tokio::spawn(async move {
@@ -1825,11 +1826,8 @@ async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command
                 .expect("lock refreshed")
                 .push((plugin.to_owned(), sections));
         });
-    worker.command_catalog = HeadlessCommandCatalog::build(
-        false,
-        None,
-        &[("mcp".to_owned(), initial_manifest.commands)],
-    );
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(false, &[("mcp".to_owned(), initial_manifest.commands)]);
 
     let should_exit = worker
         .handle_prompt_submission_idle(QueuedPrompt {
@@ -1899,11 +1897,8 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
                 .expect("lock refreshed")
                 .push((plugin.to_owned(), sections));
         });
-    worker.command_catalog = HeadlessCommandCatalog::build(
-        false,
-        None,
-        &[("mcp".to_owned(), initial_manifest.commands)],
-    );
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(false, &[("mcp".to_owned(), initial_manifest.commands)]);
 
     let status = worker
         .handle_prompt_submission_in_flight(QueuedPrompt {
@@ -1982,11 +1977,8 @@ async fn idle_queued_manifest_refresh_updates_commands_and_invokes_callback() {
                 .expect("lock refreshed")
                 .push((plugin.to_owned(), sections));
         });
-    worker.command_catalog = HeadlessCommandCatalog::build(
-        false,
-        None,
-        &[("mcp".to_owned(), initial_manifest.commands)],
-    );
+    worker.command_catalog =
+        HeadlessCommandCatalog::build(false, &[("mcp".to_owned(), initial_manifest.commands)]);
 
     let should_exit = worker
         .handle_idle_command(SessionCommand::RefreshPluginManifest {
@@ -2023,6 +2015,7 @@ async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_err
             description: "Manage MCP servers".into(),
             default_keybinding: None,
             arguments: Vec::new(),
+            inline_trigger: None,
         });
         let refreshed = initial.clone();
         let prompt_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2062,7 +2055,7 @@ async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_err
             },
         );
         worker.command_catalog =
-            HeadlessCommandCatalog::build(false, None, &[("mcp".to_owned(), initial.commands)]);
+            HeadlessCommandCatalog::build(false, &[("mcp".to_owned(), initial.commands)]);
 
         let should_exit = worker
             .handle_prompt_submission_idle(QueuedPrompt {
@@ -2113,6 +2106,7 @@ async fn connect_manifest_refresh_plugin() -> (
         description: "Manage MCP servers".into(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
 
     let mut refreshed = initial.clone();
@@ -2121,6 +2115,7 @@ async fn connect_manifest_refresh_plugin() -> (
         description: "Review PR".into(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     });
     let dynamic_section = ox_core::prompt::PromptSection {
         name: "mcp_tools".into(),
@@ -2486,31 +2481,38 @@ async fn steering_rejected_emits_notice_or_thought_chunk_fallback() {
 }
 
 #[tokio::test]
-async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
+async fn acp_plugin_prompt_command_populates_user_message_context_tags() {
     let dir = TempDir::new().expect("tempdir");
-    let skill_dir = dir.path().join("skills").join("review");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: review
-            description: Review code
-            user-invocable: true
-            ---
-            Check edge cases.
-        "},
-    )
-    .expect("write SKILL.md");
-    let skills = Arc::new(ox_core::skills::SkillRegistry::discover(&[dir
-        .path()
-        .join("skills")]));
+    let mut manifest = PluginManifest::new("skills", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "review".to_owned(),
+        description: "Review code".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+        inline_trigger: Some("$".to_owned()),
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("command/invoke", |params| {
+                let args = params["args"].as_str().unwrap_or("");
+                ox_core::test_support::ScriptedReply::Result(json!({
+                    "content": format!("Check edge cases for {args}."),
+                    "mode": "prompt",
+                    "context_tags": ["skill:review"],
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect skills plugin"),
+    );
 
     let (mut worker, _cmd_tx, _out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-acp-skill", Vec::new(), None, false);
     let agent = AgentTestBuilder::new(dir.path())
         .build()
-        .with_skills(skills);
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![Arc::clone(
+            &client,
+        )])));
     worker.session = AcpSession::new(agent);
     let (catalog, _) = crate::commands::build_session_commands(&worker.session).await;
     worker.command_catalog = catalog;
@@ -2519,19 +2521,20 @@ async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
         client_id: 1,
         id: Some(json!(1)),
         reply_to: writer,
-        user_message: Message::user("/review src/lib.rs"),
+        user_message: Message::user("/skills:review src/lib.rs"),
     };
     assert!(!worker.handle_prompt_submission_idle(queued).await);
 
     let Some(super::QueuedWork::Prompt(expanded)) = worker.prompt_queue.pop_front() else {
-        panic!("expected queued skill prompt");
+        panic!("expected queued plugin prompt");
     };
-    assert_eq!(expanded.user_message.loaded_skills, vec!["review"]);
+    assert_eq!(expanded.user_message.context_tags, vec!["skill:review"]);
     assert!(
         crate::commands::leading_prompt_text(&expanded.user_message)
             .expect("expanded prompt text")
-            .contains("Check edge cases.")
+            .contains("Check edge cases for src/lib.rs.")
     );
+    _ = client.shutdown().await;
 }
 
 #[tokio::test]
@@ -2785,6 +2788,7 @@ async fn restrict_to_read_only_survives_plugin_manifest_refresh() {
         description: "ping".to_owned(),
         default_keybinding: None,
         arguments: Vec::new(),
+        inline_trigger: None,
     }];
     let client = Arc::new(
         ScriptedPlugin::new(manifest)

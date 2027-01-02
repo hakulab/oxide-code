@@ -21,7 +21,6 @@ use crate::mailbox::{AgentMailbox, ROOT_PEER_ID, SendMessageTool};
 use crate::message::ToolSpec;
 use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plugin_tools};
-use crate::skills::SkillRegistry;
 use crate::test_support::{
     RoutingWire, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL,
     TEST_MODEL_ALT, command_hook, error_turn, events_turn, find_tool_result, hook_response,
@@ -360,9 +359,9 @@ fn config_model_resolver_handles_model_precedence_raw_ids_and_errors() {
 }
 
 #[tokio::test]
-async fn invoke_subagent_tool_applies_profiles_read_only_tool_intersection_and_pinned_skills() {
+async fn invoke_subagent_tool_applies_profiles_read_only_tool_intersection_and_pinned_context() {
     let dir = tempdir().unwrap();
-    let skills = test_rust_skill_registry(dir.path());
+    let plugins = test_rust_skills_plugin().await;
 
     let parent_wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
         "override reply",
@@ -374,7 +373,7 @@ async fn invoke_subagent_tool_applies_profiles_read_only_tool_intersection_and_p
         6,
         3,
     )]));
-    let tool = explorer_invoke_tool(Arc::clone(&parent_wire), Arc::clone(&fast_wire), skills);
+    let tool = explorer_invoke_tool(Arc::clone(&parent_wire), Arc::clone(&fast_wire), plugins);
 
     let spec = tool.spec();
     assert!(spec.description.contains("Available profiles:"));
@@ -3549,27 +3548,43 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
     )
 }
 
-fn test_rust_skill_registry(root: &std::path::Path) -> Arc<SkillRegistry> {
-    let skill_dir = root.join("skills").join("rust");
-    std::fs::create_dir_all(&skill_dir).unwrap();
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: rust
-            description: Rust guidance
-            ---
-            Always run clippy.
-        "},
-    )
-    .unwrap();
-    Arc::new(SkillRegistry::discover(&[root.join("skills")]))
+async fn test_rust_skills_plugin() -> Arc<PluginManager> {
+    let mut manifest = test_manifest("skills");
+    manifest.capabilities.dynamic_prompt_sections = true;
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("prompt/sections", |params| {
+                let pinned = params["pinned_context"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if pinned.contains(&"rust") {
+                    ScriptedReply::Result(json!({
+                        "sections": [{
+                            "name": "skills",
+                            "content": "<skill name=\"rust\">\nAlways run clippy.\n</skill>"
+                        }],
+                        "context_tags": ["skill:rust"]
+                    }))
+                } else {
+                    ScriptedReply::Result(json!({ "sections": [] }))
+                }
+            })
+            .connect()
+            .await
+            .expect("connect skills plugin"),
+    );
+    Arc::new(PluginManager::from_clients(vec![client]))
 }
 
 fn explorer_invoke_tool(
     parent_wire: Arc<ScriptedWire>,
     fast_wire: Arc<ScriptedWire>,
-    skills: Arc<SkillRegistry>,
+    plugins: Arc<PluginManager>,
 ) -> InvokeSubagentTool {
     let profiles = BTreeMap::from([
         (
@@ -3607,7 +3622,7 @@ fn explorer_invoke_tool(
         fast_wire,
     });
     let spawner = AgentSpawner::new(parent_wire, tools, TEST_MODEL)
-        .with_skills(skills)
+        .with_plugins(plugins)
         .with_model_resolver(resolver)
         .with_profiles(Arc::new(profiles));
     InvokeSubagentTool::new(spawner)

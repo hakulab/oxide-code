@@ -28,6 +28,7 @@ pub(crate) fn schedule_command() -> PluginCommand {
             ),
             required: false,
         }],
+        inline_trigger: None,
     }
 }
 
@@ -372,6 +373,7 @@ fn markdown_output(description: &str, content: String) -> PluginCommandOutput {
         mode: PluginCommandOutputMode::Markdown,
         view: None,
         manifest: None,
+        context_tags: Vec::new(),
     }
 }
 

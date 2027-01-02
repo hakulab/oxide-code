@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use ox_core::plugin::{PluginClient, PromptSectionsParams};
+use ox_core::plugin::{PluginClient, PromptSectionsParams, PromptSectionsResult};
 use ox_core::prompt::PromptSection;
 use ox_core::trust::TrustDecision;
 
@@ -13,36 +13,47 @@ pub(in crate::workspace) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
     trust: TrustDecision,
-) -> Vec<PromptSection> {
-    let params = prompt_sections_params(workdir, trust);
-    join_all(
+    pinned_context: &[String],
+) -> (Vec<PromptSection>, Vec<String>) {
+    let params = prompt_sections_params(workdir, trust, pinned_context);
+    let results = join_all(
         plugins
             .iter()
             .map(|client| query_plugin_prompt_sections(client, &params)),
     )
-    .await
-    .into_iter()
-    .flatten()
-    .collect()
+    .await;
+    let mut sections = Vec::new();
+    let mut context_tags = Vec::new();
+    for result in results {
+        sections.extend(result.sections);
+        context_tags.extend(result.context_tags);
+    }
+    (sections, context_tags)
 }
 
 pub(crate) async fn collect_plugin_prompt_sections_by_plugin(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
     trust: TrustDecision,
-) -> BTreeMap<String, Vec<PromptSection>> {
-    let params = prompt_sections_params(workdir, trust);
-    join_all(plugins.iter().map(|client| {
+    pinned_context: &[String],
+) -> (BTreeMap<String, Vec<PromptSection>>, Vec<String>) {
+    let params = prompt_sections_params(workdir, trust, pinned_context);
+    let results = join_all(plugins.iter().map(|client| {
         let params = &params;
         async move {
             let name = client.manifest().name.clone();
-            let sections = query_plugin_prompt_sections(client, params).await;
-            (name, sections)
+            let result = query_plugin_prompt_sections(client, params).await;
+            (name, result)
         }
     }))
-    .await
-    .into_iter()
-    .collect()
+    .await;
+    let mut by_plugin = BTreeMap::new();
+    let mut context_tags = Vec::new();
+    for (name, result) in results {
+        by_plugin.insert(name, result.sections);
+        context_tags.extend(result.context_tags);
+    }
+    (by_plugin, context_tags)
 }
 
 pub(crate) fn update_plugin_prompt_section_cache(
@@ -84,19 +95,24 @@ pub(crate) fn flatten_plugin_prompt_sections(
         .collect()
 }
 
-fn prompt_sections_params(workdir: &Path, trust: TrustDecision) -> PromptSectionsParams {
+fn prompt_sections_params(
+    workdir: &Path,
+    trust: TrustDecision,
+    pinned_context: &[String],
+) -> PromptSectionsParams {
     PromptSectionsParams {
         cwd: Some(workdir.to_path_buf()),
         trusted: Some(trust == TrustDecision::Allowed),
+        pinned_context: pinned_context.to_vec(),
     }
 }
 
 async fn query_plugin_prompt_sections(
     client: &PluginClient,
     params: &PromptSectionsParams,
-) -> Vec<PromptSection> {
+) -> PromptSectionsResult {
     match client.prompt_sections(params).await {
-        Ok(sections) => sections,
+        Ok(result) => result,
 
         Err(err) => {
             let name = client.manifest().name.clone();
@@ -105,7 +121,10 @@ async fn query_plugin_prompt_sections(
                 error = %err,
                 "failed to query plugin prompt sections, falling back to manifest"
             );
-            client.manifest().prompt_sections.clone()
+            PromptSectionsResult {
+                sections: client.manifest().prompt_sections.clone(),
+                context_tags: Vec::new(),
+            }
         }
     }
 }

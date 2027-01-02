@@ -312,6 +312,12 @@ pub fn ensure_tools_plugin_built() {
     BUILD.call_once(|| build_sibling_plugin("ox-plugin-tools"));
 }
 
+/// Ensures `ox-plugin-skills` is built beside `ox` once per test binary.
+pub fn ensure_skills_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| build_sibling_plugin("ox-plugin-skills"));
+}
+
 /// Drop guard stopping an isolated test daemon on its socket path.
 pub struct DaemonCleanupGuard {
     pub workdir: PathBuf,

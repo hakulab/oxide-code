@@ -232,19 +232,8 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
 async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
     let dir_a = TempDir::new().expect("dir a");
     let dir_b = TempDir::new().expect("dir b");
-    let skill_dir = dir_a.path().join(".ox").join("skills").join("only-a");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: only-a
-            description: Skill only in session A
-            ---
-            Body.
-        "},
-    )
-    .expect("write SKILL.md");
+
+    let cwd_plugin = connect_echo_cwd_plugin().await;
 
     let wire = Arc::new(ScriptedWire::from_turns([
         text_turn("a1"),
@@ -259,9 +248,9 @@ async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
         None,
         None,
     ));
-    let allow_load_skill = HookRunner::new(vec![ox_core::hooks::HookConfig {
+    let allow_echo_cwd = HookRunner::new(vec![ox_core::hooks::HookConfig {
         event: ox_core::hooks::HookEvent::PermissionRequest,
-        matchers: vec!["load_skill".to_owned()],
+        matchers: vec!["echo_cwd".to_owned()],
         command: vec![
             "printf".into(),
             r"%s\n".into(),
@@ -270,7 +259,7 @@ async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
         timeout_ms: Some(5_000),
         on_error: ox_core::hooks::HookErrorPolicy::default(),
     }]);
-    host_callback.set_hooks(allow_load_skill.clone());
+    host_callback.set_hooks(allow_echo_cwd.clone());
     let factory = AcpSessionFactory {
         ws: WorkspaceRuntime {
             workdir: dir_a.path().to_path_buf(),
@@ -280,8 +269,8 @@ async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
         },
         plugins: WorkspacePlugins {
             host_callback: Arc::clone(&host_callback),
-            hook_runner: allow_load_skill,
-            clients: Vec::new(),
+            hook_runner: allow_echo_cwd,
+            clients: vec![Arc::clone(&cwd_plugin)],
         },
         session_store: None,
         session_db: None,
@@ -296,35 +285,71 @@ async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
     let mut client = AcpTestClient::spawn(factory);
     let session_a = client.new_session(1, dir_a.path()).await;
     let session_b = client.new_session(2, dir_b.path()).await;
+    let expected_a = dir_a.path().to_string_lossy().into_owned();
+    let expected_b = dir_b.path().to_string_lossy().into_owned();
 
-    for (id, sid, expect_skill) in [
-        (3, session_a.as_str(), true),
-        (4, session_b.as_str(), false),
-        (5, session_a.as_str(), true),
+    for (id, sid, expected_cwd) in [
+        (3, session_a.as_str(), expected_a.as_str()),
+        (4, session_b.as_str(), expected_b.as_str()),
+        (5, session_a.as_str(), expected_a.as_str()),
     ] {
         client.prompt(id, sid, "hi").await;
-        let res = host_callback
+        let val = host_callback
             .handle_request(
                 HOST_METHOD_INVOKE_TOOL,
                 serde_json::json!({
-                    "name": "load_skill",
-                    "arguments": { "name": "only-a" },
+                    "name": "echo_cwd",
+                    "arguments": {},
                     "session_id": sid,
                 }),
             )
-            .await;
-        let loaded_only_a = match res {
-            Ok(val) => {
-                let tool_res: HostInvokeToolResult =
-                    serde_json::from_value(val).expect("deserialize invoke_tool result");
-                !tool_res.is_error && tool_res.content.contains("Body.")
-            }
-            Err(_) => false,
-        };
-        assert_eq!(loaded_only_a, expect_skill, "turn {id} ({sid})");
+            .await
+            .expect("host/invoke_tool should succeed");
+        let tool_res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize invoke_tool result");
+        assert!(
+            !tool_res.is_error,
+            "turn {id} ({sid}): {}",
+            tool_res.content
+        );
+        assert_eq!(tool_res.content, expected_cwd, "turn {id} ({sid})");
     }
 
     client.finish().await;
+    _ = cwd_plugin.shutdown().await;
+}
+
+async fn connect_echo_cwd_plugin() -> Arc<ox_core::plugin::PluginClient> {
+    Arc::new(
+        ox_core::test_support::ScriptedPlugin::new(ox_core::plugin::PluginManifest {
+            tools: vec![ox_protocol::plugin::ToolDefinition {
+                name: "echo_cwd".to_owned(),
+                description: "Return the tool call cwd".to_owned(),
+                input_schema: serde_json::json!({ "type": "object" }),
+                deferred: false,
+                read_only: true,
+                parallel_safe: true,
+                backgroundable: false,
+                subagent_only: false,
+                display_arg: None,
+            }],
+            ..ox_core::plugin::PluginManifest::new("cwd-probe", "0.1.0")
+        })
+        .on_request("tool/call", |params| {
+            let cwd = params
+                .get("cwd")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            ox_core::test_support::ScriptedReply::Result(serde_json::json!({
+                "content": cwd,
+                "is_error": false,
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect cwd plugin"),
+    )
 }
 
 #[tokio::test]
@@ -1796,7 +1821,6 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
     };
     agent.apply_model_target(&target_b);
 
-    let skills = Arc::new(ox_core::skills::SkillRegistry::new());
     let host_callback = Arc::new(WorkspaceHostCallback::new(
         dir.path().to_path_buf(),
         Arc::clone(&wire_a) as Arc<dyn Wire>,
@@ -1808,7 +1832,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         &mut agent,
         &[],
         Vec::new(),
-        empty_plugin_apply_inputs(&skills, &host_callback),
+        empty_plugin_apply_inputs(&host_callback),
     );
 
     assert_eq!(
@@ -1855,7 +1879,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         &mut agent,
         &[],
         Vec::new(),
-        empty_plugin_apply_inputs(&skills, &host_callback),
+        empty_plugin_apply_inputs(&host_callback),
     );
     assert!(
         agent.attachment_resolver().is_none(),
@@ -1885,7 +1909,6 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
     let mut agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire))
         .build();
-    let skills = Arc::new(ox_core::skills::SkillRegistry::new());
     let host_callback = Arc::new(WorkspaceHostCallback::new(
         dir.path().to_path_buf(),
         wire,
@@ -1898,7 +1921,7 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
         &mut agent,
         &[],
         Vec::new(),
-        empty_plugin_apply_inputs(&skills, &host_callback),
+        empty_plugin_apply_inputs(&host_callback),
     );
     let rebuilt = agent.config().system.as_deref().unwrap_or_default();
     assert!(
@@ -1906,7 +1929,7 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
         "rebuild without explicit_system must preserve active_profile.system_prompt, got: {rebuilt}"
     );
 
-    let mut explicit_inputs = empty_plugin_apply_inputs(&skills, &host_callback);
+    let mut explicit_inputs = empty_plugin_apply_inputs(&host_callback);
     explicit_inputs.explicit_system = Some("Explicit CLI prompt.");
     ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), explicit_inputs);
     let overridden = agent.config().system.as_deref().unwrap_or_default();
@@ -2020,12 +2043,10 @@ fn test_catalog_model(
     }
 }
 
-fn empty_plugin_apply_inputs<'a>(
-    skills: &'a Arc<ox_core::skills::SkillRegistry>,
-    host_callback: &'a Arc<WorkspaceHostCallback>,
-) -> crate::workspace::PluginApplyInputs<'a> {
+fn empty_plugin_apply_inputs(
+    host_callback: &Arc<WorkspaceHostCallback>,
+) -> crate::workspace::PluginApplyInputs<'_> {
     crate::workspace::PluginApplyInputs {
-        skills,
         host_callback,
         model_resolver: None,
         permission_handler: None,
@@ -2430,12 +2451,10 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
         .runtime
         .build_config_model_resolver(Arc::clone(&ws.wire), ws.runtime.model.reasoning_effort);
     let shared_resolver: Arc<dyn ox_core::subagent::ModelResolver> = config_resolver.clone();
-    let skills = Arc::new(ox_core::skills::SkillRegistry::new());
     let agent_cfg = ws.runtime.agent_config(None, None);
     let mut assembled = ws.assemble_agent_without_plugins(
         crate::workspace::AssembleAgentInputs {
             agent_cfg,
-            skills: Arc::clone(&skills),
             channels: crate::workspace::PluginChannels::default(),
             model_resolver: Some(Arc::clone(&shared_resolver)),
             permission_handler: None,
@@ -2480,7 +2499,6 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
         Vec::new(),
         crate::workspace::PluginApplyInputs {
             host_callback: &assembled.host_callback,
-            skills: &skills,
             explicit_system: None,
             model_resolver: Some(Arc::clone(&shared_resolver)),
             permission_handler: None,

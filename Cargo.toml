@@ -19,6 +19,7 @@ members = [
   "plugins/ox-plugin-guard",
   "plugins/ox-plugin-mcp",
   "plugins/ox-plugin-schedule",
+  "plugins/ox-plugin-skills",
   "plugins/ox-plugin-stats",
   "plugins/ox-plugin-statusline",
   "plugins/ox-plugin-tools",

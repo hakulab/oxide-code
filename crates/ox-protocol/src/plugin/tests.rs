@@ -9,13 +9,15 @@ use super::{
     AuthResolveResult, ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT,
     HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE,
-    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HostAskPermissionParams,
-    HostCompleteParams, HostEnqueuePromptParams, HostInvokeToolParams, HostListPeersParams,
-    HostLogLevel, HostLogParams, HostNoticeParams, HostRequest, HostSendMessageParams,
-    HostStandingStateParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig,
+    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HookInput, HookSpecificOutput,
+    HostAskPermissionParams, HostCompleteParams, HostEnqueuePromptParams, HostInvokeToolParams,
+    HostListPeersParams, HostLogLevel, HostLogParams, HostNoticeParams, HostRequest,
+    HostSendMessageParams, HostStandingStateParams, InitializeParams, PROTOCOL_VERSION,
+    PluginCapabilities, PluginCommand, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
     PluginDiagnostic, PluginDiagnosticStatus, PluginHint, PluginManifest, PluginNoticeSeverity,
-    PluginServiceState, ProviderWireHints, ReasoningEffort, ReconciledSessionContext,
-    SessionContextSnapshot, SessionMode, ToolCallParams, WireContentBlock, WireMessage, WireRole,
+    PluginServiceState, PromptSectionsParams, PromptSectionsResult, ProviderWireHints,
+    ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams,
+    ToolCallResult, WireContentBlock, WireMessage, WireRole,
 };
 
 #[test]
@@ -801,4 +803,142 @@ fn wire_message_skips_unknown_block_variants_and_rejects_non_array_content() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn context_tag_and_inline_trigger_wire_fields_omit_defaults_and_round_trip() {
+    let empty_prompt_params = PromptSectionsParams::default();
+    let empty_prompt_params_json = serde_json::to_value(&empty_prompt_params).expect("serialize");
+    assert!(empty_prompt_params_json.get("pinned_context").is_none());
+
+    let prompt_params = PromptSectionsParams {
+        pinned_context: vec!["rust".to_owned()],
+        ..PromptSectionsParams::default()
+    };
+    let round_tripped_params: PromptSectionsParams =
+        serde_json::from_value(serde_json::to_value(&prompt_params).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(round_tripped_params, prompt_params);
+
+    let empty_prompt_result = PromptSectionsResult::default();
+    assert!(
+        serde_json::to_value(&empty_prompt_result)
+            .expect("serialize")
+            .get("context_tags")
+            .is_none()
+    );
+    let prompt_result = PromptSectionsResult {
+        sections: Vec::new(),
+        context_tags: vec!["skill:rust".to_owned()],
+    };
+    let round_tripped_result: PromptSectionsResult =
+        serde_json::from_value(serde_json::to_value(&prompt_result).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(round_tripped_result, prompt_result);
+
+    let empty_tool_result = ToolCallResult {
+        content: "ok".to_owned(),
+        is_error: false,
+        display: None,
+        file_changes: Vec::new(),
+        context_tags: Vec::new(),
+    };
+    assert!(
+        serde_json::to_value(&empty_tool_result)
+            .expect("serialize")
+            .get("context_tags")
+            .is_none()
+    );
+    let tagged_tool_result = ToolCallResult {
+        context_tags: vec!["skill:rust".to_owned()],
+        ..empty_tool_result
+    };
+    let round_tripped_tool: ToolCallResult =
+        serde_json::from_value(serde_json::to_value(&tagged_tool_result).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(round_tripped_tool, tagged_tool_result);
+}
+
+#[test]
+fn hook_and_command_context_tag_wire_fields_omit_defaults_and_round_trip() {
+    let bare_hook = HookInput::pre_compact("/tmp", None, None, None);
+    let bare_hook_json = serde_json::to_value(&bare_hook).expect("serialize");
+    assert!(bare_hook_json.get("active_context_tags").is_none());
+    assert!(bare_hook_json.get("pinned_context").is_none());
+
+    let populated_hook = bare_hook
+        .with_active_context_tags(vec!["skill:rust".to_owned()])
+        .with_pinned_context(vec!["rust".to_owned()]);
+    let round_tripped_hook: HookInput =
+        serde_json::from_value(serde_json::to_value(&populated_hook).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(round_tripped_hook, populated_hook);
+
+    let empty_specific = HookSpecificOutput::default();
+    let empty_specific_json = serde_json::to_value(&empty_specific).expect("serialize");
+    assert!(empty_specific_json.get("contextTags").is_none());
+    assert!(empty_specific_json.get("preservedContext").is_none());
+    assert!(empty_specific_json.get("preservedContextTags").is_none());
+
+    let specific = HookSpecificOutput {
+        context_tags: vec!["skill:rust".to_owned()],
+        preserved_context: Some("<active-skills>...</active-skills>".to_owned()),
+        preserved_context_tags: vec!["skill:rust".to_owned()],
+        ..HookSpecificOutput::default()
+    };
+    let specific_json = serde_json::to_value(&specific).expect("serialize");
+    assert_eq!(specific_json["contextTags"], json!(["skill:rust"]));
+    assert_eq!(
+        specific_json["preservedContext"],
+        json!("<active-skills>...</active-skills>")
+    );
+    assert_eq!(specific_json["preservedContextTags"], json!(["skill:rust"]));
+    let round_tripped_specific: HookSpecificOutput =
+        serde_json::from_value(specific_json).expect("deserialize");
+    assert_eq!(round_tripped_specific, specific);
+
+    let plain_cmd = PluginCommand {
+        name: "skills".to_owned(),
+        description: "List skills".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+        inline_trigger: None,
+    };
+    assert!(
+        serde_json::to_value(&plain_cmd)
+            .expect("serialize")
+            .get("inline_trigger")
+            .is_none()
+    );
+    let inline_cmd = PluginCommand {
+        inline_trigger: Some("$".to_owned()),
+        ..plain_cmd
+    };
+    let round_tripped_cmd: PluginCommand =
+        serde_json::from_value(serde_json::to_value(&inline_cmd).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(round_tripped_cmd, inline_cmd);
+
+    let plain_out = PluginCommandOutput {
+        content: "body".to_owned(),
+        description: None,
+        mode: PluginCommandOutputMode::Prompt,
+        view: None,
+        manifest: None,
+        context_tags: Vec::new(),
+    };
+    assert!(
+        serde_json::to_value(&plain_out)
+            .expect("serialize")
+            .get("context_tags")
+            .is_none()
+    );
+    let tagged_out = PluginCommandOutput {
+        context_tags: vec!["skill:rust".to_owned()],
+        ..plain_out
+    };
+    let round_tripped_out: PluginCommandOutput =
+        serde_json::from_value(serde_json::to_value(&tagged_out).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(round_tripped_out, tagged_out);
 }

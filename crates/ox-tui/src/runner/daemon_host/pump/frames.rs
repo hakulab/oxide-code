@@ -732,6 +732,7 @@ fn resp_invoke_plugin_command(pending: PendingPluginCommand, resp: RpcResponse) 
                     description: res.description,
                     view: res.view,
                     manifest: None,
+                    context_tags: res.context_tags,
                 }),
             }
         }

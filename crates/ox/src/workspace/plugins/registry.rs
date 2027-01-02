@@ -15,7 +15,6 @@ use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageToo
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginClient, PluginManager, register_plugin_tools};
 use ox_core::session::SessionStore;
-use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{
     AgentSpawner, InvokeSubagentTool, ModelResolver, TeamHandle, filter_tool_registry,
 };
@@ -53,16 +52,14 @@ pub(crate) struct SessionToolOverlay {
 
 pub(in crate::workspace) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
-    skills: &Arc<SkillRegistry>,
     active_profile: Option<&AgentProfile>,
     subagent: SubagentWiring<'_>,
 ) -> (Arc<ToolRegistry>, AgentSpawner) {
-    build_tool_registry_with_overlay(plugins, skills, active_profile, None, subagent)
+    build_tool_registry_with_overlay(plugins, active_profile, None, subagent)
 }
 
 pub(crate) fn build_tool_registry_with_overlay(
     plugins: &[Arc<PluginClient>],
-    skills: &Arc<SkillRegistry>,
     active_profile: Option<&AgentProfile>,
     overlay: Option<&SessionToolOverlay>,
     subagent: SubagentWiring<'_>,
@@ -74,10 +71,6 @@ pub(crate) fn build_tool_registry_with_overlay(
 
     if let Some(overlay) = overlay {
         apply_session_tool_overlay(&mut raw_registry, overlay);
-    }
-
-    if !skills.is_empty() {
-        raw_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(skills))));
     }
 
     let read_only = active_profile.is_some_and(|profile| profile.read_only)
@@ -99,9 +92,11 @@ pub(crate) fn build_tool_registry_with_overlay(
     .with_max_stop_blocks(subagent.max_stop_blocks)
     .with_max_parallel_tool_calls(subagent.max_parallel_tool_calls)
     .with_hooks(subagent.hooks.clone())
-    .with_skills(Arc::clone(skills))
     .with_model_resolver(subagent.model_resolver)
     .with_profiles(subagent.profiles);
+    if !plugins.is_empty() {
+        spawner = spawner.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())));
+    }
     if let Some(trusted) = subagent.trusted {
         spawner = spawner.with_workspace_trust(trusted);
     }

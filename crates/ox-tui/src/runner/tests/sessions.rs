@@ -829,7 +829,7 @@ async fn resume_and_manual_compact_project_compaction_summary_card_identically()
                     .unwrap_or_default(),
                 trigger: CompactionTrigger::Manual,
                 compacted_prefix_len: 4,
-                active_skills: Vec::new(),
+                preserved_context_tags: Vec::new(),
             },
         )),
         0,
@@ -1825,7 +1825,7 @@ fn compact_main_session_for_test(
         metadata,
         trigger,
         compacted_prefix_len: 4,
-        active_skills: Vec::new(),
+        preserved_context_tags: Vec::new(),
     };
     CompactPrepared::Mock {
         original_messages: messages,
@@ -2509,7 +2509,7 @@ async fn compaction_after_failed_ensure_session_does_not_advance_turn_persistenc
         summary: "<compaction-summary>summary</compaction-summary>".into(),
         metadata: summary_meta,
         compacted_prefix_len: 2,
-        active_skills: Vec::new(),
+        preserved_context_tags: Vec::new(),
     };
 
     let mut app = test_app()
