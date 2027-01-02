@@ -103,8 +103,15 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub extra_ca_certs: Vec<PathBuf>,
     /// Disable system and environment HTTP proxies when talking to this provider.
+    /// Mutually exclusive with `proxy_url` and `proxy_url_file`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_proxy: bool,
+    /// Explicit HTTP / HTTPS proxy URL used for all requests (redacted in [`fmt::Debug`]).
+    /// Mutually exclusive with `no_proxy = true`.
+    pub proxy_url: Option<String>,
+    /// Path to a file whose trimmed UTF-8 contents provide the proxy URL.
+    /// Mutually exclusive with `no_proxy = true`.
+    pub proxy_url_file: Option<PathBuf>,
     /// Optional per-request HTTP timeout in milliseconds.
     pub timeout_ms: Option<u64>,
     /// Maximum number of retry attempts for transient HTTP or transport errors.
@@ -121,6 +128,74 @@ impl ProviderConfig {
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty())
+    }
+
+    /// Validates proxy configuration invariants without reading external files.
+    pub fn validate_proxy_config(&self) -> Result<(), ConfigError> {
+        if self.no_proxy && (self.proxy_url.is_some() || self.proxy_url_file.is_some()) {
+            return Err(ConfigError::ProxyConfig(
+                "no_proxy cannot be combined with proxy_url or proxy_url_file".to_owned(),
+            ));
+        }
+
+        if let Some(url) = &self.proxy_url {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                return Err(ConfigError::ProxyConfig(
+                    "proxy_url must be non-empty".to_owned(),
+                ));
+            }
+            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+                return Err(ConfigError::ProxyConfig(
+                    "proxy_url must start with http:// or https://".to_owned(),
+                ));
+            }
+        }
+
+        if let Some(path) = &self.proxy_url_file
+            && (path.as_os_str().is_empty()
+                || path.to_str().is_some_and(|raw| raw.trim().is_empty()))
+        {
+            return Err(ConfigError::ProxyConfig(
+                "proxy_url_file path must be non-empty".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Resolves the configured proxy URL (`proxy_url` > `proxy_url_file`), validating that
+    /// `no_proxy` is not also enabled.
+    pub(crate) fn resolve_proxy_url(&self) -> Result<Option<String>, ConfigError> {
+        self.validate_proxy_config()?;
+
+        if let Some(url) = &self.proxy_url {
+            return Ok(Some(url.trim().to_owned()));
+        }
+
+        if let Some(path) = &self.proxy_url_file {
+            let raw =
+                std::fs::read_to_string(path).map_err(|source| ConfigError::ProxyUrlFile {
+                    path: path.clone(),
+                    source,
+                })?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ConfigError::ProxyConfig(format!(
+                    "proxy_url_file {} is empty",
+                    path.display()
+                )));
+            }
+            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+                return Err(ConfigError::ProxyConfig(format!(
+                    "proxy_url_file {} must contain an http:// or https:// URL",
+                    path.display()
+                )));
+            }
+            return Ok(Some(trimmed.to_owned()));
+        }
+
+        Ok(None)
     }
 }
 
@@ -472,6 +547,8 @@ impl fmt::Debug for ProviderConfig {
             .field("extra_body", &redacted_extra_body)
             .field("extra_ca_certs", &self.extra_ca_certs)
             .field("no_proxy", &self.no_proxy)
+            .field("proxy_url", &self.proxy_url.as_ref().map(|_| "[REDACTED]"))
+            .field("proxy_url_file", &self.proxy_url_file)
             .field("timeout_ms", &self.timeout_ms)
             .field("max_retries", &self.max_retries)
             .field("retry_base_delay_ms", &self.retry_base_delay_ms)
@@ -734,7 +811,11 @@ mod tests {
                 "super-secret-arg".into(),
             ]),
             extra_headers,
-            no_proxy: true,
+            no_proxy: false,
+            proxy_url: Some(
+                "http://proxy-user:proxy-secret-pass@proxy.example.invalid:8080".into(),
+            ),
+            proxy_url_file: Some(PathBuf::from("/run/secrets/proxy.url")),
             ..test_provider_config(ProviderWire::Google)
         };
 
@@ -742,7 +823,9 @@ mod tests {
         assert!(!rendered.contains("secret-api-key-value"));
         assert!(!rendered.contains("super-secret-token"));
         assert!(!rendered.contains("super-secret-arg"));
+        assert!(!rendered.contains("proxy-secret-pass"));
         assert!(rendered.contains("my-auth-helper"));
+        assert!(rendered.contains("/run/secrets/proxy.url"));
         assert!(rendered.contains("[REDACTED]"));
     }
 
@@ -952,6 +1035,143 @@ mod tests {
         assert!(rendered.contains("x-tenant"));
         assert!(rendered.contains("[REDACTED]"));
         assert!(rendered.contains(&format!("expires_at: Some({expires_at:?})")));
+    }
+
+    #[test]
+    fn resolve_proxy_url_applies_precedence_and_trimming() {
+        let proxy_file = NamedTempFile::new().unwrap();
+        std::fs::write(
+            proxy_file.path(),
+            "  http://file-proxy.example.invalid:8080 \n",
+        )
+        .unwrap();
+
+        let base = test_provider_config(ProviderWire::OpenAi);
+        assert_eq!(base.resolve_proxy_url().unwrap(), None);
+
+        // Inline proxy_url takes precedence over proxy_url_file and trims whitespace.
+        let both_set = ProviderConfig {
+            proxy_url: Some("  https://inline-proxy.example.invalid:8443 \n".into()),
+            proxy_url_file: Some(PathBuf::from("/nonexistent/ignored-proxy.url")),
+            ..base.clone()
+        };
+        assert_eq!(
+            both_set.resolve_proxy_url().unwrap().as_deref(),
+            Some("https://inline-proxy.example.invalid:8443")
+        );
+
+        // proxy_url_file resolves and trims when proxy_url is unset.
+        let file_only = ProviderConfig {
+            proxy_url_file: Some(proxy_file.path().to_path_buf()),
+            ..base.clone()
+        };
+        assert_eq!(
+            file_only.resolve_proxy_url().unwrap().as_deref(),
+            Some("http://file-proxy.example.invalid:8080")
+        );
+
+        // Missing proxy_url_file reports ProxyUrlFile.
+        let missing = ProviderConfig {
+            proxy_url_file: Some(PathBuf::from("/nonexistent/path/to/proxy.url")),
+            ..base
+        };
+        assert!(matches!(
+            missing.resolve_proxy_url().unwrap_err(),
+            ConfigError::ProxyUrlFile { .. }
+        ));
+    }
+
+    #[test]
+    fn resolve_proxy_url_rejects_invalid_and_conflicting_configs() {
+        let proxy_file = NamedTempFile::new().unwrap();
+        std::fs::write(
+            proxy_file.path(),
+            "http://file-proxy.example.invalid:8080\n",
+        )
+        .unwrap();
+        let blank_file = NamedTempFile::new().unwrap();
+        std::fs::write(blank_file.path(), "  \n ").unwrap();
+        let bad_scheme_file = NamedTempFile::new().unwrap();
+        std::fs::write(
+            bad_scheme_file.path(),
+            "socks5://secret-user:secret-pass@proxy:1080",
+        )
+        .unwrap();
+
+        let base = test_provider_config(ProviderWire::OpenAi);
+        let invalid_cases = [
+            (
+                "no_proxy with proxy_url",
+                ProviderConfig {
+                    no_proxy: true,
+                    proxy_url: Some("http://proxy.example.invalid:8080".into()),
+                    ..base.clone()
+                },
+                "no_proxy cannot be combined",
+            ),
+            (
+                "no_proxy with proxy_url_file",
+                ProviderConfig {
+                    no_proxy: true,
+                    proxy_url_file: Some(proxy_file.path().to_path_buf()),
+                    ..base.clone()
+                },
+                "no_proxy cannot be combined",
+            ),
+            (
+                "blank proxy_url",
+                ProviderConfig {
+                    proxy_url: Some("  \t\n ".into()),
+                    ..base.clone()
+                },
+                "proxy_url must be non-empty",
+            ),
+            (
+                "unsupported proxy_url scheme",
+                ProviderConfig {
+                    proxy_url: Some("socks5://user:secret-pass@proxy.example.invalid:1080".into()),
+                    ..base.clone()
+                },
+                "http:// or https://",
+            ),
+            (
+                "empty proxy_url_file path",
+                ProviderConfig {
+                    proxy_url_file: Some(PathBuf::from("  ")),
+                    ..base.clone()
+                },
+                "proxy_url_file path must be non-empty",
+            ),
+            (
+                "blank proxy_url_file contents",
+                ProviderConfig {
+                    proxy_url_file: Some(blank_file.path().to_path_buf()),
+                    ..base.clone()
+                },
+                "is empty",
+            ),
+            (
+                "unsupported proxy_url_file scheme",
+                ProviderConfig {
+                    proxy_url_file: Some(bad_scheme_file.path().to_path_buf()),
+                    ..base
+                },
+                "http:// or https://",
+            ),
+        ];
+
+        for (label, cfg, expected) in invalid_cases {
+            let err = cfg.resolve_proxy_url().expect_err(label);
+            let rendered = format!("{err} / {err:?}");
+            assert!(
+                matches!(err, ConfigError::ProxyConfig(ref msg) if msg.contains(expected)),
+                "case `{label}` got unexpected {err:?}"
+            );
+            assert!(
+                !rendered.contains("secret-pass"),
+                "case `{label}` leaked proxy credentials: {rendered}"
+            );
+        }
     }
 
     async fn resolve_token(cfg: &ProviderConfig) -> Result<Option<String>, ConfigError> {

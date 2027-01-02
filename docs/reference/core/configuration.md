@@ -180,7 +180,9 @@ With `wire = "openai"`, `ox` sends the session ID to the Responses API as `promp
 | `server_tools`        | `table[]`             | `[]`     | Provider-native server-side tool objects appended verbatim to the wire `tools` array                                                        |
 | `extra_body`          | `table`               | `{}`     | Additional top-level JSON fields merged into the outbound wire request body (rejects protected core wire keys)                              |
 | `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                                                                                          |
-| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                                                                                 |
+| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies (mutually exclusive with `proxy_url` and `proxy_url_file`)                                      |
+| `proxy_url`           | `string`              | None     | Explicit `http://` or `https://` proxy URL used for all requests (redacted in debug output, overrides `proxy_url_file` and system proxies)  |
+| `proxy_url_file`      | `path`                | None     | Path to a file whose trimmed UTF-8 contents provide an explicit `http://` or `https://` proxy URL (overrides system proxies)                |
 | `timeout_ms`          | `integer`             | None     | Per-request total HTTP timeout in milliseconds (streaming reads also enforce a 180s per-chunk idle timeout by default)                      |
 | `max_retries`         | `integer`             | `8`      | Maximum number of retry attempts for transient HTTP or transport errors (jittered exponential backoff up to 60s, `Retry-After` up to 120s)  |
 | `retry_base_delay_ms` | `integer`             | `1000`   | Base backoff delay in milliseconds between retry attempts                                                                                   |

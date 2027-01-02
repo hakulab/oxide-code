@@ -5,12 +5,14 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ox_sys::sync::lock_unpoisoned;
 use rmcp::ServiceExt as _;
 use rmcp::transport::TokioChildProcess;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{McpClient, McpError, OxMcpClientHandler, read_secret_file, with_timeout};
@@ -29,6 +31,7 @@ pub(super) const PROXY_ENV_VARS: [&str; 8] = [
 
 pub(super) const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 pub(super) const MAX_STDERR_TAIL_LINES: usize = 10;
+pub(super) const MAX_ENV_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub(super) type StderrTail = Arc<StdMutex<VecDeque<String>>>;
@@ -69,7 +72,9 @@ impl McpClient {
             });
         };
 
-        let resolved_env = resolve_stdio_env(config).await?;
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
+        let deadline = Instant::now() + startup_timeout;
+        let resolved_env = resolve_stdio_env(config, startup_timeout, cancel).await?;
         let command = build_stdio_command(program, args, config, resolved_env);
 
         let (transport, child_stderr) = TokioChildProcess::builder(command)
@@ -91,7 +96,16 @@ impl McpClient {
             )))
         });
 
-        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            drain_stderr_task(&mut stderr_task).await;
+            return Err(McpError::Timeout {
+                method: "initialize".to_owned(),
+                timeout_ms: u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX),
+                stderr_tail: snapshot_stderr_tail(&stderr_tail),
+            });
+        }
+
         let serve_result = tokio::select! {
             biased;
             () = cancel.cancelled() => {
@@ -99,7 +113,7 @@ impl McpClient {
                 return Err(McpError::Cancelled);
             }
             result = with_timeout(
-                startup_timeout,
+                remaining,
                 "initialize",
                 OxMcpClientHandler.serve(transport),
             ) => result,
@@ -115,13 +129,11 @@ impl McpClient {
                     hint: None,
                 });
             }
-            Err(McpError::Timeout {
-                method, timeout_ms, ..
-            }) => {
+            Err(McpError::Timeout { method, .. }) => {
                 drain_stderr_task(&mut stderr_task).await;
                 return Err(McpError::Timeout {
                     method,
-                    timeout_ms,
+                    timeout_ms: u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX),
                     stderr_tail: snapshot_stderr_tail(&stderr_tail),
                 });
             }
@@ -146,6 +158,8 @@ impl McpClient {
 
 pub(super) async fn resolve_stdio_env(
     config: &StdioServerConfig,
+    timeout: Duration,
+    cancel: &CancellationToken,
 ) -> Result<BTreeMap<String, String>, McpError> {
     let mut env = config.env.clone();
     for (key, path) in &config.env_files {
@@ -155,7 +169,116 @@ pub(super) async fn resolve_stdio_env(
         let value = read_secret_file(key, path).await?;
         env.insert(key.clone(), value);
     }
+
+    if !config.env_commands.is_empty() {
+        let deadline = Instant::now() + timeout;
+        for (key, command) in &config.env_commands {
+            if env.contains_key(key) {
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(McpError::Timeout {
+                    method: format!("env_commands.{key}"),
+                    timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                    stderr_tail: None,
+                });
+            }
+            let value = run_env_command(key, command, remaining, cancel).await?;
+            env.insert(key.clone(), value);
+        }
+    }
+
     Ok(env)
+}
+
+async fn run_env_command(
+    key: &str,
+    command: &[String],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<String, McpError> {
+    if cancel.is_cancelled() {
+        return Err(McpError::Cancelled);
+    }
+
+    let Some((program, args)) = command.split_first() else {
+        return Err(McpError::EnvCommand {
+            key: key.to_owned(),
+            reason: "command must not be empty".to_owned(),
+        });
+    };
+    if program.trim().is_empty() {
+        return Err(McpError::EnvCommand {
+            key: key.to_owned(),
+            reason: "command executable must not be empty".to_owned(),
+        });
+    }
+
+    let mut process = Command::new(program);
+    process
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = ProcessGroupChild::spawn(&mut process).map_err(|err| McpError::EnvCommand {
+        key: key.to_owned(),
+        reason: format!("failed to spawn `{program}`: {err}"),
+    })?;
+
+    let output = match child
+        .wait_with_bounded_output(
+            None,
+            Some(timeout),
+            Some(cancel),
+            MAX_ENV_COMMAND_OUTPUT_BYTES + 1,
+        )
+        .await
+        .map_err(|err| McpError::EnvCommand {
+            key: key.to_owned(),
+            reason: format!("failed to wait for `{program}`: {err}"),
+        })? {
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut => {
+            return Err(McpError::Timeout {
+                method: format!("env_commands.{key}"),
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                stderr_tail: None,
+            });
+        }
+        ProcessOutput::Cancelled => return Err(McpError::Cancelled),
+    };
+
+    if !output.status.success() {
+        let status = output.status;
+        return Err(McpError::EnvCommand {
+            key: key.to_owned(),
+            reason: format!("`{program}` exited with {status}"),
+        });
+    }
+
+    if output.stdout.len() > MAX_ENV_COMMAND_OUTPUT_BYTES {
+        return Err(McpError::EnvCommand {
+            key: key.to_owned(),
+            reason: format!(
+                "`{program}` stdout exceeded {MAX_ENV_COMMAND_OUTPUT_BYTES} byte limit"
+            ),
+        });
+    }
+
+    let stdout = String::from_utf8(output.stdout).map_err(|_| McpError::EnvCommand {
+        key: key.to_owned(),
+        reason: format!("`{program}` produced non-UTF-8 output"),
+    })?;
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err(McpError::EnvCommand {
+            key: key.to_owned(),
+            reason: format!("`{program}` produced empty output"),
+        });
+    }
+    Ok(trimmed.to_owned())
 }
 
 pub(super) fn build_stdio_command(

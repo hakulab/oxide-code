@@ -465,9 +465,9 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
     Ok(certs)
 }
 
-/// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, and `no_proxy`,
-/// validating `extra_headers` eagerly, and restricting redirects to same-origin 307 / 308
-/// responses.
+/// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, `proxy_url`,
+/// and `proxy_url_file`, validating `extra_headers` eagerly, and restricting redirects to
+/// same-origin 307 / 308 responses.
 ///
 /// Request headers (including `extra_headers`) are merged per request in [`auth`] so
 /// higher-priority credentials can suppress conflicting static auth headers.
@@ -485,8 +485,17 @@ pub(crate) fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Clie
             .read_timeout(timeout.min(DEFAULT_READ_TIMEOUT));
     }
 
+    let proxy_url = config.resolve_proxy_url()?;
     if config.no_proxy {
         builder = builder.no_proxy();
+    } else if let Some(url) = proxy_url {
+        let proxy = reqwest::Proxy::all(&url).map_err(|_| {
+            ClientError::Config(ConfigError::ProxyConfig(
+                "invalid proxy URL (expected an http:// or https:// URL)".to_owned(),
+            ))
+        })?;
+        // Disable system / environment proxies so an explicit provider proxy takes sole effect.
+        builder = builder.no_proxy().proxy(proxy);
     }
 
     let mut extra_certs = Vec::new();

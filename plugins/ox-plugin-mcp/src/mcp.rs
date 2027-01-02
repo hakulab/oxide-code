@@ -93,6 +93,14 @@ pub(crate) enum McpError {
         /// Failure detail (never includes command stdout or stderr).
         reason: String,
     },
+    /// Failed to resolve an environment variable from `env_commands`.
+    #[error("MCP env_commands failed for `{key}`: {reason}")]
+    EnvCommand {
+        /// Environment variable name.
+        key: String,
+        /// Failure detail (never includes command stdout or stderr).
+        reason: String,
+    },
     /// Upstream MCP server requires interactive user authentication before it can connect.
     #[error("{message}")]
     AuthRequired {

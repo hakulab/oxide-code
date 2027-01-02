@@ -33,11 +33,27 @@ async fn resolve_stdio_env_and_clear_proxy_apply_precedence() {
                 PathBuf::from("/nonexistent/ignored"),
             ),
         ]),
+        env_commands: BTreeMap::from([
+            (
+                "CMD_KEY".to_owned(),
+                vec!["printf".to_owned(), "  secret-from-cmd \n".to_owned()],
+            ),
+            (
+                "FILE_KEY".to_owned(),
+                vec!["/nonexistent/ignored-by-file".to_owned()],
+            ),
+            (
+                "OVERRIDE_KEY".to_owned(),
+                vec!["/nonexistent/ignored-by-env".to_owned()],
+            ),
+        ]),
         clear_proxy: true,
         ..test_stdio_config(CommandSpec::Single("echo".to_owned()))
     };
 
-    let resolved = resolve_stdio_env(&cfg).await.expect("resolve stdio env");
+    let resolved = resolve_stdio_env(&cfg, Duration::from_secs(5), &CancellationToken::new())
+        .await
+        .expect("resolve stdio env");
     assert_eq!(
         resolved.get("FILE_KEY").map(String::as_str),
         Some("secret-from-file")
@@ -45,6 +61,10 @@ async fn resolve_stdio_env_and_clear_proxy_apply_precedence() {
     assert_eq!(
         resolved.get("OVERRIDE_KEY").map(String::as_str),
         Some("from-env")
+    );
+    assert_eq!(
+        resolved.get("CMD_KEY").map(String::as_str),
+        Some("secret-from-cmd")
     );
 
     let cmd = build_stdio_command("echo", &[], &cfg, resolved);
@@ -66,6 +86,79 @@ async fn resolve_stdio_env_and_clear_proxy_apply_precedence() {
     assert_eq!(
         envs.get(OsStr::new("FILE_KEY")),
         Some(&Some(OsStr::new("secret-from-file")))
+    );
+    assert_eq!(
+        envs.get(OsStr::new("CMD_KEY")),
+        Some(&Some(OsStr::new("secret-from-cmd")))
+    );
+}
+
+#[tokio::test]
+async fn resolve_stdio_env_reports_env_command_failures_without_leaking_output() {
+    const CANARY: &str = "canary-secret-env-output-9876";
+
+    let base = test_stdio_config(CommandSpec::Single("echo".to_owned()));
+    let cases: [(&str, Vec<String>, Duration); 5] = [
+        ("empty argv", Vec::new(), Duration::from_secs(5)),
+        (
+            "blank executable",
+            vec!["  ".into()],
+            Duration::from_secs(5),
+        ),
+        (
+            "non-zero exit with stdout and stderr",
+            vec![
+                "sh".into(),
+                "-c".into(),
+                format!("printf '{CANARY}'; printf '{CANARY}' >&2; exit 1"),
+            ],
+            Duration::from_secs(5),
+        ),
+        (
+            "blank stdout",
+            vec!["printf".into(), "  \t\n ".into()],
+            Duration::from_secs(5),
+        ),
+        (
+            "invalid utf-8 stdout",
+            vec!["printf".into(), r"\377\376".into()],
+            Duration::from_secs(5),
+        ),
+    ];
+
+    for (label, cmd, timeout) in cases {
+        let cfg = StdioServerConfig {
+            env_commands: BTreeMap::from([("SECRET_VAR".to_owned(), cmd)]),
+            ..base.clone()
+        };
+        let err = resolve_stdio_env(&cfg, timeout, &CancellationToken::new())
+            .await
+            .expect_err(label);
+        let rendered = format!("{err} / {err:?}");
+        assert!(
+            matches!(err, McpError::EnvCommand { ref key, .. } if key == "SECRET_VAR"),
+            "case `{label}` got unexpected {err:?}"
+        );
+        assert!(
+            !rendered.contains(CANARY),
+            "case `{label}` leaked command output: {rendered}"
+        );
+    }
+
+    let timeout_cfg = StdioServerConfig {
+        env_commands: BTreeMap::from([("SLOW_VAR".to_owned(), vec!["sleep".into(), "5".into()])]),
+        ..base
+    };
+    let timeout_err = resolve_stdio_env(
+        &timeout_cfg,
+        Duration::from_millis(50),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("timed-out env_command should fail");
+    assert!(
+        matches!(timeout_err, McpError::Timeout { ref method, .. } if method == "env_commands.SLOW_VAR"),
+        "unexpected timeout error: {timeout_err:?}"
     );
 }
 

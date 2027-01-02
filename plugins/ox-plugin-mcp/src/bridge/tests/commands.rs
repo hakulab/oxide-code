@@ -18,6 +18,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
             args: Vec::new(),
             env: BTreeMap::new(),
             env_files: BTreeMap::new(),
+            env_commands: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
