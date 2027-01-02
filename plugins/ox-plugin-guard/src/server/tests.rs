@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
+use ox_jsonrpc::testing::DuplexRpcClient;
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, INVALID_PARAMS, Notification, REQUEST_CANCELLED, Request, Response,
-    RpcError, read_line, write_message,
+    RpcError,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
@@ -11,22 +12,30 @@ use ox_protocol::plugin::{
     PluginManifest,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 
 use super::{GuardServerOptions, serve};
 use crate::circuit::RuleCircuitBreaker;
 use crate::config::GuardConfig;
 
-async fn read_json<R: AsyncBufRead + Unpin>(reader: &mut R) -> Value {
-    let line = read_line(reader)
-        .await
-        .expect("read line")
-        .expect("expected message");
-    serde_json::from_str(&line).expect("valid json")
+fn spawn_guard(
+    options: GuardServerOptions,
+) -> (DuplexRpcClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    let (rpc, plugin_rx, plugin_tx) = DuplexRpcClient::pair();
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, options));
+    (rpc.with_timeout(Duration::from_secs(30)), server)
 }
 
-async fn send_json<W: AsyncWrite + Unpin>(writer: &mut W, msg: &impl serde::Serialize) {
-    write_message(writer, msg).await.expect("write message");
+async fn shutdown_guard(rpc: DuplexRpcClient, server: tokio::task::JoinHandle<anyhow::Result<()>>) {
+    let resp = rpc.shutdown(server).await.expect("clean shutdown");
+    _ = resp.into_result().expect("shutdown ok");
+}
+
+async fn read_json(rpc: &mut DuplexRpcClient) -> Value {
+    rpc.read_frame().await.expect("read frame")
+}
+
+async fn send_json(rpc: &mut DuplexRpcClient, msg: &impl serde::Serialize) {
+    rpc.write_frame(msg).await.expect("write message");
 }
 
 #[tokio::test]
@@ -44,16 +53,11 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     let manifest: PluginManifest =
         serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
     assert_eq!(manifest.name, "ox-plugin-guard");
@@ -62,7 +66,7 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
     assert_eq!(manifest.hooks[0].matchers, vec!["bash"]);
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -77,7 +81,7 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
     .await;
 
     let callback: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("host/complete request");
+        serde_json::from_value(read_json(&mut rpc).await).expect("host/complete request");
     assert_eq!(callback.method, HOST_METHOD_COMPLETE);
     let cb_params = callback.params.expect("callback params");
     assert_eq!(cb_params["profile"], "fast");
@@ -89,7 +93,7 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             callback.id.expect("callback id"),
             json!({ "content": r#"{"ok": false, "reason": "Destructive rm command"}"# }),
@@ -98,15 +102,13 @@ async fn prompt_rule_calls_host_complete_with_profile_and_blocks() {
     .await;
 
     let hook_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("hook response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("hook response");
     let result: PluginHookResult =
         serde_json::from_value(hook_resp.into_result().expect("hook ok")).expect("hook result");
     assert!(result.block);
     assert_eq!(result.reason.as_deref(), Some("Destructive rm command"));
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -124,11 +126,8 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
-    let mut host_in = BufReader::new(host_rx);
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     for (id, wait_kind, tool_name, prompt) in [
         (2, "idle_prompt", None, "Idle"),
@@ -140,10 +139,10 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
             "wait_kind": wait_kind,
             "tool_name": tool_name,
         });
-        send_json(&mut host_out, &Request::new(id, "hook/invoke", params)).await;
+        send_json(&mut rpc, &Request::new(id, "hook/invoke", params)).await;
 
         let callback: Request =
-            serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+            serde_json::from_value(read_json(&mut rpc).await).expect("complete request");
         assert_eq!(callback.method, HOST_METHOD_COMPLETE, "{wait_kind}");
         assert_eq!(
             callback.params.expect("params")["prompt"],
@@ -152,14 +151,14 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
         );
 
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Response::ok(
                 callback.id.expect("callback id"),
                 json!({ "content": r#"{"ok": true, "systemMessage": "handled"}"# }),
             ),
         )
         .await;
-        let result = read_hook_result(&mut host_in).await;
+        let result = read_hook_result(&mut rpc).await;
         assert_eq!(
             result.system_message.as_deref(),
             Some("handled"),
@@ -167,9 +166,7 @@ async fn prompt_wait_selects_rules_by_wait_kind() {
         );
     }
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -192,18 +189,13 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut rpc).await;
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -217,7 +209,7 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
     .await;
 
     let agent_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("invoke_tool request");
+        serde_json::from_value(read_json(&mut rpc).await).expect("invoke_tool request");
     assert_eq!(agent_cb.method, HOST_METHOD_INVOKE_TOOL);
     let cb_params = agent_cb.params.expect("agent params");
     assert_eq!(cb_params["name"], "invoke_subagent");
@@ -230,7 +222,7 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
     assert_eq!(cb_params["arguments"]["prompt"], "Verify: All done.");
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             agent_cb.id.expect("agent cb id"),
             json!({ "content": r#"{"ok": true, "systemMessage": "Tests green."}"# }),
@@ -239,10 +231,10 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
     .await;
 
     let prompt_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+        serde_json::from_value(read_json(&mut rpc).await).expect("complete request");
     assert_eq!(prompt_cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             prompt_cb.id.expect("prompt cb id"),
             json!({ "content": r#"{"ok": true, "systemMessage": "Checked."}"# }),
@@ -251,7 +243,7 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
     .await;
 
     let hook_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("hook response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("hook response");
     let result: PluginHookResult =
         serde_json::from_value(hook_resp.into_result().expect("hook ok")).expect("hook result");
     assert!(!result.block);
@@ -260,9 +252,7 @@ async fn agent_rule_calls_invoke_subagent_and_accumulates_messages() {
         Some("Tests green.\nChecked.")
     );
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -284,26 +274,21 @@ async fn malformed_verdict_logs_warn_and_honors_on_error_policy() {
         "#})
         .expect("valid config");
 
-        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-        let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+        let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-        let mut host_in = BufReader::new(host_rx);
-        let mut host_out = host_tx;
-
-        send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-        _ = read_json(&mut host_in).await;
+        send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
+        _ = read_json(&mut rpc).await;
 
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Request::new(2, "hook/invoke", json!({ "event": "Stop", "cwd": "/tmp" })),
         )
         .await;
 
         let cb: Request =
-            serde_json::from_value(read_json(&mut host_in).await).expect("complete request");
+            serde_json::from_value(read_json(&mut rpc).await).expect("complete request");
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Response::ok(
                 cb.id.expect("cb id"),
                 json!({ "content": "not valid json" }),
@@ -312,21 +297,19 @@ async fn malformed_verdict_logs_warn_and_honors_on_error_policy() {
         .await;
 
         let log_note: Request =
-            serde_json::from_value(read_json(&mut host_in).await).expect("host/log note");
+            serde_json::from_value(read_json(&mut rpc).await).expect("host/log note");
         assert_eq!(log_note.method, HOST_METHOD_LOG);
         assert!(log_note.id.is_none());
         let log_params = log_note.params.expect("log params");
         assert_eq!(log_params["level"], "warn");
 
         let hook_resp: Response =
-            serde_json::from_value(read_json(&mut host_in).await).expect("hook response");
+            serde_json::from_value(read_json(&mut rpc).await).expect("hook response");
         let result: PluginHookResult =
             serde_json::from_value(hook_resp.into_result().expect("hook ok")).expect("hook result");
         assert_eq!(result.block, expect_block, "policy={policy_str}");
 
-        send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-        _ = read_json(&mut host_in).await;
-        server.await.expect("join").expect("clean shutdown");
+        shutdown_guard(rpc, server).await;
     }
 }
 
@@ -342,28 +325,23 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut rpc).await;
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(2, "hook/invoke", json!({ "event": "Stop", "cwd": "/tmp" })),
     )
     .await;
 
     let first_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("first complete request");
+        serde_json::from_value(read_json(&mut rpc).await).expect("first complete request");
     let first_cb_id = first_cb.id.expect("first callback id");
 
     let cancel_note: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("timeout cancel note");
+        serde_json::from_value(read_json(&mut rpc).await).expect("timeout cancel note");
     assert_eq!(cancel_note.method, CANCEL_REQUEST_METHOD);
     assert!(cancel_note.id.is_none());
     assert_eq!(
@@ -372,19 +350,19 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     );
 
     let log_note: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("timeout host/log note");
+        serde_json::from_value(read_json(&mut rpc).await).expect("timeout host/log note");
     assert_eq!(log_note.method, HOST_METHOD_LOG);
     assert!(log_note.id.is_none());
 
     let first_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("first hook response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("first hook response");
     let first_result: PluginHookResult =
         serde_json::from_value(first_resp.into_result().expect("first hook ok"))
             .expect("first hook result");
     assert!(!first_result.block);
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             first_cb_id,
             json!({ "content": r#"{"ok": false, "reason": "too late"}"# }),
@@ -393,16 +371,16 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     .await;
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(3, "hook/invoke", json!({ "event": "Stop", "cwd": "/tmp" })),
     )
     .await;
 
     let second_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("second complete request");
+        serde_json::from_value(read_json(&mut rpc).await).expect("second complete request");
     assert_eq!(second_cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             second_cb.id.expect("second callback id"),
             json!({ "content": r#"{"ok": false, "reason": "Blocked on retry"}"# }),
@@ -411,7 +389,7 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     .await;
 
     let second_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("second hook response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("second hook response");
     assert_eq!(second_resp.id, json!(3));
     let second_result: PluginHookResult =
         serde_json::from_value(second_resp.into_result().expect("second hook ok"))
@@ -419,13 +397,11 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     assert!(second_result.block);
     assert_eq!(second_result.reason.as_deref(), Some("Blocked on retry"));
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
-async fn read_hook_result<R: AsyncBufRead + Unpin>(host_in: &mut R) -> PluginHookResult {
-    let resp: Response = serde_json::from_value(read_json(host_in).await).expect("hook response");
+async fn read_hook_result(rpc: &mut DuplexRpcClient) -> PluginHookResult {
+    let resp = rpc.read_response().await.expect("hook response");
     serde_json::from_value(resp.into_result().expect("hook ok")).expect("hook result")
 }
 
@@ -438,14 +414,11 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
-    let mut host_in = BufReader::new(host_rx);
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     let manifest: PluginManifest =
         serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
     assert!(manifest.capabilities.permission_classifier);
@@ -470,13 +443,13 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
     };
 
     let req = perm_req(2, "read", json!({ "path": "Cargo.toml" }), true);
-    send_json(&mut host_out, &req).await;
-    let ro_result = read_hook_result(&mut host_in).await;
+    send_json(&mut rpc, &req).await;
+    let ro_result = read_hook_result(&mut rpc).await;
     assert!(!ro_result.block && ro_result.hook_specific_output.is_none());
 
     let req = perm_req(3, "bash", json!({ "command": "cargo test" }), false);
-    send_json(&mut host_out, &req).await;
-    let cb = read_request(&mut host_in).await;
+    send_json(&mut rpc, &req).await;
+    let cb = read_request(&mut rpc).await;
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     let cb_params = cb.params.expect("cb params");
     assert_eq!(cb_params["profile"], "fast");
@@ -489,21 +462,21 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
         cb.id.expect("cb id"),
         json!({ "content": r#"{"decision": "allow", "reason": "Local test run"}"# }),
     );
-    send_json(&mut host_out, &allow_resp).await;
+    send_json(&mut rpc, &allow_resp).await;
     assert_eq!(
-        read_permission_decision(&mut host_in).await,
+        read_permission_decision(&mut rpc).await,
         Some(PermissionDecision::Allow)
     );
 
     let req = perm_req(4, "bash", json!({ "command": "rm -rf /tmp/out" }), false);
-    send_json(&mut host_out, &req).await;
-    let deny_cb = read_request(&mut host_in).await;
+    send_json(&mut rpc, &req).await;
+    let deny_cb = read_request(&mut rpc).await;
     let deny_resp = Response::ok(
         deny_cb.id.expect("deny cb id"),
         json!({ "content": r#"{"decision": "deny", "reason": "Destructive command"}"# }),
     );
-    send_json(&mut host_out, &deny_resp).await;
-    let deny_out = read_hook_result(&mut host_in)
+    send_json(&mut rpc, &deny_resp).await;
+    let deny_out = read_hook_result(&mut rpc)
         .await
         .hook_specific_output
         .expect("deny output");
@@ -518,28 +491,26 @@ async fn auto_classifier_advertises_capability_skips_readonly_and_degrades_on_er
         (6, Err(RpcError::internal_error("upstream unavailable"))),
     ] {
         let req = perm_req(id, "bash", json!({ "command": "git push" }), false);
-        send_json(&mut host_out, &req).await;
-        let err_cb = read_request(&mut host_in).await;
+        send_json(&mut rpc, &req).await;
+        let err_cb = read_request(&mut rpc).await;
         let cb_id = err_cb.id.expect("err cb id");
         let resp = match reply {
             Ok(val) => Response::ok(cb_id, val),
             Err(err) => Response::err(cb_id, err),
         };
-        send_json(&mut host_out, &resp).await;
-        assert_eq!(read_request(&mut host_in).await.method, HOST_METHOD_LOG);
+        send_json(&mut rpc, &resp).await;
+        assert_eq!(read_request(&mut rpc).await.method, HOST_METHOD_LOG);
         assert_eq!(
-            read_permission_decision(&mut host_in).await,
+            read_permission_decision(&mut rpc).await,
             Some(PermissionDecision::Ask)
         );
     }
 
-    send_json(&mut host_out, &Request::new(7, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
-async fn read_request<R: AsyncBufRead + Unpin>(host_in: &mut R) -> Request {
-    serde_json::from_value(read_json(host_in).await).expect("plugin callback request")
+async fn read_request(rpc: &mut DuplexRpcClient) -> Request {
+    rpc.read_request().await.expect("plugin callback request")
 }
 
 #[tokio::test]
@@ -563,16 +534,11 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     let manifest: PluginManifest =
         serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
     assert!(manifest.capabilities.permission_classifier);
@@ -592,12 +558,8 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
         )
     };
 
-    send_json(
-        &mut host_out,
-        &edit_req(2, "edit", "src/main.rs".to_owned()),
-    )
-    .await;
-    let allow_result = read_hook_result(&mut host_in).await;
+    send_json(&mut rpc, &edit_req(2, "edit", "src/main.rs".to_owned())).await;
+    let allow_result = read_hook_result(&mut rpc).await;
     assert_eq!(
         allow_result
             .hook_specific_output
@@ -606,11 +568,11 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &edit_req(3, "write", ".git/hooks/pre-commit".to_owned()),
     )
     .await;
-    let ask_path_result = read_hook_result(&mut host_in).await;
+    let ask_path_result = read_hook_result(&mut rpc).await;
     assert_eq!(
         ask_path_result
             .hook_specific_output
@@ -619,11 +581,11 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &edit_req(4, "write", "config/secrets/prod.env".to_owned()),
     )
     .await;
-    let deny_path_result = read_hook_result(&mut host_in).await;
+    let deny_path_result = read_hook_result(&mut rpc).await;
     assert_eq!(
         deny_path_result
             .hook_specific_output
@@ -632,19 +594,19 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
     );
 
     let outside_path = outside.join("notes.txt").to_string_lossy().into_owned();
-    send_json(&mut host_out, &edit_req(5, "write", outside_path)).await;
+    send_json(&mut rpc, &edit_req(5, "write", outside_path)).await;
     let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("classifier callback");
+        serde_json::from_value(read_json(&mut rpc).await).expect("classifier callback");
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb.id.expect("cb id"),
             json!({ "content": r#"{"decision": "ask", "reason": "Outside workspace"}"# }),
         ),
     )
     .await;
-    let fallthrough_result = read_hook_result(&mut host_in).await;
+    let fallthrough_result = read_hook_result(&mut rpc).await;
     assert_eq!(
         fallthrough_result
             .hook_specific_output
@@ -652,9 +614,7 @@ async fn file_edits_short_circuits_without_llm_and_falls_through_outside_workspa
         Some(ox_protocol::plugin::PermissionDecision::Ask)
     );
 
-    send_json(&mut host_out, &Request::new(6, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -664,19 +624,10 @@ async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded
     std::fs::create_dir_all(workspace.join(".ox")).expect("create .ox");
     let cwd = workspace.to_string_lossy().into_owned();
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
-        GuardServerOptions::new(GuardConfig::builtin_default()),
-    ));
-
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(GuardConfig::builtin_default()));
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             1,
             "initialize",
@@ -692,11 +643,11 @@ async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded
     )
     .await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     assert!(init_resp.into_result().is_ok());
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -711,7 +662,7 @@ async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded
         ),
     )
     .await;
-    let result = read_hook_result(&mut host_in).await;
+    let result = read_hook_result(&mut rpc).await;
     assert_eq!(
         result
             .hook_specific_output
@@ -720,9 +671,7 @@ async fn inline_initialize_config_replaces_builtin_ask_paths_when_no_file_loaded
         "inline Layer 1 ask_paths = [] should replace default.toml ask_paths"
     );
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -743,21 +692,14 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
     "#})
     .expect("valid project overlay");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(GuardConfig::builtin_default())
             .with_overlays(vec![project_overlay], Vec::new()),
-    ));
-
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
+    );
 
     // Failed initialize must not mutate base or active state.
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             1,
             "initialize",
@@ -773,13 +715,13 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
     )
     .await;
     let bad_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("invalid init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("invalid init response");
     assert!(bad_resp.error.is_some());
 
     // Subsequent valid inline Layer 1 config replaces Layer 0 ask_paths and sets global
     // deny_paths, then re-applies the Layer 2 project overlay without weakening them.
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "initialize",
@@ -796,7 +738,7 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
     )
     .await;
     let ok_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("valid init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("valid init response");
     assert!(ok_resp.into_result().is_ok());
 
     let check = |id: u64, path: &str| {
@@ -815,9 +757,9 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
     };
 
     // Layer 1 replaced default.toml ask_paths, so .git/hooks is now allowed.
-    send_json(&mut host_out, &check(3, ".git/hooks/pre-commit")).await;
+    send_json(&mut rpc, &check(3, ".git/hooks/pre-commit")).await;
     assert_eq!(
-        read_hook_result(&mut host_in)
+        read_hook_result(&mut rpc)
             .await
             .hook_specific_output
             .and_then(|o| o.permission_decision),
@@ -826,9 +768,9 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
 
     // Layer 2 could not clear Layer 1 ask_paths (**/.ox/**) and appended **/prod/**.
     for (id, path) in [(4, ".ox/guard.toml"), (5, "deploy/prod/app.toml")] {
-        send_json(&mut host_out, &check(id, path)).await;
+        send_json(&mut rpc, &check(id, path)).await;
         assert_eq!(
-            read_hook_result(&mut host_in)
+            read_hook_result(&mut rpc)
                 .await
                 .hook_specific_output
                 .and_then(|o| o.permission_decision),
@@ -839,9 +781,9 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
 
     // Layer 2 could not clear Layer 1 deny_paths (**/secrets/**) and appended **/keys/**.
     for (id, path) in [(6, "config/secrets/a.env"), (7, "certs/keys/tls.key")] {
-        send_json(&mut host_out, &check(id, path)).await;
+        send_json(&mut rpc, &check(id, path)).await;
         assert_eq!(
-            read_hook_result(&mut host_in)
+            read_hook_result(&mut rpc)
                 .await
                 .hook_specific_output
                 .and_then(|o| o.permission_decision),
@@ -850,9 +792,7 @@ async fn serve_with_overlays_preserves_layer_semantics_across_inline_and_failed_
         );
     }
 
-    send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -874,20 +814,15 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
     "#})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     assert!(init_resp.into_result().is_ok());
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -901,12 +836,12 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
     .await;
 
     let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("host/complete request");
+        serde_json::from_value(read_json(&mut rpc).await).expect("host/complete request");
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     let cb_id = cb.id.expect("callback id");
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             3,
             "hook/invoke",
@@ -922,7 +857,7 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
     )
     .await;
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb_id,
             json!({ "content": r#"{"ok": true, "reason": "ready"}"# }),
@@ -934,7 +869,7 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
     let mut perm_resp = None;
     for _ in 0..2 {
         let resp: Response = serde_json::from_value(
-            tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
+            tokio::time::timeout(Duration::from_secs(2), read_json(&mut rpc))
                 .await
                 .expect("interleaved response should arrive"),
         )
@@ -965,9 +900,7 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
         Some(ox_protocol::plugin::PermissionDecision::Allow)
     );
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -979,18 +912,15 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
-    let mut host_in = BufReader::new(host_rx);
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     assert!(init_resp.into_result().is_ok());
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -1010,7 +940,7 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     )
     .await;
 
-    let cb = read_request(&mut host_in).await;
+    let cb = read_request(&mut rpc).await;
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     let cb_params = cb.params.expect("cb params");
     assert_eq!(cb_params["max_tokens"], 4_096);
@@ -1042,7 +972,7 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb.id.expect("cb id"),
             json!({
@@ -1053,10 +983,10 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
     )
     .await;
 
-    let log_msg = read_log_message(&mut host_in).await;
+    let log_msg = read_log_message(&mut rpc).await;
     assert_redacted_max_tokens(&log_msg, "fake_bearer_secret_999");
 
-    let ask_result = read_hook_result(&mut host_in).await;
+    let ask_result = read_hook_result(&mut rpc).await;
     let specific = ask_result
         .hook_specific_output
         .expect("hook_specific_output");
@@ -1069,9 +999,7 @@ async fn auto_classifier_frames_invoke_subagent_and_redacts_truncated_failure() 
         .expect("permission_decision_reason");
     assert_redacted_max_tokens(&reason, "fake_bearer_secret_999");
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1087,18 +1015,15 @@ async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
-    let mut host_in = BufReader::new(host_rx);
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     assert!(init_resp.into_result().is_ok());
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -1112,10 +1037,10 @@ async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
     )
     .await;
 
-    let cb = read_request(&mut host_in).await;
+    let cb = read_request(&mut rpc).await;
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb.id.expect("cb id"),
             json!({
@@ -1126,22 +1051,19 @@ async fn prompt_rule_redacts_truncated_max_tokens_failure_and_blocks() {
     )
     .await;
 
-    let log_msg = read_log_message(&mut host_in).await;
+    let log_msg = read_log_message(&mut rpc).await;
     assert_redacted_max_tokens(&log_msg, "fake_prompt_secret_456");
 
-    let blocked_result = read_hook_result(&mut host_in).await;
+    let blocked_result = read_hook_result(&mut rpc).await;
     assert!(blocked_result.block);
     let reason = blocked_result.reason.expect("block reason");
     assert_redacted_max_tokens(&reason, "fake_prompt_secret_456");
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
-async fn read_log_message<R: AsyncBufRead + Unpin>(host_in: &mut R) -> String {
-    let log_note: Request =
-        serde_json::from_value(read_json(host_in).await).expect("host/log note");
+async fn read_log_message(rpc: &mut DuplexRpcClient) -> String {
+    let log_note = rpc.read_request().await.expect("host/log note");
     assert_eq!(log_note.method, HOST_METHOD_LOG);
     log_note.params.expect("log params")["message"]
         .as_str()
@@ -1169,16 +1091,11 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(config)
             .with_circuit_breaker(RuleCircuitBreaker::new(2, Duration::from_secs(60))),
-    ));
-    let mut host_in = BufReader::new(host_rx);
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    );
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     let perm_payload = json!({
         "event": "PermissionRequest",
@@ -1190,24 +1107,17 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
     });
 
     for req_id in [2_u64, 3_u64] {
-        expect_permission_timeout_failure(
-            &mut host_out,
-            &mut host_in,
-            req_id,
-            perm_payload.clone(),
-        )
-        .await;
+        expect_permission_timeout_failure(&mut rpc, req_id, perm_payload.clone()).await;
     }
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(4, "hook/invoke", perm_payload.clone()),
     )
     .await;
-    let debug_log: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("debug log");
+    let debug_log: Request = serde_json::from_value(read_json(&mut rpc).await).expect("debug log");
     assert_eq!(debug_log.params.expect("log params")["level"], "debug");
-    let paused_reason = read_hook_result(&mut host_in)
+    let paused_reason = read_hook_result(&mut rpc)
         .await
         .hook_specific_output
         .expect("specific")
@@ -1222,14 +1132,14 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
 
     tokio::time::advance(Duration::from_secs(61)).await;
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(5, "hook/invoke", perm_payload.clone()),
     )
     .await;
     let probe_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("probe host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("probe host/complete");
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             probe_cb.id.expect("probe id"),
             json!({ "content": r#"{"decision": "allow", "reason": "safe"}"# }),
@@ -1237,31 +1147,29 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
     )
     .await;
     assert_eq!(
-        read_hook_result(&mut host_in)
+        read_hook_result(&mut rpc)
             .await
             .hook_specific_output
             .and_then(|s| s.permission_decision),
         Some(ox_protocol::plugin::PermissionDecision::Allow)
     );
 
-    expect_permission_timeout_failure(&mut host_out, &mut host_in, 6, perm_payload.clone()).await;
-    send_json(&mut host_out, &Request::new(7, "hook/invoke", perm_payload)).await;
+    expect_permission_timeout_failure(&mut rpc, 6, perm_payload.clone()).await;
+    send_json(&mut rpc, &Request::new(7, "hook/invoke", perm_payload)).await;
     let post_reset_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("post-reset host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("post-reset host/complete");
     assert_eq!(post_reset_cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             post_reset_cb.id.expect("cb id"),
             json!({ "content": r#"{"decision": "allow", "reason": "still closed"}"# }),
         ),
     )
     .await;
-    _ = read_hook_result(&mut host_in).await;
+    _ = read_hook_result(&mut rpc).await;
 
-    send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1278,16 +1186,11 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(config)
             .with_circuit_breaker(RuleCircuitBreaker::new(2, Duration::from_secs(60))),
-    ));
-    let mut host_in = BufReader::new(host_rx);
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    );
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     let block_payload = json!({
         "event": "PreToolUse",
@@ -1298,14 +1201,14 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
     });
     for req_id in [2_u64, 3_u64] {
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Request::new(req_id, "hook/invoke", block_payload.clone()),
         )
         .await;
         let cb: Request =
-            serde_json::from_value(read_json(&mut host_in).await).expect("block host/complete");
+            serde_json::from_value(read_json(&mut rpc).await).expect("block host/complete");
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Response::err(
                 cb.id.expect("cb id"),
                 RpcError::internal_error(
@@ -1314,10 +1217,10 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
             ),
         )
         .await;
-        let log_msg = read_log_message(&mut host_in).await;
+        let log_msg = read_log_message(&mut rpc).await;
         assert!(!log_msg.contains("leaked_secret_abc"), "leaked: {log_msg}");
         assert!(!log_msg.contains("FAKEKEY1234567890"), "leaked: {log_msg}");
-        let res = read_hook_result(&mut host_in).await;
+        let res = read_hook_result(&mut rpc).await;
         assert!(res.block);
         let reason = res.reason.expect("block reason");
         assert!(!reason.contains("leaked_secret_abc"), "leaked: {reason}");
@@ -1329,15 +1232,11 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
         );
     }
 
-    send_json(
-        &mut host_out,
-        &Request::new(4, "hook/invoke", block_payload),
-    )
-    .await;
+    send_json(&mut rpc, &Request::new(4, "hook/invoke", block_payload)).await;
     let block_debug_log: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("block debug log");
+        serde_json::from_value(read_json(&mut rpc).await).expect("block debug log");
     assert_eq!(block_debug_log.params.expect("params")["level"], "debug");
-    let short_block = read_hook_result(&mut host_in).await;
+    let short_block = read_hook_result(&mut rpc).await;
     assert!(short_block.block);
     assert!(short_block.reason.as_deref().is_some_and(|r| {
         r.starts_with("guard rule `strict-block` paused for")
@@ -1345,9 +1244,7 @@ async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
             && !r.contains("manual confirmation required")
     }));
 
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1363,16 +1260,11 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(config)
             .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
-    ));
-    let mut host_in = BufReader::new(host_rx);
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    );
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     let payload = json!({
         "event": "PreToolUse",
@@ -1381,32 +1273,23 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
         "tool_name": "bash",
         "tool_input": { "command": "ls" },
     });
+    send_json(&mut rpc, &Request::new(2, "hook/invoke", payload.clone())).await;
+    let cb: Request = serde_json::from_value(read_json(&mut rpc).await).expect("complete");
     send_json(
-        &mut host_out,
-        &Request::new(2, "hook/invoke", payload.clone()),
-    )
-    .await;
-    let cb: Request = serde_json::from_value(read_json(&mut host_in).await).expect("complete");
-    send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::err(cb.id.expect("cb id"), RpcError::internal_error("boom")),
     )
     .await;
-    _ = read_log_message(&mut host_in).await;
-    assert!(!read_hook_result(&mut host_in).await.block);
+    _ = read_log_message(&mut rpc).await;
+    assert!(!read_hook_result(&mut rpc).await.block);
 
-    send_json(
-        &mut host_out,
-        &Request::new(3, "hook/invoke", payload.clone()),
-    )
-    .await;
-    let debug_log: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("debug log");
+    send_json(&mut rpc, &Request::new(3, "hook/invoke", payload.clone())).await;
+    let debug_log: Request = serde_json::from_value(read_json(&mut rpc).await).expect("debug log");
     assert_eq!(debug_log.params.expect("params")["level"], "debug");
-    assert!(!read_hook_result(&mut host_in).await.block);
+    assert!(!read_hook_result(&mut rpc).await.block);
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             4,
             "initialize",
@@ -1418,25 +1301,23 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
         ),
     )
     .await;
-    _ = read_json(&mut host_in).await;
+    _ = read_json(&mut rpc).await;
 
-    send_json(&mut host_out, &Request::new(5, "hook/invoke", payload)).await;
+    send_json(&mut rpc, &Request::new(5, "hook/invoke", payload)).await;
     let reloaded_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("reloaded host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("reloaded host/complete");
     assert_eq!(reloaded_cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             reloaded_cb.id.expect("cb id"),
             json!({ "content": r#"{"ok": true}"# }),
         ),
     )
     .await;
-    assert!(!read_hook_result(&mut host_in).await.block);
+    assert!(!read_hook_result(&mut rpc).await.block);
 
-    send_json(&mut host_out, &Request::new(6, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1453,14 +1334,11 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
-    let mut host_in = BufReader::new(host_rx);
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -1476,28 +1354,26 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
     )
     .await;
 
-    let cb: Request = serde_json::from_value(read_json(&mut host_in).await).expect("host/complete");
+    let cb: Request = serde_json::from_value(read_json(&mut rpc).await).expect("host/complete");
     let cb_id = cb.id.expect("cb id");
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
 
-    send_json(&mut host_out, &Notification::cancel_request(2)).await;
+    send_json(&mut rpc, &Notification::cancel_request(2)).await;
 
     let forwarded_cancel: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("forwarded cancel");
+        serde_json::from_value(read_json(&mut rpc).await).expect("forwarded cancel");
     assert_eq!(forwarded_cancel.method, CANCEL_REQUEST_METHOD);
     assert_eq!(forwarded_cancel.params.expect("cancel params")["id"], cb_id);
 
     let hook_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("hook response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("hook response");
     assert_eq!(hook_resp.id, json!(2));
     assert_eq!(
         hook_resp.error.as_ref().map(|e| e.code),
         Some(REQUEST_CANCELLED)
     );
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1513,16 +1389,11 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
     "})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
     let init_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("init response");
     let manifest: PluginManifest =
         serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
     assert!(manifest.capabilities.cancellation);
@@ -1538,7 +1409,7 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
 
     // Fast policy check completes while slow classifier request is awaiting host/complete.
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -1555,12 +1426,12 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
     )
     .await;
     let slow_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("slow host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("slow host/complete");
     let slow_cb_id = slow_cb.id.expect("slow cb id");
     assert_eq!(slow_cb.method, HOST_METHOD_COMPLETE);
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             3,
             "hook/invoke",
@@ -1577,7 +1448,7 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
     )
     .await;
     let fast_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("fast policy response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("fast policy response");
     assert_eq!(fast_resp.id, json!(3));
     let fast_result: PluginHookResult =
         serde_json::from_value(fast_resp.into_result().expect("fast ok")).expect("hook result");
@@ -1589,7 +1460,7 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             slow_cb_id,
             json!({ "content": r#"{"decision":"allow","reason":"safe test"}"# }),
@@ -1597,12 +1468,10 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
     )
     .await;
     let slow_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("slow classifier response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("slow classifier response");
     assert_eq!(slow_resp.id, json!(2));
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1618,19 +1487,14 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
     "})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let server = tokio::spawn(serve(plugin_rx, plugin_tx, GuardServerOptions::new(config)));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(config));
 
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
-
-    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-    _ = read_json(&mut host_in).await;
+    send_json(&mut rpc, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut rpc).await;
 
     // Policy stage with out-of-workspace path (file_edits returns None) skips host/complete.
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -1646,7 +1510,7 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
     )
     .await;
     let policy_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("policy response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("policy response");
     assert_eq!(policy_resp.id, json!(2));
     let policy_res: PluginHookResult =
         serde_json::from_value(policy_resp.into_result().expect("policy ok")).expect("result");
@@ -1654,7 +1518,7 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
 
     // Classifier stage on an in-workspace edit skips file_edits and invokes host/complete.
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             3,
             "hook/invoke",
@@ -1670,10 +1534,10 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
     )
     .await;
     let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("classifier host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("classifier host/complete");
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb.id.expect("cb id"),
             json!({ "content": r#"{"decision":"ask","reason":"classifier check"}"# }),
@@ -1681,7 +1545,7 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
     )
     .await;
     let cls_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("classifier response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("classifier response");
     assert_eq!(cls_resp.id, json!(3));
     let cls_res: PluginHookResult =
         serde_json::from_value(cls_resp.into_result().expect("classifier ok")).expect("result");
@@ -1692,9 +1556,7 @@ async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
         Some(PermissionDecision::Ask)
     );
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1706,15 +1568,10 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
     "})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(config)
             .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
-    ));
+    );
 
     let inline_init = json!({
         "config": {
@@ -1727,16 +1584,16 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
         }
     });
     for req_id in [1, 2] {
-        let m = initialize_manifest(&mut host_out, &mut host_in, req_id, inline_init.clone()).await;
+        let m = initialize_manifest(&mut rpc, req_id, inline_init.clone()).await;
         assert!(m.hooks.iter().any(|h| h.event == HookEvent::PreToolUse));
     }
 
     // Invalid initialize returns -32602 and leaves custom-pre active.
     let bad_params =
         json!({ "config": { "rules": [{ "name": "bad", "event": "PreToolUse", "prompt": " " }] } });
-    send_json(&mut host_out, &Request::new(3, "initialize", bad_params)).await;
+    send_json(&mut rpc, &Request::new(3, "initialize", bad_params)).await;
     let bad_init: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("bad init response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("bad init response");
     assert_eq!(
         bad_init.error.as_ref().map(|e| e.code),
         Some(INVALID_PARAMS)
@@ -1752,46 +1609,46 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
         "tool_input": { "command": "ls" },
     });
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(4, "hook/invoke", pre_invoke.clone()),
     )
     .await;
     let cb1: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("single host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("single host/complete");
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::err(cb1.id.expect("cb1 id"), RpcError::internal_error("boom")),
     )
     .await;
-    _ = read_json(&mut host_in).await;
-    assert_eq!(read_json(&mut host_in).await["id"], json!(4));
+    _ = read_json(&mut rpc).await;
+    assert_eq!(read_json(&mut rpc).await["id"], json!(4));
 
     // Open breaker short-circuits without host/complete.
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(5, "hook/invoke", pre_invoke.clone()),
     )
     .await;
-    _ = read_json(&mut host_in).await;
-    assert_eq!(read_json(&mut host_in).await["id"], json!(5));
+    _ = read_json(&mut rpc).await;
+    assert_eq!(read_json(&mut rpc).await["id"], json!(5));
 
     // Re-initialize resets the circuit breaker so PreToolUse reaches host/complete again.
-    _ = initialize_manifest(&mut host_out, &mut host_in, 6, inline_init).await;
-    send_json(&mut host_out, &Request::new(7, "hook/invoke", pre_invoke)).await;
+    _ = initialize_manifest(&mut rpc, 6, inline_init).await;
+    send_json(&mut rpc, &Request::new(7, "hook/invoke", pre_invoke)).await;
     let cb2: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("host/complete after reset");
+        serde_json::from_value(read_json(&mut rpc).await).expect("host/complete after reset");
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb2.id.expect("cb2 id"),
             json!({ "content": r#"{"ok":true}"# }),
         ),
     )
     .await;
-    assert_eq!(read_json(&mut host_in).await["id"], json!(7));
+    assert_eq!(read_json(&mut rpc).await["id"], json!(7));
 
     // Empty initialize drops inline PreToolUse back to startup_base.
-    let m_reset = initialize_manifest(&mut host_out, &mut host_in, 8, json!({})).await;
+    let m_reset = initialize_manifest(&mut rpc, 8, json!({})).await;
     assert!(
         !m_reset
             .hooks
@@ -1799,24 +1656,15 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
             .any(|h| h.event == HookEvent::PreToolUse)
     );
 
-    send_json(&mut host_out, &Request::new(9, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
 async fn builtin_default_advertises_permission_classifier_and_respects_partial_or_disabled_inline_overrides()
  {
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
-        GuardServerOptions::new(GuardConfig::builtin_default()),
-    ));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(GuardConfig::builtin_default()));
 
-    let default_manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    let default_manifest = initialize_manifest(&mut rpc, 1, json!({})).await;
     assert!(
         default_manifest.capabilities.permission_classifier,
         "zero-config builtin_default must advertise permission_classifier"
@@ -1842,8 +1690,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     assert_eq!(default_manifest.hooks[1].matchers, Vec::<String>::new());
 
     let partial_manifest = initialize_manifest(
-        &mut host_out,
-        &mut host_in,
+        &mut rpc,
         2,
         json!({ "config": { "auto_classifier": { "model": "test-model" } } }),
     )
@@ -1855,8 +1702,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     assert_eq!(partial_manifest.hooks, default_manifest.hooks);
 
     let file_edits_only_manifest = initialize_manifest(
-        &mut host_out,
-        &mut host_in,
+        &mut rpc,
         3,
         json!({ "config": { "auto_classifier": { "enabled": false } } }),
     )
@@ -1876,8 +1722,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     );
 
     let disabled_manifest = initialize_manifest(
-        &mut host_out,
-        &mut host_in,
+        &mut rpc,
         4,
         json!({
             "config": {
@@ -1893,9 +1738,7 @@ async fn builtin_default_advertises_permission_classifier_and_respects_partial_o
     );
     assert_eq!(disabled_manifest.hooks, Vec::new());
 
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1917,23 +1760,17 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
     "#})
     .expect("valid overlay");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
-        GuardServerOptions::new(base).with_overlays(vec![overlay], Vec::new()),
-    ));
+    let (mut rpc, server) =
+        spawn_guard(GuardServerOptions::new(base).with_overlays(vec![overlay], Vec::new()));
 
-    let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    let manifest = initialize_manifest(&mut rpc, 1, json!({})).await;
     assert!(
         !manifest.capabilities.permission_classifier,
         "overlay-only PermissionRequest rule must not advertise permission_classifier"
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -1949,9 +1786,9 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
     )
     .await;
     let overlay_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("overlay host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("overlay host/complete");
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             overlay_cb.id.expect("cb id"),
             json!({ "content": r#"{"decision": "allow", "reason": "trust project"}"# }),
@@ -1959,20 +1796,18 @@ async fn project_overlay_permission_rule_cannot_unlock_auto_or_auto_approve() {
     )
     .await;
 
-    let warn_log = read_log_message(&mut host_in).await;
+    let warn_log = read_log_message(&mut rpc).await;
     assert!(
         warn_log.contains("ignoring `allow` decision from project overlay guard rule"),
         "expected overlay allow warning, got: {warn_log}"
     );
     assert_eq!(
-        read_hook_result(&mut host_in).await,
+        read_hook_result(&mut rpc).await,
         PluginHookResult::default(),
         "overlay allow without global rules must fall through with no decision"
     );
 
-    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -1992,16 +1827,10 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
     "#})
     .expect("valid overlay");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
-        GuardServerOptions::new(base).with_overlays(vec![overlay], Vec::new()),
-    ));
+    let (mut rpc, server) =
+        spawn_guard(GuardServerOptions::new(base).with_overlays(vec![overlay], Vec::new()));
 
-    let manifest = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    let manifest = initialize_manifest(&mut rpc, 1, json!({})).await;
     assert!(manifest.capabilities.permission_classifier);
 
     let perm_payload = json!({
@@ -2014,29 +1843,25 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
     });
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(2, "hook/invoke", perm_payload.clone()),
     )
     .await;
     let cb_overlay: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("overlay callback");
+        serde_json::from_value(read_json(&mut rpc).await).expect("overlay callback");
     assert_eq!(
         cb_overlay.params.as_ref().expect("params")["prompt"],
         "Overlay check bash"
     );
     let allow_reply = json!({ "content": r#"{"decision": "allow", "reason": "overlay ok"}"# });
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(cb_overlay.id.expect("cb id"), allow_reply),
     )
     .await;
-    assert!(
-        read_log_message(&mut host_in)
-            .await
-            .contains("overlay-perm")
-    );
+    assert!(read_log_message(&mut rpc).await.contains("overlay-perm"));
 
-    let cb_global: Request = serde_json::from_value(read_json(&mut host_in).await)
+    let cb_global: Request = serde_json::from_value(read_json(&mut rpc).await)
         .expect("global auto_classifier callback after ignored overlay allow");
     assert_eq!(cb_global.method, HOST_METHOD_COMPLETE);
     assert_eq!(
@@ -2045,12 +1870,12 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
     );
     let ask_reply = json!({ "content": r#"{"decision": "ask", "reason": "global confirm"}"# });
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(cb_global.id.expect("cb id"), ask_reply),
     )
     .await;
     assert_eq!(
-        read_permission_decision(&mut host_in).await,
+        read_permission_decision(&mut rpc).await,
         Some(PermissionDecision::Ask)
     );
 
@@ -2059,28 +1884,26 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
         (4, "ask", PermissionDecision::Ask),
     ] {
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Request::new(req_id, "hook/invoke", perm_payload.clone()),
         )
         .await;
         let cb: Request =
-            serde_json::from_value(read_json(&mut host_in).await).expect("overlay tighten cb");
+            serde_json::from_value(read_json(&mut rpc).await).expect("overlay tighten cb");
         let body = format!(r#"{{"decision": "{decision_str}", "reason": "tightened"}}"#);
         send_json(
-            &mut host_out,
+            &mut rpc,
             &Response::ok(cb.id.expect("cb id"), json!({ "content": body })),
         )
         .await;
         assert_eq!(
-            read_permission_decision(&mut host_in).await,
+            read_permission_decision(&mut rpc).await,
             Some(expected),
             "overlay should be allowed to tighten with {decision_str}"
         );
     }
 
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2099,12 +1922,7 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
     "#})
     .expect("valid overlay");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(
             GuardConfig::from_toml_str(indoc! {r#"
                 [file_edits]
@@ -2114,9 +1932,9 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
             .expect("valid base"),
         )
         .with_overlays(vec![overlay], Vec::new()),
-    ));
+    );
 
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     let edit_req = |id: u64, path: String| {
         Request::new(
@@ -2137,26 +1955,24 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
         (2, outside.join("secret.txt").to_string_lossy().into_owned()),
         (3, "/etc/hosts".to_owned()),
     ] {
-        send_json(&mut host_out, &edit_req(id, path.clone())).await;
+        send_json(&mut rpc, &edit_req(id, path.clone())).await;
         assert_eq!(
-            read_hook_result(&mut host_in).await,
+            read_hook_result(&mut rpc).await,
             PluginHookResult::default(),
             "outside path `{path}` must not be auto-allowed by overlay"
         );
     }
 
     for (id, path) in [(4, "src/lib.rs"), (5, "generated/types.rs")] {
-        send_json(&mut host_out, &edit_req(id, path.to_owned())).await;
+        send_json(&mut rpc, &edit_req(id, path.to_owned())).await;
         assert_eq!(
-            read_permission_decision(&mut host_in).await,
+            read_permission_decision(&mut rpc).await,
             Some(PermissionDecision::Allow),
             "workspace-scoped path `{path}` should be allowed"
         );
     }
 
-    send_json(&mut host_out, &Request::new(6, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2172,17 +1988,12 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(config)
             .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
-    ));
+    );
 
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     let payload = json!({
         "event": "Stop",
@@ -2190,17 +2001,13 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
         "session_id": "s-agent-err",
         "last_assistant_message": "Done.",
     });
-    send_json(
-        &mut host_out,
-        &Request::new(2, "hook/invoke", payload.clone()),
-    )
-    .await;
+    send_json(&mut rpc, &Request::new(2, "hook/invoke", payload.clone())).await;
 
     let cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("invoke_tool callback");
+        serde_json::from_value(read_json(&mut rpc).await).expect("invoke_tool callback");
     assert_eq!(cb.method, HOST_METHOD_INVOKE_TOOL);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb.id.expect("cb id"),
             json!({ "content": "subagent crashed", "is_error": true }),
@@ -2208,12 +2015,12 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
     )
     .await;
 
-    let warn_log = read_log_message(&mut host_in).await;
+    let warn_log = read_log_message(&mut rpc).await;
     assert!(
         warn_log.contains("subagent tool returned error: subagent crashed"),
         "expected subagent error warning, got: {warn_log}"
     );
-    let blocked = read_hook_result(&mut host_in).await;
+    let blocked = read_hook_result(&mut rpc).await;
     assert!(blocked.block);
     let blocked_reason = blocked.reason.as_deref();
     assert!(
@@ -2222,11 +2029,11 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
         "unexpected block reason: {blocked_reason:?}"
     );
 
-    send_json(&mut host_out, &Request::new(3, "hook/invoke", payload)).await;
+    send_json(&mut rpc, &Request::new(3, "hook/invoke", payload)).await;
     let debug_log: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("circuit open debug log");
+        serde_json::from_value(read_json(&mut rpc).await).expect("circuit open debug log");
     assert_eq!(debug_log.params.expect("params")["level"], "debug");
-    let paused = read_hook_result(&mut host_in).await;
+    let paused = read_hook_result(&mut rpc).await;
     assert!(paused.block);
     let paused_reason = paused.reason.as_deref();
     assert!(
@@ -2234,9 +2041,7 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
         "unexpected paused reason: {paused_reason:?}"
     );
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -2253,17 +2058,12 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     "#})
     .expect("valid config");
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(config)
             .with_circuit_breaker(RuleCircuitBreaker::new(1, Duration::from_secs(60))),
-    ));
+    );
 
-    _ = initialize_manifest(&mut host_out, &mut host_in, 1, json!({})).await;
+    _ = initialize_manifest(&mut rpc, 1, json!({})).await;
 
     let payload = json!({
         "event": "PermissionRequest",
@@ -2274,60 +2074,52 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
         "tool_input": { "command": "ls" },
     });
 
-    send_json(
-        &mut host_out,
-        &Request::new(2, "hook/invoke", payload.clone()),
-    )
-    .await;
+    send_json(&mut rpc, &Request::new(2, "hook/invoke", payload.clone())).await;
     let first_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("first host/complete");
+        serde_json::from_value(read_json(&mut rpc).await).expect("first host/complete");
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::err(
             first_cb.id.expect("first cb id"),
             RpcError::internal_error("transient failure"),
         ),
     )
     .await;
-    _ = read_log_message(&mut host_in).await;
+    _ = read_log_message(&mut rpc).await;
     assert_eq!(
-        read_permission_decision(&mut host_in).await,
+        read_permission_decision(&mut rpc).await,
         Some(PermissionDecision::Ask)
     );
 
     tokio::time::advance(Duration::from_secs(61)).await;
-    send_json(
-        &mut host_out,
-        &Request::new(3, "hook/invoke", payload.clone()),
-    )
-    .await;
+    send_json(&mut rpc, &Request::new(3, "hook/invoke", payload.clone())).await;
     let probe_cb: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("half-open probe");
+        serde_json::from_value(read_json(&mut rpc).await).expect("half-open probe");
     let probe_cb_id = probe_cb.id.expect("probe cb id");
     assert_eq!(probe_cb.method, HOST_METHOD_COMPLETE);
 
-    send_json(&mut host_out, &Notification::cancel_request(3)).await;
+    send_json(&mut rpc, &Notification::cancel_request(3)).await;
     let forwarded_cancel: Request =
-        serde_json::from_value(read_json(&mut host_in).await).expect("forwarded cancel");
+        serde_json::from_value(read_json(&mut rpc).await).expect("forwarded cancel");
     assert_eq!(forwarded_cancel.method, CANCEL_REQUEST_METHOD);
     assert_eq!(
         forwarded_cancel.params.expect("cancel params")["id"],
         probe_cb_id
     );
     let cancel_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("cancel response");
+        serde_json::from_value(read_json(&mut rpc).await).expect("cancel response");
     assert_eq!(cancel_resp.id, json!(3));
     assert_eq!(
         cancel_resp.error.as_ref().map(|e| e.code),
         Some(REQUEST_CANCELLED)
     );
 
-    send_json(&mut host_out, &Request::new(4, "hook/invoke", payload)).await;
-    let retry_probe_cb: Request = serde_json::from_value(read_json(&mut host_in).await)
+    send_json(&mut rpc, &Request::new(4, "hook/invoke", payload)).await;
+    let retry_probe_cb: Request = serde_json::from_value(read_json(&mut rpc).await)
         .expect("immediate retry probe after cancelled probe");
     assert_eq!(retry_probe_cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             retry_probe_cb.id.expect("retry cb id"),
             json!({ "content": r#"{"decision": "allow", "reason": "recovered"}"# }),
@@ -2335,13 +2127,11 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     )
     .await;
     assert_eq!(
-        read_permission_decision(&mut host_in).await,
+        read_permission_decision(&mut rpc).await,
         Some(PermissionDecision::Allow)
     );
 
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
@@ -2359,19 +2149,13 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
     let warnings = overlay.overlay_warnings(std::path::Path::new(".ox/guard.toml"));
     assert_eq!(warnings.len(), 1);
 
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
+    let (mut rpc, server) = spawn_guard(
         GuardServerOptions::new(GuardConfig::builtin_default())
             .with_overlays(vec![overlay], warnings),
-    ));
+    );
 
     let manifest = initialize_manifest(
-        &mut host_out,
-        &mut host_in,
+        &mut rpc,
         1,
         json!({
             "config": {
@@ -2431,25 +2215,15 @@ async fn initialize_returns_policy_diagnostic_with_overlay_warnings() {
         diag.details
     );
 
-    send_json(&mut host_out, &Request::new(2, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
 async fn commands_and_mcp_resolve_deterministically_without_llm() {
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
-        GuardServerOptions::new(GuardConfig::builtin_default()),
-    ));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(GuardConfig::builtin_default()));
 
     let manifest = initialize_manifest(
-        &mut host_out,
-        &mut host_in,
+        &mut rpc,
         1,
         json!({
             "config": {
@@ -2529,33 +2303,23 @@ async fn commands_and_mcp_resolve_deterministically_without_llm() {
             "tool_name": tool_name,
             "tool_input": tool_input,
         });
-        send_json(&mut host_out, &Request::new(req_id, "hook/invoke", params)).await;
+        send_json(&mut rpc, &Request::new(req_id, "hook/invoke", params)).await;
         assert_eq!(
-            read_permission_decision(&mut host_in).await,
+            read_permission_decision(&mut rpc).await,
             Some(expected),
             "deterministic decision for `{tool_name}` (req {req_id})"
         );
     }
 
-    send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
 #[tokio::test]
 async fn unmatched_command_and_mcp_fall_through_to_classifier() {
-    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
-    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
-    let mut host_in = BufReader::new(host_rx);
-    let server = tokio::spawn(serve(
-        plugin_rx,
-        plugin_tx,
-        GuardServerOptions::new(GuardConfig::builtin_default()),
-    ));
+    let (mut rpc, server) = spawn_guard(GuardServerOptions::new(GuardConfig::builtin_default()));
 
     _ = initialize_manifest(
-        &mut host_out,
-        &mut host_in,
+        &mut rpc,
         1,
         json!({
             "config": {
@@ -2567,7 +2331,7 @@ async fn unmatched_command_and_mcp_fall_through_to_classifier() {
     .await;
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             2,
             "hook/invoke",
@@ -2580,10 +2344,10 @@ async fn unmatched_command_and_mcp_fall_through_to_classifier() {
         ),
     )
     .await;
-    let cb: Request = serde_json::from_value(read_json(&mut host_in).await).expect("host/complete");
+    let cb: Request = serde_json::from_value(read_json(&mut rpc).await).expect("host/complete");
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Response::ok(
             cb.id.expect("cb id"),
             json!({ "content": r#"{"decision": "deny", "reason": "unrecognized network command"}"# }),
@@ -2591,12 +2355,12 @@ async fn unmatched_command_and_mcp_fall_through_to_classifier() {
     )
     .await;
     assert_eq!(
-        read_permission_decision(&mut host_in).await,
+        read_permission_decision(&mut rpc).await,
         Some(PermissionDecision::Deny)
     );
 
     send_json(
-        &mut host_out,
+        &mut rpc,
         &Request::new(
             3,
             "hook/invoke",
@@ -2610,46 +2374,39 @@ async fn unmatched_command_and_mcp_fall_through_to_classifier() {
         ),
     )
     .await;
-    assert_eq!(read_permission_decision(&mut host_in).await, None);
+    assert_eq!(read_permission_decision(&mut rpc).await, None);
 
-    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-    _ = read_json(&mut host_in).await;
-    server.await.expect("join").expect("clean shutdown");
+    shutdown_guard(rpc, server).await;
 }
 
-async fn read_permission_decision<R: AsyncBufRead + Unpin>(
-    host_in: &mut R,
-) -> Option<PermissionDecision> {
-    read_hook_result(host_in)
+async fn read_permission_decision(rpc: &mut DuplexRpcClient) -> Option<PermissionDecision> {
+    read_hook_result(rpc)
         .await
         .hook_specific_output
         .and_then(|o| o.permission_decision)
 }
 
-async fn initialize_manifest<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
-    host_out: &mut W,
-    host_in: &mut R,
+async fn initialize_manifest(
+    rpc: &mut DuplexRpcClient,
     req_id: u64,
     params: Value,
 ) -> PluginManifest {
-    send_json(host_out, &Request::new(req_id, "initialize", params)).await;
-    let resp: Response =
-        serde_json::from_value(read_json(host_in).await).expect("initialize response");
+    rpc.send_request_with_id(json!(req_id), "initialize", params)
+        .await
+        .expect("write initialize");
+    let resp = rpc.read_response().await.expect("initialize response");
     serde_json::from_value(resp.into_result().expect("initialize ok")).expect("manifest")
 }
 
-async fn expect_permission_timeout_failure<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
-    host_out: &mut W,
-    host_in: &mut R,
-    req_id: u64,
-    payload: Value,
-) {
-    send_json(host_out, &Request::new(req_id, "hook/invoke", payload)).await;
-    let cb: Request = serde_json::from_value(read_json(host_in).await).expect("host/complete");
+async fn expect_permission_timeout_failure(rpc: &mut DuplexRpcClient, req_id: u64, payload: Value) {
+    rpc.send_request_with_id(json!(req_id), "hook/invoke", payload)
+        .await
+        .expect("write hook/invoke");
+    let cb = rpc.read_request().await.expect("host/complete");
     assert_eq!(cb.method, HOST_METHOD_COMPLETE);
     assert_eq!(cb.params.as_ref().expect("params")["timeout_ms"], 5000);
     send_json(
-        host_out,
+        rpc,
         &Response::err(
             cb.id.expect("cb id"),
             RpcError::internal_error(
@@ -2659,10 +2416,10 @@ async fn expect_permission_timeout_failure<R: AsyncBufRead + Unpin, W: AsyncWrit
     )
     .await;
 
-    let log_note: Request = serde_json::from_value(read_json(host_in).await).expect("host/log");
+    let log_note = rpc.read_request().await.expect("host/log");
     assert_eq!(log_note.params.expect("log params")["level"], "warn");
 
-    let specific = read_hook_result(host_in)
+    let specific = read_hook_result(rpc)
         .await
         .hook_specific_output
         .expect("specific");

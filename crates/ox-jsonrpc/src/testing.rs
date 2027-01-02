@@ -1,5 +1,6 @@
 //! Reusable in-memory duplex JSON-RPC 2.0 client harness for async server tests.
 
+use std::fmt;
 use std::io;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, DuplexStream, ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
 
-use crate::{LineReader, Notification, Request, Response, write_message};
+use crate::{LineReader, Notification, ParsedFrame, Request, Response, parse_frame, write_message};
 
 const DEFAULT_DUPLEX_CAPACITY: usize = 64 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,7 +38,8 @@ impl DuplexRpcClient {
         (client, server_read, server_write)
     }
 
-    /// Overrides the per-read timeout used by [`Self::read_frame`] and [`Self::call`].
+    /// Overrides the per-read and join timeout used by [`Self::read_frame_opt`],
+    /// [`Self::read_frame`], [`Self::read_parsed_frame`], [`Self::call`], and [`Self::shutdown`].
     #[must_use]
     pub const fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -85,17 +87,31 @@ impl DuplexRpcClient {
         self.writer.shutdown().await
     }
 
+    /// Reads and parses the next JSON-RPC frame from the server within the configured timeout,
+    /// returning `None` on clean EOF.
+    pub async fn read_frame_opt(&mut self) -> io::Result<Option<Value>> {
+        let Some(line) = self.read_line_opt().await? else {
+            return Ok(None);
+        };
+        serde_json::from_str(&line)
+            .map(Some)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
     /// Reads and parses the next JSON-RPC frame from the server within the configured timeout.
     pub async fn read_frame(&mut self) -> io::Result<Value> {
-        let line = tokio::time::timeout(self.timeout, self.reader.read_line())
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "timed out reading JSON-RPC frame")
-            })??
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::UnexpectedEof, "server closed output stream")
-            })?;
-        serde_json::from_str(&line).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+        self.read_frame_opt().await?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "server closed output stream")
+        })
+    }
+
+    /// Reads the next JSON-RPC frame and classifies it as a [`ParsedFrame`].
+    pub async fn read_parsed_frame(&mut self) -> io::Result<ParsedFrame> {
+        let line = self.read_line_opt().await?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "server closed output stream")
+        })?;
+        parse_frame(&line)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{err:?}")))
     }
 
     /// Reads the next JSON-RPC frame and deserializes it as a [`Response`].
@@ -131,7 +147,10 @@ impl DuplexRpcClient {
 
     /// Sends a `"shutdown"` request, awaits its response, drops the client stream, and joins
     /// `server`.
-    pub async fn shutdown(mut self, server: JoinHandle<io::Result<()>>) -> io::Result<Response> {
+    pub async fn shutdown<E: fmt::Display>(
+        mut self,
+        server: JoinHandle<Result<(), E>>,
+    ) -> io::Result<Response> {
         let timeout = self.timeout;
         let resp = self.call("shutdown", json!({})).await?;
         drop(self);
@@ -143,7 +162,16 @@ impl DuplexRpcClient {
                     "server did not exit after shutdown",
                 )
             })?
-            .map_err(|err| io::Error::other(format!("server task panicked: {err}")))??;
+            .map_err(|err| io::Error::other(format!("server task panicked: {err}")))?
+            .map_err(|err| io::Error::other(err.to_string()))?;
         Ok(resp)
+    }
+
+    async fn read_line_opt(&mut self) -> io::Result<Option<String>> {
+        tokio::time::timeout(self.timeout, self.reader.read_line())
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "timed out reading JSON-RPC frame")
+            })?
     }
 }

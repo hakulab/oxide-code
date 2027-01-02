@@ -24,4 +24,5 @@ tokio = { workspace = true, features = ["io-std"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+ox-jsonrpc = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

@@ -55,7 +55,7 @@ async fn serve_reports_parse_error_unknown_method_and_invalid_tool_name() {
         client.send_line(line).await;
         lines.push(client.read_json().await);
     }
-    _ = client.shutdown_and_join(99).await;
+    _ = client.shutdown_and_join().await;
 
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[0]["error"]["code"], json!(ox_jsonrpc::PARSE_ERROR));
@@ -262,7 +262,7 @@ async fn serve_isolates_stdio_server_stderr_and_emits_host_log_warn_on_startup_f
 
     let log_note = client.read_json().await;
     let init_resp = client.read_json().await;
-    let shutdown_resp = client.shutdown_and_join(2).await;
+    let shutdown_resp = client.shutdown_and_join().await;
 
     assert_eq!(log_note["method"], json!(HOST_METHOD_LOG));
     assert!(log_note.get("id").is_none());
@@ -428,7 +428,7 @@ async fn serve_dispatches_concurrent_tool_calls_across_servers() {
     assert_eq!(replies[&2]["result"]["content"], json!("from-alpha"));
     assert_eq!(replies[&3]["result"]["content"], json!("from-beta"));
 
-    let shutdown = client.shutdown_and_join(4).await;
+    let shutdown = client.shutdown_and_join().await;
     assert_eq!(shutdown["result"], json!({}));
 }
 
@@ -521,7 +521,7 @@ async fn serve_dispatches_concurrent_tool_calls_on_same_server() {
     assert_eq!(replies[&2]["result"]["content"], json!("done:first"));
     assert_eq!(replies[&3]["result"]["content"], json!("done:second"));
 
-    let shutdown = client.shutdown_and_join(4).await;
+    let shutdown = client.shutdown_and_join().await;
     assert_eq!(shutdown["result"], json!({}));
 }
 
@@ -612,7 +612,7 @@ async fn serve_cancel_request_isolates_sibling_and_avoids_reconnect() {
     );
 
     cancel_srv.hang_release.notify_one();
-    let shutdown = client.shutdown_and_join(4).await;
+    let shutdown = client.shutdown_and_join().await;
     assert_eq!(shutdown["result"], json!({}));
 }
 
@@ -660,8 +660,7 @@ async fn serve_shutdown_cancels_in_flight_tool_call_promptly() {
     let (call_resp, shutdown_resp) = tokio::time::timeout(Duration::from_secs(5), async {
         let call_resp = client.read_json().await;
         let shutdown_resp = client.read_json().await;
-        drop(client.writer);
-        drop(client.reader);
+        drop(client.rpc);
         client
             .server_task
             .await
@@ -757,8 +756,7 @@ async fn serve_shutdown_cancels_in_flight_initialize_promptly() {
             let id = frame["id"].as_u64().expect("response id");
             replies.insert(id, frame);
         }
-        drop(init_client.writer);
-        drop(init_client.reader);
+        drop(init_client.rpc);
         init_client
             .server_task
             .await
@@ -872,7 +870,7 @@ async fn serve_cancel_request_cancels_in_flight_command_list() {
     );
 
     prompts_release.notify_one();
-    let shutdown = client.shutdown_and_join(3).await;
+    let shutdown = client.shutdown_and_join().await;
     assert_eq!(shutdown["result"], json!({}));
 }
 

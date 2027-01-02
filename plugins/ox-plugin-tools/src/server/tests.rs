@@ -10,10 +10,8 @@ use ox_core::test_support::{
     GrandchildMode, assert_process_exits, grandchild_command, wait_for_pid_file,
 };
 use ox_core::tools::{ToolOutput, ToolRegistry};
-use ox_jsonrpc::{
-    INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR, Request, Response, read_line,
-    write_message,
-};
+use ox_jsonrpc::testing::DuplexRpcClient;
+use ox_jsonrpc::{INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR, ParsedFrame, Request};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_protocol::plugin::{
     METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
@@ -22,7 +20,6 @@ use ox_protocol::plugin::{
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
-use tokio::io::{AsyncBufRead, AsyncWriteExt as _, BufReader};
 use tokio_util::sync::CancellationToken;
 
 use super::serve;
@@ -372,24 +369,11 @@ async fn failed_search_calls_attach_summary_only_display() {
 
 #[tokio::test]
 async fn wire_protocol_returns_standard_rpc_errors() {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (client_read, mut client_write) = tokio::io::split(client_io);
-    let (server_read, server_write) = tokio::io::split(server_io);
-    let mut client_lines = BufReader::new(client_read);
-
+    let (mut rpc, server_read, server_write) = DuplexRpcClient::pair();
     let server_task = tokio::spawn(serve(server_read, server_write));
 
-    client_write
-        .write_all(b"not-json\n")
-        .await
-        .expect("write bad json");
-    let parse_err: Response = serde_json::from_str(
-        &read_line(&mut client_lines)
-            .await
-            .expect("read")
-            .expect("line"),
-    )
-    .expect("parse resp");
+    rpc.write_raw(b"not-json\n").await.expect("write bad json");
+    let parse_err = rpc.read_response().await.expect("read parse error");
     assert_eq!(parse_err.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
 
     let cases = [
@@ -411,16 +395,8 @@ async fn wire_protocol_returns_standard_rpc_errors() {
     ];
 
     for (name, req, expected_code) in cases {
-        write_message(&mut client_write, &req)
-            .await
-            .expect("write request");
-        let resp: Response = serde_json::from_str(
-            &read_line(&mut client_lines)
-                .await
-                .expect("read")
-                .expect("line"),
-        )
-        .expect("parse resp");
+        rpc.write_frame(&req).await.expect("write request");
+        let resp = rpc.read_response().await.expect("read resp");
         assert_eq!(
             resp.error.as_ref().map(|e| e.code),
             Some(expected_code),
@@ -428,42 +404,35 @@ async fn wire_protocol_returns_standard_rpc_errors() {
         );
     }
 
-    drop(client_lines);
-    drop(client_write);
+    drop(rpc);
     server_task.await.expect("join").expect("server eof ok");
 }
 
 #[tokio::test]
 async fn background_bash_emits_task_notifications_writes_output_path_and_reads_via_bash_output() {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (client_read, mut client_write) = tokio::io::split(client_io);
-    let (server_read, server_write) = tokio::io::split(server_io);
-    let mut client_lines = BufReader::new(client_read);
+    let (mut rpc, server_read, server_write) = DuplexRpcClient::pair();
     let server_task = tokio::spawn(serve(server_read, server_write));
 
     let dir = bash_fixture_dir();
-    write_message(
-        &mut client_write,
-        &Request::new(
-            "req-bg",
-            "tool/call",
-            json!({
-                "name": "bash",
-                "arguments": {
-                    "command": "sh command.sh streams",
-                    "run_in_background": true,
-                    "description": "emit sample streams"
-                },
-                "cwd": dir.path(),
-                "session_id": "session-bg-1",
-                "agent_id": "root",
-            }),
-        ),
+    rpc.send_request_with_id(
+        json!("req-bg"),
+        "tool/call",
+        json!({
+            "name": "bash",
+            "arguments": {
+                "command": "sh command.sh streams",
+                "run_in_background": true,
+                "description": "emit sample streams"
+            },
+            "cwd": dir.path(),
+            "session_id": "session-bg-1",
+            "agent_id": "root",
+        }),
     )
     .await
     .expect("write background bash");
 
-    let run = collect_background_run(&mut client_lines, "req-bg").await;
+    let run = collect_background_run(&mut rpc, "req-bg").await;
     assert!(!run.call_result.is_error);
     assert!(run.call_result.content.contains(&run.started.task_id));
     assert_eq!(run.started.kind, "bash");
@@ -497,10 +466,8 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
     assert!(log_contents.contains("line1\nline2\n"));
     assert!(log_contents.contains("err1\n"));
 
-    write_message(
-        &mut client_write,
-        &Request::new(
-            "req-out",
+    let out_resp = rpc
+        .call(
             "tool/call",
             json!({
                 "name": "bash_output",
@@ -508,14 +475,9 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
                 "cwd": dir.path(),
                 "session_id": "session-bg-1",
             }),
-        ),
-    )
-    .await
-    .expect("write bash_output");
-
-    let WireFrame::Response(out_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected response to bash_output");
-    };
+        )
+        .await
+        .expect("bash_output rpc");
     let out_result: ToolCallResult =
         serde_json::from_value(out_resp.into_result().expect("bash_output ok"))
             .expect("parse bash_output result");
@@ -526,116 +488,80 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
     assert!(!out_result.content.contains("line1\n"));
     assert!(out_result.content.contains("err1\n"));
 
-    write_message(
-        &mut client_write,
-        &Request::new("req-sd", "shutdown", json!({})),
-    )
-    .await
-    .expect("write shutdown");
-    _ = read_wire_frame(&mut client_lines).await;
-    server_task.await.expect("join").expect("server ok");
+    _ = rpc.shutdown(server_task).await.expect("shutdown ok");
     _ = fs::remove_file(output_path);
 }
 
 #[tokio::test]
 async fn background_bash_stop_task_cancel_and_shutdown_terminate_process_groups() {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (client_read, mut client_write) = tokio::io::split(client_io);
-    let (server_read, server_write) = tokio::io::split(server_io);
-    let mut client_lines = BufReader::new(client_read);
+    let (mut rpc, server_read, server_write) = DuplexRpcClient::pair();
     let server_task = tokio::spawn(serve(server_read, server_write));
 
     let dir = tempdir().expect("tempdir");
     let mut log_paths = Vec::new();
 
     let pid_file_a = dir.path().join("a.pid");
-    let task_a = start_trapped_bg(
-        "req-a",
-        &pid_file_a,
-        dir.path(),
-        &mut client_write,
-        &mut client_lines,
-    )
-    .await;
+    let task_a = start_trapped_bg("req-a", &pid_file_a, dir.path(), &mut rpc).await;
     let pid_a = wait_for_pid_file(&pid_file_a).await;
     log_paths.extend(task_a.output_path.clone());
 
-    send_rpc(
-        &mut client_write,
-        "req-stop-a",
+    rpc.send_request_with_id(
+        json!("req-stop-a"),
         "tool/call",
         json!({ "name": "bash_stop", "arguments": { "task_id": task_a.task_id }, "cwd": dir.path() }),
     )
-    .await;
-    let (stop_val, finished_a) = await_response_and_finished(&mut client_lines, "req-stop-a").await;
+    .await
+    .expect("write bash_stop");
+    let (stop_val, finished_a) = await_response_and_finished(&mut rpc, "req-stop-a").await;
     let stop_output: ToolCallResult = serde_json::from_value(stop_val).expect("parse stop result");
     assert!(!stop_output.is_error);
     assert_eq!(finished_a.state, TaskFinalState::Cancelled);
     assert_process_exits(pid_a, "bash_stop should reap grandchild").await;
 
     let pid_file_b = dir.path().join("b.pid");
-    let task_b = start_trapped_bg(
-        "req-b",
-        &pid_file_b,
-        dir.path(),
-        &mut client_write,
-        &mut client_lines,
-    )
-    .await;
+    let task_b = start_trapped_bg("req-b", &pid_file_b, dir.path(), &mut rpc).await;
     let pid_b = wait_for_pid_file(&pid_file_b).await;
     log_paths.extend(task_b.output_path.clone());
 
-    send_rpc(
-        &mut client_write,
-        "req-cancel-b",
+    rpc.send_request_with_id(
+        json!("req-cancel-b"),
         METHOD_TASK_CANCEL,
         json!({ "task_id": task_b.task_id }),
     )
-    .await;
-    let (cancel_val, finished_b) =
-        await_response_and_finished(&mut client_lines, "req-cancel-b").await;
+    .await
+    .expect("write task/cancel");
+    let (cancel_val, finished_b) = await_response_and_finished(&mut rpc, "req-cancel-b").await;
     let cancel_reply: TaskCancelResult =
         serde_json::from_value(cancel_val).expect("parse TaskCancelResult");
     assert_eq!(cancel_reply, TaskCancelResult { cancelled: true });
     assert_eq!(finished_b.state, TaskFinalState::Cancelled);
     assert_process_exits(pid_b, "task/cancel should reap grandchild").await;
 
-    send_rpc(
-        &mut client_write,
-        "req-cancel-b-again",
-        METHOD_TASK_CANCEL,
-        json!({ "task_id": task_b.task_id }),
-    )
-    .await;
-    let WireFrame::Response(again_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected response to second task/cancel");
-    };
+    let again_resp = rpc
+        .call(METHOD_TASK_CANCEL, json!({ "task_id": task_b.task_id }))
+        .await
+        .expect("second task/cancel rpc");
     let second_cancel: TaskCancelResult =
         serde_json::from_value(again_resp.into_result().expect("second cancel ok"))
             .expect("parse second cancel");
     assert_eq!(second_cancel, TaskCancelResult { cancelled: false });
 
     let pid_file_c = dir.path().join("c.pid");
-    let task_c = start_trapped_bg(
-        "req-c",
-        &pid_file_c,
-        dir.path(),
-        &mut client_write,
-        &mut client_lines,
-    )
-    .await;
+    let task_c = start_trapped_bg("req-c", &pid_file_c, dir.path(), &mut rpc).await;
     let pid_c = wait_for_pid_file(&pid_file_c).await;
     log_paths.extend(task_c.output_path.clone());
 
-    send_rpc(&mut client_write, "req-sd", "shutdown", json!({})).await;
-    let (_shutdown_val, finished_c) =
-        await_response_and_finished(&mut client_lines, "req-sd").await;
+    rpc.send_request_with_id(json!("req-sd"), "shutdown", json!({}))
+        .await
+        .expect("write shutdown");
+    let (_shutdown_val, finished_c) = await_response_and_finished(&mut rpc, "req-sd").await;
     assert_eq!(finished_c.state, TaskFinalState::Cancelled);
     assert_process_exits(
         pid_c,
         "shutdown must reap live background task before replying",
     )
     .await;
+    drop(rpc);
     server_task.await.expect("join").expect("server ok");
 
     for path in log_paths {
@@ -645,10 +571,7 @@ async fn background_bash_stop_task_cancel_and_shutdown_terminate_process_groups(
 
 #[tokio::test]
 async fn task_cancel_and_background_tools_enforce_session_isolation() {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (client_read, mut client_write) = tokio::io::split(client_io);
-    let (server_read, server_write) = tokio::io::split(server_io);
-    let mut client_lines = BufReader::new(client_read);
+    let (mut rpc, server_read, server_write) = DuplexRpcClient::pair();
     let server_task = tokio::spawn(serve(server_read, server_write));
 
     let dir = tempdir().expect("tempdir");
@@ -658,27 +581,23 @@ async fn task_cancel_and_background_tools_enforce_session_isolation() {
         &pid_file_a,
         dir.path(),
         Some("session-a"),
-        &mut client_write,
-        &mut client_lines,
+        &mut rpc,
     )
     .await;
     let pid_a = wait_for_pid_file(&pid_file_a).await;
 
-    send_rpc(
-        &mut client_write,
-        "req-cross-out",
-        "tool/call",
-        json!({
-            "name": "bash_output",
-            "arguments": { "task_id": task_a.task_id },
-            "cwd": dir.path(),
-            "session_id": "session-b",
-        }),
-    )
-    .await;
-    let WireFrame::Response(cross_out_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected response to cross-session bash_output");
-    };
+    let cross_out_resp = rpc
+        .call(
+            "tool/call",
+            json!({
+                "name": "bash_output",
+                "arguments": { "task_id": task_a.task_id },
+                "cwd": dir.path(),
+                "session_id": "session-b",
+            }),
+        )
+        .await
+        .expect("cross-session bash_output rpc");
     let cross_out: ToolCallResult =
         serde_json::from_value(cross_out_resp.into_result().expect("bash_output ok"))
             .expect("parse bash_output");
@@ -689,16 +608,13 @@ async fn task_cancel_and_background_tools_enforce_session_isolation() {
         format!("unknown background task: {task_id}")
     );
 
-    send_rpc(
-        &mut client_write,
-        "req-cross-cancel",
-        METHOD_TASK_CANCEL,
-        json!({ "task_id": task_a.task_id, "session_id": "session-b" }),
-    )
-    .await;
-    let WireFrame::Response(cross_cancel_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected response to cross-session task/cancel");
-    };
+    let cross_cancel_resp = rpc
+        .call(
+            METHOD_TASK_CANCEL,
+            json!({ "task_id": task_a.task_id, "session_id": "session-b" }),
+        )
+        .await
+        .expect("cross-session task/cancel rpc");
     let cross_cancel: TaskCancelResult =
         serde_json::from_value(cross_cancel_resp.into_result().expect("task/cancel ok"))
             .expect("parse TaskCancelResult");
@@ -709,8 +625,7 @@ async fn task_cancel_and_background_tools_enforce_session_isolation() {
         json!({ "task_id": task_a.task_id, "session_id": "session-a" }),
         pid_a,
         "matching-session task/cancel should reap grandchild",
-        &mut client_write,
-        &mut client_lines,
+        &mut rpc,
     )
     .await;
 
@@ -720,8 +635,7 @@ async fn task_cancel_and_background_tools_enforce_session_isolation() {
         &pid_file_b,
         dir.path(),
         Some("session-a"),
-        &mut client_write,
-        &mut client_lines,
+        &mut rpc,
     )
     .await;
     let pid_b = wait_for_pid_file(&pid_file_b).await;
@@ -731,14 +645,11 @@ async fn task_cancel_and_background_tools_enforce_session_isolation() {
         json!({ "task_id": task_b.task_id }),
         pid_b,
         "session-agnostic task/cancel should reap grandchild",
-        &mut client_write,
-        &mut client_lines,
+        &mut rpc,
     )
     .await;
 
-    send_rpc(&mut client_write, "req-sd-iso", "shutdown", json!({})).await;
-    _ = read_wire_frame(&mut client_lines).await;
-    server_task.await.expect("join").expect("server ok");
+    _ = rpc.shutdown(server_task).await.expect("shutdown ok");
     for path in [task_a.output_path, task_b.output_path]
         .into_iter()
         .flatten()
@@ -892,59 +803,44 @@ async fn plugin_client_detaches_live_bash() {
 #[tokio::test]
 async fn task_detach_returns_false_for_completed_or_unknown_request_id() {
     let dir = tempdir().expect("tempdir");
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (client_read, mut client_write) = tokio::io::split(client_io);
-    let (server_read, server_write) = tokio::io::split(server_io);
+    let (mut rpc, server_read, server_write) = DuplexRpcClient::pair();
     let raw_server = tokio::spawn(serve(server_read, server_write));
-    let mut client_lines = BufReader::new(client_read);
 
-    send_rpc(&mut client_write, "init", "initialize", json!({})).await;
-    let WireFrame::Response(init_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected initialize response");
-    };
-    init_resp.into_result().expect("initialize ok");
+    rpc.call("initialize", json!({}))
+        .await
+        .expect("initialize rpc")
+        .into_result()
+        .expect("initialize ok");
 
-    send_rpc(
-        &mut client_write,
-        "req-fast",
+    rpc.send_request_with_id(
+        json!("req-fast"),
         "tool/call",
         json!({ "name": "bash", "arguments": { "command": "printf 'done'" }, "cwd": dir.path() }),
     )
-    .await;
-    let WireFrame::Response(fast_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected fast tool/call response");
-    };
-    fast_resp.into_result().expect("fast bash ok");
+    .await
+    .expect("write fast tool/call");
+    rpc.read_response()
+        .await
+        .expect("read fast tool/call response")
+        .into_result()
+        .expect("fast bash ok");
 
-    for (rpc_id, target_id) in [
-        ("detach-completed", json!("req-fast")),
-        ("detach-unknown", json!("req-nonexistent")),
-    ] {
-        send_rpc(
-            &mut client_write,
-            rpc_id,
-            METHOD_TASK_DETACH,
-            json!({ "request_id": target_id }),
-        )
-        .await;
-        let WireFrame::Response(resp) = read_wire_frame(&mut client_lines).await else {
-            panic!("expected task/detach response for {rpc_id}");
-        };
+    for target_id in [json!("req-fast"), json!("req-nonexistent")] {
+        let resp = rpc
+            .call(METHOD_TASK_DETACH, json!({ "request_id": target_id }))
+            .await
+            .expect("task/detach rpc");
         let parsed: TaskDetachResult =
             serde_json::from_value(resp.into_result().expect("task/detach ok"))
                 .expect("parse TaskDetachResult");
         assert_eq!(parsed, TaskDetachResult { detached: false });
     }
 
-    send_rpc(&mut client_write, "sd", "shutdown", json!({})).await;
-    let WireFrame::Response(sd_resp) = read_wire_frame(&mut client_lines).await else {
-        panic!("expected shutdown response");
-    };
-    sd_resp.into_result().expect("shutdown ok");
-    raw_server
+    rpc.shutdown(raw_server)
         .await
-        .expect("join raw server")
-        .expect("server ok");
+        .expect("shutdown ok")
+        .into_result()
+        .expect("shutdown result ok");
 }
 
 #[tokio::test]
@@ -1261,31 +1157,23 @@ async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
 #[tokio::test]
 async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permission_failures() {
     let fx = create_sandbox_fixture();
-    let (client_in, server_in) = tokio::io::duplex(64 * 1024);
-    let (server_out, client_out) = tokio::io::duplex(64 * 1024);
-
+    let (mut rpc, server_in, server_out) = DuplexRpcClient::pair();
     let server_task = tokio::spawn(crate::serve(server_in, server_out));
-    let mut writer = client_in;
-    let mut reader = BufReader::new(client_out);
 
-    send_rpc(
-        &mut writer,
-        "init-sandbox",
+    rpc.call(
         "initialize",
         json!({
             "protocol_version": 1,
             "config": { "sandbox": fx.spec },
         }),
     )
-    .await;
-    assert!(matches!(
-        read_wire_frame(&mut reader).await,
-        WireFrame::Response(_)
-    ));
+    .await
+    .expect("initialize rpc")
+    .into_result()
+    .expect("initialize ok");
 
     let unsandboxed_summary = run_wire_bg_bash(
-        &mut writer,
-        &mut reader,
+        &mut rpc,
         "bg-unsandboxed-perm",
         &fx.workdir,
         json!({
@@ -1307,8 +1195,7 @@ async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permissi
     ) {
         let bg_blocked = fx.outside.join("bg-wire-blocked.txt");
         let denied_summary = run_wire_bg_bash(
-            &mut writer,
-            &mut reader,
+            &mut rpc,
             "bg-sandboxed-perm",
             &fx.workdir,
             json!({
@@ -1323,8 +1210,7 @@ async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permissi
         );
 
         let other_summary = run_wire_bg_bash(
-            &mut writer,
-            &mut reader,
+            &mut rpc,
             "bg-sandboxed-other",
             &fx.workdir,
             json!({
@@ -1339,13 +1225,7 @@ async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permissi
         );
     }
 
-    send_rpc(&mut writer, "shutdown", "shutdown", json!({})).await;
-    assert!(matches!(
-        read_wire_frame(&mut reader).await,
-        WireFrame::Response(_)
-    ));
-    drop(writer);
-    server_task.await.expect("join server").expect("server ok");
+    _ = rpc.shutdown(server_task).await.expect("shutdown ok");
 }
 
 #[tokio::test]
@@ -1515,10 +1395,7 @@ struct CollectedTaskRun {
     finished: TaskFinishedParams,
 }
 
-async fn collect_background_run<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    req_id: &str,
-) -> CollectedTaskRun {
+async fn collect_background_run(rpc: &mut DuplexRpcClient, req_id: &str) -> CollectedTaskRun {
     let mut started = None;
     let mut stdout = String::new();
     let mut stderr = String::new();
@@ -1527,13 +1404,13 @@ async fn collect_background_run<R: AsyncBufRead + Unpin>(
     let mut call_result = None;
 
     while finished.is_none() || call_result.is_none() {
-        match read_wire_frame(reader).await {
-            WireFrame::Response(resp) => {
+        match rpc.read_parsed_frame().await.expect("read wire frame") {
+            ParsedFrame::Response(resp) => {
                 assert_eq!(resp.id, json!(req_id));
                 let res = resp.into_result().expect("bash ok");
                 call_result = Some(serde_json::from_value(res).expect("parse ToolCallResult"));
             }
-            WireFrame::Notification(note) => match note.method.as_str() {
+            ParsedFrame::Request(note) => match note.method.as_str() {
                 METHOD_TASK_STARTED => {
                     started = Some(
                         serde_json::from_value(note.params.expect("started params"))
@@ -1571,51 +1448,22 @@ async fn collect_background_run<R: AsyncBufRead + Unpin>(
     }
 }
 
-enum WireFrame {
-    Response(Response),
-    Notification(Notification),
-}
-
-async fn read_wire_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> WireFrame {
-    let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
-        .await
-        .expect("timed out waiting for wire frame")
-        .expect("read wire frame")
-        .expect("non-eof wire frame");
-    let value: Value = serde_json::from_str(&line).expect("parse wire json");
-    if value.get("id").is_some() {
-        WireFrame::Response(serde_json::from_value(value).expect("parse response"))
-    } else {
-        WireFrame::Notification(serde_json::from_value(value).expect("parse notification"))
-    }
-}
-
-async fn start_trapped_bg<W, R>(
+async fn start_trapped_bg(
     req_id: &str,
     pid_file: &Path,
     cwd: &Path,
-    writer: &mut W,
-    reader: &mut R,
-) -> TaskStartedParams
-where
-    W: tokio::io::AsyncWrite + Unpin,
-    R: AsyncBufRead + Unpin,
-{
-    start_trapped_bg_for_session(req_id, pid_file, cwd, None, writer, reader).await
+    rpc: &mut DuplexRpcClient,
+) -> TaskStartedParams {
+    start_trapped_bg_for_session(req_id, pid_file, cwd, None, rpc).await
 }
 
-async fn start_trapped_bg_for_session<W, R>(
+async fn start_trapped_bg_for_session(
     req_id: &str,
     pid_file: &Path,
     cwd: &Path,
     session_id: Option<&str>,
-    writer: &mut W,
-    reader: &mut R,
-) -> TaskStartedParams
-where
-    W: tokio::io::AsyncWrite + Unpin,
-    R: AsyncBufRead + Unpin,
-{
+    rpc: &mut DuplexRpcClient,
+) -> TaskStartedParams {
     let script = grandchild_command(pid_file, GrandchildMode::Trapped);
     let mut params = json!({
         "name": "bash",
@@ -1625,61 +1473,50 @@ where
     if let Some(session_id) = session_id {
         params["session_id"] = json!(session_id);
     }
-    write_message(writer, &Request::new(req_id, "tool/call", params))
+    rpc.send_request_with_id(json!(req_id), "tool/call", params)
         .await
         .expect("write bg bash");
 
     let mut started = None;
     let mut got_resp = false;
     while started.is_none() || !got_resp {
-        match read_wire_frame(reader).await {
-            WireFrame::Response(resp) => {
+        match rpc.read_parsed_frame().await.expect("read wire frame") {
+            ParsedFrame::Response(resp) => {
                 assert_eq!(resp.id, json!(req_id));
                 resp.into_result().expect("bg start ok");
                 got_resp = true;
             }
-            WireFrame::Notification(note) if note.method == METHOD_TASK_STARTED => {
+            ParsedFrame::Request(note) if note.method == METHOD_TASK_STARTED => {
                 started = Some(
                     serde_json::from_value(note.params.expect("started params"))
                         .expect("parse TaskStartedParams"),
                 );
             }
-            WireFrame::Notification(_) => {}
+            ParsedFrame::Request(_) => {}
         }
     }
     started.expect("started")
 }
 
-async fn send_rpc<W: tokio::io::AsyncWrite + Unpin>(
-    writer: &mut W,
-    id: &str,
-    method: &str,
-    params: Value,
-) {
-    write_message(writer, &Request::new(id, method, params))
-        .await
-        .expect("write rpc request");
-}
-
-async fn await_response_and_finished<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
+async fn await_response_and_finished(
+    rpc: &mut DuplexRpcClient,
     req_id: &str,
 ) -> (Value, TaskFinishedParams) {
     let mut response_value = None;
     let mut finished = None;
     while response_value.is_none() || finished.is_none() {
-        match read_wire_frame(reader).await {
-            WireFrame::Response(resp) => {
+        match rpc.read_parsed_frame().await.expect("read wire frame") {
+            ParsedFrame::Response(resp) => {
                 assert_eq!(resp.id, json!(req_id));
                 response_value = Some(resp.into_result().expect("request ok"));
             }
-            WireFrame::Notification(note) if note.method == METHOD_TASK_FINISHED => {
+            ParsedFrame::Request(note) if note.method == METHOD_TASK_FINISHED => {
                 finished = Some(
                     serde_json::from_value(note.params.expect("finished params"))
                         .expect("parse finished"),
                 );
             }
-            WireFrame::Notification(_) => {}
+            ParsedFrame::Request(_) => {}
         }
     }
     (
@@ -1688,19 +1525,17 @@ async fn await_response_and_finished<R: AsyncBufRead + Unpin>(
     )
 }
 
-async fn cancel_task_and_assert_reaped<W, R>(
+async fn cancel_task_and_assert_reaped(
     req_id: &str,
     params: Value,
     pid: u32,
     reap_msg: &str,
-    writer: &mut W,
-    reader: &mut R,
-) where
-    W: tokio::io::AsyncWrite + Unpin,
-    R: AsyncBufRead + Unpin,
-{
-    send_rpc(writer, req_id, METHOD_TASK_CANCEL, params).await;
-    let (cancel_val, finished) = await_response_and_finished(reader, req_id).await;
+    rpc: &mut DuplexRpcClient,
+) {
+    rpc.send_request_with_id(json!(req_id), METHOD_TASK_CANCEL, params)
+        .await
+        .expect("write task/cancel");
+    let (cancel_val, finished) = await_response_and_finished(rpc, req_id).await;
     let cancel_result: TaskCancelResult =
         serde_json::from_value(cancel_val).expect("parse TaskCancelResult");
     assert_eq!(cancel_result, TaskCancelResult { cancelled: true });
@@ -1769,25 +1604,20 @@ fn extract_display_field(output: &ToolOutput, key: &str) -> String {
         .unwrap_or_else(|| panic!("background bash display must include {key} field"))
 }
 
-async fn run_wire_bg_bash<W, R>(
-    writer: &mut W,
-    reader: &mut R,
+async fn run_wire_bg_bash(
+    rpc: &mut DuplexRpcClient,
     req_id: &str,
     cwd: &Path,
     arguments: Value,
-) -> String
-where
-    W: tokio::io::AsyncWrite + Unpin,
-    R: AsyncBufRead + Unpin,
-{
-    send_rpc(
-        writer,
-        req_id,
+) -> String {
+    rpc.send_request_with_id(
+        json!(req_id),
         "tool/call",
         json!({ "name": "bash", "arguments": arguments, "cwd": cwd }),
     )
-    .await;
-    let run = collect_background_run(reader, req_id).await;
+    .await
+    .expect("write bg bash");
+    let run = collect_background_run(rpc, req_id).await;
     assert_eq!(run.finished.state, TaskFinalState::Failed);
     if let Some(path) = &run.started.output_path {
         _ = fs::remove_file(path);

@@ -6,7 +6,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_jsonrpc::{Request, Response, read_line, write_message};
+use ox_jsonrpc::Response;
+use ox_jsonrpc::testing::DuplexRpcClient;
 use ox_protocol::plugin::{
     HookEvent, HookInput, HookUsage, METHOD_STATS_SUMMARY, PluginCommandOutput,
     PluginCommandOutputMode, PluginManifest, SessionContextSnapshot, StatsSummaryResult,
@@ -14,7 +15,6 @@ use ox_protocol::plugin::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
 use super::{
     ParsedStatsCommand, ServerClock, derive_project_root, parse_command_args, serve_inner,
@@ -340,7 +340,7 @@ async fn serve_initialize_returns_manifest_and_command_list() {
     let list_val = list_resp.result.expect("command/list should succeed");
     assert_eq!(list_val["commands"][0]["name"], Value::from("stats"));
 
-    client.shutdown(3).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -353,7 +353,7 @@ async fn serve_initialize_accepts_null_params() {
             .expect("manifest should deserialize");
     assert_eq!(manifest.name, "ox-plugin-stats");
 
-    client.shutdown(2).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -386,7 +386,7 @@ async fn initialize_rejects_malformed_non_null_params() {
         ox_jsonrpc::INVALID_PARAMS
     );
 
-    client.shutdown(3).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -489,7 +489,7 @@ async fn serve_command_invoke_renders_day_all_and_plain_outputs() {
     assert!(plain_out.content.contains("Last 7 Days"));
     assert!(plain_out.content.contains("test-model"));
 
-    client.shutdown(5).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -561,7 +561,7 @@ async fn serve_command_invoke_handles_calendar_view_and_custom_report_slug() {
         "custom report filename must not contain `..`: {file_uri_line}"
     );
 
-    client.shutdown(4).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -629,7 +629,7 @@ async fn serve_rejects_invalid_rpc_requests() {
         }
     }
 
-    client.shutdown(6).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -727,7 +727,7 @@ async fn serve_records_turn_end_and_post_tool_use_hooks_into_stats_report() {
     assert_eq!(report.tools[0].avg_duration_ms, Some(42.0));
     assert_eq!(report.tools[0].avg_output_bytes, Some(11.0));
 
-    client.shutdown(6).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -786,7 +786,7 @@ async fn serve_report_command_writes_html_and_honors_open_flag() {
     assert!(html.contains("test-model"));
     assert!(html.contains("test-model-alt"));
 
-    client.shutdown(4).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -890,7 +890,7 @@ async fn serve_report_command_exports_json_md_and_html() {
     assert!(html_body.contains("2 turns recorded"));
     assert!(html_body.contains("$0.0500"));
 
-    client.shutdown(5).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -927,7 +927,7 @@ async fn serve_report_command_rejects_invalid_flag_combinations() {
         );
     }
 
-    client.shutdown(5).await;
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -962,7 +962,7 @@ async fn serve_report_command_treats_launcher_failure_as_non_fatal() {
     assert!(out.content.contains("xdg-open exited with status 1"));
     assert_eq!(launcher.opened_paths().len(), 1);
 
-    client.shutdown(3).await;
+    client.shutdown().await;
 }
 
 #[test]
@@ -1078,7 +1078,7 @@ async fn serve_records_turn_end_attribution_and_legacy_defaults() {
         "blank-profile TurnEnd should succeed"
     );
 
-    client.shutdown(5).await;
+    client.shutdown().await;
 
     assert_eq!(
         read_attribution_rows(&db_path),
@@ -1193,7 +1193,7 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     assert_eq!(project_summary.output_tokens, 100);
     assert!((project_summary.cost_usd.expect("cost_usd") - 0.25).abs() < 1e-6);
 
-    client.shutdown(8).await;
+    client.shutdown().await;
 }
 
 fn seed_state_store() -> (TempDir, PathBuf) {
@@ -1259,8 +1259,7 @@ fn seed_state_store() -> (TempDir, PathBuf) {
 }
 
 struct StatsTestClient {
-    tx: WriteHalf<DuplexStream>,
-    rx: BufReader<ReadHalf<DuplexStream>>,
+    rpc: DuplexRpcClient,
     server: tokio::task::JoinHandle<Result<()>>,
 }
 
@@ -1278,28 +1277,21 @@ impl StatsTestClient {
     }
 
     fn spawn_with<L: ReportLauncher + 'static>(launcher: Arc<L>, clock: ServerClock) -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
+        let (rpc, server_rx, server_tx) = DuplexRpcClient::pair();
         let server =
             tokio::spawn(async move { serve_inner(server_rx, server_tx, launcher, clock).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
+        Self { rpc, server }
     }
 
     async fn rpc(&mut self, id: i64, method: &str, params: Value) -> Response {
-        let req = Request::new(id, method, params);
-        write_message(&mut self.tx, &req)
+        self.rpc
+            .send_request_with_id(json!(id), method, params)
             .await
             .expect("write request should succeed");
-        let line = read_line(&mut self.rx)
+        self.rpc
+            .read_response()
             .await
-            .expect("read response line should succeed")
-            .expect("response line should be present");
-        serde_json::from_str(&line).expect("response should be valid JSON-RPC")
+            .expect("read response should succeed")
     }
 
     async fn initialize(&mut self, db_path: &Path) -> Response {
@@ -1332,13 +1324,13 @@ impl StatsTestClient {
             .expect("StatsSummaryResult should deserialize")
     }
 
-    async fn shutdown(mut self, id: i64) {
-        let resp = self.rpc(id, "shutdown", json!({})).await;
-        assert!(resp.error.is_none());
-        self.server
+    async fn shutdown(self) {
+        let resp = self
+            .rpc
+            .shutdown(self.server)
             .await
-            .expect("server task should join")
             .expect("server should exit cleanly");
+        assert!(resp.error.is_none());
     }
 }
 

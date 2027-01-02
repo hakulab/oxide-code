@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use indoc::{formatdoc, indoc};
+use ox_protocol::prompt::render_template;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use serde_json::Value;
 
@@ -32,7 +33,7 @@ use crate::message::ToolSpec;
 use crate::message::{ContentBlock, Message, Role};
 use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PromptSectionsParams};
-use crate::prompt::{SystemPromptBuilder, render_template};
+use crate::prompt::SystemPromptBuilder;
 use crate::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
     with_session_store,

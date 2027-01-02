@@ -1,5 +1,5 @@
-//! Prompt safety and inline-trigger boundary helpers shared across `ox-core`, frontends, and
-//! plugins.
+//! Prompt safety, template rendering, and inline-trigger boundary helpers shared across `ox-core`,
+//! frontends, and plugins.
 
 use std::borrow::Cow;
 
@@ -90,13 +90,71 @@ fn starts_with_delimiter_tag(after_lt: &str, tags: &[&[u8]]) -> bool {
     })
 }
 
+/// Renders `{{name}}` placeholders in `template` using a single-pass scanner.
+///
+/// Valid placeholder names match `[a-z0-9_]+` with optional ASCII spaces inside the braces.
+/// Escaped placeholders (`\{{name}}`) emit literal `{{name}}` without the leading backslash.
+/// Matching variables from `vars` are substituted directly without re-scanning their values, while
+/// unknown or invalid placeholders are preserved verbatim.
+pub fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+
+    while i < template.len() {
+        let rest = &template[i..];
+
+        if let Some(after_escape) = rest.strip_prefix(r"\{{")
+            && let Some((_, consumed)) = parse_placeholder(after_escape)
+        {
+            out.push_str(&rest[1..3 + consumed]);
+            i += 3 + consumed;
+            continue;
+        }
+
+        if let Some(after_open) = rest.strip_prefix("{{")
+            && let Some((name, consumed)) = parse_placeholder(after_open)
+        {
+            if let Some((_, value)) = vars.iter().find(|(key, _)| *key == name) {
+                out.push_str(value);
+            } else {
+                out.push_str(&rest[..2 + consumed]);
+            }
+            i += 2 + consumed;
+            continue;
+        }
+
+        let ch = rest
+            .chars()
+            .next()
+            .expect("i is strictly less than template.len()");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn parse_placeholder(rest: &str) -> Option<(&str, usize)> {
+    let close = rest.find("}}")?;
+    let inner = &rest[..close];
+    let name = inner.trim_matches(' ');
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return None;
+    }
+    Some((name, close + 2))
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
 
     use super::{
         escape_xml_attr, is_inline_trigger_leading_boundary, is_inline_trigger_start,
-        is_wide_or_unicode_punctuation, neutralize_delimiter_tags,
+        is_wide_or_unicode_punctuation, neutralize_delimiter_tags, render_template,
     };
 
     #[test]
@@ -149,6 +207,32 @@ mod tests {
         assert_eq!(
             neutralize_delimiter_tags(injected, tags),
             format!("Vec<String> {esc}/GOAL> {esc}tool_call>run{esc}/Tool_Call>")
+        );
+    }
+
+    #[test]
+    fn render_template_substitutes_known_placeholders_and_preserves_unknown_or_invalid() {
+        let rendered = render_template(
+            "cwd={{cwd}}, spaced={{  model  }}, digit={{var_2}}, utf8=中文{{var_2}}🔥, empty={{}}, blank={{  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x",
+            &[("cwd", "/repo"), ("model", "test-model"), ("var_2", "ok")],
+        );
+
+        assert_eq!(
+            rendered,
+            "cwd=/repo, spaced=test-model, digit=ok, utf8=中文ok🔥, empty={{}}, blank={{  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x"
+        );
+    }
+
+    #[test]
+    fn render_template_handles_escaping_and_non_recursive_values() {
+        let rendered = render_template(
+            r"escaped=\{{cwd}}, spaced=\{{ model }}, invalid_esc=\{{UPPER}}, nonrec={{default}}",
+            &[("default", "keep {{cwd}} literal"), ("cwd", "/repo")],
+        );
+
+        assert_eq!(
+            rendered,
+            r"escaped={{cwd}}, spaced={{ model }}, invalid_esc=\{{UPPER}}, nonrec=keep {{cwd}} literal"
         );
     }
 }

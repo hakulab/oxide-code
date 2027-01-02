@@ -266,9 +266,9 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use ox_jsonrpc::testing::DuplexRpcClient;
     use ox_jsonrpc::{
-        INTERNAL_ERROR, INVALID_PARAMS, LineReader, METHOD_NOT_FOUND, ParsedFrame, Request,
-        Response, parse_frame, write_message,
+        INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, ParsedFrame, Request, Response,
     };
     use ox_protocol::plugin::{
         EnqueueDelivery, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_STANDING_STATE,
@@ -352,13 +352,8 @@ mod tests {
         let mut saw_standing_zero = false;
         let mut saw_enqueue = false;
         while !(saw_standing_zero && saw_enqueue) {
-            let line = h
-                .reader
-                .read_line()
-                .await
-                .expect("read line")
-                .expect("unexpected EOF");
-            let ParsedFrame::Request(frame) = parse_frame(&line).expect("parse frame") else {
+            let ParsedFrame::Request(frame) = h.rpc.read_parsed_frame().await.expect("read frame")
+            else {
                 panic!("expected request/notification frame");
             };
             match frame.method.as_str() {
@@ -388,7 +383,8 @@ mod tests {
                             delivery: EnqueueDelivery::StartedTurn,
                         },
                     );
-                    write_message(&mut h.writer, &reply)
+                    h.rpc
+                        .write_frame(&reply)
                         .await
                         .expect("write enqueue reply");
                     saw_enqueue = true;
@@ -583,13 +579,8 @@ mod tests {
         let mut enqueued = Vec::new();
         let mut saw_standing_zero = false;
         while enqueued.len() < 2 || !saw_standing_zero {
-            let line = h
-                .reader
-                .read_line()
-                .await
-                .expect("read line")
-                .expect("unexpected EOF");
-            let ParsedFrame::Request(frame) = parse_frame(&line).expect("parse frame") else {
+            let ParsedFrame::Request(frame) = h.rpc.read_parsed_frame().await.expect("read frame")
+            else {
                 panic!("expected request/notification frame");
             };
             match frame.method.as_str() {
@@ -618,7 +609,8 @@ mod tests {
                             delivery: EnqueueDelivery::StartedTurn,
                         },
                     );
-                    write_message(&mut h.writer, &reply)
+                    h.rpc
+                        .write_frame(&reply)
                         .await
                         .expect("write enqueue reply");
                 }
@@ -645,52 +637,35 @@ mod tests {
         let store_path = h.dir.path().join("schedules.json");
         let store_lock =
             crate::store::acquire_store_lock(&store_path, Duration::from_secs(1)).expect("lock");
-        let blocked_id = h.next_id;
-        h.next_id += 1;
-        write_message(
-            &mut h.writer,
-            &Request::new(
-                blocked_id,
+        let blocked_id = h
+            .rpc
+            .send_request(
                 "command/invoke",
                 json!({ "name": "schedule", "args": "add every 60s Blocked" }),
-            ),
-        )
-        .await
-        .expect("write blocked command");
-
-        let list_id = h.next_id;
-        h.next_id += 1;
-        write_message(
-            &mut h.writer,
-            &Request::new(list_id, "command/list", json!({})),
-        )
-        .await
-        .expect("write command/list");
-
-        let first_line = h
-            .reader
-            .read_line()
+            )
             .await
-            .expect("read line")
-            .expect("unexpected EOF");
-        let ParsedFrame::Response(list_resp) = parse_frame(&first_line).expect("parse frame")
+            .expect("write blocked command");
+
+        let list_id = h
+            .rpc
+            .send_request("command/list", json!({}))
+            .await
+            .expect("write command/list");
+
+        let ParsedFrame::Response(list_resp) = h.rpc.read_parsed_frame().await.expect("read frame")
         else {
             panic!("expected command/list response before blocked command");
         };
-        assert_eq!(list_resp.id, json!(list_id));
+        assert_eq!(list_resp.id, list_id);
         assert!(list_resp.into_result().is_ok());
 
         drop(store_lock);
         let mut saw_blocked = false;
         while !saw_blocked {
-            let line = h
-                .reader
-                .read_line()
-                .await
-                .expect("read line")
-                .expect("unexpected EOF");
-            if let ParsedFrame::Response(resp) = parse_frame(&line).expect("parse frame") {
-                assert_eq!(resp.id, json!(blocked_id));
+            if let ParsedFrame::Response(resp) =
+                h.rpc.read_parsed_frame().await.expect("read frame")
+            {
+                assert_eq!(resp.id, blocked_id);
                 assert!(resp.into_result().is_ok());
                 saw_blocked = true;
             }
@@ -729,7 +704,7 @@ mod tests {
 
         tokio::time::advance(Duration::from_secs(30)).await;
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), h.reader.read_line())
+            tokio::time::timeout(Duration::from_millis(20), h.rpc.read_frame())
                 .await
                 .is_err(),
             "prior timer loop must not fire after re-initialize"
@@ -740,10 +715,8 @@ mod tests {
 
     struct TestHarness {
         dir: TempDir,
-        writer: tokio::io::DuplexStream,
-        reader: LineReader<tokio::io::DuplexStream>,
+        rpc: DuplexRpcClient,
         server: tokio::task::JoinHandle<anyhow::Result<()>>,
-        next_id: i64,
     }
 
     impl TestHarness {
@@ -755,18 +728,11 @@ mod tests {
 
         fn start_uninitialized_in(dir: TempDir, workspace: Option<String>) -> Self {
             let clock = TestClock::new("2026-06-01T10:00:00Z");
-            let (writer, server_r) = tokio::io::duplex(16 * 1024);
-            let (server_w, client_r) = tokio::io::duplex(16 * 1024);
+            let (rpc, server_r, server_w) = DuplexRpcClient::pair();
             let server = tokio::spawn(serve_with_clock_and_workspace(
                 server_r, server_w, clock, workspace,
             ));
-            Self {
-                dir,
-                writer,
-                reader: LineReader::new(client_r),
-                server,
-                next_id: 1,
-            }
+            Self { dir, rpc, server }
         }
 
         async fn start() -> (Self, PluginManifest) {
@@ -800,32 +766,23 @@ mod tests {
         }
 
         async fn call(&mut self, method: &str, params: Value) -> (Response, Vec<Request>) {
-            let id = self.next_id;
-            self.next_id += 1;
-            let req = Request::new(id, method, params);
-            write_message(&mut self.writer, &req)
+            _ = self
+                .rpc
+                .send_request(method, params)
                 .await
                 .expect("write request");
             let mut notifications = Vec::new();
             loop {
-                let line = self
-                    .reader
-                    .read_line()
-                    .await
-                    .expect("read line")
-                    .expect("unexpected EOF");
-                match parse_frame(&line).expect("parse frame") {
+                match self.rpc.read_parsed_frame().await.expect("read frame") {
                     ParsedFrame::Response(resp) => return (resp, notifications),
                     ParsedFrame::Request(frame) => notifications.push(frame),
                 }
             }
         }
 
-        async fn shutdown(mut self) {
-            let (resp, _) = self.call("shutdown", json!({})).await;
+        async fn shutdown(self) {
+            let resp = self.rpc.shutdown(self.server).await.expect("shutdown ok");
             assert_eq!(resp.into_result().expect("shutdown ok"), json!({}));
-            drop(self.writer);
-            self.server.await.expect("join server").expect("server ok");
         }
     }
 
