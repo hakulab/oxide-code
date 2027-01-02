@@ -6,6 +6,7 @@ import catppuccin from '@catppuccin/starlight';
 import mermaid from 'astro-mermaid';
 import { defineConfig } from 'astro/config';
 
+import { rehypeKbd } from './src/lib/rehype-kbd';
 import { rehypeTableScroll } from './src/lib/rehype-table-scroll';
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
 
@@ -75,6 +76,7 @@ export default defineConfig({
             { slug: 'guides/nix' },
             {
               label: 'Comparison & Migration',
+              collapsed: true,
               items: [{ autogenerate: { directory: `${DOCS_DIR}/guides/migrating` } }],
             },
           ],
@@ -89,18 +91,22 @@ export default defineConfig({
         },
         {
           label: 'Extensions',
+          collapsed: true,
           items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } }],
         },
         {
           label: 'Plugins',
+          collapsed: true,
           items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/plugins` } }],
         },
         {
           label: 'Architecture',
+          collapsed: true,
           items: [{ autogenerate: { directory: `${DOCS_DIR}/architecture` } }],
         },
         {
           label: 'Contributing',
+          collapsed: true,
           items: [{ slug: 'conventions' }, { slug: 'testing' }],
         },
       ],
@@ -120,7 +126,7 @@ export default defineConfig({
           },
         ],
       ],
-      rehypePlugins: [rehypeTableScroll],
+      rehypePlugins: [rehypeKbd, rehypeTableScroll],
     }),
   },
 

@@ -83,16 +83,38 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/guides/getting-started/');
     await expect(page.locator('h1')).toContainText('Getting Started');
 
+    const sidebar = page.locator('nav[aria-label="Main"]');
     for (const href of [
       '/guides/getting-started/',
       '/reference/core/cli/',
       '/reference/tui/tui/',
-      '/reference/extensions/hooks/',
-      '/reference/plugins/',
-      '/reference/plugins/protocol/',
-      '/architecture/overview/',
     ]) {
-      await expect(page.locator(`nav[aria-label="Main"] a[href="${href}"]`)).toBeVisible();
+      await expect(sidebar.locator(`a[href="${href}"]`)).toBeVisible();
+    }
+
+    for (const groupLabel of [
+      'Comparison & Migration',
+      'Extensions',
+      'Plugins',
+      'Architecture',
+      'Contributing',
+    ]) {
+      const details = sidebar.locator('details', {
+        has: page.locator(`> summary:has-text("${groupLabel}")`),
+      });
+      await expect(details).not.toHaveAttribute('open', /.*/);
+    }
+
+    for (const [groupLabel, links] of [
+      ['Extensions', ['/reference/extensions/hooks/']],
+      ['Plugins', ['/reference/plugins/', '/reference/plugins/protocol/']],
+      ['Architecture', ['/architecture/overview/']],
+    ] as const) {
+      const summary = sidebar.locator('summary', { hasText: groupLabel }).first();
+      await summary.click();
+      for (const href of links) {
+        await expect(sidebar.locator(`a[href="${href}"]`)).toBeVisible();
+      }
     }
 
     await page.goto('/reference/tui/themes/');
@@ -235,6 +257,58 @@ test.describe('oxide-code docs smoke tests', () => {
         expect(layout.hasScrollableWrapper).toBe(expectScrollable);
       }
     }
+  });
+
+  test('keybindings and commands render tactile kbd chords across dark and light themes', async ({
+    page,
+  }) => {
+    const errors = collectPageErrors(page);
+
+    await page.goto('/reference/tui/keybindings/');
+    await expect(page.locator('h2', { hasText: 'Essential Shortcuts' })).toBeVisible();
+
+    const firstChord = page.locator('.sl-markdown-content .kbd-chord').first();
+    await expect(firstChord).toBeVisible();
+    await expect(firstChord.locator('kbd').first()).toBeVisible();
+    await expect(firstChord.locator('.kbd-sep[aria-hidden="true"]').first()).toHaveText('+');
+
+    const singleKbdMarginTop = await page
+      .locator('.sl-markdown-content kbd', { hasText: /^Esc$/ })
+      .first()
+      .evaluate((el) => getComputedStyle(el).marginTop);
+    expect(singleKbdMarginTop).toBe('0px');
+
+    const themeSelect = page.locator('starlight-theme-select select').first();
+    for (const nextTheme of ['dark', 'light'] as const) {
+      await themeSelect.selectOption(nextTheme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
+    }
+
+    await page.goto('/reference/tui/commands/');
+    for (const heading of [
+      'Session & History',
+      'Context & Model',
+      'Modes & Inspection',
+      'Workspace & UI',
+    ]) {
+      await expect(page.locator('h3', { hasText: heading })).toBeVisible();
+    }
+    await expect(page.locator('.sl-markdown-content .kbd-chord').first()).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('llms.txt serves a structured Markdown docs index', async ({ page }) => {
+    const response = await page.request.get('/llms.txt');
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('text/plain');
+
+    const body = await response.text();
+    expect(body).toMatch(/^# oxide-code\n/);
+    expect(body).toContain('/guides/getting-started/');
+    expect(body).toContain('/reference/core/cli/');
+    expect(body).toContain('/reference/tui/keybindings/');
+    expect(body).toContain('/reference/tui/commands/');
   });
 });
 

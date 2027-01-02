@@ -7,6 +7,23 @@ sidebar:
 
 This page documents the shipped `ox` subcommands, flags, and session storage.
 
+## Subcommands at a Glance
+
+| Subcommand                       | Purpose                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------ |
+| [`ox` / `ox chat`](#ox--ox-chat) | Launch the interactive terminal UI (default when no subcommand is given) |
+| [`ox run`](#ox-run)              | Run the multi-turn agent loop non-interactively and stream output        |
+| [`ox complete`](#ox-complete)    | Send a single prompt directly to the provider without tools              |
+| [`ox acp`](#ox-acp)              | Serve Agent Client Protocol clients over stdio JSON-RPC                  |
+| [`ox attach`](#ox-attach)        | Attach to a live session hosted by `ox daemon`                           |
+| [`ox daemon`](#ox-daemon)        | Start, stop, inspect, or restart the local session host daemon           |
+| [`ox sessions`](#ox-sessions)    | List, inspect, archive, delete, prune, or vacuum persisted sessions      |
+| [`ox auth`](#ox-auth)            | Log in, check status, or log out for `auth_plugin` providers             |
+| [`ox models`](#ox-models)        | Sync, list, and inspect the layered model catalog                        |
+| [`ox mcp`](#ox-mcp)              | Authenticate, list, and call tools on configured MCP servers             |
+| [`ox doctor`](#ox-doctor)        | Run offline diagnostics across config, extensions, sandbox, and storage  |
+| [`ox plugin`](#ox-plugin)        | Run offline protocol conformance checks against plugins                  |
+
 ## Shared Flags
 
 ### Provider Flags
@@ -52,7 +69,7 @@ Session-backed commands (`chat` and `run`) accept these flags:
 | `--session <id>`      | Resume an existing session by identifier                                                                      |
 | `--session-db <path>` | Override the SQLite session database path                                                                     |
 
-On `ox run`, `-r` / `--resume <id>` requires a session identifier. Passing `--fork` with `-r` / `--resume` also requires a session identifier (use `--fork` alone to fork the latest session, or press `Ctrl+F` inside the interactive picker).
+On `ox run`, `-r` / `--resume <id>` requires a session identifier. Passing `--fork` with `-r` / `--resume` also requires a session identifier (use `--fork` alone to fork the latest session, or press <kbd>Ctrl+F</kbd> inside the interactive picker).
 
 ## Subcommands
 
@@ -82,7 +99,7 @@ Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match 
 
 ### `ox attach`
 
-Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs (unless `--raw` is passed), it launches the interactive TUI attached to the session. Otherwise it streams text updates to stdout until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
+Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs (unless `--raw` is passed), it launches the interactive TUI attached to the session. Otherwise it streams text updates to stdout until interrupted (<kbd>Ctrl+C</kbd>) or the session closes, detaching cleanly without terminating the session.
 
 | Flag              | Description                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------ |
@@ -96,18 +113,22 @@ Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs
 
 Manages interactive authentication for providers configured with [`auth_plugin`][configuration-credentials]. Accepts `--config <path>` (also read from `OX_CONFIG`) and `-C` / `--cwd <path>` globally. When `[provider]` is omitted, `ox auth` selects the default model's provider if it configures `auth_plugin`, or the sole provider with `auth_plugin` configured.
 
-- `ox auth login [provider] [--device] [--no-browser]`: Run interactive authentication via the provider's auth plugin (`--device` requests the headless device-code flow, `--no-browser` skips opening a browser automatically).
-- `ox auth status [provider]`: Print authentication state, account metadata, and expiry without printing tokens or secrets.
-- `ox auth logout [provider]`: Clear stored credentials for the resolved provider.
+| Subcommand                  | Description                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ox auth login [provider]`  | Run interactive authentication via the provider's auth plugin (accepts `--device` for the headless device-code flow and `--no-browser` to skip opening a browser automatically) |
+| `ox auth status [provider]` | Print authentication state, account metadata, and expiry without printing tokens or secrets                                                                                     |
+| `ox auth logout [provider]` | Clear stored credentials for the resolved provider                                                                                                                              |
 
 ### `ox daemon`
 
 Manages the local Unix-socket session host [daemon][Daemon]. Accepts `--socket <path>` (`OX_DAEMON_SOCKET`) and `--config <path>` (`OX_CONFIG`) globally.
 
-- `ox daemon start [--foreground] [--session-db <path>] [--no-session] [--trust]`: Start the local daemon in the background (or in the foreground with `--foreground` for `systemd` / `launchd`).
-- `ox daemon stop [--force]`: Stop a running local daemon (`--force` aborts active turns immediately).
-- `ox daemon status [--json]`: Show daemon liveness, PID, socket path, uptime, attached client count, and live sessions (or pretty-printed JSON with `--json`).
-- `ox daemon restart [--session-db <path>] [--no-session] [--trust]`: Stop any running daemon and start a fresh background instance.
+| Subcommand          | Description                                                                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ox daemon start`   | Start the local daemon in the background (accepts `--foreground` for `systemd` / `launchd`, `--session-db <path>`, `--no-session`, and `--trust`) |
+| `ox daemon stop`    | Stop a running local daemon (pass `--force` to abort active turns immediately)                                                                    |
+| `ox daemon status`  | Show daemon liveness, PID, socket path, uptime, attached client count, and live sessions (pass `--json` for pretty-printed JSON)                  |
+| `ox daemon restart` | Stop any running daemon and start a fresh background instance (accepts `--session-db <path>`, `--no-session`, and `--trust`)                      |
 
 For persistent user service supervision, example templates are provided for [systemd][daemon-systemd] and [launchd][daemon-launchd].
 
@@ -156,16 +177,16 @@ Runs offline, read-only diagnostics and exits with a non-zero status when any ch
 
 Manages persisted SQLite conversation sessions (see [Sessions] for storage, [compaction][Compaction] epochs, and pruning semantics). Accepts `--session-db <path>` globally.
 
-| Subcommand                               | Description                                                                                                                                                                                                              |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ox sessions list [--archived \| --all]` | List persisted sessions as a parent-child tree ordered by subtree recency, indenting children and annotating `[N compacted]` and `[archived]` (active only by default, `--archived` for archived-only, `--all` for both) |
-| `ox sessions live [--json]`              | List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`                                                                                 |
-| `ox sessions show <id>`                  | Print messages for a persisted session (displays active post-compaction history by default, see flags below)                                                                                                             |
-| `ox sessions archive <id>`               | Archive a persisted session to hide it and its descendants from default listings without deleting history                                                                                                                |
-| `ox sessions unarchive <id>`             | Restore a previously archived session to active listings (fails while an ancestor session remains archived)                                                                                                              |
-| `ox sessions delete <id>`                | Delete a persisted session and its messages                                                                                                                                                                              |
-| `ox sessions prune`                      | Transactionally prune persisted sessions and unreferenced attachment blobs while excluding live sessions across CLI, TUI, and ACP via advisory leases beside `sessions.db` (see flags below)                             |
-| `ox sessions vacuum`                     | Compact `sessions.db`, truncate its `-wal` sidecar, and print before / after sizes and reclaimed bytes                                                                                                                   |
+| Subcommand                   | Description                                                                                                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ox sessions list`           | List persisted sessions as a parent-child tree ordered by subtree recency, indenting children and annotating `[N compacted]` and `[archived]` (active only by default, `--archived` for archived-only, `--all` for both) |
+| `ox sessions live`           | List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`                                                                                 |
+| `ox sessions show <id>`      | Print messages for a persisted session (displays active post-compaction history by default, see flags below)                                                                                                             |
+| `ox sessions archive <id>`   | Archive a persisted session to hide it and its descendants from default listings without deleting history                                                                                                                |
+| `ox sessions unarchive <id>` | Restore a previously archived session to active listings (fails while an ancestor session remains archived)                                                                                                              |
+| `ox sessions delete <id>`    | Delete a persisted session and its messages                                                                                                                                                                              |
+| `ox sessions prune`          | Transactionally prune persisted sessions and unreferenced attachment blobs while excluding live sessions across CLI, TUI, and ACP via advisory leases beside `sessions.db` (see flags below)                             |
+| `ox sessions vacuum`         | Compact `sessions.db`, truncate its `-wal` sidecar, and print before / after sizes and reclaimed bytes                                                                                                                   |
 
 #### `ox sessions show <id>` Flags
 
@@ -190,24 +211,23 @@ Aborts if liveness cannot be verified, and requires at least one selection filte
 
 Calls, authenticates, and inspects MCP servers via [`ox-plugin-mcp`][MCP Plugin]. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
 
-- `ox mcp auth <server> [-C <path>] [--config <path>]`: Run interactive OAuth 2.1 + PKCE authentication for `<server>`:
+| Subcommand                  | Description                                                                                                                                                       |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ox mcp auth <server>`      | Run interactive OAuth 2.1 + PKCE authentication for `<server>` (accepts `-C <path>` and `--config <path>`)                                                        |
+| `ox mcp list`               | List available MCP tools over the local Unix socket as tab-separated `<name>\t<description>` lines (pass `--json` for formatted JSON)                             |
+| `ox mcp call <tool> [json]` | Call `<server>__<tool>` over the local Unix socket with a JSON object of arguments, reading stdin when `[json]` is omitted or `-` (defaulting to `{}` when empty) |
 
-  - With `--socket` or `OX_MCP_SOCK` set, dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket.
-  - Otherwise resolves user configuration and (when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments.
-
-- `ox mcp list [--json]`: List available MCP tools over the local Unix socket as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
-
-- `ox mcp call <tool> [json]`: Call `<server>__<tool>` over the local Unix socket with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
+For `ox mcp auth <server>`, when `--socket` or `OX_MCP_SOCK` is set, `ox` dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket. Otherwise it resolves user configuration and (when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments. `ox mcp call` writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 
 ### `ox models`
 
 Inspects and refreshes the layered [model catalog][Models]:
 
-| Command                    | Description                                                                              |
-| -------------------------- | ---------------------------------------------------------------------------------------- |
-| `ox models sync [--force]` | Fetch `models.dev` into `$XDG_CACHE_HOME/ox/catalog/models.toml` (ETag cached)           |
-| `ox models list [filter]`  | List models from the merged catalog, optionally filtered by ID, display name, or wire    |
-| `ox models info <id>`      | Print resolved metadata, capabilities, reasoning efforts, and pricing for a single model |
+| Subcommand                | Description                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `ox models sync`          | Fetch `models.dev` into `$XDG_CACHE_HOME/ox/catalog/models.toml` (ETag cached, pass `--force` to bypass cache) |
+| `ox models list [filter]` | List models from the merged catalog, optionally filtered by ID, display name, or wire                          |
+| `ox models info <id>`     | Print resolved metadata, capabilities, reasoning efforts, and pricing for a single model                       |
 
 ### `ox plugin`
 
