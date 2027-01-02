@@ -13,7 +13,7 @@ Domain capabilities run out of process as [plugins][Official Plugins]. See [Arch
 
 | Path                     | Role                                                                                                                                                                                                           |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/ox-sys`          | Leaf crate providing Unix OS primitives: filesystem helpers, process-group lifecycle management, OS sandboxing, synchronization helpers, and XDG directory resolution.                                         |
+| `crates/ox-sys`          | Leaf crate providing Unix OS primitives: filesystem helpers, process-group lifecycle management, OS sandboxing, Unix domain socket helpers, synchronization helpers, and XDG directory resolution.             |
 | `crates/ox-oauth`        | Leaf crate providing shared OAuth 2.0 / PKCE primitives, endpoint URL validation, loopback callback server, token refresh helpers, and file-locked JSON token store with no `ox-core` or `reqwest` dependency. |
 | `crates/ox-jsonrpc`      | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                                                                                                               |
 | `crates/ox-protocol`     | Wire DTO leaf crate providing shared plugin, tool display, and TUI plugin protocol types with no `ox-core`, `tokio`, or `ratatui` dependency.                                                                  |

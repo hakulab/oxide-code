@@ -1145,9 +1145,8 @@ async fn spawn_stop_enqueue_plugin(
             Duration::from_secs(2),
             "test-goal",
             move |req, cancel, peer| {
-                let id = req.id.expect("request id");
-                let params = req.params.unwrap_or(Value::Null);
-                match req.method.as_str() {
+                let ox_jsonrpc::IncomingRequest { id, method, params } = req;
+                match method.as_str() {
                     "initialize" => {
                         let manifest = PluginManifest {
                             hooks: vec![PluginHookSubscription {

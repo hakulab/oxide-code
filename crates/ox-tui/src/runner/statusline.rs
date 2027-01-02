@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::plugin::resolve_plugin_binary;
-use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::ProcessGroupChild;
+use ox_sys::socket::connect_verified;
 use serde::Deserialize;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;

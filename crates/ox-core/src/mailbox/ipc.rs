@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{
-    SocketGuard, bind_private_unix_listener, connect_verified, lock_path_for, serve_unix_socket,
-};
 use ox_jsonrpc::{read_line_capped, write_message};
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
@@ -18,6 +15,9 @@ use ox_sys::fs::{
     open_existing_private_lock_file, read_optional,
 };
 use ox_sys::process::is_pid_alive;
+use ox_sys::socket::{
+    SocketGuard, bind_private_unix_listener, connect_verified, lock_path_for, serve_unix_socket,
+};
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};

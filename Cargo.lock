@@ -2119,11 +2119,9 @@ name = "ox-jsonrpc"
 version = "0.4.2"
 dependencies = [
  "indoc",
- "rustix",
  "schemars",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tokio-util",
 ]

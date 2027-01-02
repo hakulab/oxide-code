@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use ox_jsonrpc::{CANCEL_REQUEST_METHOD, InFlightRequests, RpcError};
+use ox_jsonrpc::{CANCEL_REQUEST_METHOD, InFlightRequests, LineReader, RpcError};
 use ox_protocol::plugin::{METHOD_TASK_DETACH, TaskDetachParams};
 use ox_sys::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 use ox_sys::sync::lock_unpoisoned;
@@ -508,14 +508,13 @@ async fn run_reader<R>(
 ) where
     R: AsyncRead + Unpin,
 {
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
+    let mut reader = LineReader::new(stdout);
     let in_flight_callbacks = InFlightRequests::new();
     let disconnect_token = CancellationToken::new();
     let _disconnect_guard = disconnect_token.clone().drop_guard();
 
     loop {
-        let line = match ox_jsonrpc::read_line_into(&mut reader, &mut buf).await {
+        let line = match reader.read_line().await {
             Ok(Some(line)) => line,
             Ok(None) => {
                 fail_all_pending(&pending, PluginError::Closed);

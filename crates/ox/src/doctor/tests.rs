@@ -10,9 +10,9 @@ use ox_core::plugin::{PluginConfig, PluginHookSubscription};
 use ox_core::sqlite::SqliteInspection;
 use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
-use ox_jsonrpc::unix::bind_private_unix_listener;
 use ox_plugin_stats::StatsStore;
 use ox_sys::sandbox::{SandboxBackend, SandboxProbe};
+use ox_sys::socket::bind_private_unix_listener;
 use serde_json::json;
 use tempfile::TempDir;
 

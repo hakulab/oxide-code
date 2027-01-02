@@ -2,8 +2,6 @@
 
 #[cfg(feature = "tokio")]
 mod server;
-#[cfg(feature = "unix")]
-pub mod unix;
 
 #[cfg(feature = "tokio")]
 use std::io;
@@ -18,8 +16,9 @@ use tokio::io::{
 
 #[cfg(feature = "tokio")]
 pub use server::{
-    ConcurrentAction, DispatchAction, InFlightGuard, InFlightRequests, NotificationSender,
-    PeerHandle, serve_ndjson, serve_ndjson_bidirectional, serve_ndjson_concurrent,
+    ConcurrentAction, DispatchAction, InFlightGuard, InFlightRequests, IncomingRequest,
+    NotificationSender, PeerHandle, SHUTDOWN_OVER_SOCKET_MESSAGE, reject_socket_shutdown,
+    serve_ndjson, serve_ndjson_bidirectional, serve_ndjson_concurrent,
 };
 
 /// JSON-RPC protocol version string (`"2.0"`).
@@ -262,7 +261,7 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
-pub(crate) fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
+fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
     serde_json::from_str(line).map_err(|err| {
         Box::new(Response::err(
             Value::Null,
@@ -280,21 +279,40 @@ pub enum ParsedFrame {
     Response(Response),
 }
 
+pub(crate) enum FrameParseResult {
+    Frame(ParsedFrame),
+    InvalidResponse(Box<Response>),
+    InvalidFrame(Box<Response>),
+}
+
+pub(crate) fn parse_frame_detailed(line: &str) -> FrameParseResult {
+    let value = match parse_json_value(line) {
+        Ok(value) => value,
+        Err(err) => return FrameParseResult::InvalidFrame(err),
+    };
+    if is_response_value(&value) {
+        let id = value.get("id").cloned().unwrap_or(Value::Null);
+        match serde_json::from_value::<Response>(value) {
+            Ok(response) => FrameParseResult::Frame(ParsedFrame::Response(response)),
+            Err(err) => FrameParseResult::InvalidResponse(Box::new(Response::err(
+                id,
+                RpcError::invalid_request(format!("invalid JSON-RPC response: {err}")),
+            ))),
+        }
+    } else {
+        match parse_request_value(value) {
+            Ok(request) => FrameParseResult::Frame(ParsedFrame::Request(request)),
+            Err(err) => FrameParseResult::InvalidFrame(err),
+        }
+    }
+}
+
 /// Parses a single NDJSON line as either a JSON-RPC 2.0 [`Request`] or [`Response`] in one JSON
 /// parse pass.
 pub fn parse_frame(line: &str) -> Result<ParsedFrame, Box<Response>> {
-    let value = parse_json_value(line)?;
-    if is_response_value(&value) {
-        let id = value.get("id").cloned().unwrap_or(Value::Null);
-        let response: Response = serde_json::from_value(value).map_err(|err| {
-            Box::new(Response::err(
-                id,
-                RpcError::invalid_request(format!("invalid JSON-RPC response: {err}")),
-            ))
-        })?;
-        Ok(ParsedFrame::Response(response))
-    } else {
-        parse_request_value(value).map(ParsedFrame::Request)
+    match parse_frame_detailed(line) {
+        FrameParseResult::Frame(frame) => Ok(frame),
+        FrameParseResult::InvalidResponse(err) | FrameParseResult::InvalidFrame(err) => Err(err),
     }
 }
 
@@ -307,7 +325,7 @@ pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
 /// Parses a pre-decoded JSON [`Value`] as a JSON-RPC 2.0 [`Request`], returning an error
 /// [`Response`] (`-32600`) with any request `id` preserved on an invalid request object or a
 /// non-`"2.0"` `jsonrpc` version.
-pub(crate) fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
+fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
     let id = value.get("id").cloned().unwrap_or(Value::Null);
     let request: Request = serde_json::from_value(value).map_err(|err| {
         Box::new(Response::err(
@@ -543,7 +561,7 @@ where
     }
 }
 
-pub(crate) fn is_response_value(val: &Value) -> bool {
+fn is_response_value(val: &Value) -> bool {
     val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
 }
 

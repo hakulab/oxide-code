@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_jsonrpc::{
-    ConcurrentAction, PeerHandle, REQUEST_CANCELLED, Response, RpcError, parse_optional_params,
-    serve_ndjson_bidirectional,
+    ConcurrentAction, IncomingRequest, PeerHandle, REQUEST_CANCELLED, Response, RpcError,
+    parse_optional_params, serve_ndjson_bidirectional,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookEvent, HookSpecificOutput,
@@ -106,12 +106,9 @@ where
         SHUTDOWN_DRAIN_TIMEOUT,
         "guard",
         move |req, cancel, peer| {
-            let id = req
-                .id
-                .expect("serve_ndjson_bidirectional filters notifications");
-            let params = req.params.unwrap_or(Value::Null);
+            let IncomingRequest { id, method, params } = req;
 
-            match req.method.as_str() {
+            match method.as_str() {
                 "initialize" => match handle_initialize(
                     params,
                     &startup_base,

@@ -1,4 +1,4 @@
-//! Unix domain socket lifecycle and access-control helpers for local NDJSON-RPC daemons.
+//! Unix domain socket lifecycle and peer-credential helpers.
 
 use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::future::Future;
@@ -14,19 +14,13 @@ use std::time::Duration;
 
 use rustix::fs::OFlags;
 use rustix::io::Errno;
-use serde_json::Value;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Response, RpcError};
-
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
-
-/// Standard error message returned when a Unix-socket client attempts `shutdown`.
-pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over Unix socket";
 
 #[derive(Debug)]
 struct LockGuard(File);
@@ -79,11 +73,6 @@ impl Drop for SocketGuard {
     fn drop(&mut self) {
         self.unlink_socket();
     }
-}
-
-/// Builds a JSON-RPC `-32600` error response rejecting `shutdown` over a shared Unix socket.
-pub fn reject_socket_shutdown(id: Value) -> Response {
-    Response::err(id, RpcError::invalid_request(SHUTDOWN_OVER_SOCKET_MESSAGE))
 }
 
 /// Returns the companion lock file path (`<socket_path>.lock`) for a Unix domain socket.

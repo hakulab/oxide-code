@@ -4,10 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{
-    SocketGuard, bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket,
-};
-use ox_jsonrpc::{ConcurrentAction, serve_ndjson_concurrent};
+use ox_jsonrpc::{ConcurrentAction, reject_socket_shutdown, serve_ndjson_concurrent};
+use ox_sys::socket::{SocketGuard, bind_private_unix_listener, serve_unix_socket};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, oneshot};
@@ -107,22 +105,14 @@ where
         writer,
         SHUTDOWN_DRAIN_TIMEOUT,
         move |req, cancel, notifications| match (shutdown_token.as_ref(), req.method.as_str()) {
-            (None, "shutdown") => ConcurrentAction::Reply(reject_socket_shutdown(
-                req.id
-                    .expect("serve_ndjson_concurrent filters notifications"),
-            )),
+            (None, "shutdown") => ConcurrentAction::Reply(reject_socket_shutdown(req.id)),
             (None, "initialize") => ConcurrentAction::Reply(RpcResponse::err(
-                req.id
-                    .expect("serve_ndjson_concurrent filters notifications"),
+                req.id,
                 RpcError::invalid_request("initialize is not permitted on socket connections"),
             )),
             (Some(token), "shutdown") => {
                 token.cancel();
-                ConcurrentAction::Shutdown(RpcResponse::ok(
-                    req.id
-                        .expect("serve_ndjson_concurrent filters notifications"),
-                    json!({}),
-                ))
+                ConcurrentAction::Shutdown(RpcResponse::ok(req.id, json!({})))
             }
             _ => {
                 let req_bridge = Arc::clone(&bridge);
