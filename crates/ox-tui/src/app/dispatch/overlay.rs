@@ -149,20 +149,7 @@ impl App {
             (
                 OverlayKind::ProfilePicker { profile_names },
                 OverlayOutcome::Selected { index, .. },
-            ) => {
-                if self.is_busy() {
-                    self.queue_model_warning(
-                        PROFILE_SWITCH_NOTICE_KEY,
-                        PROFILE_SWITCH_BUSY_MESSAGE,
-                    );
-                    None
-                } else {
-                    profile_names
-                        .get(*index)
-                        .cloned()
-                        .map(AppAction::SwitchProfile)
-                }
-            }
+            ) => self.complete_profile_picker_overlay(&profile_names, *index),
             (OverlayKind::EffortPicker { levels }, OverlayOutcome::Selected { index, .. }) => {
                 levels
                     .get(*index)
@@ -240,6 +227,22 @@ impl App {
             _ => HostSelectResult::cancelled(),
         };
         _ = reply_tx.send(result);
+    }
+
+    fn complete_profile_picker_overlay(
+        &mut self,
+        profile_names: &[Option<String>],
+        index: usize,
+    ) -> Option<AppAction> {
+        if self.is_busy() {
+            self.queue_model_warning(PROFILE_SWITCH_NOTICE_KEY, PROFILE_SWITCH_BUSY_MESSAGE);
+            None
+        } else {
+            profile_names
+                .get(index)
+                .cloned()
+                .map(AppAction::SwitchProfile)
+        }
     }
 
     fn complete_permission_overlay(&mut self, outcome: &OverlayOutcome, now: Instant) {

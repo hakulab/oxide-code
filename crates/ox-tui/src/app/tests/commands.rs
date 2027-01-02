@@ -2442,8 +2442,9 @@ fn profile_command_opens_picker_handles_none_and_rejects_while_busy() {
     let Some(Overlay::Select { list, .. }) = app.overlay() else {
         panic!("expected profile picker overlay");
     };
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(
-        list.items,
+        labels,
         vec![
             "none - base config",
             "coding - Coding workflow (active)",

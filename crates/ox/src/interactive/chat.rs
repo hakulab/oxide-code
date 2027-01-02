@@ -401,23 +401,19 @@ pub(super) async fn build_chat_agent(
         }
     };
     wire_standalone_enqueue_prompt(&assembled.host_callback, &mailbox, &app);
-    let (plugin_ui_tx, plugin_ui_rx) = mpsc::unbounded_channel();
-    wire_standalone_plugin_ui(&assembled.host_callback, plugin_ui_tx);
-    let standalone_auth = StandaloneAuthContext {
-        trust: ws.trust,
-        model_resolver: config_model_resolver,
-        active_plugins: Arc::clone(&active_plugins),
-    };
+    let plugin_ui_rx = wire_standalone_plugin_ui(&assembled.host_callback);
+    let auth_executor = build_standalone_auth_executor(
+        config_path.clone(),
+        default_config_path.clone(),
+        &ws,
+        notice_tx,
+        config_model_resolver,
+        &active_plugins,
+    );
     let app = finalize_chat_app(app, &mailbox, &ws, session_title, options.register_peer_ipc)
         .with_plugin_ui_receiver(plugin_ui_rx)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
-        .with_auth_login_executor(Arc::new(WorkspaceAuthLoginExecutor::for_standalone(
-            config_path.clone(),
-            default_config_path.clone(),
-            ws.workdir.clone(),
-            notice_tx,
-            standalone_auth,
-        )))
+        .with_auth_login_executor(auth_executor)
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
             active_profile: Mutex::new(ws.runtime.active_profile.clone()),
             ws,
@@ -660,10 +656,32 @@ fn standalone_enqueue_prompt_handler(
 
 fn wire_standalone_plugin_ui(
     host_callback: &WorkspaceHostCallback,
-    ui_tx: mpsc::UnboundedSender<PendingPluginUiRequest>,
-) {
+) -> mpsc::UnboundedReceiver<PendingPluginUiRequest> {
+    let (ui_tx, ui_rx) = mpsc::unbounded_channel();
     host_callback.set_select_handler(Some(standalone_host_select_handler(ui_tx.clone())));
     host_callback.set_list_commands_handler(Some(standalone_host_list_commands_handler(ui_tx)));
+    ui_rx
+}
+
+fn build_standalone_auth_executor(
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+    ws: &WorkspaceRuntime,
+    notice_tx: mpsc::UnboundedSender<PluginNoticeEvent>,
+    model_resolver: Arc<ConfigModelResolver>,
+    active_plugins: &ActivePlugins,
+) -> Arc<WorkspaceAuthLoginExecutor> {
+    Arc::new(WorkspaceAuthLoginExecutor::for_standalone(
+        config_path,
+        default_config_path,
+        ws.workdir.clone(),
+        notice_tx,
+        StandaloneAuthContext {
+            trust: ws.trust,
+            model_resolver,
+            active_plugins: Arc::clone(active_plugins),
+        },
+    ))
 }
 
 fn standalone_host_select_handler(
