@@ -1186,7 +1186,8 @@ fn preserves_trailing_unfinished_server_tool_use_on_pause_turn_but_strips_when_f
     assert_eq!(pause_blocks[1]["type"], json!("server_tool_use"));
     assert_eq!(pause_blocks[1]["id"], json!("srv_pending"));
 
-    // Followed by a Role::User message: unpaired ServerToolUse and orphan ServerToolResult are stripped.
+    // Followed by a Role::User message: unpaired ServerToolUse and orphan ServerToolResult
+    // blocks are stripped.
     let mut orphan_res_extra = Map::new();
     orphan_res_extra.insert("type".into(), json!("web_search_tool_result"));
     let mut with_orphan = pending_assistant;
