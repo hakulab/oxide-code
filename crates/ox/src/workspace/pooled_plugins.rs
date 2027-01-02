@@ -334,7 +334,7 @@ impl PooledWorkspacePlugins {
         let session_host = read_unpoisoned(&self.session_host).clone();
 
         self.workspace_pool
-            .acquire_with_standing_hooks(pool_key, move |workspace_standing_hooks| async move {
+            .acquire(pool_key, move |workspace_standing_hooks| async move {
                 let (host_callback, _hook_runner, workspace_clients) =
                     spawn_plugins_and_hooks(PluginSpawnInputs {
                         workdir: &workdir_for_pool,

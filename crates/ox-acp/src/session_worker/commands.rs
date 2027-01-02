@@ -34,7 +34,7 @@ use ox_protocol::session::{
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::wire::{PermissionSendStatus, UpdateSink, publish_text_chunk, send_result_with_writer};
 use super::{
@@ -55,45 +55,7 @@ use crate::updates::build_prompt_response_usage;
 use crate::writer::{OutboundWriter, WriteStatus};
 
 impl SessionWorker {
-    pub(super) async fn handle_prompt_submission_idle(&mut self, queued: QueuedPrompt) -> bool {
-        let Some(action) = self.parse_or_queue_prompt(queued).await else {
-            return self.is_worker_closed();
-        };
-
-        match action {
-            ParsedPromptAction::Immediate {
-                client_id,
-                id,
-                reply_to,
-                action,
-            } => match action {
-                HeadlessCommandAction::Doctor => {
-                    self.execute_doctor_command_idle(client_id, id, reply_to)
-                        .await
-                }
-                immediate => {
-                    self.execute_immediate_command(id, &reply_to, immediate)
-                        .await
-                        == WriteStatus::Closed
-                }
-            },
-
-            ParsedPromptAction::Plugin {
-                queued,
-                plugin_name,
-                command_name,
-                args,
-            } => {
-                self.execute_plugin_command_idle(queued, &plugin_name, &command_name, &args)
-                    .await
-            }
-        }
-    }
-
-    pub(super) async fn handle_prompt_submission_in_flight(
-        &mut self,
-        queued: QueuedPrompt,
-    ) -> WriteStatus {
+    pub(super) async fn handle_prompt_submission(&mut self, queued: QueuedPrompt) -> WriteStatus {
         let Some(action) = self.parse_or_queue_prompt(queued).await else {
             return self.write_status();
         };
@@ -106,8 +68,7 @@ impl SessionWorker {
                 action,
             } => match action {
                 HeadlessCommandAction::Doctor => {
-                    self.spawn_doctor_command_in_flight(client_id, id, reply_to)
-                        .await
+                    self.spawn_doctor_command(client_id, id, reply_to).await
                 }
                 immediate => {
                     self.execute_immediate_command(id, &reply_to, immediate)
@@ -121,7 +82,7 @@ impl SessionWorker {
                 command_name,
                 args,
             } => {
-                self.spawn_plugin_command_in_flight(queued, plugin_name, command_name, args)
+                self.spawn_plugin_command(queued, plugin_name, command_name, args)
                     .await
             }
         }
@@ -183,40 +144,7 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn execute_doctor_command_idle(
-        &mut self,
-        client_id: ClientId,
-        id: Option<Value>,
-        reply_to: OutboundWriter,
-    ) -> bool {
-        let Some(runner) = self.session.doctor_runner().cloned() else {
-            return self
-                .finish_command_reply(&reply_to, id, DOCTOR_UNAVAILABLE_MESSAGE)
-                .await
-                == WriteStatus::Closed;
-        };
-        let result = match self
-            .await_idle_command_future(
-                client_id,
-                id.as_ref(),
-                &reply_to,
-                None,
-                json!({ "stopReason": "cancelled" }),
-                runner.run(),
-            )
-            .await
-        {
-            IdleFutureOutcome::Completed(result) => result,
-            IdleFutureOutcome::Interrupted { should_exit } => return should_exit,
-        };
-        let reply = match result {
-            Ok(report) => format_doctor_report_markdown(&report),
-            Err(err) => format_doctor_failed(err),
-        };
-        self.finish_command_reply(&reply_to, id, &reply).await == WriteStatus::Closed
-    }
-
-    pub(super) async fn spawn_doctor_command_in_flight(
+    pub(super) async fn spawn_doctor_command(
         &mut self,
         client_id: ClientId,
         id: Option<Value>,
@@ -261,7 +189,7 @@ impl SessionWorker {
         client_id: ClientId,
         request_id: Option<&Value>,
         reply_to: &OutboundWriter,
-        cancel: Option<&CancellationToken>,
+        cancel: &CancellationToken,
         cancelled_result: Value,
         future: F,
     ) -> IdleFutureOutcome<T>
@@ -323,9 +251,7 @@ impl SessionWorker {
             }
         };
 
-        if let Some(cancel) = cancel {
-            cancel.cancel();
-        }
+        cancel.cancel();
         if matches!(control, WorkerControl::OutputClosed) {
             self.session_cancel.cancel();
             return IdleFutureOutcome::Interrupted { should_exit: true };
@@ -441,102 +367,7 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn execute_plugin_command_idle(
-        &mut self,
-        mut queued: QueuedPrompt,
-        plugin_name: &str,
-        command_name: &str,
-        args: &str,
-    ) -> bool {
-        let Some(prepared) = self.prepare_plugin_command(plugin_name, None) else {
-            let msg = format!("Plugin `{plugin_name}` is not available.");
-            return self
-                .finish_command_reply(&queued.reply_to, queued.id, &msg)
-                .await
-                == WriteStatus::Closed;
-        };
-
-        let result = match self
-            .await_idle_command_future(
-                queued.client_id,
-                queued.id.as_ref(),
-                &queued.reply_to,
-                None,
-                json!({ "stopReason": "cancelled" }),
-                prepared.client.invoke_command(
-                    command_name,
-                    args,
-                    &prepared.context,
-                    prepared.trusted,
-                ),
-            )
-            .await
-        {
-            IdleFutureOutcome::Completed(result) => result,
-            IdleFutureOutcome::Interrupted { should_exit } => return should_exit,
-        };
-        match result {
-            Ok(output) => {
-                if output.manifest.is_some() {
-                    let prompt_params = prepared.prompt_params();
-                    let refreshed_sections = prepared
-                        .client
-                        .refresh_dynamic_prompt_sections(&prompt_params)
-                        .await;
-                    if self
-                        .apply_plugin_manifest_refresh(plugin_name, refreshed_sections)
-                        .await
-                        == WriteStatus::Closed
-                    {
-                        return true;
-                    }
-                }
-                match output.mode {
-                    PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                        self.finish_command_reply(&queued.reply_to, queued.id, &output.content)
-                            .await
-                            == WriteStatus::Closed
-                    }
-
-                    PluginCommandOutputMode::Prompt => {
-                        replace_leading_text(&mut queued.user_message, output.content);
-                        for tag in output.context_tags {
-                            if !queued.user_message.context_tags.contains(&tag) {
-                                queued.user_message.context_tags.push(tag);
-                            }
-                        }
-                        self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                        self.is_worker_closed()
-                    }
-
-                    PluginCommandOutputMode::Command | PluginCommandOutputMode::Action => {
-                        let msg = format_unsupported_interactive_mode_error(
-                            Some((plugin_name, command_name)),
-                            output.mode,
-                        );
-                        self.finish_command_reply(&queued.reply_to, queued.id, &msg)
-                            .await
-                            == WriteStatus::Closed
-                    }
-
-                    PluginCommandOutputMode::None => {
-                        self.finish_command_reply(&queued.reply_to, queued.id, "")
-                            .await
-                            == WriteStatus::Closed
-                    }
-                }
-            }
-
-            Err(err) => {
-                let msg = format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
-                self.finish_command_reply(&queued.reply_to, queued.id, &msg)
-                    .await
-                    == WriteStatus::Closed
-            }
-        }
-    }
-
-    pub(super) async fn spawn_plugin_command_in_flight(
+    pub(super) async fn spawn_plugin_command(
         &mut self,
         queued: QueuedPrompt,
         plugin_name: String,
@@ -562,9 +393,9 @@ impl SessionWorker {
             let _guard = guard;
             match run_spawned_plugin_command(
                 prepared,
-                plugin_name,
-                command_name,
-                args,
+                &plugin_name,
+                &command_name,
+                &args,
                 &cmd_tx,
                 &task_cancel,
             )
@@ -602,7 +433,10 @@ impl SessionWorker {
                     }
 
                     PluginCommandOutputMode::Command | PluginCommandOutputMode::Action => {
-                        let msg = format_unsupported_interactive_mode_error(None, output.mode);
+                        let msg = format_unsupported_interactive_mode_error(
+                            Some((&plugin_name, &command_name)),
+                            output.mode,
+                        );
                         _ = finish_command_reply_with_bus(
                             &event_bus,
                             &queued.reply_to,
@@ -686,7 +520,7 @@ impl SessionWorker {
                 client_id,
                 id.as_ref(),
                 &reply_to,
-                Some(&cancel),
+                &cancel,
                 mode.cancelled_result(),
                 compact_fut,
             )
@@ -725,7 +559,7 @@ impl SessionWorker {
             Ok(outcome) => {
                 self.event_bus.set_committed_messages(self.messages.clone());
                 self.latest_context_tokens = 0;
-                self.sync_runtime_usage();
+                self.sync_runtime_usage(self.session.agent().config().context_window);
                 self.session.agent_mut().refresh_system_prompt();
                 let summary_chars = outcome.summary.chars().count();
                 let before = outcome.before_messages;
@@ -867,7 +701,7 @@ impl SessionWorker {
             }
             self.session.agent_mut().reset_context_fill();
             self.latest_context_tokens = 0;
-            self.sync_runtime_usage();
+            self.sync_runtime_usage(self.session.agent().config().context_window);
             self.event_bus.set_committed_messages(self.messages.clone());
             self.sync_runtime_meta();
         }
@@ -930,9 +764,9 @@ impl SessionWorker {
             .filter_map(|(idx, msg)| is_user_turn(msg).then_some(idx))
             .collect();
         let Some(&target_msg_idx) = user_turn_indices.get(turn_index) else {
+            let available = user_turn_indices.len();
             return Err(RpcError::invalid_params(format!(
-                "invalid rewind turn index {turn_index} (available turns: {})",
-                user_turn_indices.len()
+                "invalid rewind turn index {turn_index} (available turns: {available})"
             )));
         };
         self.messages.truncate(target_msg_idx);
@@ -1039,8 +873,15 @@ impl SessionWorker {
             .register(client_id, id.clone(), task_cancel.clone());
         tokio::spawn(async move {
             let _guard = guard;
-            match run_spawned_plugin_command(prepared, plugin, command, args, &cmd_tx, &task_cancel)
-                .await
+            match run_spawned_plugin_command(
+                prepared,
+                &plugin,
+                &command,
+                &args,
+                &cmd_tx,
+                &task_cancel,
+            )
+            .await
             {
                 SpawnedPluginOutcome::Cancelled => {
                     if let Some(id) = id {
@@ -1252,9 +1093,9 @@ enum SpawnedPluginOutcome {
 
 async fn run_spawned_plugin_command(
     prepared: PreparedPluginCommand,
-    plugin: String,
-    command: String,
-    args: String,
+    plugin: &str,
+    command: &str,
+    args: &str,
     cmd_tx: &mpsc::WeakUnboundedSender<SessionCommand>,
     task_cancel: &CancellationToken,
 ) -> SpawnedPluginOutcome {
@@ -1264,8 +1105,8 @@ async fn run_spawned_plugin_command(
         () = task_cancel.cancelled() => return SpawnedPluginOutcome::Cancelled,
 
         result = prepared.client.invoke_command(
-            &command,
-            &args,
+            command,
+            args,
             &prepared.context,
             prepared.trusted,
         ) => result,
@@ -1279,10 +1120,22 @@ async fn run_spawned_plugin_command(
                     .refresh_dynamic_prompt_sections(&prompt_params)
                     .await;
                 if let Some(tx) = cmd_tx.upgrade() {
-                    _ = tx.send(SessionCommand::RefreshPluginManifest {
-                        plugin_name: plugin,
-                        refreshed_prompt_sections,
-                    });
+                    let (ack_tx, ack_rx) = oneshot::channel();
+                    if tx
+                        .send(SessionCommand::RefreshPluginManifest {
+                            plugin_name: plugin.to_owned(),
+                            refreshed_prompt_sections,
+                            ack: Some(ack_tx),
+                        })
+                        .is_ok()
+                    {
+                        tokio::select! {
+                            biased;
+
+                            () = task_cancel.cancelled() => return SpawnedPluginOutcome::Cancelled,
+                            _ = ack_rx => {}
+                        }
+                    }
                 }
             }
             SpawnedPluginOutcome::Ok(Box::new(output))

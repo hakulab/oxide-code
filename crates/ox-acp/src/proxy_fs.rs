@@ -319,7 +319,8 @@ impl Tool for AcpWriteTool {
                 &args.content,
             ));
 
-        let output = ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path));
+        let path = &args.path;
+        let output = ToolOutput::ok(format!("Wrote {content_len} bytes to {path}"));
         Ok(attach_display(output, &display))
     }
 }
@@ -438,7 +439,8 @@ impl Tool for AcpEditTool {
         let count = args.edits.len();
         let display = build_diff_display(&args.path, Some(&raw_content), &updated);
 
-        let output = ToolOutput::ok(format!("Applied {count} edit(s) in {}", args.path));
+        let path = &args.path;
+        let output = ToolOutput::ok(format!("Applied {count} edit(s) in {path}"));
         Ok(attach_display(output, &display))
     }
 }
@@ -557,7 +559,8 @@ fn map_text_edit_error(err: &TextEditError) -> ToolError {
 fn map_fs_rpc_error(display_path: &str, err: ClientRpcError) -> ToolError {
     match err {
         ClientRpcError::Rpc(rpc) => {
-            ToolError::PreconditionFailed(format!("'{display_path}': {}", rpc.message))
+            let msg = &rpc.message;
+            ToolError::PreconditionFailed(format!("'{display_path}': {msg}"))
         }
         ClientRpcError::Timeout(dur) => ToolError::Timeout(dur.as_secs().max(1)),
         ClientRpcError::Cancelled | ClientRpcError::Closed => {

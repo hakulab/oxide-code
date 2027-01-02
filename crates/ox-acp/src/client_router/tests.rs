@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ox_core::agent::{CancellationToken, PermissionHandler as _, PermissionRequest};
@@ -78,7 +78,6 @@ async fn detached_permission_parks_and_delivers_on_attach_or_denies_on_timeout()
         Duration::from_secs(10),
     )));
 
-    // Case 1: parked permission delivered when interactive client attaches.
     let (check_task, pending) = spawn_permission_request("ls").await;
     let req_id = router
         .request_permission(pending, Path::new("/tmp"), false)
@@ -109,7 +108,6 @@ async fn detached_permission_parks_and_delivers_on_attach_or_denies_on_timeout()
     );
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
 
-    // Case 2: detach client, park another permission, let timeout expire -> fails closed Deny.
     router.detach(1);
     let (check_task2, pending2) = spawn_permission_request("rm -rf /").await;
     _ = router
@@ -441,8 +439,6 @@ async fn broadcast_elicitation_does_not_cancel_when_concurrent_client_attaches()
 
 #[tokio::test(start_paused = true)]
 async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_policy() {
-    // 1. Under Deny policy, downgrading the sole interactive client to Observer cancels the pending
-    //    permission on that client and immediately resolves it to Deny.
     let deny_router = new_router(DetachedPermissionPolicy::Deny);
     let (w1, mut rx1, _c1) = OutboundWriter::channel();
     let caps = form_caps();
@@ -465,8 +461,6 @@ async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_pol
     assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
     assert_eq!(deny_router.waiting_state(), None);
 
-    // 2. Under ParkWithTimeout policy, downgrading to Observer cancels on the client and arms the
-    //    park timeout timer instead of deadlocking forever.
     let park_router = new_router(DetachedPermissionPolicy::ParkWithTimeout(Some(
         Duration::from_secs(10),
     )));
@@ -712,7 +706,7 @@ fn new_router(policy: DetachedPermissionPolicy) -> Arc<AttachedClientRouter> {
 async fn spawn_permission_request(
     command: &'static str,
 ) -> (JoinHandle<PermissionDecision>, PendingAcpPermission) {
-    let (handler, mut perm_rx) = permission_channel();
+    let (handler, mut perm_rx) = permission_channel(Weak::new(), true);
     let task = tokio::spawn(async move {
         let args = json!({ "command": command });
         handler.check(&PermissionRequest::new("bash", &args)).await

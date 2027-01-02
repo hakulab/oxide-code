@@ -880,7 +880,8 @@ fn format_completed_terminal(
         if !content.is_empty() && !content.ends_with('\n') {
             content.push('\n');
         }
-        _ = write!(content, "[{}]", st.summary());
+        let summary = st.summary();
+        _ = write!(content, "[{summary}]");
     }
 
     let mut display = ToolDisplay::default();
@@ -921,7 +922,10 @@ fn format_bash_output_response(
         _ = writeln!(text, "description: {desc}");
     }
     match status {
-        Some(st) => _ = writeln!(text, "status: finished ({})", st.summary()),
+        Some(st) => {
+            let summary = st.summary();
+            _ = writeln!(text, "status: finished ({summary})");
+        }
         None => _ = writeln!(text, "status: running"),
     }
     if !sliced.is_empty() {

@@ -15,14 +15,6 @@ pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 1_800;
 /// clients are attached (`0` waits indefinitely).
 pub const DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS: u64 = 0;
 
-const fn default_idle_timeout_secs() -> u64 {
-    DEFAULT_IDLE_TIMEOUT_SECS
-}
-
-const fn default_detached_permission_timeout_secs() -> u64 {
-    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS
-}
-
 /// Controls whether CLI invocations automatically route through `ox daemon`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonMode {
@@ -135,6 +127,14 @@ pub struct DaemonConfig {
     /// Timeout in seconds for parked detached prompts (`0` waits indefinitely).
     #[serde(default = "default_detached_permission_timeout_secs")]
     pub detached_permission_timeout_secs: u64,
+}
+
+const fn default_idle_timeout_secs() -> u64 {
+    DEFAULT_IDLE_TIMEOUT_SECS
+}
+
+const fn default_detached_permission_timeout_secs() -> u64 {
+    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS
 }
 
 impl Default for DaemonConfig {

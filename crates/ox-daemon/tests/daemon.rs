@@ -4,7 +4,7 @@
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,9 +29,14 @@ use ox_core::test_support::{
 };
 use ox_core::tools::{Tool, ToolOutput, ToolRegistry};
 use ox_daemon::{
-    DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig,
-    SessionCloseResult, SessionForkParams, SessionInjectContextResult,
-    SessionInvokePluginCommandParams, SessionRewindParams,
+    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
+    DAEMON_SHUTDOWN_METHOD, DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer,
+    DaemonServerConfig, SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_DETACH_TASK_METHOD,
+    SESSION_INJECT_CONTEXT_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
+    SessionBtwParams, SessionBtwResult, SessionCloseResult, SessionCompactParams,
+    SessionCompactResult, SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams,
+    SessionInjectContextParams, SessionInjectContextResult, SessionInvokePluginCommandParams,
+    SessionInvokePluginCommandResult, SessionRewindParams, SessionRewindResult,
 };
 use ox_sys::socket::bind_private_unix_listener;
 use serde_json::{Value, json};
@@ -101,7 +106,7 @@ fn spawn_test_daemon(
     );
     let standing_hooks = server.active_standing_hooks_counter();
     let activity_notify = server.activity_notify();
-    let join = tokio::spawn(server.run());
+    let join = tokio::spawn(async move { server.bind()?.run_with_cleanup(|| async {}).await });
     (socket_path, shutdown, standing_hooks, activity_notify, join)
 }
 
@@ -584,7 +589,7 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
 }
 
 #[tokio::test]
-async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
+async fn bind_logs_and_returns_error_on_socket_bind_failure() {
     let (subscriber, events) = RecordingSubscriber::new();
     let _subscriber = tracing::subscriber::set_default(subscriber);
 
@@ -614,23 +619,15 @@ async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
         host,
     );
 
-    let cleaned_up = Arc::new(AtomicBool::new(false));
-    let cleaned_up_clone = Arc::clone(&cleaned_up);
     let err = server
-        .run_with_cleanup(|| async move {
-            cleaned_up_clone.store(true, Ordering::Release);
-        })
-        .await
-        .expect_err("binding an already-held daemon socket must fail");
+        .bind()
+        .err()
+        .expect("binding an already-held daemon socket must fail");
 
     assert!(
         err.to_string()
             .contains("failed to bind daemon Unix socket"),
         "unexpected bind error: {err:#}"
-    );
-    assert!(
-        cleaned_up.load(Ordering::Acquire),
-        "on_shutdown cleanup must run when binding the daemon socket fails"
     );
     let recorded = events.lock().expect("lock events");
     assert!(
@@ -784,7 +781,7 @@ async fn plugin_lifecycle_restart_refreshes_session_commands() {
         },
         host,
     );
-    let join = tokio::spawn(server.run());
+    let join = tokio::spawn(async move { server.bind()?.run_with_cleanup(|| async {}).await });
 
     let mut client = connect_ready(&socket_path).await;
     _ = client.initialize(None).await.expect("initialize");
@@ -948,6 +945,7 @@ async fn run_with_cleanup_unlinks_socket_before_cleanup_and_holds_lock_until_aft
 
     let server_task = tokio::spawn(async move {
         server
+            .bind()?
             .run_with_cleanup(move || async move {
                 assert!(
                     !cleanup_sock.exists(),
@@ -1045,13 +1043,13 @@ async fn shutdown_unlinks_socket_before_session_drain_finishes() {
 
     tokio::time::timeout(Duration::from_secs(2), shutdown_entered.notified())
         .await
-        .expect("session on_shutdown hook entered during shutdown_all_with_force");
+        .expect("session on_shutdown hook entered during shutdown_all");
 
-    // While `shutdown_all_with_force` is still running, the socket must already be unlinked and
-    // reject new connections while keeping the companion lock held.
+    // While `shutdown_all` is still running, the socket must already be unlinked and reject new
+    // connections while keeping the companion lock held.
     assert!(
         !socket_path.exists(),
-        "socket must be unlinked before shutdown_all_with_force finishes"
+        "socket must be unlinked before shutdown_all finishes"
     );
     assert!(
         DaemonClient::connect(&socket_path).await.is_err(),
@@ -1166,8 +1164,15 @@ async fn spawn_stats_scripted_plugin() -> Result<Arc<ox_core::plugin::PluginClie
 }
 
 async fn assert_btw_and_rewind_helpers(client: &mut DaemonClient, session_id: &str) -> Result<()> {
-    let btw = client
-        .session_btw(session_id, "side check", "btw-daemon-1")
+    let btw: SessionBtwResult = client
+        .call_typed(
+            SESSION_BTW_METHOD,
+            serde_json::to_value(SessionBtwParams {
+                session_id: session_id.to_owned(),
+                prompt: "side check".to_owned(),
+                btw_id: "btw-daemon-1".to_owned(),
+            })?,
+        )
         .await?;
     assert!(btw.ok);
     assert_eq!(btw.btw_id, "btw-daemon-1");
@@ -1182,23 +1187,42 @@ async fn assert_btw_and_rewind_helpers(client: &mut DaemonClient, session_id: &s
         {
             assert!(params["_meta"]["seq"].as_u64().is_some());
             saw_btw_tag = true;
+            break;
         }
     }
     assert!(saw_btw_tag);
 
-    let rewound = client
-        .session_rewind(SessionRewindParams::new(session_id, 1))
+    let rewound: SessionRewindResult = client
+        .call_typed(
+            SESSION_REWIND_METHOD,
+            serde_json::to_value(SessionRewindParams::new(session_id, 1))?,
+        )
         .await?;
     assert_eq!(rewound.turn_index, 1);
     assert_eq!(rewound.message_count, 2);
 
-    let compact = client.session_compact(session_id, None).await?;
+    let compact: SessionCompactResult = client
+        .call_typed(
+            SESSION_COMPACT_METHOD,
+            serde_json::to_value(SessionCompactParams {
+                session_id: session_id.to_owned(),
+                focus: None,
+            })?,
+        )
+        .await?;
     assert!(!compact.compacted);
     assert_eq!(compact.reason.as_deref(), Some("nothing_to_compact"));
 
-    let detach = client.session_detach_task(session_id).await?;
+    let detach_params = serde_json::to_value(SessionDetachTaskParams {
+        session_id: session_id.to_owned(),
+    })?;
+    let detach: SessionDetachTaskResult = client
+        .call_typed(SESSION_DETACH_TASK_METHOD, detach_params.clone())
+        .await?;
     assert!(!detach.detached);
-    client.notify_session_detach_task(session_id).await?;
+    client
+        .send_notification(SESSION_DETACH_TASK_METHOD, detach_params)
+        .await?;
 
     let forked = client
         .session_fork(SessionForkParams::new(session_id).with_read_only(true))
@@ -1214,33 +1238,45 @@ async fn assert_inject_invoke_and_close_helpers(
     socket_path: &std::path::Path,
     session_id: &str,
 ) -> Result<()> {
-    let inject = client
-        .session_inject_context(session_id, "$ pwd\n/work")
+    let inject: SessionInjectContextResult = client
+        .call_typed(
+            SESSION_INJECT_CONTEXT_METHOD,
+            serde_json::to_value(SessionInjectContextParams {
+                session_id: session_id.to_owned(),
+                content: "$ pwd\n/work".to_owned(),
+            })?,
+        )
         .await?;
     assert_eq!(inject, SessionInjectContextResult { message_count: 3 });
 
     let render_ctx = json!({ "width": 110, "height": 32 });
-    let cmd = client
-        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-            session_id: session_id.to_owned(),
-            plugin: "ox-plugin-stats".to_owned(),
-            command: "stats".to_owned(),
-            args: "7d".to_owned(),
-            render: Some(render_ctx.clone()),
-        })
+    let cmd: SessionInvokePluginCommandResult = client
+        .call_typed(
+            SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            serde_json::to_value(SessionInvokePluginCommandParams {
+                session_id: session_id.to_owned(),
+                plugin: "ox-plugin-stats".to_owned(),
+                command: "stats".to_owned(),
+                args: "7d".to_owned(),
+                render: Some(render_ctx.clone()),
+            })?,
+        )
         .await?;
     assert_eq!(cmd.mode, PluginCommandOutputMode::Markdown);
     assert_eq!(cmd.content, "# Usage");
     assert_eq!(cmd.view.as_ref().expect("view")["render"], render_ctx);
     assert!(!cmd.manifest_refreshed);
     let missing_err = client
-        .session_invoke_plugin_command(SessionInvokePluginCommandParams {
-            session_id: session_id.to_owned(),
-            plugin: "missing-plugin".to_owned(),
-            command: "stats".to_owned(),
-            args: String::new(),
-            render: None,
-        })
+        .call_typed::<SessionInvokePluginCommandResult>(
+            SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            serde_json::to_value(SessionInvokePluginCommandParams {
+                session_id: session_id.to_owned(),
+                plugin: "missing-plugin".to_owned(),
+                command: "stats".to_owned(),
+                args: String::new(),
+                render: None,
+            })?,
+        )
         .await
         .expect_err("missing plugin should error");
     assert!(
@@ -1276,26 +1312,52 @@ async fn assert_observer_session_extension_access(
         .await?;
     let obs_meta = observer.session_context_metadata(session_id).await?;
     assert_eq!(obs_meta.tool_count, 2);
-    assert!(
-        observer
-            .session_rewind(SessionRewindParams::new(session_id, 0))
+
+    let mutation_cases = [
+        (
+            SESSION_REWIND_METHOD,
+            serde_json::to_value(SessionRewindParams::new(session_id, 0))?,
+        ),
+        (
+            SESSION_COMPACT_METHOD,
+            serde_json::to_value(SessionCompactParams {
+                session_id: session_id.to_owned(),
+                focus: None,
+            })?,
+        ),
+        (
+            SESSION_BTW_METHOD,
+            serde_json::to_value(SessionBtwParams {
+                session_id: session_id.to_owned(),
+                prompt: "blocked".to_owned(),
+                btw_id: "btw-obs".to_owned(),
+            })?,
+        ),
+        (
+            SESSION_DETACH_TASK_METHOD,
+            serde_json::to_value(SessionDetachTaskParams {
+                session_id: session_id.to_owned(),
+            })?,
+        ),
+        (
+            SESSION_INJECT_CONTEXT_METHOD,
+            serde_json::to_value(SessionInjectContextParams {
+                session_id: session_id.to_owned(),
+                content: "blocked".to_owned(),
+            })?,
+        ),
+    ];
+    for (method, params) in mutation_cases {
+        let err = observer
+            .call(method, params)
             .await
-            .is_err()
-    );
-    assert!(observer.session_compact(session_id, None).await.is_err());
-    assert!(
-        observer
-            .session_btw(session_id, "blocked", "btw-obs")
-            .await
-            .is_err()
-    );
-    assert!(observer.session_detach_task(session_id).await.is_err());
-    assert!(
-        observer
-            .session_inject_context(session_id, "blocked")
-            .await
-            .is_err()
-    );
+            .expect_err("observer mutation must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("(-32600)") && msg.contains("observer clients cannot mutate"),
+            "expected -32600 observer rejection for {method}, got: {msg}"
+        );
+    }
     observer.close_connection().await
 }
 
@@ -1612,8 +1674,15 @@ async fn snapshot_attach_replays_usage_and_commands_without_broadcasting_duplica
     assert_no_pending_updates(&mut c1).await;
     c_priced.close_connection().await.expect("close c_priced");
 
-    let compacted = c1
-        .session_compact(&session_id, None)
+    let compacted: SessionCompactResult = c1
+        .call_typed(
+            SESSION_COMPACT_METHOD,
+            serde_json::to_value(SessionCompactParams {
+                session_id: session_id.clone(),
+                focus: None,
+            })
+            .expect("serialize compact params"),
+        )
         .await
         .expect("session/compact");
     assert!(compacted.compacted, "expected compaction to succeed");
@@ -2015,4 +2084,88 @@ fn assert_snapshot_usage(updates: &[Value], expected_used: u64, expected_cost_us
         (usage["cost"]["amount"].as_f64().expect("cost amount") - expected_cost_usd).abs() < 1e-9,
         "unexpected cost payload: {usage}"
     );
+}
+
+#[tokio::test]
+async fn daemon_extra_methods_reject_unknown_sessions_and_invalid_params() {
+    let dir = TempDir::new().expect("tempdir");
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        |req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([]));
+            Ok(AcpSession::new(
+                AgentTestBuilder::new(&workdir)
+                    .wire(wire)
+                    .build()
+                    .with_permission_handler(req.permission_handler),
+            ))
+        },
+    );
+
+    let mut client = connect_ready(&socket_path).await;
+    _ = client.initialize(None).await.expect("initialize");
+
+    let cases = [
+        (
+            "attach unknown session",
+            DAEMON_ATTACH_METHOD,
+            json!({ "sessionId": "does-not-exist", "mode": "interactive" }),
+            "(-32602)",
+            "unknown live session",
+        ),
+        (
+            "attach invalid params",
+            DAEMON_ATTACH_METHOD,
+            json!({ "mode": "bogus" }),
+            "(-32602)",
+            "",
+        ),
+        (
+            "detach unknown session",
+            DAEMON_DETACH_METHOD,
+            json!({ "sessionId": "does-not-exist" }),
+            "(-32602)",
+            "unknown live session",
+        ),
+        (
+            "detach missing sessionId",
+            DAEMON_DETACH_METHOD,
+            json!({}),
+            "(-32602)",
+            "",
+        ),
+        (
+            "list_sessions invalid cwd type",
+            DAEMON_LIST_SESSIONS_METHOD,
+            json!({ "cwd": 123 }),
+            "(-32602)",
+            "",
+        ),
+        (
+            "shutdown invalid force type",
+            DAEMON_SHUTDOWN_METHOD,
+            json!({ "force": "yes" }),
+            "(-32602)",
+            "",
+        ),
+    ];
+
+    for (label, method, params, expected_code, expected_substr) in cases {
+        let err = client
+            .call(method, params)
+            .await
+            .expect_err("expected RPC error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected_code) && msg.contains(expected_substr),
+            "case `{label}`: expected `{expected_code}` and `{expected_substr}`, got: {msg}"
+        );
+    }
+
+    client.shutdown(false).await.expect("shutdown");
+    server_task.await.expect("join").expect("server ok");
 }

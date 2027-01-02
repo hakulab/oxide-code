@@ -145,16 +145,16 @@ mod tests {
         let long_base = PathBuf::from("/".to_owned() + &"a".repeat(120));
         let resolved = resolve_socket_path_from(None, None, None, Some(&long_base), None)
             .expect("hashed fallback");
+        let resolved_display = resolved.display();
         assert!(
             resolved.as_os_str().as_encoded_bytes().len() <= MAX_SUN_PATH_BYTES,
-            "path too long: {}",
-            resolved.display()
+            "path too long: {resolved_display}"
         );
-        let expected_prefix = format!("/tmp/ox-{}-", rustix::process::geteuid().as_raw());
+        let uid = rustix::process::geteuid().as_raw();
+        let expected_prefix = format!("/tmp/ox-{uid}-");
         assert!(
             resolved.to_string_lossy().starts_with(&expected_prefix),
-            "unexpected path: {}",
-            resolved.display()
+            "unexpected path: {resolved_display}"
         );
     }
 }

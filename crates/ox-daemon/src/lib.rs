@@ -2,7 +2,7 @@
 //!
 //! The default `client` feature provides a lightweight NDJSON-RPC 2.0 client and transparent
 //! auto-start helper with zero `ox-acp` dependency. Enabling the `server` feature adds the
-//! multi-client Unix-socket daemon server and workspace plugin pool built on [`ox_acp`].
+//! multi-client Unix-socket daemon server and workspace plugin pool built on `ox-acp`.
 
 pub mod client;
 pub mod config;

@@ -107,10 +107,8 @@ impl DaemonServer {
     pub fn bind(self) -> Result<BoundDaemonServer> {
         let (listener, socket_guard) = match bind_private_unix_listener(&self.config.socket_path)
             .with_context(|| {
-                format!(
-                    "failed to bind daemon Unix socket at {}",
-                    self.config.socket_path.display()
-                )
+                let socket_path = self.config.socket_path.display();
+                format!("failed to bind daemon Unix socket at {socket_path}")
             }) {
             Ok(bound) => bound,
             Err(err) => {
@@ -129,39 +127,11 @@ impl DaemonServer {
         })
     }
 
-    /// Binds the private Unix domain socket and serves connections until `daemon/shutdown`,
-    /// external shutdown signal, or auto-start idle timeout.
-    pub async fn run(self) -> Result<()> {
-        self.run_with_cleanup(|| async {}).await
-    }
-
-    /// Binds the private Unix domain socket, serves connections until shutdown, then drops the
-    /// listener and unlinks the socket path before running `on_shutdown` while keeping the
-    /// companion `.lock` file reserved until `on_shutdown` completes.
-    ///
-    /// Also awaits `on_shutdown` if binding the Unix socket fails so caller-owned resources shut
-    /// down cleanly.
-    pub async fn run_with_cleanup<F, Fut>(self, on_shutdown: F) -> Result<()>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
-        match self.bind() {
-            Ok(bound) => bound.run_with_cleanup(on_shutdown).await,
-            Err(err) => {
-                on_shutdown().await;
-                Err(err)
-            }
-        }
-    }
-
     async fn serve_until_shutdown(
         &self,
-        listener: &tokio::net::UnixListener,
+        listener: &UnixListener,
         client_tasks: &mut JoinSet<()>,
-        shutdown_requested: &Arc<AtomicBool>,
-        shutdown_force: &Arc<AtomicBool>,
-        extra_handler: &Arc<dyn ExtraMethodHandler>,
+        shared: &Arc<DaemonSharedState>,
     ) -> (&'static str, Option<anyhow::Error>) {
         let session_closed = self.host.session_closed_notify();
         let mut idle_deadline: Option<TokioInstant> = None;
@@ -193,8 +163,8 @@ impl DaemonServer {
             tokio::select! {
                 biased;
                 () = self.config.shutdown.cancelled() => {
-                    let reason = if shutdown_requested.load(Ordering::Acquire) {
-                        if shutdown_force.load(Ordering::Acquire) {
+                    let reason = if shared.shutdown_requested.load(Ordering::Acquire) {
+                        if shared.shutdown_force.load(Ordering::Acquire) {
                             "rpc_force"
                         } else {
                             "rpc"
@@ -219,12 +189,7 @@ impl DaemonServer {
                     };
 
                     idle_deadline = None;
-                    self.spawn_client_connection(
-                        client_tasks,
-                        stream,
-                        Arc::clone(extra_handler),
-                        Arc::clone(shutdown_requested),
-                    );
+                    self.spawn_client_connection(client_tasks, stream, Arc::clone(shared));
                 }
                 () = async {
                     if let Some(sleep) = idle_sleep {
@@ -242,12 +207,8 @@ impl DaemonServer {
         }
     }
 
-    fn build_extra_handler(
-        &self,
-        shutdown_requested: Arc<AtomicBool>,
-        shutdown_force: Arc<AtomicBool>,
-    ) -> Arc<dyn ExtraMethodHandler> {
-        Arc::new(DaemonExtraMethodHandler {
+    fn build_shared_state(&self) -> Arc<DaemonSharedState> {
+        Arc::new(DaemonSharedState {
             exe_path: self.exe_path.clone(),
             socket_path: self.config.socket_path.display().to_string(),
             config_path: self
@@ -259,8 +220,8 @@ impl DaemonServer {
             started_instant: self.started_instant,
             started_at: self.started_at,
             active_standing_hooks: Arc::clone(&self.active_standing_hooks),
-            shutdown_requested,
-            shutdown_force,
+            shutdown_requested: AtomicBool::new(false),
+            shutdown_force: AtomicBool::new(false),
         })
     }
 
@@ -268,14 +229,18 @@ impl DaemonServer {
         &self,
         client_tasks: &mut JoinSet<()>,
         stream: tokio::net::UnixStream,
-        handler: Arc<dyn ExtraMethodHandler>,
-        shutdown_requested: Arc<AtomicBool>,
+        shared: Arc<DaemonSharedState>,
     ) {
         self.connected_clients.fetch_add(1, Ordering::AcqRel);
         let host = Arc::clone(&self.host);
         let clients = Arc::clone(&self.connected_clients);
         let notify = Arc::clone(&self.activity_notify);
         let conn_shutdown = self.config.shutdown.clone();
+        let conn_triggered_shutdown = Arc::new(AtomicBool::new(false));
+        let handler: Arc<dyn ExtraMethodHandler> = Arc::new(DaemonExtraMethodHandler {
+            shared,
+            conn_triggered_shutdown: Arc::clone(&conn_triggered_shutdown),
+        });
         client_tasks.spawn(async move {
             let _guard = ConnectedClientGuard { clients, notify };
             let (read_half, write_half) = stream.into_split();
@@ -285,7 +250,7 @@ impl DaemonServer {
                     if let Err(err) = res {
                         tracing::debug!(error = %format_args!("{err:#}"), "daemon client connection ended with error");
                     }
-                    if shutdown_requested.load(Ordering::Acquire) {
+                    if conn_triggered_shutdown.load(Ordering::Acquire) {
                         conn_shutdown.cancel();
                     }
                 }
@@ -318,25 +283,16 @@ impl BoundDaemonServer {
             "ox daemon started"
         );
 
-        let shutdown_requested = Arc::new(AtomicBool::new(false));
-        let shutdown_force = Arc::new(AtomicBool::new(false));
-        let extra_handler = server
-            .build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
+        let shared = server.build_shared_state();
         let mut client_tasks = JoinSet::new();
 
         let (shutdown_reason, accept_err) = server
-            .serve_until_shutdown(
-                &listener,
-                &mut client_tasks,
-                &shutdown_requested,
-                &shutdown_force,
-                &extra_handler,
-            )
+            .serve_until_shutdown(&listener, &mut client_tasks, &shared)
             .await;
 
         drop(listener);
         socket_guard.unlink_socket();
-        let force = shutdown_force.load(Ordering::Acquire);
+        let force = shared.shutdown_force.load(Ordering::Acquire);
         tracing::info!(
             pid = std::process::id(),
             socket = %server.config.socket_path.display(),
@@ -345,7 +301,7 @@ impl BoundDaemonServer {
             uptime_secs = server.started_instant.elapsed().as_secs(),
             "ox daemon shutting down"
         );
-        server.host.shutdown_all_with_force(force).await;
+        server.host.shutdown_all(force).await;
         client_tasks.shutdown().await;
         on_shutdown().await;
         drop(socket_guard);
@@ -374,7 +330,7 @@ impl BoundDaemonServer {
 
         drop(listener);
         socket_guard.unlink_socket();
-        server.host.shutdown_all().await;
+        server.host.shutdown_all(false).await;
         on_shutdown().await;
         drop(socket_guard);
     }
@@ -393,7 +349,7 @@ impl Drop for ConnectedClientGuard {
     }
 }
 
-struct DaemonExtraMethodHandler {
+struct DaemonSharedState {
     exe_path: Option<String>,
     socket_path: String,
     config_path: Option<String>,
@@ -401,8 +357,13 @@ struct DaemonExtraMethodHandler {
     started_instant: Instant,
     started_at: Timestamp,
     active_standing_hooks: Arc<AtomicUsize>,
-    shutdown_requested: Arc<AtomicBool>,
-    shutdown_force: Arc<AtomicBool>,
+    shutdown_requested: AtomicBool,
+    shutdown_force: AtomicBool,
+}
+
+struct DaemonExtraMethodHandler {
+    shared: Arc<DaemonSharedState>,
+    conn_triggered_shutdown: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -435,15 +396,15 @@ impl DaemonExtraMethodHandler {
             let result = DaemonStatusResult {
                 pid: std::process::id(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                exe_path: self.exe_path.clone(),
-                socket_path: self.socket_path.clone(),
-                started_at: self.started_at.to_string(),
-                uptime_secs: self.started_instant.elapsed().as_secs(),
-                auto_started: self.auto_started,
+                exe_path: self.shared.exe_path.clone(),
+                socket_path: self.shared.socket_path.clone(),
+                started_at: self.shared.started_at.to_string(),
+                uptime_secs: self.shared.started_instant.elapsed().as_secs(),
+                auto_started: self.shared.auto_started,
                 attached_clients: ctx.host.attached_client_count(),
                 live_sessions: ctx.host.live_session_count(),
-                active_standing_hooks: self.active_standing_hooks.load(Ordering::Acquire),
-                config_path: self.config_path.clone(),
+                active_standing_hooks: self.shared.active_standing_hooks.load(Ordering::Acquire),
+                config_path: self.shared.config_path.clone(),
             };
             _ = ctx
                 .writer
@@ -603,9 +564,12 @@ impl DaemonExtraMethodHandler {
             }
         }
         if parsed.force {
-            self.shutdown_force.store(true, Ordering::Release);
+            self.shared.shutdown_force.store(true, Ordering::Release);
         }
-        self.shutdown_requested.store(true, Ordering::Release);
+        self.shared
+            .shutdown_requested
+            .store(true, Ordering::Release);
+        self.conn_triggered_shutdown.store(true, Ordering::Release);
         if let Some(id) = id {
             let result = DaemonShutdownResult {
                 ok: true,

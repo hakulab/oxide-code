@@ -9,7 +9,9 @@ use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
+use super::SessionCommand;
 use crate::event_bus::ClientId;
 
 /// Static descriptor for one ACP permission prompt option.
@@ -82,13 +84,21 @@ struct InFlightTaskEntry {
     cancel: CancellationToken,
 }
 
-#[derive(Default)]
 pub(super) struct InFlightCommandRegistry {
     next_id: AtomicU64,
     tasks: Mutex<HashMap<u64, InFlightTaskEntry>>,
+    cmd_tx: mpsc::WeakUnboundedSender<SessionCommand>,
 }
 
 impl InFlightCommandRegistry {
+    pub(super) fn new(cmd_tx: mpsc::WeakUnboundedSender<SessionCommand>) -> Self {
+        Self {
+            next_id: AtomicU64::new(0),
+            tasks: Mutex::new(HashMap::new()),
+            cmd_tx,
+        }
+    }
+
     pub(super) fn register(
         self: &Arc<Self>,
         client_id: ClientId,
@@ -111,28 +121,28 @@ impl InFlightCommandRegistry {
     }
 
     pub(super) fn cancel_request(&self, client_id: ClientId, target_id: &Value) -> bool {
-        let mut tasks = lock_unpoisoned(&self.tasks);
-        let matching_keys: Vec<u64> = tasks
-            .iter()
-            .filter_map(|(&key, entry)| {
-                (entry.client_id == client_id && entry.request_id.as_ref() == Some(target_id))
-                    .then_some(key)
+        let tokens: Vec<CancellationToken> = lock_unpoisoned(&self.tasks)
+            .values()
+            .filter(|entry| {
+                entry.client_id == client_id
+                    && entry.request_id.as_ref() == Some(target_id)
+                    && !entry.cancel.is_cancelled()
             })
+            .map(|entry| entry.cancel.clone())
             .collect();
-        let mut cancelled = false;
-        for key in matching_keys {
-            if let Some(entry) = tasks.remove(&key) {
-                entry.cancel.cancel();
-                cancelled = true;
-            }
+        for token in &tokens {
+            token.cancel();
         }
-        cancelled
+        !tokens.is_empty()
     }
 
     pub(super) fn cancel_all(&self) {
-        let drained: Vec<_> = lock_unpoisoned(&self.tasks).drain().collect();
-        for (_, entry) in drained {
-            entry.cancel.cancel();
+        let tokens: Vec<CancellationToken> = lock_unpoisoned(&self.tasks)
+            .values()
+            .map(|entry| entry.cancel.clone())
+            .collect();
+        for token in tokens {
+            token.cancel();
         }
     }
 
@@ -148,7 +158,13 @@ pub(super) struct InFlightCommandGuard {
 
 impl Drop for InFlightCommandGuard {
     fn drop(&mut self) {
-        lock_unpoisoned(&self.registry.tasks).remove(&self.task_id);
+        let became_empty = {
+            let mut tasks = lock_unpoisoned(&self.registry.tasks);
+            tasks.remove(&self.task_id).is_some() && tasks.is_empty()
+        };
+        if became_empty && let Some(tx) = self.registry.cmd_tx.upgrade() {
+            _ = tx.send(SessionCommand::CheckAutoClose);
+        }
     }
 }
 

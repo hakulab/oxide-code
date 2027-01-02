@@ -133,22 +133,13 @@ impl PermissionHandler for AcpPermissionHandler {
     }
 }
 
-/// Creates a paired [`AcpPermissionHandler`] and receiver for an ACP session.
-#[cfg(test)]
-pub(crate) fn permission_channel() -> (
-    Arc<AcpPermissionHandler>,
-    mpsc::UnboundedReceiver<PendingAcpPermission>,
-) {
-    permission_channel_with_router(Weak::new(), true)
-}
-
 /// Creates a paired [`AcpPermissionHandler`] and receiver wired to `capability_router` so
 /// `bash` calls routed to an unsandboxed client terminal never reuse host-sandboxed approvals.
 ///
 /// Holds a [`Weak`] reference to `capability_router` so long-lived subagent spawners or handlers
 /// never keep session [`OutboundWriter`](crate::writer::OutboundWriter) handles alive past
 /// session teardown.
-pub(crate) fn permission_channel_with_router(
+pub(crate) fn permission_channel(
     capability_router: Weak<CapabilityRouter>,
     handles_unspecified: bool,
 ) -> (
@@ -194,15 +185,13 @@ pub(crate) fn format_tool_title(name: &str, summary: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
 
     use ox_core::agent::{PermissionHandler as _, PermissionRequest};
     use ox_core::hooks::PermissionDecision;
     use serde_json::json;
 
-    use super::{
-        classify_tool_kind, format_tool_title, permission_channel, permission_channel_with_router,
-    };
+    use super::{classify_tool_kind, format_tool_title, permission_channel};
     use crate::capability_router::CapabilityRouter;
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
     use crate::server::protocol::AcpClientCapabilities;
@@ -246,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn acp_permission_handler_fails_closed_when_channel_closes() {
-        let (handler, rx) = permission_channel();
+        let (handler, rx) = permission_channel(Weak::new(), true);
         assert!(handler.handles_unspecified());
         drop(rx);
 
@@ -257,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn acp_permission_handler_lookup_cached_and_bypass_session_cache() {
-        let (handler, mut rx) = permission_channel();
+        let (handler, mut rx) = permission_channel(Weak::new(), true);
         let args = json!({ "path": ".git/hooks/pre-commit" });
         let req = PermissionRequest::new("edit", &args);
 
@@ -266,7 +255,7 @@ mod tests {
         assert_eq!(handler.lookup_cached(&req), Some(PermissionDecision::Allow));
 
         let check_task = tokio::spawn({
-            let handler = std::sync::Arc::clone(&handler);
+            let handler = Arc::clone(&handler);
             async move {
                 let args = json!({ "path": ".git/hooks/pre-commit" });
                 let req = PermissionRequest::new("edit", &args).with_bypass_session_cache(true);
@@ -290,11 +279,11 @@ mod tests {
 
     #[test]
     fn handles_unspecified_propagates_to_subagents() {
-        let (stdio_handler, _rx1) = permission_channel_with_router(std::sync::Weak::new(), true);
+        let (stdio_handler, _rx1) = permission_channel(Weak::new(), true);
         assert!(stdio_handler.handles_unspecified());
         assert!(stdio_handler.for_subagent().handles_unspecified());
 
-        let (daemon_handler, _rx2) = permission_channel_with_router(std::sync::Weak::new(), false);
+        let (daemon_handler, _rx2) = permission_channel(Weak::new(), false);
         assert!(!daemon_handler.handles_unspecified());
         assert!(!daemon_handler.for_subagent().handles_unspecified());
     }
@@ -302,7 +291,7 @@ mod tests {
     #[tokio::test]
     async fn bash_bypasses_cached_host_approval_when_client_terminal_is_active() {
         let router = Arc::new(CapabilityRouter::new("session-1".to_owned(), true));
-        let (handler, mut rx) = permission_channel_with_router(Arc::downgrade(&router), true);
+        let (handler, mut rx) = permission_channel(Arc::downgrade(&router), true);
         let subagent_handler = handler.for_subagent();
 
         let args = json!({ "command": "cargo test" });

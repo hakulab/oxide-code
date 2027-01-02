@@ -101,7 +101,7 @@ impl CapabilityRouter {
 
     /// Detaches `client_id` and invalidates any client-owned terminal IDs in the session's
     /// `ProxiedTerminalRegistry`.
-    pub fn detach_client(&self, client_id: ClientId) {
+    pub(crate) fn detach_client(&self, client_id: ClientId) {
         lock_unpoisoned(&self.clients).retain(|c| c.client_id != client_id);
         let registry = lock_unpoisoned(&self.terminal_registry)
             .as_ref()
@@ -259,10 +259,8 @@ mod tests {
         }
 
         async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-            Ok(ToolOutput::ok(format!(
-                "fallback:{}",
-                args["path"].as_str().unwrap_or("")
-            )))
+            let path = args["path"].as_str().unwrap_or("");
+            Ok(ToolOutput::ok(format!("fallback:{path}")))
         }
     }
 

@@ -109,10 +109,11 @@ impl SessionWorker {
     pub(super) async fn write_team_event(&mut self, event: &TeamEvent) -> WriteStatus {
         if let TeamEvent::TurnCost { cost_micros, .. } = event {
             self.add_cost_micros(*cost_micros);
-            self.sync_runtime_usage();
+            let context_window = self.session.agent().config().context_window;
+            self.sync_runtime_usage(context_window);
             let update = build_usage_update(
                 self.latest_context_tokens,
-                self.session.agent().config().context_window,
+                context_window,
                 self.cumulative_cost_micros,
             );
             return self.send_session_update(update).await;
@@ -135,7 +136,7 @@ impl SessionWorker {
         {
             self.add_cost_micros(turn_cost_micros);
         }
-        self.sync_runtime_usage_with_window(context_window);
+        self.sync_runtime_usage(context_window);
         let update = build_usage_update(
             self.latest_context_tokens,
             context_window,
@@ -435,7 +436,9 @@ impl SessionWorker {
         if !self.effective_session_caps().notices {
             return self.write_status();
         }
-        let key = format!("plugin.notice.{}.{}", event.plugin_name, event.params.key);
+        let plugin_name = &event.plugin_name;
+        let notice_key = &event.params.key;
+        let key = format!("plugin.notice.{plugin_name}.{notice_key}");
         let level = match event.params.severity {
             PluginNoticeSeverity::Info => "info",
             PluginNoticeSeverity::Warn => "warning",
@@ -614,7 +617,7 @@ impl SessionWorker {
         self.citation_buffer.pending.clear();
         self.citation_buffer.wrote_text = false;
         self.latest_context_tokens = 0;
-        self.sync_runtime_usage();
+        self.sync_runtime_usage(self.session.agent().config().context_window);
         self.session.agent_mut().refresh_system_prompt();
         self.write_compacted(before_messages, after_messages, summary_chars, trigger)
             .await

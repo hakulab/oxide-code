@@ -42,18 +42,13 @@ pub use client_router::{AttachMode, DetachedPermissionPolicy, SessionActivitySta
 pub use config::{
     AcpConfig, CONFIG_ID_MAX_PARALLEL_TOOL_CALLS, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL,
 };
-pub use event_bus::{
-    ClientId, DEFAULT_EVENT_RING_MAX_BYTES, DEFAULT_EVENT_RING_MAX_FRAMES, ReplayMode,
-    SessionEventBus,
-};
+pub use event_bus::{ClientId, ReplayMode};
 pub use host::{
     AttachOutcome, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, LiveSessionSummary,
     SessionFactory, SessionHost, SessionHostConfig,
 };
 pub use session_worker::encode_user_attachment_content;
-pub use writer::{
-    OutboundWriter, TrySendStatus, WriteStatus, parse_optional_params, parse_required_params,
-};
+pub use writer::{OutboundWriter, WriteStatus, parse_optional_params, parse_required_params};
 
 pub(crate) const ACP_CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 

@@ -108,7 +108,7 @@ pub(super) async fn run_daemon_foreground(
     let bound = match server.bind() {
         Ok(bound) => bound,
         Err(err) => {
-            host.shutdown_all().await;
+            host.shutdown_all(false).await;
             pooled_plugins.shutdown().await;
             return Err(err);
         }

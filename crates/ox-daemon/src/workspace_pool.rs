@@ -109,6 +109,15 @@ impl WorkspaceStandingHooks {
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
+
+    /// Reads `(active, generation)` in `load()`-before-`generation()` order to match mutators
+    /// that update `active` before bumping `generation`, preventing a 0 -> 1 -> 0 cycle from
+    /// slipping through unseen.
+    fn snapshot(&self) -> (usize, u64) {
+        let active = self.load();
+        let generation = self.generation();
+        (active, generation)
+    }
 }
 
 struct PoolEntry<V> {
@@ -142,29 +151,13 @@ impl<V> WorkspacePool<V> {
         }
     }
 
-    /// Acquires a reference-counted [`WorkspaceLease`] for `key`, initializing a new entry with
-    /// `builder` if none exists yet.
-    ///
-    /// Concurrent callers for the same `key` serialize on a per-key init lock so workspace plugins
-    /// are spawned at most once.
-    pub async fn acquire<F, Fut>(
-        &self,
-        key: WorkspacePoolKey,
-        builder: F,
-    ) -> Result<WorkspaceLease<V>>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<V>>,
-    {
-        self.acquire_with_standing_hooks(key, |_| builder()).await
-    }
-
     /// Acquires a reference-counted [`WorkspaceLease`] for `key`, passing the entry's
     /// standing-hooks liveness counter to `builder` when creating a new entry.
     ///
-    /// Entries whose standing-hooks counter is greater than zero are retained by
-    /// [`Self::drain_idle`] even after all active leases drop.
-    pub async fn acquire_with_standing_hooks<F, Fut>(
+    /// Concurrent callers for the same `key` serialize on a per-key init lock so workspace plugins
+    /// are spawned at most once. Entries whose standing-hooks counter is greater than zero are
+    /// retained by [`Self::drain_idle`] even after all active leases drop.
+    pub async fn acquire<F, Fut>(
         &self,
         key: WorkspacePoolKey,
         builder: F,
@@ -253,8 +246,8 @@ impl<V> WorkspacePool<V> {
         let mut entries = lock_unpoisoned(&self.entries);
         let mut expired_keys = Vec::new();
         for (key, entry) in entries.iter_mut() {
-            let generation = entry.standing_hooks.generation();
-            if entry.standing_hooks.load() > 0 {
+            let (active, generation) = entry.standing_hooks.snapshot();
+            if active > 0 {
                 entry.last_seen_generation = generation;
                 entry.idle_since = None;
                 continue;
@@ -330,8 +323,9 @@ impl<V> Drop for WorkspaceLease<V> {
             && Arc::ptr_eq(&entry.value, &self.value)
         {
             entry.ref_count = entry.ref_count.saturating_sub(1);
-            entry.last_seen_generation = entry.standing_hooks.generation();
-            if entry.ref_count == 0 && entry.standing_hooks.load() == 0 {
+            let (active, generation) = entry.standing_hooks.snapshot();
+            entry.last_seen_generation = generation;
+            if entry.ref_count == 0 && active == 0 {
                 entry.idle_since = Some(Instant::now());
             }
         }
@@ -391,13 +385,13 @@ mod tests {
         assert_ne!(key_a, key_hooks_v2);
 
         let lease1 = pool
-            .acquire(key_a.clone(), || async {
+            .acquire(key_a.clone(), |_| async {
                 Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
             })
             .await
             .expect("lease1");
         let lease2 = pool
-            .acquire(key_a.clone(), || async {
+            .acquire(key_a.clone(), |_| async {
                 Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
             })
             .await
@@ -407,13 +401,13 @@ mod tests {
         assert_eq!(builds.load(Ordering::Relaxed), 1);
 
         let lease_untrusted = pool
-            .acquire(key_untrusted, || async {
+            .acquire(key_untrusted, |_| async {
                 Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
             })
             .await
             .expect("lease_untrusted");
         let lease_sandbox = pool
-            .acquire(key_sandbox_v2, || async {
+            .acquire(key_sandbox_v2, |_| async {
                 Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
             })
             .await
@@ -456,7 +450,7 @@ mod tests {
             let entered = Arc::clone(&entered);
             let release = Arc::clone(&release);
             async move {
-                pool.acquire(key, move || async move {
+                pool.acquire(key, move |_| async move {
                     let id = builds.fetch_add(1, Ordering::AcqRel) + 1;
                     entered.notify_one();
                     release.notified().await;
@@ -473,7 +467,7 @@ mod tests {
             let key = key.clone();
             let builds = Arc::clone(&builds);
             async move {
-                pool.acquire(key, move || async move {
+                pool.acquire(key, move |_| async move {
                     Ok(builds.fetch_add(1, Ordering::AcqRel) + 1)
                 })
                 .await
@@ -499,7 +493,7 @@ mod tests {
         )
         .expect("retry_key");
         let err = pool
-            .acquire(retry_key.clone(), || async {
+            .acquire(retry_key.clone(), |_| async {
                 Err(anyhow!("transient init error"))
             })
             .await
@@ -508,7 +502,7 @@ mod tests {
         assert!(err.to_string().contains("transient init error"));
 
         let recovered = pool
-            .acquire(retry_key, || async { Ok(99) })
+            .acquire(retry_key, |_| async { Ok(99) })
             .await
             .expect("retry succeeds");
         assert_eq!(*recovered.get(), 99);
@@ -526,9 +520,8 @@ mod tests {
         )
         .expect("key");
 
-        // 1. Stale lease dropped after drain_all() must not decrement a newer replacement entry.
         let stale_lease = pool
-            .acquire(key.clone(), || async { Ok(1) })
+            .acquire(key.clone(), |_| async { Ok(1) })
             .await
             .expect("l1");
         let drained = pool.drain_all();
@@ -537,7 +530,7 @@ mod tests {
         assert!(pool.is_empty());
 
         let fresh_lease = pool
-            .acquire(key.clone(), || async { Ok(2) })
+            .acquire(key.clone(), |_| async { Ok(2) })
             .await
             .expect("l2");
         drop(stale_lease);
@@ -547,7 +540,6 @@ mod tests {
             "dropping stale lease must not mark fresh replacement entry idle"
         );
 
-        // 2. Non-zero max_idle retains idle entries until the TTL elapses.
         drop(fresh_lease);
         assert_eq!(pool.drain_idle(Duration::from_secs(60)).len(), 0);
         assert_eq!(pool.len(), 1);
@@ -575,7 +567,7 @@ mod tests {
         .expect("key");
 
         let lease = pool
-            .acquire_with_standing_hooks(key, |counter| async move {
+            .acquire(key, |counter| async move {
                 counter.store(1);
                 Ok(42)
             })
@@ -623,7 +615,7 @@ mod tests {
         .expect("key");
 
         let lease = pool
-            .acquire_with_standing_hooks(key, |_| async { Ok(7) })
+            .acquire(key, |_| async { Ok(7) })
             .await
             .expect("acquire");
         let standing = lease.standing_hooks();

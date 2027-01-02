@@ -273,7 +273,7 @@ async fn observer_clients_are_rejected_on_all_mutating_session_rpcs() {
     drop(owner_w);
     obs_task.await.expect("obs join").expect("obs ok");
     owner_task.await.expect("owner join").expect("owner ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -306,7 +306,7 @@ async fn client_connection_drop_detaches_client_from_host() {
 
     assert_eq!(host.connected_client_count(), 0);
     assert_eq!(host.list_live_sessions(None)[0].attached_clients, 0);
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 struct BarrierFactory {
@@ -441,7 +441,7 @@ async fn concurrent_session_resume_and_load_single_flight_share_live_worker() {
     drop(w2);
     _ = t1.await;
     _ = t2.await;
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 fn cost_session_factory(
@@ -573,7 +573,7 @@ async fn session_cost_seeded_from_store_and_accumulates_team_turn_cost() {
 
     drop(w);
     _ = conn_task.await;
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 fn lifecycle_session_factory(
@@ -684,7 +684,6 @@ async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refresh
     _ = read_test_frame(&mut ra).await;
     _ = read_test_frame(&mut rb).await;
 
-    // 1. Force genuine `Unavailable` via `PluginClient::reload()` while session A is in `auto`.
     std::fs::write(&fail_marker, "fail").expect("write fail marker");
     assert!(guard_plugin.reload().await.is_err());
     assert!(guard_plugin.is_unavailable());
@@ -698,7 +697,6 @@ async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refresh
     );
     assert_eq!(host.list_live_sessions(Some(&work_a))[0].mode, "manual");
 
-    // 2. Recover via `PluginClient::reload()` -> `Restarted` refreshes session A only.
     std::fs::remove_file(&fail_marker).expect("remove fail marker");
     guard_plugin.reload().await.expect("reload guard plugin");
     while read_test_frame(&mut ra).await["params"]["update"]["sessionUpdate"]
@@ -718,7 +716,7 @@ async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refresh
     drop(wb);
     _ = task_a.await;
     _ = task_b.await;
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 async fn spawn_mock_guard_plugin(
@@ -991,7 +989,7 @@ async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing(
 
     drop(writer);
     drop(reader);
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = host_task.await;
 }
 
@@ -1088,7 +1086,7 @@ async fn stop_hook_enqueue_prompt_with_steer_if_busy_false_runs_next_turn() {
 
     drop(writer);
     drop(reader);
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = host_task.await;
     plugin_client.shutdown().await.expect("shutdown plugin");
     plugin_server.await.expect("join plugin server");
@@ -1353,10 +1351,10 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
         Duration::from_secs(5),
         "timed out waiting for promoted hydrated session to settle idle",
         || {
-            let live = host.list_live_sessions(None);
-            live.len() == 1
-                && live[0].session_id == session_id
-                && live[0].state == crate::client_router::SessionActivityState::Idle
+            let sessions = host.list_live_sessions(None);
+            sessions.len() == 1
+                && sessions[0].session_id == session_id
+                && sessions[0].state == crate::client_router::SessionActivityState::Idle
         },
     )
     .await;
@@ -1388,7 +1386,7 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
     .await;
     assert_eq!(host.live_session_count(), 1);
 
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -1426,7 +1424,7 @@ async fn failed_attach_to_hydrated_session_preserves_auto_close() {
     )
     .await;
 
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -1479,10 +1477,10 @@ async fn hydrated_turn_completing_during_suspended_attach_stays_pinned_then_auto
         Duration::from_secs(5),
         "hydrated session must stay pinned and settle Idle while attach is in flight",
         || {
-            let live = host.list_live_sessions(None);
-            live.len() == 1
-                && live[0].session_id == session_id
-                && live[0].state == crate::client_router::SessionActivityState::Idle
+            let sessions = host.list_live_sessions(None);
+            sessions.len() == 1
+                && sessions[0].session_id == session_id
+                && sessions[0].state == crate::client_router::SessionActivityState::Idle
         },
     )
     .await;
@@ -1504,7 +1502,93 @@ async fn hydrated_turn_completing_during_suspended_attach_stays_pinned_then_auto
     )
     .await;
 
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
+}
+
+#[tokio::test]
+async fn failed_session_load_on_live_hydrated_session_preserves_auto_close() {
+    let session_id = "hydrated-failed-session-load";
+    let (_dir, _store, host, first_release) =
+        setup_hydrated_session_host(session_id, "Failed session/load").await;
+
+    // Pre-fill a capacity-1 outbound channel so `session/load` acquires `AttachPin` in
+    // `lookup_live_session_for_open` and suspends mid-replay in `attach_existing_live_session`.
+    let (outbound, out_rx, output_closed) = OutboundWriter::channel_with_capacity(1);
+    assert_eq!(
+        outbound.send_raw_line("{}".to_owned()).await,
+        crate::WriteStatus::Written
+    );
+    let (mut client_w, server_r) = tokio::io::duplex(4096);
+    let conn = super::connection::ClientConnection::new(
+        103,
+        Arc::clone(&host),
+        server_r,
+        outbound,
+        output_closed,
+        None,
+    );
+    let conn_task = tokio::spawn(conn.run());
+
+    let load_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "session/load",
+        "params": { "sessionId": session_id },
+    });
+    let mut line = serde_json::to_string(&load_req).expect("serialize load req");
+    line.push('\n');
+    client_w
+        .write_all(line.as_bytes())
+        .await
+        .expect("write load req");
+    drop(client_w);
+
+    // Wait until `lookup_live_session_for_open` and `attach_client` hold `attach_pin`.
+    wait_until_host(
+        Duration::from_secs(2),
+        "session/load should acquire attach_pin before suspending on replay",
+        || {
+            lock_unpoisoned(&host.state)
+                .sessions
+                .get(session_id)
+                .is_some_and(|hosted| Arc::strong_count(&hosted.attach_pin) > 1)
+        },
+    )
+    .await;
+
+    // Complete the hydrated turn while `session/load` is suspended. The worker must settle Idle
+    // without auto-closing while pinned.
+    first_release.notify_one();
+    wait_until_host(
+        Duration::from_secs(5),
+        "hydrated session must stay pinned and settle Idle while session/load is in flight",
+        || {
+            let sessions = host.list_live_sessions(None);
+            sessions.len() == 1
+                && sessions[0].session_id == session_id
+                && sessions[0].state == crate::client_router::SessionActivityState::Idle
+        },
+    )
+    .await;
+    assert_eq!(host.live_session_count(), 1);
+
+    // Dropping `out_rx` fails replay inside `attach_existing_live_session`. Dropping `AttachPin`
+    // must wake the idle worker via `CheckAutoClose` so the session auto-closes cleanly.
+    drop(out_rx);
+    tokio::time::timeout(Duration::from_secs(5), conn_task)
+        .await
+        .expect("connection should exit after failed session/load")
+        .expect("conn join")
+        .expect("conn ok");
+
+    wait_until_host(
+        Duration::from_secs(5),
+        "hydrated session must auto-close once failed session/load drops its pin",
+        || host.live_session_count() == 0,
+    )
+    .await;
+
+    host.shutdown_all(false).await;
 }
 
 async fn setup_hydrated_session_host(
@@ -1767,7 +1851,7 @@ async fn enqueue_prompt_in_flight_hydration_counts_as_live_and_bails_cleanly_on_
     entered_wait.await;
     assert_eq!(host.live_session_count(), 1);
 
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     release.notify_one();
 
     let delivery = enqueue_task.await.expect("join enqueue");
@@ -2057,7 +2141,7 @@ async fn session_shutdown_runs_when_lease_acquisition_fails() {
 
     drop(writer);
     conn_task.await.expect("join").expect("ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -2153,7 +2237,7 @@ async fn late_attaching_notices_client_receives_notice_updates() {
 
     drop(w1);
     conn1.await.expect("join").expect("ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -2252,7 +2336,7 @@ async fn session_close_if_last_client_detaches_multi_client_and_closes_when_last
     drop(c2_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
     c2_task.await.expect("c2 join").expect("c2 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -2323,7 +2407,7 @@ async fn session_close_without_if_last_client_closes_unconditionally() {
     drop(c2_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
     c2_task.await.expect("c2 join").expect("c2 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -2433,7 +2517,7 @@ async fn session_inject_context_persists_replays_and_feeds_next_prompt() {
 
     drop(c1_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 fn scripted_wire_host(
@@ -2601,7 +2685,7 @@ async fn session_inject_context_rejects_while_turn_is_running() {
 
     drop(c1_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -2667,7 +2751,7 @@ async fn invoke_plugin_command_forwards_render_context_privately_for_interactive
     drop(obs_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
     obs_task.await.expect("obs join").expect("obs ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = plugin.shutdown().await;
 }
 
@@ -2696,15 +2780,34 @@ async fn invoke_plugin_command_handles_validation_errors_manifest_refresh_and_ob
 
     assert_invoke_plugin_validation_and_error(&mut c1_w, &mut c1_r, &session_id).await;
 
-    // Manifest refresh triggers RefreshPluginManifest and broadcasts available_commands_update.
-    let refresh =
-        invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "refresh", &Value::Null).await;
-    assert!(refresh.manifest_refreshed);
+    // Manifest refresh triggers RefreshPluginManifest and broadcasts available_commands_update
+    // before the RPC response is sent.
+    write_test_rpc(
+        &mut c1_w,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            "params": {
+                "sessionId": session_id,
+                "plugin": "ox-plugin-stats",
+                "command": "stats",
+                "args": "refresh",
+                "render": Value::Null,
+            }
+        }),
+    )
+    .await;
     let update = read_test_frame(&mut c1_r).await;
     assert_eq!(
         update["params"]["update"]["sessionUpdate"],
         "available_commands_update"
     );
+    let refresh_resp = read_test_frame(&mut c1_r).await;
+    assert_eq!(refresh_resp["id"], 2);
+    let refresh: SessionInvokePluginCommandResult =
+        serde_json::from_value(refresh_resp["result"].clone()).expect("decode refresh result");
+    assert!(refresh.manifest_refreshed);
     assert_eq!(refreshed_count.load(Ordering::Acquire), 1);
 
     // Observer `$/cancel_request` cancels its own in-flight plugin command.
@@ -2751,7 +2854,7 @@ async fn invoke_plugin_command_handles_validation_errors_manifest_refresh_and_ob
     drop(obs_w);
     c1_task.await.expect("c1 join").expect("c1 ok");
     obs_task.await.expect("obs join").expect("obs ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = plugin.shutdown().await;
 }
 
@@ -3322,7 +3425,7 @@ async fn daemon_idle_root_session_wakes_on_mailbox_notification_and_persists_tur
     drop(writer);
     drop(reader);
     host_task.await.expect("join host task").expect("host ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -3494,7 +3597,7 @@ async fn live_session_resume_and_post_refresh_snapshot_attach_emit_latest_comman
     t1.await.expect("join t1").expect("t1 ok");
     t2.await.expect("join t2").expect("t2 ok");
     t3.await.expect("join t3").expect("t3 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
     _ = plugin.shutdown().await;
 }
 
@@ -3592,7 +3695,7 @@ async fn session_fork_respects_non_head_fork_point() {
 
     drop(client_w);
     task.await.expect("join").expect("serve ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -3662,7 +3765,7 @@ async fn hosted_session_untrusted_tracks_effective_agent_trust() {
     drop(c2_w);
     t1.await.expect("join c1").expect("c1 ok");
     t2.await.expect("join c2").expect("c2 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 #[tokio::test]
@@ -3737,7 +3840,7 @@ async fn live_session_resume_rejects_mismatched_cwd_and_allows_omitted_cwd() {
     drop(c2_w);
     t1.await.expect("join c1").expect("c1 ok");
     t2.await.expect("join c2").expect("c2 ok");
-    host.shutdown_all().await;
+    host.shutdown_all(false).await;
 }
 
 fn mailbox_team_factory(

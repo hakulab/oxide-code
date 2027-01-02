@@ -27,7 +27,7 @@ pub enum WriteStatus {
 /// Non-blocking result of attempting to enqueue a serialized JSON-RPC line onto an
 /// [`OutboundWriter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrySendStatus {
+pub(crate) enum TrySendStatus {
     /// Frame was accepted without blocking.
     Sent,
     /// Outbound queue is full (slow client).
@@ -73,7 +73,7 @@ impl OutboundWriter {
     }
 
     /// Attempts to enqueue a pre-serialized JSON line without blocking.
-    pub fn try_send_line(&self, line: String) -> TrySendStatus {
+    pub(crate) fn try_send_line(&self, line: String) -> TrySendStatus {
         if self.is_closed() {
             return TrySendStatus::Closed;
         }
