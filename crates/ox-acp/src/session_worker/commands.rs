@@ -17,7 +17,10 @@ use ox_core::doctor::{
     DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed, format_doctor_report_markdown,
 };
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::{PluginClient, PluginCommandOutputMode, PromptSectionsParams};
+use ox_core::plugin::{
+    PluginClient, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
+    PromptSectionsParams,
+};
 use ox_core::prompt::PromptSection;
 use ox_core::session::{
     ConflictPolicy, FileRestoreOutcome, FileRestoreReport, RewindTarget, SessionError,
@@ -472,13 +475,7 @@ impl SessionWorker {
         command_name: &str,
         args: &str,
     ) -> bool {
-        let Some(client) = self
-            .session
-            .agent()
-            .plugins()
-            .and_then(|plugins| plugins.get(plugin_name))
-            .cloned()
-        else {
+        let Some(prepared) = self.prepare_plugin_command(plugin_name, None) else {
             let msg = format!("Plugin `{plugin_name}` is not available.");
             return self
                 .finish_command_reply(&queued.reply_to, queued.id, &msg)
@@ -486,9 +483,6 @@ impl SessionWorker {
                 == WriteStatus::Closed;
         };
 
-        let snapshot = self.session_context_snapshot();
-        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot, None);
-        let trusted = self.session.agent().trusted();
         let result = match self
             .await_idle_command_future(
                 queued.client_id,
@@ -496,7 +490,12 @@ impl SessionWorker {
                 &queued.reply_to,
                 None,
                 json!({ "stopReason": "cancelled" }),
-                client.invoke_command(command_name, args, &ctx, trusted),
+                prepared.client.invoke_command(
+                    command_name,
+                    args,
+                    &prepared.context,
+                    prepared.trusted,
+                ),
             )
             .await
         {
@@ -506,12 +505,11 @@ impl SessionWorker {
         match result {
             Ok(output) => {
                 if output.manifest.is_some() {
-                    let prompt_params = PromptSectionsParams {
-                        cwd: Some(self.session.agent().workdir().to_path_buf()),
-                        trusted,
-                    };
-                    let refreshed_sections =
-                        fetch_refreshed_prompt_sections(&client, plugin_name, &prompt_params).await;
+                    let prompt_params = prepared.prompt_params();
+                    let refreshed_sections = prepared
+                        .client
+                        .refresh_dynamic_prompt_sections(&prompt_params)
+                        .await;
                     if self
                         .apply_plugin_manifest_refresh(plugin_name, refreshed_sections)
                         .await
@@ -551,25 +549,11 @@ impl SessionWorker {
         command_name: String,
         args: String,
     ) -> WriteStatus {
-        let Some(client) = self
-            .session
-            .agent()
-            .plugins()
-            .and_then(|plugins| plugins.get(&plugin_name))
-            .cloned()
-        else {
+        let Some(prepared) = self.prepare_plugin_command(&plugin_name, None) else {
             let msg = format!("Plugin `{plugin_name}` is not available.");
             return self
                 .finish_command_reply(&queued.reply_to, queued.id, &msg)
                 .await;
-        };
-
-        let snapshot = self.session_context_snapshot();
-        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot, None);
-        let trusted = self.session.agent().trusted();
-        let prompt_params = PromptSectionsParams {
-            cwd: Some(self.session.agent().workdir().to_path_buf()),
-            trusted,
         };
         let event_bus = Arc::clone(&self.event_bus);
         let session_id = self.session_id.clone();
@@ -582,59 +566,48 @@ impl SessionWorker {
         );
         tokio::spawn(async move {
             let _guard = guard;
-            let result = tokio::select! {
-                biased;
-
-                () = task_cancel.cancelled() => {
+            match run_spawned_plugin_command(
+                prepared,
+                plugin_name,
+                command_name,
+                args,
+                &cmd_tx,
+                &task_cancel,
+            )
+            .await
+            {
+                SpawnedPluginOutcome::Cancelled => {
                     if let Some(id) = queued.id {
-                        _ = send_cancelled_result_with_writer(&queued.reply_to, &session_id, id).await;
-                    }
-                    return;
-                }
-
-                result = client.invoke_command(&command_name, &args, &ctx, trusted) => result,
-            };
-            match result {
-                Ok(output) => {
-                    if output.manifest.is_some() {
-                        let refreshed_prompt_sections =
-                            fetch_refreshed_prompt_sections(&client, &plugin_name, &prompt_params)
-                                .await;
-                        if let Some(tx) = cmd_tx.upgrade() {
-                            _ = tx.send(SessionCommand::RefreshPluginManifest {
-                                plugin_name: plugin_name.clone(),
-                                refreshed_prompt_sections,
-                            });
-                        }
-                    }
-                    match output.mode {
-                        PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                            _ = finish_command_reply_with_bus(
-                                &event_bus,
-                                &queued.reply_to,
-                                &session_id,
-                                queued.id,
-                                &output.content,
-                            )
+                        _ = send_cancelled_result_with_writer(&queued.reply_to, &session_id, id)
                             .await;
-                        }
-
-                        PluginCommandOutputMode::Prompt => {
-                            enqueue_plugin_prompt_result(
-                                queued,
-                                output.content,
-                                &session_id,
-                                &cmd_tx,
-                                &task_cancel,
-                            )
-                            .await;
-                        }
                     }
                 }
 
-                Err(err) => {
-                    let msg =
-                        format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
+                SpawnedPluginOutcome::Ok(output) => match output.mode {
+                    PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
+                        _ = finish_command_reply_with_bus(
+                            &event_bus,
+                            &queued.reply_to,
+                            &session_id,
+                            queued.id,
+                            &output.content,
+                        )
+                        .await;
+                    }
+
+                    PluginCommandOutputMode::Prompt => {
+                        enqueue_plugin_prompt_result(
+                            queued,
+                            output.content,
+                            &session_id,
+                            &cmd_tx,
+                            &task_cancel,
+                        )
+                        .await;
+                    }
+                },
+
+                SpawnedPluginOutcome::Err(msg) => {
                     _ = finish_command_reply_with_bus(
                         &event_bus,
                         &queued.reply_to,
@@ -647,6 +620,28 @@ impl SessionWorker {
             }
         });
         self.write_status()
+    }
+
+    fn prepare_plugin_command(
+        &self,
+        plugin_name: &str,
+        render: Option<Value>,
+    ) -> Option<PreparedPluginCommand> {
+        let client = self
+            .session
+            .agent()
+            .plugins()
+            .and_then(|plugins| plugins.get(plugin_name))
+            .cloned()?;
+        let snapshot = self.session_context_snapshot();
+        let context =
+            build_plugin_command_context(&self.session, &self.session_id, snapshot, render);
+        let trusted = self.session.agent().trusted();
+        Some(PreparedPluginCommand {
+            client,
+            context,
+            trusted,
+        })
     }
 
     pub(super) async fn run_compact(
@@ -1009,13 +1004,7 @@ impl SessionWorker {
             args,
             render,
         } = req;
-        let Some(client) = self
-            .session
-            .agent()
-            .plugins()
-            .and_then(|plugins| plugins.get(&plugin))
-            .cloned()
-        else {
+        let Some(prepared) = self.prepare_plugin_command(&plugin, render) else {
             return self
                 .send_error_to(
                     &reply_to,
@@ -1023,14 +1012,6 @@ impl SessionWorker {
                     RpcError::invalid_params(format!("plugin `{plugin}` is not available")),
                 )
                 .await;
-        };
-
-        let snapshot = self.session_context_snapshot();
-        let ctx = build_plugin_command_context(&self.session, &self.session_id, snapshot, render);
-        let trusted = self.session.agent().trusted();
-        let prompt_params = PromptSectionsParams {
-            cwd: Some(self.session.agent().workdir().to_path_buf()),
-            trusted,
         };
         let session_id = self.session_id.clone();
         let cmd_tx = self.cmd_tx.clone();
@@ -1040,10 +1021,10 @@ impl SessionWorker {
             .register(client_id, id.clone(), task_cancel.clone());
         tokio::spawn(async move {
             let _guard = guard;
-            let result = tokio::select! {
-                biased;
-
-                () = task_cancel.cancelled() => {
+            match run_spawned_plugin_command(prepared, plugin, command, args, &cmd_tx, &task_cancel)
+                .await
+            {
+                SpawnedPluginOutcome::Cancelled => {
                     if let Some(id) = id {
                         _ = reply_to
                             .send_error(
@@ -1052,39 +1033,23 @@ impl SessionWorker {
                             )
                             .await;
                     }
-                    return;
                 }
 
-                result = client.invoke_command(&command, &args, &ctx, trusted) => result,
-            };
-            match result {
-                Ok(output) => {
-                    let manifest_refreshed = output.manifest.is_some();
-                    if manifest_refreshed {
-                        let refreshed_prompt_sections =
-                            fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await;
-                        if let Some(tx) = cmd_tx.upgrade() {
-                            _ = tx.send(SessionCommand::RefreshPluginManifest {
-                                plugin_name: plugin,
-                                refreshed_prompt_sections,
-                            });
-                        }
-                    }
+                SpawnedPluginOutcome::Ok(output) => {
                     if let Some(id) = id {
                         let payload = serde_json::to_value(SessionInvokePluginCommandResult {
                             mode: output.mode,
                             content: output.content,
                             description: output.description,
                             view: output.view,
-                            manifest_refreshed,
+                            manifest_refreshed: output.manifest.is_some(),
                         })
                         .expect("serialize invoke plugin command result");
                         _ = send_result_with_writer(&reply_to, &session_id, id, payload).await;
                     }
                 }
 
-                Err(err) => {
-                    let msg = format!("Plugin command `/{plugin}:{command}` failed: {err}");
+                SpawnedPluginOutcome::Err(msg) => {
                     _ = reply_to.send_error(id, crate::internal_error(msg)).await;
                 }
             }
@@ -1224,6 +1189,91 @@ impl SessionWorker {
     }
 }
 
+enum ParsedPromptAction {
+    Immediate {
+        client_id: ClientId,
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        action: HeadlessCommandAction,
+    },
+    Plugin {
+        queued: QueuedPrompt,
+        plugin_name: String,
+        command_name: String,
+        args: String,
+    },
+}
+
+enum IdleFutureOutcome<T> {
+    Completed(T),
+    Interrupted { should_exit: bool },
+}
+
+struct PreparedPluginCommand {
+    client: Arc<PluginClient>,
+    context: PluginCommandContext,
+    trusted: Option<bool>,
+}
+
+impl PreparedPluginCommand {
+    fn prompt_params(&self) -> PromptSectionsParams {
+        PromptSectionsParams {
+            cwd: self.context.cwd.clone(),
+            trusted: self.trusted,
+        }
+    }
+}
+
+enum SpawnedPluginOutcome {
+    Cancelled,
+    Ok(Box<PluginCommandOutput>),
+    Err(String),
+}
+
+async fn run_spawned_plugin_command(
+    prepared: PreparedPluginCommand,
+    plugin: String,
+    command: String,
+    args: String,
+    cmd_tx: &mpsc::WeakUnboundedSender<SessionCommand>,
+    task_cancel: &CancellationToken,
+) -> SpawnedPluginOutcome {
+    let result = tokio::select! {
+        biased;
+
+        () = task_cancel.cancelled() => return SpawnedPluginOutcome::Cancelled,
+
+        result = prepared.client.invoke_command(
+            &command,
+            &args,
+            &prepared.context,
+            prepared.trusted,
+        ) => result,
+    };
+    match result {
+        Ok(output) => {
+            if output.manifest.is_some() {
+                let prompt_params = prepared.prompt_params();
+                let refreshed_prompt_sections = prepared
+                    .client
+                    .refresh_dynamic_prompt_sections(&prompt_params)
+                    .await;
+                if let Some(tx) = cmd_tx.upgrade() {
+                    _ = tx.send(SessionCommand::RefreshPluginManifest {
+                        plugin_name: plugin,
+                        refreshed_prompt_sections,
+                    });
+                }
+            }
+            SpawnedPluginOutcome::Ok(Box::new(output))
+        }
+
+        Err(err) => SpawnedPluginOutcome::Err(format!(
+            "Plugin command `/{plugin}:{command}` failed: {err}"
+        )),
+    }
+}
+
 async fn enqueue_plugin_prompt_result(
     mut queued: QueuedPrompt,
     content: String,
@@ -1258,51 +1308,6 @@ async fn enqueue_plugin_prompt_result(
     if let Some(Some(id)) = unsent {
         _ = send_cancelled_result_with_writer(&reply_to, session_id, id).await;
     }
-}
-
-async fn fetch_refreshed_prompt_sections(
-    client: &PluginClient,
-    plugin: &str,
-    prompt_params: &PromptSectionsParams,
-) -> Option<Vec<PromptSection>> {
-    if !client
-        .negotiated_protocol()
-        .capabilities
-        .dynamic_prompt_sections
-    {
-        return None;
-    }
-    match client.prompt_sections(prompt_params).await {
-        Ok(sections) => Some(sections),
-        Err(err) => {
-            tracing::warn!(
-                plugin = %plugin,
-                error = %err,
-                "failed to refresh dynamic plugin prompt sections"
-            );
-            None
-        }
-    }
-}
-
-enum ParsedPromptAction {
-    Immediate {
-        client_id: ClientId,
-        id: Option<Value>,
-        reply_to: OutboundWriter,
-        action: HeadlessCommandAction,
-    },
-    Plugin {
-        queued: QueuedPrompt,
-        plugin_name: String,
-        command_name: String,
-        args: String,
-    },
-}
-
-enum IdleFutureOutcome<T> {
-    Completed(T),
-    Interrupted { should_exit: bool },
 }
 
 async fn send_cancelled_result_with_writer(

@@ -679,6 +679,89 @@ async fn prompt_sections_falls_back_on_method_not_found_and_propagates_other_rpc
 }
 
 #[tokio::test]
+async fn refresh_dynamic_prompt_sections_returns_sections_when_enabled() {
+    let mut manifest = test_manifest("dyn-refresh");
+    manifest.capabilities.dynamic_prompt_sections = true;
+    let client = ScriptedPlugin::new(manifest)
+        .on_request("prompt/sections", |params| {
+            if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo")
+                && params.get("trusted").and_then(Value::as_bool) == Some(true)
+            {
+                ScriptedReply::Result(json!({
+                    "sections": [{ "name": "plugin_dynamic", "content": "Refreshed body." }],
+                }))
+            } else {
+                ScriptedReply::Error(RpcError::invalid_params("missing cwd or trusted"))
+            }
+        })
+        .connect()
+        .await
+        .unwrap();
+    let params = PromptSectionsParams {
+        cwd: Some(PathBuf::from("/workspace/demo")),
+        trusted: Some(true),
+    };
+
+    let sections = client.refresh_dynamic_prompt_sections(&params).await;
+
+    assert_eq!(
+        sections,
+        Some(vec![PromptSection::new(
+            "plugin_dynamic",
+            "Refreshed body.",
+        )])
+    );
+}
+
+#[tokio::test]
+async fn refresh_dynamic_prompt_sections_skips_rpc_when_capability_disabled() {
+    let rpc_count = Arc::new(AtomicU64::new(0));
+    let rpc_count_ref = Arc::clone(&rpc_count);
+    let mut manifest = test_manifest("static-refresh");
+    manifest.capabilities.dynamic_prompt_sections = false;
+    let client = ScriptedPlugin::new(manifest)
+        .on_request("prompt/sections", move |_| {
+            rpc_count_ref.fetch_add(1, Ordering::Relaxed);
+            ScriptedReply::Result(json!({
+                "sections": [{ "name": "unexpected", "content": "should not be called" }],
+            }))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let sections = client
+        .refresh_dynamic_prompt_sections(&PromptSectionsParams::default())
+        .await;
+
+    assert_eq!(sections, None);
+    assert_eq!(rpc_count.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn refresh_dynamic_prompt_sections_returns_none_on_rpc_error() {
+    let rpc_count = Arc::new(AtomicU64::new(0));
+    let rpc_count_ref = Arc::clone(&rpc_count);
+    let mut manifest = test_manifest("err-refresh");
+    manifest.capabilities.dynamic_prompt_sections = true;
+    let client = ScriptedPlugin::new(manifest)
+        .on_request("prompt/sections", move |_| {
+            rpc_count_ref.fetch_add(1, Ordering::Relaxed);
+            ScriptedReply::Error(RpcError::new(-32603, "internal error"))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let sections = client
+        .refresh_dynamic_prompt_sections(&PromptSectionsParams::default())
+        .await;
+
+    assert_eq!(sections, None);
+    assert_eq!(rpc_count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn compaction_rpc_and_find_compactor() {
     let mut compactor_manifest = test_manifest("compactor");
     compactor_manifest.compaction = true;

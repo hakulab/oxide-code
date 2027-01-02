@@ -4,9 +4,8 @@ use ox_core::client::format_auth_login_summary;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    PluginClient, PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
+    PluginCommandOutputMode, PluginError, PromptSectionsParams, RPC_METHOD_NOT_FOUND,
 };
-use ox_core::prompt::PromptSection;
 use ratatui::backend::Backend;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -132,7 +131,7 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
             .await;
         let refreshed_prompt_sections = match &result {
             Ok(output) if output.manifest.is_some() => {
-                fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await
+                client.refresh_dynamic_prompt_sections(&prompt_params).await
             }
             _ => None,
         };
@@ -622,7 +621,7 @@ pub(in crate::runner) fn spawn_service_restart<B, H>(
         let outcome = match client.restart_service(&service).await {
             Ok(_) => {
                 let refreshed_sections =
-                    fetch_refreshed_prompt_sections(&client, &plugin, &prompt_params).await;
+                    client.refresh_dynamic_prompt_sections(&prompt_params).await;
                 ServiceRestartOutcome::Completed(Ok(refreshed_sections))
             }
             Err(PluginError::Rpc {
@@ -637,31 +636,6 @@ pub(in crate::runner) fn spawn_service_restart<B, H>(
             outcome,
         }));
     });
-}
-
-async fn fetch_refreshed_prompt_sections(
-    client: &PluginClient,
-    plugin: &str,
-    prompt_params: &PromptSectionsParams,
-) -> Option<Vec<PromptSection>> {
-    if !client
-        .negotiated_protocol()
-        .capabilities
-        .dynamic_prompt_sections
-    {
-        return None;
-    }
-    match client.prompt_sections(prompt_params).await {
-        Ok(sections) => Some(sections),
-        Err(err) => {
-            tracing::warn!(
-                plugin = %plugin,
-                error = %err,
-                "failed to refresh dynamic plugin prompt sections"
-            );
-            None
-        }
-    }
 }
 
 pub(in crate::runner) fn apply_service_restart_outcome<B, H>(

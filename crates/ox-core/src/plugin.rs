@@ -574,6 +574,36 @@ impl PluginClient {
         }
     }
 
+    /// Queries refreshed dynamic prompt sections after a manifest update or service restart.
+    ///
+    /// Returns `None` when the plugin does not advertise `dynamic_prompt_sections` (so callers
+    /// fall back to the static manifest sections) or when `prompt/sections` fails (logging a
+    /// warning so callers retain their previously cached sections).
+    pub async fn refresh_dynamic_prompt_sections(
+        &self,
+        params: &PromptSectionsParams,
+    ) -> Option<Vec<PromptSection>> {
+        if !self
+            .negotiated_protocol()
+            .capabilities
+            .dynamic_prompt_sections
+        {
+            return None;
+        }
+        match self.prompt_sections(params).await {
+            Ok(sections) => Some(sections),
+            Err(err) => {
+                let plugin = self.name();
+                tracing::warn!(
+                    plugin = %plugin,
+                    error = %err,
+                    "failed to refresh dynamic plugin prompt sections"
+                );
+                None
+            }
+        }
+    }
+
     /// Converts an attachment into one or more [`ContentBlock`]s via `attachment/convert`.
     pub async fn convert_attachment(
         &self,
