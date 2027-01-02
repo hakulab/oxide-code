@@ -5,7 +5,6 @@
 //! `{ "summary": ... }`.
 
 mod prompt;
-mod protocol;
 mod server;
 mod transcript;
 

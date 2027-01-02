@@ -65,11 +65,6 @@ pub(crate) fn resolve_report_dir(config_report_dir: Option<&Path>) -> Option<Pat
     xdg::resolve_state_path(config_report_dir, Some(OX_STATS_REPORT_DIR_ENV), "reports")
 }
 
-/// Returns the default directory for generated reports (`$XDG_STATE_HOME/ox/reports`).
-pub fn default_report_dir() -> Option<PathBuf> {
-    xdg::state_home().map(|dir| dir.join("ox").join("reports"))
-}
-
 pub(crate) fn report_filename(range: StatsRange, format: ReportFormat, now_ms: i64) -> String {
     let stamp = format_filename_timestamp(now_ms);
     let slug = range.filename_slug();

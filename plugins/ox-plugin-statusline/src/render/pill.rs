@@ -343,7 +343,7 @@ mod tests {
     use unicode_width::UnicodeWidthStr as _;
 
     use super::super::tests::{assert_no_pua_chrome, sample_input, slice_display_cols, strip_ansi};
-    use super::super::{render_statusline_line, render_statusline_output};
+    use super::super::{RenderEnv, render_statusline_line, render_statusline_output};
     use crate::color::{Effects, parse_ansi_spans, rgb};
     use crate::config::{StatusLineConfig, StatusSegment};
     use crate::protocol::{HitRegionAction, ThemeStyle};
@@ -516,7 +516,8 @@ mod tests {
         for effort in [None, Some("   ")] {
             let mut input = sample_input();
             input.reasoning_effort = effort.map(str::to_owned);
-            let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+            let out =
+                render_statusline_output(&cfg, &input, &BTreeMap::new(), RenderEnv::default());
             assert_eq!(strip_ansi(&out.lines[0]), " Test Model ");
             assert_eq!(out.regions.len(), 1);
             assert_eq!(
@@ -577,7 +578,8 @@ mod tests {
                 input.theme.border = Some(ThemeStyle::default());
             }
 
-            let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+            let out =
+                render_statusline_output(&cfg, &input, &BTreeMap::new(), RenderEnv::default());
             let plain = strip_ansi(&out.lines[0]);
             assert_eq!(plain, expected_plain, "case `{label}`");
             if !nerd || ascii {
@@ -622,7 +624,8 @@ mod tests {
         let mut narrow = sample_input();
         narrow.reasoning_effort = Some("high".to_owned());
         narrow.width = 14;
-        let out_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let out_narrow =
+            render_statusline_output(&cfg, &narrow, &BTreeMap::new(), RenderEnv::default());
         assert_eq!(strip_ansi(&out_narrow.lines[0]), " Test Model ");
         assert_eq!(out_narrow.regions.len(), 1);
         assert_eq!(
@@ -633,7 +636,8 @@ mod tests {
         );
 
         narrow.width = 8;
-        let out_truncated = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let out_truncated =
+            render_statusline_output(&cfg, &narrow, &BTreeMap::new(), RenderEnv::default());
         assert_eq!(strip_ansi(&out_truncated.lines[0]), " Test … ");
         assert_eq!(out_truncated.regions.len(), 1);
     }

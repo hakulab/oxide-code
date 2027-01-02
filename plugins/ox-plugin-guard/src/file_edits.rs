@@ -11,9 +11,6 @@ use crate::config::{FileEditsConfig, PolicyDecision, matches_session_mode};
 
 const FILE_EDIT_TOOLS: &[&str] = &["edit", "write"];
 
-/// Deterministic decision returned by [`CompiledFileEdits::evaluate`].
-pub type FileEditsDecision = PolicyDecision;
-
 /// Validated, ready-to-evaluate `[file_edits]` policy.
 #[derive(Debug, Clone)]
 pub struct CompiledFileEdits {
@@ -64,7 +61,7 @@ impl CompiledFileEdits {
         session_mode: Option<SessionMode>,
         cwd: Option<&str>,
         tool_input: Option<&Value>,
-    ) -> Option<FileEditsDecision> {
+    ) -> Option<PolicyDecision> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         self.evaluate_with_home(tool_name, session_mode, cwd, tool_input, home.as_deref())
     }
@@ -78,7 +75,7 @@ impl CompiledFileEdits {
         cwd: Option<&str>,
         tool_input: Option<&Value>,
         home: Option<&Path>,
-    ) -> Option<FileEditsDecision> {
+    ) -> Option<PolicyDecision> {
         self.evaluate_inner(
             tool_name,
             session_mode,
@@ -97,7 +94,7 @@ impl CompiledFileEdits {
         tool_input: Option<&Value>,
         home: Option<&Path>,
         protected_case_insensitive: bool,
-    ) -> Option<FileEditsDecision> {
+    ) -> Option<PolicyDecision> {
         let tool = tool_name?;
         if !FILE_EDIT_TOOLS.contains(&tool) {
             return None;
@@ -126,7 +123,7 @@ impl CompiledFileEdits {
                 canonical_home.as_deref(),
                 protected_case_insensitive,
             ) {
-                return Some(FileEditsDecision::Deny {
+                return Some(PolicyDecision::Deny {
                     reason: format!("path matches [file_edits] deny_paths pattern `{pattern}`"),
                 });
             }
@@ -140,7 +137,7 @@ impl CompiledFileEdits {
                 canonical_home.as_deref(),
                 protected_case_insensitive,
             ) {
-                return Some(FileEditsDecision::Ask {
+                return Some(PolicyDecision::Ask {
                     reason: format!("path matches [file_edits] ask_paths pattern `{pattern}`"),
                 });
             }
@@ -154,7 +151,7 @@ impl CompiledFileEdits {
                 canonical_home.as_deref(),
                 false,
             ) {
-                return Some(FileEditsDecision::Allow {
+                return Some(PolicyDecision::Allow {
                     reason: format!("path matches [file_edits] allow_paths pattern `{pattern}`"),
                 });
             }
@@ -163,7 +160,7 @@ impl CompiledFileEdits {
         for pattern in &self.overlay_allow_paths {
             if overlay_pattern_matches(pattern, &target, &canonical_cwd, canonical_home.as_deref())
             {
-                return Some(FileEditsDecision::Allow {
+                return Some(PolicyDecision::Allow {
                     reason: format!("path matches [file_edits] allow_paths pattern `{pattern}`"),
                 });
             }
@@ -354,8 +351,8 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{CompiledFileEdits, FileEditsDecision};
-    use crate::config::FileEditsConfig;
+    use super::CompiledFileEdits;
+    use crate::config::{FileEditsConfig, PolicyDecision};
 
     #[test]
     fn allows_in_workspace_edit_and_write_and_falls_through_outside() {
@@ -390,7 +387,7 @@ mod tests {
                 None,
             );
             assert!(
-                matches!(decision, Some(FileEditsDecision::Allow { .. })),
+                matches!(decision, Some(PolicyDecision::Allow { .. })),
                 "case `{label}` expected Allow, got {decision:?}"
             );
         }
@@ -502,7 +499,7 @@ mod tests {
                 Some(&home),
             );
             assert!(
-                matches!(decision, Some(FileEditsDecision::Deny { .. })),
+                matches!(decision, Some(PolicyDecision::Deny { .. })),
                 "case `{label}` expected Deny, got {decision:?}"
             );
             let hook_result = decision.expect("decision").into_hook_result();
@@ -530,7 +527,7 @@ mod tests {
                 Some(&home),
             );
             assert!(
-                matches!(decision, Some(FileEditsDecision::Ask { .. })),
+                matches!(decision, Some(PolicyDecision::Ask { .. })),
                 "case `{label}` expected Ask, got {decision:?}"
             );
         }
@@ -543,7 +540,7 @@ mod tests {
             Some(&home),
         );
         assert!(
-            matches!(external_allowed, Some(FileEditsDecision::Allow { .. })),
+            matches!(external_allowed, Some(PolicyDecision::Allow { .. })),
             "wildcard allow should permit non-denied external path"
         );
     }
@@ -579,7 +576,7 @@ mod tests {
                 true,
             );
             assert!(
-                matches!(decision, Some(FileEditsDecision::Ask { .. })),
+                matches!(decision, Some(PolicyDecision::Ask { .. })),
                 "case `{label}` expected Ask, got {decision:?}"
             );
         }
@@ -593,7 +590,7 @@ mod tests {
             true,
         );
         assert!(
-            matches!(denied, Some(FileEditsDecision::Deny { .. })),
+            matches!(denied, Some(PolicyDecision::Deny { .. })),
             "lowercase literal deny dir expected Deny, got {denied:?}"
         );
     }
@@ -621,7 +618,7 @@ mod tests {
             Some(&json!({ "path": "src/main.rs" })),
             Some(&home),
         );
-        assert!(matches!(in_ws, Some(FileEditsDecision::Allow { .. })));
+        assert!(matches!(in_ws, Some(PolicyDecision::Allow { .. })));
 
         let ssh_ask = policy.evaluate_with_home(
             Some("write"),
@@ -630,7 +627,7 @@ mod tests {
             Some(&json!({ "path": home.join(".ssh/id_ed25519").to_string_lossy() })),
             Some(&home),
         );
-        assert!(matches!(ssh_ask, Some(FileEditsDecision::Ask { .. })));
+        assert!(matches!(ssh_ask, Some(PolicyDecision::Ask { .. })));
     }
 
     #[test]
@@ -662,16 +659,16 @@ mod tests {
 
         assert!(matches!(
             evaluate("notes"),
-            Some(FileEditsDecision::Allow { .. })
+            Some(PolicyDecision::Allow { .. })
         ));
         assert!(matches!(
             evaluate("~/notes"),
-            Some(FileEditsDecision::Ask { .. })
+            Some(PolicyDecision::Ask { .. })
         ));
         assert_eq!(evaluate("../outside/notes"), None);
         assert!(matches!(
             evaluate("../home/notes"),
-            Some(FileEditsDecision::Deny { .. })
+            Some(PolicyDecision::Deny { .. })
         ));
     }
 
@@ -749,7 +746,7 @@ mod tests {
             );
             if expect_allow {
                 assert!(
-                    matches!(decision, Some(FileEditsDecision::Allow { .. })),
+                    matches!(decision, Some(PolicyDecision::Allow { .. })),
                     "case `{label}`: got {decision:?}"
                 );
             } else {
@@ -782,7 +779,7 @@ mod tests {
             Some(&json!({ "path": shared.join("api.rs").to_string_lossy() })),
             None,
         );
-        assert!(matches!(auto_shared, Some(FileEditsDecision::Allow { .. })));
+        assert!(matches!(auto_shared, Some(PolicyDecision::Allow { .. })));
 
         let manual_shared = policy.evaluate_with_home(
             Some("write"),
@@ -898,7 +895,7 @@ mod tests {
             Some(&json!({ "path": "generated/types.rs" })),
             None,
         );
-        assert!(matches!(allowed, Some(FileEditsDecision::Allow { .. })));
+        assert!(matches!(allowed, Some(PolicyDecision::Allow { .. })));
     }
 
     fn enabled_default() -> CompiledFileEdits {

@@ -7,19 +7,26 @@ use ox_jsonrpc::{
     ConcurrentAction, IncomingRequest, PeerHandle, Response, RpcError, parse_optional_params,
     parse_params, serve_ndjson_bidirectional,
 };
+use ox_protocol::plugin::{
+    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
+    HostCompleteResult, InitializeParams, PluginCapabilities, PluginManifest,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use crate::prompt::{PromptInputs, resolve_compaction_prompt};
-use crate::protocol::{
-    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, InitializeParams, PluginCapabilities, PluginManifest,
-};
 use crate::transcript::{extract_files, format_transcript, sanitize_model_summary};
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactionPluginConfig {
+    max_tokens: Option<u32>,
+}
 
 /// Serves concurrent bidirectional NDJSON-RPC 2.0 plugin requests from `reader` and writes
 /// responses to `writer`.
@@ -72,7 +79,8 @@ fn handle_initialize(
     params: Value,
     max_tokens: &mut Option<u32>,
 ) -> std::result::Result<PluginManifest, RpcError> {
-    let parsed: InitializeParams = parse_optional_params("initialize", params)?;
+    let parsed: InitializeParams<CompactionPluginConfig> =
+        parse_optional_params("initialize", params)?;
     if parsed.config.max_tokens == Some(0) {
         return Err(RpcError::invalid_params(
             "invalid initialize params: max_tokens must be >= 1",

@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use indoc::indoc;
 use ox_jsonrpc::{
     DispatchAction, IncomingRequest, Response, RpcError, parse_optional_params, parse_params,
     serve_ndjson,
@@ -553,8 +554,12 @@ fn render_skills_listing(registry: &SkillRegistry) -> String {
     if registry.is_empty() {
         return "No skills discovered.".to_owned();
     }
-    let mut out =
-        String::from("# Skills\n\n| Skill | Activation | Description |\n| --- | --- | --- |\n");
+    let mut out = String::from(indoc! {"
+        # Skills
+
+        | Skill | Activation | Description |
+        | --- | --- | --- |
+    "});
     for skill in registry.list() {
         let activation = match skill.activation {
             SkillActivation::Always => "always",
@@ -1020,7 +1025,18 @@ mod tests {
             json!(["skill:hidden"])
         );
         assert_eq!(responses[3]["result"]["is_error"], json!(true));
-        assert!(responses[4].get("error").is_some());
+        assert_eq!(
+            responses[4]["error"]["code"],
+            json!(ox_jsonrpc::INVALID_PARAMS)
+        );
+        assert!(
+            responses[4]["error"]["message"]
+                .as_str()
+                .expect("error message")
+                .contains("not user-invocable"),
+            "unexpected error: {}",
+            responses[4]["error"]
+        );
         assert!(responses[5]["result"].get("systemMessage").is_none());
         assert!(responses[6]["result"].get("systemMessage").is_none());
     }

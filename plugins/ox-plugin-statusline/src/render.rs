@@ -154,24 +154,11 @@ impl StatuslineEngine {
 
 /// Pre-resolved environment and Git references passed into the statusline renderer.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct RenderEnv<'a> {
-    pub(crate) git_info: Option<&'a GitInfo>,
-    pub(crate) home: Option<&'a Path>,
-    pub(crate) git_root: Option<&'a Path>,
-    pub(crate) main_repo_root: Option<&'a Path>,
-}
-
-/// Renders the first ANSI SGR statusline string from already-resolved command outputs.
-pub fn render_statusline_line(
-    config: &StatusLineConfig,
-    input: &StatusLineInput,
-    command_outputs: &BTreeMap<Vec<String>, String>,
-) -> String {
-    render_statusline_output(config, input, command_outputs)
-        .lines
-        .into_iter()
-        .next()
-        .unwrap_or_default()
+pub struct RenderEnv<'a> {
+    pub git_info: Option<&'a GitInfo>,
+    pub home: Option<&'a Path>,
+    pub git_root: Option<&'a Path>,
+    pub main_repo_root: Option<&'a Path>,
 }
 
 /// Renders ANSI SGR statusline rows and clickable regions from already-resolved command outputs.
@@ -179,38 +166,23 @@ pub fn render_statusline_output(
     config: &StatusLineConfig,
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
-) -> StatusLineOutput {
-    render_statusline_output_with_git(config, input, command_outputs, None)
-}
-
-/// Renders ANSI SGR statusline rows and clickable regions with pre-resolved command and Git data.
-pub fn render_statusline_output_with_git(
-    config: &StatusLineConfig,
-    input: &StatusLineInput,
-    command_outputs: &BTreeMap<Vec<String>, String>,
-    git_info: Option<&GitInfo>,
-) -> StatusLineOutput {
-    let home = current_home_dir();
-    render_statusline_output_with_env(
-        config,
-        input,
-        command_outputs,
-        RenderEnv {
-            git_info,
-            home: home.as_deref(),
-            ..RenderEnv::default()
-        },
-    )
-}
-
-pub(crate) fn render_statusline_output_with_env(
-    config: &StatusLineConfig,
-    input: &StatusLineInput,
-    command_outputs: &BTreeMap<Vec<String>, String>,
     env: RenderEnv<'_>,
 ) -> StatusLineOutput {
     let rows = config.resolved_rows();
     render_rows_with_env(config, &rows, input, command_outputs, env)
+}
+
+#[cfg(test)]
+pub(crate) fn render_statusline_line(
+    config: &StatusLineConfig,
+    input: &StatusLineInput,
+    command_outputs: &BTreeMap<Vec<String>, String>,
+) -> String {
+    render_statusline_output(config, input, command_outputs, RenderEnv::default())
+        .lines
+        .into_iter()
+        .next()
+        .unwrap_or_default()
 }
 
 fn render_rows_with_env(

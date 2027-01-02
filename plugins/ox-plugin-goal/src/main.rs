@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use ox_plugin_goal::{GoalConfig, serve_with_overlays};
+use ox_plugin_goal::{GoalConfig, GoalServerOptions, serve};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -31,5 +31,10 @@ async fn main() -> Result<()> {
         .map(|path| GoalConfig::from_file(path))
         .collect::<Result<Vec<_>>>()?;
 
-    serve_with_overlays(tokio::io::stdin(), tokio::io::stdout(), base, overlays).await
+    serve(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        GoalServerOptions::new(base).with_overlays(overlays),
+    )
+    .await
 }

@@ -48,55 +48,64 @@ struct HookInvokeMeta {
     wait_kind: Option<String>,
 }
 
-/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, writer: W, initial_config: GuardConfig) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    serve_with_overlays(reader, writer, initial_config, Vec::new(), Vec::new()).await
+/// Configuration and startup state for [`serve`].
+#[derive(Debug, Default)]
+pub struct GuardServerOptions {
+    /// Layer 0 / 1 base configuration merged before inline `initialize` overrides.
+    pub base_config: GuardConfig,
+    /// Layer 2 non-weakening overlay configurations re-applied after `initialize`.
+    pub overlay_configs: Vec<GuardConfig>,
+    /// Startup overlay warnings surfaced in manifest diagnostics.
+    pub overlay_warnings: Vec<String>,
+    pub(crate) circuit_breaker: RuleCircuitBreaker,
 }
 
-/// Serves NDJSON-RPC 2.0 plugin requests with a Layer 0 / 1 `base_config`, separate Layer 2
-/// non-weakening `overlay_configs`, and any startup `overlay_warnings` surfaced in manifest
-/// diagnostics.
+impl GuardServerOptions {
+    /// Creates server options from a base configuration with no overlays.
+    #[must_use]
+    pub fn new(base_config: GuardConfig) -> Self {
+        Self {
+            base_config,
+            ..Self::default()
+        }
+    }
+
+    /// Attaches Layer 2 non-weakening overlays and startup overlay warnings.
+    #[must_use]
+    pub fn with_overlays(
+        mut self,
+        overlay_configs: Vec<GuardConfig>,
+        overlay_warnings: Vec<String>,
+    ) -> Self {
+        self.overlay_configs = overlay_configs;
+        self.overlay_warnings = overlay_warnings;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_circuit_breaker(mut self, circuit_breaker: RuleCircuitBreaker) -> Self {
+        self.circuit_breaker = circuit_breaker;
+        self
+    }
+}
+
+/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 ///
-/// Inline `config` received on `initialize` merges onto `base_config` with override semantics
-/// (Layer 1) and then re-applies `overlay_configs` with non-weakening semantics (Layer 2).
-pub async fn serve_with_overlays<R, W>(
-    reader: R,
-    writer: W,
-    base_config: GuardConfig,
-    overlay_configs: Vec<GuardConfig>,
-    overlay_warnings: Vec<String>,
-) -> Result<()>
+/// Inline `config` received on `initialize` merges onto `options.base_config` with override
+/// semantics (Layer 1) and then re-applies `options.overlay_configs` with non-weakening
+/// semantics (Layer 2).
+pub async fn serve<R, W>(reader: R, writer: W, options: GuardServerOptions) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_with_circuit_breaker(
-        reader,
-        writer,
-        base_config,
+    let GuardServerOptions {
+        base_config: startup_base,
         overlay_configs,
         overlay_warnings,
-        RuleCircuitBreaker::default(),
-    )
-    .await
-}
-
-pub(crate) async fn serve_with_circuit_breaker<R, W>(
-    reader: R,
-    writer: W,
-    startup_base: GuardConfig,
-    overlay_configs: Vec<GuardConfig>,
-    overlay_warnings: Vec<String>,
-    circuit_breaker: RuleCircuitBreaker,
-) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
+        circuit_breaker,
+    } = options;
     let mut active_config = Arc::new(compose_effective(&startup_base, &overlay_configs).compile()?);
     let mut circuit_breaker = Arc::new(Mutex::new(circuit_breaker));
 

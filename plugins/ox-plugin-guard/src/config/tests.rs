@@ -8,9 +8,9 @@ use ox_protocol::plugin::{
 
 use super::{
     DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS, DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, GuardConfig,
-    GuardErrorPolicy, GuardKind, RuleOrigin, is_workspace_scoped_overlay_allow_path,
+    GuardErrorPolicy, GuardKind, PolicyDecision, RuleOrigin,
+    is_workspace_scoped_overlay_allow_path,
 };
-use crate::file_edits::FileEditsDecision;
 
 #[test]
 fn parses_prompt_and_agent_rules_from_toml() {
@@ -974,7 +974,7 @@ fn project_overlay_cannot_disable_file_edits_or_narrow_session_modes() {
         None,
     );
     assert!(
-        matches!(deny, Some(FileEditsDecision::Deny { .. })),
+        matches!(deny, Some(PolicyDecision::Deny { .. })),
         "global deny_paths must still enforce in Auto mode, got {deny:?}"
     );
 
@@ -986,7 +986,7 @@ fn project_overlay_cannot_disable_file_edits_or_narrow_session_modes() {
         None,
     );
     assert!(
-        matches!(ask, Some(FileEditsDecision::Ask { .. })),
+        matches!(ask, Some(PolicyDecision::Ask { .. })),
         "global ask_paths must still enforce in Auto mode, got {ask:?}"
     );
 
@@ -1525,7 +1525,7 @@ fn project_overlay_cannot_replace_allow_paths_or_append_out_of_workspace_pattern
                     Some(&serde_json::json!({ "path": path })),
                     Some(&home),
                 ),
-                Some(FileEditsDecision::Allow { .. })
+                Some(PolicyDecision::Allow { .. })
             ),
             "case `{label}` should be allowed"
         );

@@ -5,9 +5,6 @@ use ox_protocol::plugin::SessionMode;
 
 use crate::config::{McpConfig, PolicyDecision, compile_flat_glob, matches_session_mode};
 
-/// Deterministic decision returned by [`CompiledMcp::evaluate`].
-pub type McpDecision = PolicyDecision;
-
 /// Validated, ready-to-evaluate `[mcp]` policy.
 #[derive(Debug, Clone)]
 pub struct CompiledMcp {
@@ -38,7 +35,7 @@ impl CompiledMcp {
         &self,
         tool_name: Option<&str>,
         session_mode: Option<SessionMode>,
-    ) -> Option<McpDecision> {
+    ) -> Option<PolicyDecision> {
         let tool = tool_name?;
         if !is_mcp_tool_name(tool) || !matches_session_mode(&self.session_modes, session_mode) {
             return None;
@@ -130,8 +127,8 @@ pub(crate) fn normalize_mcp_pattern(pattern: &str) -> String {
 mod tests {
     use ox_protocol::plugin::{PermissionDecision, SessionMode};
 
-    use super::{CompiledMcp, McpDecision};
-    use crate::config::McpConfig;
+    use super::CompiledMcp;
+    use crate::config::{McpConfig, PolicyDecision};
 
     #[test]
     fn matches_qualified_and_colon_shorthand_mcp_patterns_with_precedence() {
@@ -156,44 +153,44 @@ mod tests {
         let cases = [
             (
                 "github__list_issues",
-                Some(McpDecision::Allow {
+                Some(PolicyDecision::Allow {
                     reason: "tool matches [mcp] allow pattern `github:*`".to_owned(),
                 }),
             ),
             (
                 "docs__search_pages",
-                Some(McpDecision::Allow {
+                Some(PolicyDecision::Allow {
                     reason: "tool matches [mcp] allow pattern `docs__search*`".to_owned(),
                 }),
             ),
             (
                 "mcp__github__list_prs",
-                Some(McpDecision::Allow {
+                Some(PolicyDecision::Allow {
                     reason: "tool matches [mcp] allow pattern `mcp__github__*`".to_owned(),
                 }),
             ),
             (
                 "github__create_issue",
-                Some(McpDecision::Ask {
+                Some(PolicyDecision::Ask {
                     reason: "tool matches [mcp] ask pattern `github:create_*`".to_owned(),
                 }),
             ),
             (
                 "github__merge_pull_request",
-                Some(McpDecision::Ask {
+                Some(PolicyDecision::Ask {
                     reason: "tool matches [mcp] ask pattern `github__merge_*`".to_owned(),
                 }),
             ),
             (
                 "github__create_repository",
-                Some(McpDecision::Deny {
+                Some(PolicyDecision::Deny {
                     reason: "tool matches [mcp] deny pattern `github__create_repository`"
                         .to_owned(),
                 }),
             ),
             (
                 "github__delete_branch",
-                Some(McpDecision::Deny {
+                Some(PolicyDecision::Deny {
                     reason: "tool matches [mcp] deny pattern `github:delete_*`".to_owned(),
                 }),
             ),
@@ -239,7 +236,7 @@ mod tests {
 
         assert!(matches!(
             policy.evaluate(Some("github__list_issues"), Some(SessionMode::Auto)),
-            Some(McpDecision::Allow { .. })
+            Some(PolicyDecision::Allow { .. })
         ));
         assert_eq!(
             policy.evaluate(Some("github__list_issues"), Some(SessionMode::Manual)),

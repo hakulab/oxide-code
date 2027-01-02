@@ -81,27 +81,43 @@ impl GoalIdentity {
     }
 }
 
-/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, writer: W, initial_config: GoalConfig) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    serve_with_overlays(reader, writer, initial_config, Vec::new()).await
+/// Configuration and startup state for [`serve`].
+#[derive(Debug, Default)]
+pub struct GoalServerOptions {
+    /// Global base configuration merged before inline `initialize` overrides.
+    pub base_config: GoalConfig,
+    /// Layer 2 non-weakening overlay configurations re-applied after `initialize`.
+    pub overlay_configs: Vec<GoalConfig>,
 }
 
-/// Serves NDJSON-RPC 2.0 plugin requests with a global `base_config` and Layer 2 non-weakening
-/// `overlay_configs`.
-pub async fn serve_with_overlays<R, W>(
-    reader: R,
-    writer: W,
-    base_config: GoalConfig,
-    overlay_configs: Vec<GoalConfig>,
-) -> Result<()>
+impl GoalServerOptions {
+    /// Creates server options from a base configuration with no overlays.
+    #[must_use]
+    pub fn new(base_config: GoalConfig) -> Self {
+        Self {
+            base_config,
+            overlay_configs: Vec::new(),
+        }
+    }
+
+    /// Attaches Layer 2 non-weakening overlay configurations.
+    #[must_use]
+    pub fn with_overlays(mut self, overlay_configs: Vec<GoalConfig>) -> Self {
+        self.overlay_configs = overlay_configs;
+        self
+    }
+}
+
+/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
+pub async fn serve<R, W>(reader: R, writer: W, options: GoalServerOptions) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let GoalServerOptions {
+        base_config,
+        overlay_configs,
+    } = options;
     let initial = compose_effective(&base_config, &overlay_configs)?;
     let store = GoalStore::resolve(initial.state_dir.as_deref())?;
     let runtime = Arc::new(Mutex::new(RuntimeState {

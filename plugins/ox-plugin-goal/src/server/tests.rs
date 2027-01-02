@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{BufReader, DuplexStream, duplex};
 
-use super::{MAX_CONSECUTIVE_VERIFIER_ERRORS, serve, serve_with_overlays};
+use super::{GoalServerOptions, MAX_CONSECUTIVE_VERIFIER_ERRORS, serve};
 use crate::config::{CompletenessGateConfig, GoalConfig};
 use crate::state::{GoalBudgetOverrides, GoalState, GoalStatus, GoalStore, now_epoch_ms};
 
@@ -62,17 +62,23 @@ impl TestHarness {
     fn spawn_serve(config: GoalConfig) -> Self {
         let (client_tx, server_rx) = duplex(64 * 1024);
         let (server_tx, client_rx) = duplex(64 * 1024);
-        let server = tokio::spawn(async move { serve(server_rx, server_tx, config).await });
+        let server = tokio::spawn(async move {
+            serve(server_rx, server_tx, GoalServerOptions::new(config)).await
+        });
         Self::from_parts(client_tx, client_rx, server)
     }
 
     fn spawn_with_overlays(base: GoalConfig, overlays: Vec<GoalConfig>) -> Self {
         let (client_tx, server_rx) = duplex(64 * 1024);
         let (server_tx, client_rx) = duplex(64 * 1024);
-        let server =
-            tokio::spawn(
-                async move { serve_with_overlays(server_rx, server_tx, base, overlays).await },
-            );
+        let server = tokio::spawn(async move {
+            serve(
+                server_rx,
+                server_tx,
+                GoalServerOptions::new(base).with_overlays(overlays),
+            )
+            .await
+        });
         Self::from_parts(client_tx, client_rx, server)
     }
 
@@ -1417,7 +1423,7 @@ async fn crash_restart_stop_hook_resumes_active_goal_and_restores_standing_state
         "Continue after plugin crash".to_owned(),
         &config,
         GoalBudgetOverrides {
-            max_rounds: Some(5),
+            rounds: Some(5),
             ..GoalBudgetOverrides::default()
         },
         now_epoch_ms(),

@@ -4,9 +4,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use ox_protocol::budget::{allocate_fair_budgets, truncate_chars_with_marker};
+use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
 use serde_json::Value;
-
-use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
 const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
 const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
@@ -260,12 +259,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     use indoc::indoc;
+    use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
     use serde_json::json;
 
     use super::{
         MAX_COMPACTION_TOOL_PAYLOAD_CHARS, extract_files, format_transcript, sanitize_model_summary,
     };
-    use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
     #[test]
     fn format_transcript_renders_all_content_block_variants_and_fairly_budgets_tool_payloads() {
