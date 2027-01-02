@@ -1,35 +1,35 @@
 //! Outbound daemon command dispatch for [`super::DaemonPump`].
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use ox_core::agent::AgentEvent;
-use ox_core::permissions::SessionMode;
 use ox_daemon::{
-    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD, DaemonAttachMode,
-    DaemonAttachParams, DaemonDetachParams, DaemonListSessionsParams, DaemonSessionInfo,
-    SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_COMPACT_METHOD, SESSION_DETACH_TASK_METHOD,
-    SESSION_FORK_METHOD, SESSION_INVOKE_PLUGIN_COMMAND_METHOD, SESSION_REWIND_METHOD,
-    SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams, SessionCompactParams,
-    SessionCompactResult, SessionDetachTaskParams, SessionForkParams, SessionForkResult,
-    SessionRewindParams, SessionRewindResult,
+    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DaemonAttachMode, DaemonAttachParams,
+    DaemonDetachParams, SESSION_BTW_METHOD, SESSION_CLOSE_METHOD, SESSION_DETACH_TASK_METHOD,
+    SESSION_FORK_METHOD, SESSION_STEERING_METHOD, SessionBtwParams, SessionCloseParams,
+    SessionDetachTaskParams, SessionForkParams,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::handshake::session_new_params;
 use super::super::{
-    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonInvokePluginCommand, DaemonSteeringAction,
-    DaemonTuiExit, encode_content_blocks,
+    ACP_CANCEL_REQUEST_METHOD, DaemonCommand, DaemonSteeringAction, DaemonTuiExit,
+    encode_content_blocks,
 };
-use super::{DaemonPump, PendingAfterNewSession, PendingPluginCommand, PendingRpcKind};
+use super::{DaemonPump, PendingAfterNewSession, PendingRpcKind};
 
 impl DaemonPump {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "single exhaustive command dispatch keeps every DaemonCommand variant compiler-checked"
-    )]
     pub(super) async fn handle_command(&mut self, cmd: DaemonCommand) -> bool {
         match cmd {
+            DaemonCommand::Rpc {
+                id,
+                method,
+                params,
+                reply_tx,
+            } => self.cmd_rpc(id, method, params, reply_tx).await,
+            DaemonCommand::CancelRpc { rpc_id } => self.cmd_cancel_rpc(rpc_id).await,
             DaemonCommand::StartPrompt {
                 session_id,
                 cwd,
@@ -42,9 +42,6 @@ impl DaemonPump {
             DaemonCommand::Steer { session_id, action } => self.cmd_steer(session_id, action).await,
             DaemonCommand::CancelTurn { session_id } => self.cmd_cancel_turn(session_id).await,
             DaemonCommand::DetachTask { session_id } => self.cmd_detach_task(session_id).await,
-            DaemonCommand::SetMode { session_id, mode } => {
-                self.cmd_set_mode(session_id, mode).await
-            }
             DaemonCommand::SetConfigOption {
                 session_id,
                 config_id,
@@ -54,30 +51,14 @@ impl DaemonPump {
                     .await
             }
             DaemonCommand::StartBtw {
+                rpc_id,
                 session_id,
                 prompt,
                 btw_id,
                 event_tx,
             } => {
-                self.cmd_start_btw(session_id, prompt, btw_id, event_tx)
+                self.cmd_start_btw(rpc_id, session_id, prompt, btw_id, event_tx)
                     .await
-            }
-            DaemonCommand::CancelBtw { btw_id } => self.cmd_cancel_btw(&btw_id).await,
-            DaemonCommand::StartCompact {
-                compact_id,
-                session_id,
-                focus,
-                reply_tx,
-            } => {
-                self.cmd_start_compact(compact_id, session_id, focus, reply_tx)
-                    .await
-            }
-            DaemonCommand::CancelCompact { compact_id } => {
-                self.cmd_cancel_compact(compact_id).await
-            }
-            DaemonCommand::Rewind { params, reply_tx } => self.cmd_rewind(params, reply_tx).await,
-            DaemonCommand::ForkSession { params, reply_tx } => {
-                self.cmd_fork_session(params, reply_tx).await
             }
             DaemonCommand::StartSideTurn {
                 session_id,
@@ -106,9 +87,6 @@ impl DaemonPump {
             DaemonCommand::DetachSession { session_id } => {
                 self.cmd_detach_session(session_id).await
             }
-            DaemonCommand::ListSessions { cwd, reply_tx } => {
-                self.cmd_list_sessions(cwd, reply_tx).await
-            }
             DaemonCommand::PermissionResponse { rpc_id, option_id } => {
                 self.cmd_permission_response(rpc_id, option_id).await
             }
@@ -120,7 +98,6 @@ impl DaemonPump {
                 cwd,
                 content,
             } => self.cmd_inject_context(session_id, cwd, content).await,
-            DaemonCommand::InvokePluginCommand(cmd) => self.cmd_invoke_plugin_command(*cmd).await,
             DaemonCommand::DetachAndClose { session_id, ack_tx } => {
                 self.cmd_detach_and_close(session_id, ack_tx).await
             }
@@ -128,6 +105,33 @@ impl DaemonPump {
                 self.cmd_close_and_shutdown(session_id, ack_tx).await
             }
         }
+    }
+
+    async fn cmd_rpc(
+        &mut self,
+        id: Option<u64>,
+        method: &'static str,
+        params: Value,
+        reply_tx: Option<oneshot::Sender<std::result::Result<Value, String>>>,
+    ) -> bool {
+        let kind = match reply_tx {
+            Some(reply_tx) => PendingRpcKind::Reply(reply_tx),
+            None => PendingRpcKind::FireAndForget,
+        };
+        let rpc_id = id.unwrap_or_else(|| self.next_id.fetch_add(1, Ordering::Relaxed));
+        self.send_rpc_with_id_or_disconnect(rpc_id, method, params, kind)
+            .await
+    }
+
+    async fn cmd_cancel_rpc(&mut self, rpc_id: u64) -> bool {
+        if !self.pending_rpcs.contains_key(&rpc_id) {
+            return true;
+        }
+        self.send_notification_or_disconnect(
+            ACP_CANCEL_REQUEST_METHOD,
+            json!({ "requestId": rpc_id }),
+        )
+        .await
     }
 
     async fn cmd_start_prompt(
@@ -191,15 +195,6 @@ impl DaemonPump {
             .await
     }
 
-    async fn cmd_set_mode(&mut self, session_id: String, mode: SessionMode) -> bool {
-        self.send_rpc_or_disconnect(
-            "session/set_mode",
-            json!({ "sessionId": session_id, "modeId": mode.as_str() }),
-            PendingRpcKind::FireAndForget,
-        )
-        .await
-    }
-
     async fn cmd_set_config_option(
         &mut self,
         session_id: String,
@@ -221,121 +216,25 @@ impl DaemonPump {
 
     async fn cmd_start_btw(
         &mut self,
+        rpc_id: u64,
         session_id: String,
         prompt: String,
         btw_id: String,
         event_tx: mpsc::UnboundedSender<AgentEvent>,
     ) -> bool {
         self.active_btw_streams.insert(btw_id.clone(), event_tx);
-        let Ok(rpc_id) = self
-            .send_typed_rpc_id(
-                SESSION_BTW_METHOD,
-                SessionBtwParams {
-                    session_id,
-                    prompt,
-                    btw_id: btw_id.clone(),
-                },
-                PendingRpcKind::Btw {
-                    btw_id: btw_id.clone(),
-                },
-            )
-            .await
-        else {
-            return false;
-        };
-        if let Some(rpc_id) = rpc_id {
-            self.active_btw_rpc_ids.insert(btw_id, rpc_id);
-        }
-        true
-    }
-
-    async fn cmd_cancel_btw(&mut self, btw_id: &str) -> bool {
-        let rpc_id = self.active_btw_rpc_ids.remove(btw_id);
-        self.cancel_rpc(rpc_id).await
-    }
-
-    async fn cmd_start_compact(
-        &mut self,
-        compact_id: u64,
-        session_id: String,
-        focus: Option<String>,
-        reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
-    ) -> bool {
-        let Ok(rpc_id) = self
-            .send_typed_rpc_id(
-                SESSION_COMPACT_METHOD,
-                SessionCompactParams { session_id, focus },
-                PendingRpcKind::Compact {
-                    compact_id,
-                    reply_tx,
-                },
-            )
-            .await
-        else {
-            return false;
-        };
-        if let Some(rpc_id) = rpc_id {
-            self.active_compact_rpc_ids.insert(compact_id, rpc_id);
-        }
-        true
-    }
-
-    async fn cmd_cancel_compact(&mut self, compact_id: u64) -> bool {
-        let rpc_id = self.active_compact_rpc_ids.remove(&compact_id);
-        self.cancel_rpc(rpc_id).await
-    }
-
-    async fn send_typed_rpc_id<T: serde::Serialize>(
-        &mut self,
-        method: &str,
-        params: T,
-        kind: PendingRpcKind,
-    ) -> std::result::Result<Option<u64>, ()> {
-        let Ok(value) = serde_json::to_value(params) else {
-            return Ok(None);
-        };
-        match self.send_rpc(method, value, kind).await {
-            Ok(rpc_id) => Ok(Some(rpc_id)),
-            Err(err) => {
-                self.notify_disconnect(&err.to_string());
-                Err(())
-            }
-        }
-    }
-
-    async fn cancel_rpc(&mut self, rpc_id: Option<u64>) -> bool {
-        let Some(rpc_id) = rpc_id else {
+        let Ok(params) = serde_json::to_value(SessionBtwParams {
+            session_id,
+            prompt,
+            btw_id: btw_id.clone(),
+        }) else {
             return true;
         };
-        self.send_notification_or_disconnect(
-            ACP_CANCEL_REQUEST_METHOD,
-            json!({ "requestId": rpc_id }),
-        )
-        .await
-    }
-
-    async fn cmd_rewind(
-        &mut self,
-        params: SessionRewindParams,
-        reply_tx: oneshot::Sender<std::result::Result<SessionRewindResult, String>>,
-    ) -> bool {
-        self.send_typed_rpc(
-            SESSION_REWIND_METHOD,
+        self.send_rpc_with_id_or_disconnect(
+            rpc_id,
+            SESSION_BTW_METHOD,
             params,
-            PendingRpcKind::Rewind { reply_tx },
-        )
-        .await
-    }
-
-    async fn cmd_fork_session(
-        &mut self,
-        params: SessionForkParams,
-        reply_tx: oneshot::Sender<std::result::Result<SessionForkResult, String>>,
-    ) -> bool {
-        self.send_typed_rpc(
-            SESSION_FORK_METHOD,
-            params,
-            PendingRpcKind::Fork { reply_tx },
+            PendingRpcKind::Btw { btw_id },
         )
         .await
     }
@@ -448,19 +347,6 @@ impl DaemonPump {
         true
     }
 
-    async fn cmd_list_sessions(
-        &mut self,
-        cwd: Option<PathBuf>,
-        reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
-    ) -> bool {
-        self.send_typed_rpc(
-            DAEMON_LIST_SESSIONS_METHOD,
-            DaemonListSessionsParams { cwd },
-            PendingRpcKind::ListSessions { reply_tx },
-        )
-        .await
-    }
-
     async fn cmd_permission_response(&mut self, rpc_id: Value, option_id: String) -> bool {
         self.send_response_or_disconnect(
             rpc_id,
@@ -482,31 +368,6 @@ impl DaemonPump {
             self.enqueue_after_new_session(cwd, PendingAfterNewSession::InjectContext { content })
                 .await
         }
-    }
-
-    async fn cmd_invoke_plugin_command(&mut self, cmd: DaemonInvokePluginCommand) -> bool {
-        let DaemonInvokePluginCommand {
-            params,
-            viewport,
-            resize_generation,
-            tx,
-        } = cmd;
-        let plugin = params.plugin.clone();
-        let command = params.command.clone();
-        let args = params.args.clone();
-        self.send_typed_rpc(
-            SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
-            params,
-            PendingRpcKind::InvokePluginCommand(Box::new(PendingPluginCommand {
-                plugin,
-                command,
-                args,
-                viewport,
-                resize_generation,
-                tx,
-            })),
-        )
-        .await
     }
 
     async fn cmd_detach_and_close(

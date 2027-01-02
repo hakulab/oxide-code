@@ -4,11 +4,8 @@ use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMessage};
 use ox_core::client::{StopReason, Usage};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
-use ox_core::plugin::{PluginCommandOutput, PluginError};
 use ox_daemon::{
-    DaemonAttachResult, DaemonFrame, DaemonListSessionsResult, SessionCloseResult,
-    SessionCompactResult, SessionContextMetadataResult, SessionForkResult,
-    SessionInvokePluginCommandResult, SessionRewindResult,
+    DaemonAttachResult, DaemonFrame, SessionCloseResult, SessionContextMetadataResult,
 };
 use ox_jsonrpc::{Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse};
 use serde_json::{Value, json};
@@ -22,10 +19,8 @@ use super::super::translate::{
 use super::super::{
     ACP_CANCEL_REQUEST_METHOD, ACP_CONFIG_ID_MODEL, DaemonCommand, DaemonHostEvent, DaemonTuiExit,
 };
-use super::{DaemonPump, PendingAfterNewSession, PendingPluginCommand, PendingRpcKind};
-use crate::runner::actions::parse_plugin_view;
+use super::{DaemonPump, PendingAfterNewSession, PendingRpcKind};
 use crate::runner::events::{SHELL_INJECT_NOTICE_KEY, format_shell_inject_error};
-use crate::runner::state::{BackgroundEvent, PluginCommandOutcome};
 
 impl DaemonPump {
     pub(super) async fn handle_frame(&mut self, frame: DaemonFrame) -> bool {
@@ -71,12 +66,6 @@ impl DaemonPump {
 
         let translated = translate_session_update(params);
         self.dispatch_session_update(translated);
-    }
-
-    fn send_primary(&self, session_id: &str, event: DaemonHostEvent) {
-        if self.is_primary_session(session_id) {
-            _ = self.daemon_tx.send(event);
-        }
     }
 
     fn dispatch_session_update(&mut self, translated: TranslatedSessionUpdate) {
@@ -188,6 +177,12 @@ impl DaemonPump {
         }
     }
 
+    fn send_primary(&self, session_id: &str, event: DaemonHostEvent) {
+        if self.is_primary_session(session_id) {
+            _ = self.daemon_tx.send(event);
+        }
+    }
+
     fn handle_server_request(&mut self, req: &RpcRequest) {
         if req.method != "session/request_permission" || self.read_only {
             return;
@@ -227,10 +222,6 @@ impl DaemonPump {
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "single exhaustive response dispatch keeps every PendingRpcKind variant compiler-checked"
-    )]
     async fn handle_response(&mut self, resp: RpcResponse) -> bool {
         let Some(id_num) = resp.id.as_u64() else {
             return true;
@@ -240,6 +231,13 @@ impl DaemonPump {
         };
 
         match kind {
+            PendingRpcKind::Reply(reply_tx) => {
+                let result = match resp.error {
+                    Some(err) => Err(err.message),
+                    None => Ok(resp.result.unwrap_or(Value::Null)),
+                };
+                _ = reply_tx.send(result);
+            }
             PendingRpcKind::Prompt { session_id } => {
                 finish_prompt_stream(self.active_turn_streams.remove(&session_id), resp);
             }
@@ -247,7 +245,6 @@ impl DaemonPump {
                 return self.resp_new_session(resp).await;
             }
             PendingRpcKind::Btw { btw_id } => {
-                _ = self.active_btw_rpc_ids.remove(&btw_id);
                 finish_prompt_stream(self.active_btw_streams.remove(&btw_id), resp);
             }
             PendingRpcKind::SideForkAndPrompt { prompt, event_tx } => {
@@ -258,19 +255,6 @@ impl DaemonPump {
                     self.active_side_session_id = None;
                 }
                 finish_prompt_stream(self.active_side_streams.remove(&session_id), resp);
-            }
-            PendingRpcKind::Compact {
-                compact_id,
-                reply_tx,
-            } => {
-                _ = self.active_compact_rpc_ids.remove(&compact_id);
-                _ = reply_tx.send(decode_rpc_result::<SessionCompactResult>(resp));
-            }
-            PendingRpcKind::Rewind { reply_tx } => {
-                _ = reply_tx.send(decode_rpc_result::<SessionRewindResult>(resp));
-            }
-            PendingRpcKind::Fork { reply_tx } => {
-                _ = reply_tx.send(decode_rpc_result::<SessionForkResult>(resp));
             }
             PendingRpcKind::SwitchAttach {
                 old_session_id,
@@ -290,24 +274,13 @@ impl DaemonPump {
                     .resp_switch_load(old_session_id, new_session_id, reply_tx, resp)
                     .await;
             }
-            PendingRpcKind::ListSessions { reply_tx } => {
-                let res = decode_rpc_result::<DaemonListSessionsResult>(resp).map(|r| r.sessions);
-                _ = reply_tx.send(res);
-            }
             PendingRpcKind::ContextMetadata => {
-                if let Ok(meta) = decode_rpc_result::<SessionContextMetadataResult>(resp) {
+                if let Some(meta) = decode_rpc_result::<SessionContextMetadataResult>(resp) {
                     _ = self.daemon_tx.send(DaemonHostEvent::ContextMetadata(meta));
                 }
             }
             PendingRpcKind::InjectContext => {
                 self.resp_inject_context(resp);
-            }
-            PendingRpcKind::InvokePluginCommand(pending) => {
-                if resp_invoke_plugin_command(*pending, resp)
-                    && let Some(sid) = self.primary_session_id.clone()
-                {
-                    return self.query_context_metadata(sid).await;
-                }
             }
             PendingRpcKind::SetConfigOption {
                 session_id,
@@ -518,57 +491,6 @@ impl DaemonPump {
         }
     }
 
-    fn resp_recall_steering(&self, session_id: &str, resp: &RpcResponse) {
-        if !self.is_primary_session(session_id) {
-            return;
-        }
-        if resp.error.is_none()
-            && let Some(content) = resp
-                .result
-                .as_ref()
-                .and_then(|res| res.get("message"))
-                .and_then(|msg| msg.get("content"))
-                .and_then(Value::as_array)
-        {
-            let blocks = decode_acp_content_array(content);
-            let message = SteeringMessage::blocks(blocks);
-            if !message.is_empty() {
-                _ = self
-                    .daemon_tx
-                    .send(DaemonHostEvent::SteeringRecalled { message });
-            }
-        }
-    }
-
-    fn resp_promote_steering(&self, session_id: &str, resp: &RpcResponse) {
-        if !self.is_primary_session(session_id) {
-            return;
-        }
-        if let Some(err) = &resp.error {
-            let error = &err.message;
-            tracing::warn!(
-                session_id = %session_id,
-                error = %error,
-                "daemon steering promote failed"
-            );
-            _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-                key: None,
-                level: "warn".to_owned(),
-                message: Some(format!("Could not send queued steering: {error}")),
-                started_at_ms: None,
-            });
-        }
-    }
-
-    fn emit_shell_inject_error(&self, err: &str) {
-        _ = self.daemon_tx.send(DaemonHostEvent::Notice {
-            key: Some(SHELL_INJECT_NOTICE_KEY.to_owned()),
-            level: "error".to_owned(),
-            message: Some(format_shell_inject_error(err)),
-            started_at_ms: None,
-        });
-    }
-
     async fn resp_set_config_option(
         &mut self,
         session_id: &str,
@@ -638,7 +560,7 @@ impl DaemonPump {
         resp: RpcResponse,
     ) -> bool {
         let exit = match decode_rpc_result::<SessionCloseResult>(resp) {
-            Ok(res) if res.detached => DaemonTuiExit {
+            Some(res) if res.detached => DaemonTuiExit {
                 detached_session_id: Some(session_id),
                 detached_other_clients: res.remaining_clients,
             },
@@ -650,6 +572,57 @@ impl DaemonPump {
             PendingRpcKind::QuitAck { exit, ack_tx },
         )
         .await
+    }
+
+    fn resp_recall_steering(&self, session_id: &str, resp: &RpcResponse) {
+        if !self.is_primary_session(session_id) {
+            return;
+        }
+        if resp.error.is_none()
+            && let Some(content) = resp
+                .result
+                .as_ref()
+                .and_then(|res| res.get("message"))
+                .and_then(|msg| msg.get("content"))
+                .and_then(Value::as_array)
+        {
+            let blocks = decode_acp_content_array(content);
+            let message = SteeringMessage::blocks(blocks);
+            if !message.is_empty() {
+                _ = self
+                    .daemon_tx
+                    .send(DaemonHostEvent::SteeringRecalled { message });
+            }
+        }
+    }
+
+    fn resp_promote_steering(&self, session_id: &str, resp: &RpcResponse) {
+        if !self.is_primary_session(session_id) {
+            return;
+        }
+        if let Some(err) = &resp.error {
+            let error = &err.message;
+            tracing::warn!(
+                session_id = %session_id,
+                error = %error,
+                "daemon steering promote failed"
+            );
+            _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+                key: None,
+                level: "warn".to_owned(),
+                message: Some(format!("Could not send queued steering: {error}")),
+                started_at_ms: None,
+            });
+        }
+    }
+
+    fn emit_shell_inject_error(&self, err: &str) {
+        _ = self.daemon_tx.send(DaemonHostEvent::Notice {
+            key: Some(SHELL_INJECT_NOTICE_KEY.to_owned()),
+            level: "error".to_owned(),
+            message: Some(format_shell_inject_error(err)),
+            started_at_ms: None,
+        });
     }
 
     fn is_primary_session(&self, session_id: &str) -> bool {
@@ -704,59 +677,9 @@ fn parse_prompt_stop_reason(result: &Value) -> AgentStopReason {
     }
 }
 
-fn resp_invoke_plugin_command(pending: PendingPluginCommand, resp: RpcResponse) -> bool {
-    let PendingPluginCommand {
-        plugin,
-        command,
-        args,
-        viewport,
-        resize_generation,
-        tx,
-    } = pending;
-    let mut manifest_refreshed = false;
-    let outcome = match decode_rpc_result::<SessionInvokePluginCommandResult>(resp) {
-        Ok(res) => {
-            manifest_refreshed = res.manifest_refreshed;
-            let parsed_view = parse_plugin_view(&plugin, &command, res.view.clone());
-            PluginCommandOutcome {
-                plugin,
-                command,
-                args,
-                viewport,
-                resize_generation,
-                parsed_view,
-                refreshed_prompt_sections: None,
-                result: Ok(PluginCommandOutput {
-                    mode: res.mode,
-                    content: res.content,
-                    description: res.description,
-                    view: res.view,
-                    manifest: None,
-                    context_tags: res.context_tags,
-                }),
-            }
-        }
-        Err(msg) => PluginCommandOutcome {
-            plugin,
-            command,
-            args,
-            viewport,
-            resize_generation,
-            parsed_view: None,
-            refreshed_prompt_sections: None,
-            result: Err(PluginError::Protocol(msg)),
-        },
-    };
-    _ = tx.send(BackgroundEvent::PluginCommand(Box::new(outcome)));
-    manifest_refreshed
-}
-
-fn decode_rpc_result<T: serde::de::DeserializeOwned>(
-    resp: RpcResponse,
-) -> std::result::Result<T, String> {
-    if let Some(err) = resp.error {
-        return Err(err.message);
+fn decode_rpc_result<T: serde::de::DeserializeOwned>(resp: RpcResponse) -> Option<T> {
+    if resp.error.is_some() {
+        return None;
     }
-    let val = resp.result.unwrap_or(Value::Null);
-    serde_json::from_value(val).map_err(|err| format!("failed to decode daemon response: {err}"))
+    serde_json::from_value(resp.result.unwrap_or(Value::Null)).ok()
 }

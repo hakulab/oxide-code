@@ -4,16 +4,15 @@ mod commands;
 mod frames;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result};
+use anyhow::Context as _;
 use ox_core::agent::AgentEvent;
 use ox_daemon::{
-    DAEMON_DETACH_METHOD, DaemonDetachParams, DaemonFrame, DaemonSessionInfo, SESSION_CLOSE_METHOD,
+    DAEMON_DETACH_METHOD, DaemonDetachParams, DaemonFrame, SESSION_CLOSE_METHOD,
     SESSION_CONTEXT_METADATA_METHOD, SESSION_INJECT_CONTEXT_METHOD, SessionCloseParams,
-    SessionCompactResult, SessionContextMetadataParams, SessionForkResult,
-    SessionInjectContextParams, SessionRewindResult,
+    SessionContextMetadataParams, SessionInjectContextParams,
 };
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
@@ -26,7 +25,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::handshake::{StartupReplay, session_load_params};
 use super::{DaemonCommand, DaemonHostEvent, DaemonTuiExit};
-use crate::runner::state::BackgroundEvent;
 
 enum PendingAfterNewSession {
     Prompt {
@@ -39,6 +37,7 @@ enum PendingAfterNewSession {
 }
 
 enum PendingRpcKind {
+    Reply(oneshot::Sender<std::result::Result<Value, String>>),
     Prompt {
         session_id: String,
     },
@@ -53,16 +52,6 @@ enum PendingRpcKind {
     SidePrompt {
         session_id: String,
     },
-    Compact {
-        compact_id: u64,
-        reply_tx: oneshot::Sender<std::result::Result<SessionCompactResult, String>>,
-    },
-    Rewind {
-        reply_tx: oneshot::Sender<std::result::Result<SessionRewindResult, String>>,
-    },
-    Fork {
-        reply_tx: oneshot::Sender<std::result::Result<SessionForkResult, String>>,
-    },
     SwitchAttach {
         old_session_id: Option<String>,
         new_session_id: String,
@@ -73,12 +62,8 @@ enum PendingRpcKind {
         new_session_id: String,
         reply_tx: oneshot::Sender<std::result::Result<(), String>>,
     },
-    ListSessions {
-        reply_tx: oneshot::Sender<std::result::Result<Vec<DaemonSessionInfo>, String>>,
-    },
     ContextMetadata,
     InjectContext,
-    InvokePluginCommand(Box<PendingPluginCommand>),
     SetConfigOption {
         session_id: String,
         config_id: String,
@@ -104,19 +89,10 @@ enum PendingRpcKind {
     FireAndForget,
 }
 
-struct PendingPluginCommand {
-    plugin: String,
-    command: String,
-    args: String,
-    viewport: (u16, u16),
-    resize_generation: Option<u64>,
-    tx: mpsc::UnboundedSender<BackgroundEvent>,
-}
-
 pub(super) struct DaemonPump {
     reader: LineReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
-    next_id: u64,
+    next_id: Arc<AtomicU64>,
     buffered_frames: VecDeque<DaemonFrame>,
     cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
     daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
@@ -128,8 +104,6 @@ pub(super) struct DaemonPump {
     replay: StartupReplay,
     active_turn_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_btw_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
-    active_btw_rpc_ids: HashMap<String, u64>,
-    active_compact_rpc_ids: HashMap<u64, u64>,
     active_side_streams: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
     active_side_session_id: Option<String>,
     side_session_id: Option<String>,
@@ -141,7 +115,7 @@ pub(super) struct DaemonPump {
 pub(super) struct DaemonPumpInit {
     pub(super) reader: LineReader<OwnedReadHalf>,
     pub(super) writer: OwnedWriteHalf,
-    pub(super) next_id: u64,
+    pub(super) next_id: Arc<AtomicU64>,
     pub(super) buffered_frames: VecDeque<DaemonFrame>,
     pub(super) cmd_tx: mpsc::UnboundedSender<DaemonCommand>,
     pub(super) daemon_tx: mpsc::UnboundedSender<DaemonHostEvent>,
@@ -170,8 +144,6 @@ impl DaemonPump {
             replay: init.replay,
             active_turn_streams: HashMap::new(),
             active_btw_streams: HashMap::new(),
-            active_btw_rpc_ids: HashMap::new(),
-            active_compact_rpc_ids: HashMap::new(),
             active_side_streams: HashMap::new(),
             active_side_session_id: None,
             side_session_id: None,
@@ -363,18 +335,18 @@ impl DaemonPump {
         params: Value,
         kind: PendingRpcKind,
     ) -> bool {
-        match self.send_rpc(method, params, kind).await {
-            Ok(_) => true,
-            Err(err) => {
-                self.notify_disconnect(&err.to_string());
-                false
-            }
-        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.send_rpc_with_id_or_disconnect(id, method, params, kind)
+            .await
     }
 
-    async fn send_rpc(&mut self, method: &str, params: Value, kind: PendingRpcKind) -> Result<u64> {
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+    async fn send_rpc_with_id_or_disconnect(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        kind: PendingRpcKind,
+    ) -> bool {
         let req = RpcRequest::new(Value::Number(id.into()), method, params);
         self.pending_rpcs.insert(id, kind);
         if let Err(err) = write_message(&mut self.writer, &req)
@@ -382,9 +354,10 @@ impl DaemonPump {
             .context("failed to write request to daemon")
         {
             _ = self.pending_rpcs.remove(&id);
-            return Err(err);
+            self.notify_disconnect(&err.to_string());
+            return false;
         }
-        Ok(id)
+        true
     }
 
     async fn send_notification_or_disconnect(&mut self, method: &str, params: Value) -> bool {

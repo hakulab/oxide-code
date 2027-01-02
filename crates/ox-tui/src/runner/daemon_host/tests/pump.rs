@@ -515,27 +515,23 @@ async fn runner_host_compact_btw_and_side_turn_paths() {
     .await
     .expect("connect");
 
-    for (focus, expect_ok) in [
-        (None, true),
-        (Some("noop".to_owned()), false),
-        (Some("fail".to_owned()), false),
-    ] {
+    for focus in [None, Some("noop".to_owned()), Some("fail".to_owned())] {
         let fut = RunnerHost::<TestBackend>::start_compact(
             &mut res.host,
             Vec::new(),
             CompactionTrigger::Manual,
-            focus,
+            focus.clone(),
             CancellationToken::new(),
         )
         .expect("compact fut");
         let outcome = fut.await.expect("compact result");
-        if expect_ok {
-            assert!(matches!(outcome, Ok(CompactPrepared::Daemon)));
-        } else {
-            assert!(matches!(
-                outcome,
-                Err(CompactionError::NothingToCompact | CompactionError::Failed(_))
-            ));
+        match focus.as_deref() {
+            None => assert!(matches!(outcome, Ok(CompactPrepared::Daemon))),
+            Some("noop") => assert!(matches!(outcome, Err(CompactionError::NothingToCompact))),
+            Some("fail") => assert!(
+                matches!(outcome, Err(CompactionError::Failed(ref msg)) if msg == "compact failed")
+            ),
+            other => panic!("unexpected compact focus {other:?}"),
         }
     }
 
@@ -3446,6 +3442,160 @@ async fn start_compact_preserves_daemon_error_and_cancels_in_flight_rpc() {
     tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
         .await
         .expect("$/cancel_request must be sent for in-flight compact RPC");
+
+    _ = res.host.finish().await;
+}
+
+#[tokio::test]
+async fn malformed_rpc_result_fails_decode_and_late_cancel_is_ignored() {
+    let daemon = MockDaemon::spawn(|req, w| {
+        Box::pin(async move {
+            match req.method.as_str() {
+                SESSION_REWIND_METHOD => {
+                    send_ok(w, &req, json!({ "unexpected": true })).await;
+                    true
+                }
+                _ => standard_handler(req, w).await,
+            }
+        })
+    });
+    let client = daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect");
+
+    let decode_err = RunnerHost::<TestBackend>::on_rewind(&mut res.host, 0)
+        .await
+        .expect_err("malformed rewind result must fail decoding");
+    assert!(
+        decode_err.contains("failed to decode daemon response"),
+        "got: {decode_err}"
+    );
+
+    let late_btw_cancel = CancellationToken::new();
+    let mut btw_stream = RunnerHost::<TestBackend>::start_ephemeral_fork(
+        &mut res.host,
+        Vec::new(),
+        "done before cancel".to_owned(),
+        late_btw_cancel.clone(),
+    )
+    .expect("btw");
+    while btw_stream.next().await.is_some() {}
+    late_btw_cancel.cancel();
+    // Round-trip another RPC so any queued CancelRpc has been processed by the pump.
+    _ = RunnerHost::<TestBackend>::fork_session(&mut res.host, None, ForkPoint::Head, None, false)
+        .await
+        .expect("fork after late cancel");
+    assert!(
+        !daemon.methods().iter().any(|m| m == "$/cancel_request"),
+        "late cancel after RPC completion must not emit $/cancel_request"
+    );
+    _ = res.host.finish().await;
+}
+
+#[tokio::test]
+async fn disconnect_drains_in_flight_call_rpc_compact_and_plugin_command() {
+    let seen_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_count_cb = Arc::clone(&seen_count);
+    let all_in_flight = Arc::new(tokio::sync::Notify::new());
+    let all_in_flight_cb = Arc::clone(&all_in_flight);
+    let disconnect_daemon = MockDaemon::spawn(move |req, w| {
+        let seen_count = Arc::clone(&seen_count_cb);
+        let all_in_flight = Arc::clone(&all_in_flight_cb);
+        Box::pin(async move {
+            match req.method.as_str() {
+                SESSION_COMPACT_METHOD
+                | SESSION_INVOKE_PLUGIN_COMMAND_METHOD
+                | SESSION_REWIND_METHOD => {
+                    if seen_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 2 {
+                        all_in_flight.notify_one();
+                    }
+                    true
+                }
+                _ => standard_handler(req, w).await,
+            }
+        })
+    });
+    let client = disconnect_daemon.connect().await;
+    let mut res = DaemonRunnerHost::connect(
+        client,
+        default_daemon_opts(DaemonSessionStartup::New),
+        None,
+        false,
+    )
+    .await
+    .expect("connect disconnect daemon");
+
+    let compact_fut = RunnerHost::<TestBackend>::start_compact(
+        &mut res.host,
+        Vec::new(),
+        CompactionTrigger::Manual,
+        None,
+        CancellationToken::new(),
+    )
+    .expect("compact fut");
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
+    assert!(RunnerHost::<TestBackend>::invoke_daemon_plugin_command(
+        &mut res.host,
+        DaemonPluginCommandRequest {
+            plugin: "ox-plugin-stats".to_owned(),
+            command: "stats".to_owned(),
+            args: String::new(),
+            render: None,
+            viewport: (80, 24),
+            resize_generation: None,
+        },
+        &bg_tx,
+    ));
+
+    let rewind_and_drop = async {
+        let rewind_fut = RunnerHost::<TestBackend>::on_rewind(&mut res.host, 0);
+        let drop_fut = async {
+            tokio::time::timeout(Duration::from_secs(2), all_in_flight.notified())
+                .await
+                .expect("all three RPCs should reach mock daemon");
+            drop(disconnect_daemon);
+        };
+        let (rewind_res, ()) = tokio::join!(rewind_fut, drop_fut);
+        rewind_res
+    };
+    let rewind_err = tokio::time::timeout(Duration::from_secs(2), rewind_and_drop)
+        .await
+        .expect("rewind resolves on disconnect")
+        .expect_err("rewind must fail on disconnect");
+    assert!(
+        rewind_err.contains("daemon connection closed"),
+        "got: {rewind_err}"
+    );
+
+    let compact_outcome = tokio::time::timeout(Duration::from_secs(2), compact_fut)
+        .await
+        .expect("compact resolves on disconnect");
+    assert!(
+        compact_outcome.is_none(),
+        "in-flight compact must resolve to None on disconnect"
+    );
+
+    let BackgroundEvent::PluginCommand(plugin_outcome) =
+        tokio::time::timeout(Duration::from_secs(2), bg_rx.recv())
+            .await
+            .expect("plugin command resolves on disconnect")
+            .expect("bg channel open")
+    else {
+        panic!("expected BackgroundEvent::PluginCommand");
+    };
+    let plugin_err = plugin_outcome
+        .result
+        .expect_err("plugin command must fail on disconnect");
+    assert!(
+        plugin_err.to_string().contains("daemon connection closed"),
+        "got: {plugin_err}"
+    );
 
     _ = res.host.finish().await;
 }
