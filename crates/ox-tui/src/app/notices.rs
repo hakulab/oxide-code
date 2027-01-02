@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use super::App;
 use super::types::{
     CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, DETACH_CONFIRM_WINDOW,
-    FullscreenMode, FullscreenNotice, PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
+    FullscreenMode, FullscreenNotice, NoticeSurface, PendingQuit, QUIT_CONFIRM_WINDOW,
+    QuitConfirmKey,
 };
 use crate::input::keymap::KeyChord;
 use crate::notices::{
@@ -162,7 +163,16 @@ impl App {
     }
 
     pub(crate) fn notify_active_surface(&mut self, notice: Notice) {
-        if self.fullscreen.is_some() {
+        let surface = if self.fullscreen.is_some() {
+            Some(NoticeSurface::Fullscreen)
+        } else if self.is_resume_focused() {
+            Some(NoticeSurface::Sessions)
+        } else if self.is_plugin_view_focused() {
+            Some(NoticeSurface::PluginView)
+        } else {
+            None
+        };
+        if let Some(surface) = surface {
             let now = self.task_clock_now();
             let duration = match notice.lifetime {
                 NoticeLifetime::Queued { duration } => duration,
@@ -172,7 +182,13 @@ impl App {
                 NoticeLifetime::Persistent => DEFAULT_TOAST_DURATION,
             };
             _ = self.notices.remove_at(&notice.key, now);
-            self.set_fullscreen_notice_at(notice.severity, notice.message, duration, now);
+            self.set_fullscreen_notice_for_at(
+                surface,
+                notice.severity,
+                notice.message,
+                duration,
+                now,
+            );
         } else {
             self.upsert_notice(notice);
         }
@@ -214,10 +230,9 @@ impl App {
 
     pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
         let pruned_bar = self.notices.prune_expired(now);
-        let pruned_fullscreen = self
-            .fullscreen_notice
-            .as_ref()
-            .is_some_and(|notice| self.fullscreen.is_none() || now >= notice.expires_at);
+        let pruned_fullscreen = self.fullscreen_notice.as_ref().is_some_and(|notice| {
+            !self.is_notice_surface_open(notice.surface) || now >= notice.expires_at
+        });
         if pruned_fullscreen {
             self.fullscreen_notice = None;
         }
@@ -225,10 +240,44 @@ impl App {
     }
 
     #[must_use]
+    fn is_notice_surface_open(&self, surface: NoticeSurface) -> bool {
+        match surface {
+            NoticeSurface::Fullscreen => self.fullscreen.is_some(),
+            NoticeSurface::Sessions => self.is_resume_picker_open(),
+            NoticeSurface::PluginView => self.is_plugin_view_open(),
+        }
+    }
+
+    #[must_use]
+    fn active_notice_surface(&self) -> Option<NoticeSurface> {
+        if self.fullscreen.is_some() {
+            Some(NoticeSurface::Fullscreen)
+        } else if self.is_resume_focused() {
+            Some(NoticeSurface::Sessions)
+        } else if self.is_plugin_view_focused() {
+            Some(NoticeSurface::PluginView)
+        } else if self.is_resume_picker_open() {
+            Some(NoticeSurface::Sessions)
+        } else if self.is_plugin_view_open() {
+            Some(NoticeSurface::PluginView)
+        } else {
+            None
+        }
+    }
+
     pub fn fullscreen_notice(&self) -> Option<&FullscreenNotice> {
-        self.fullscreen
+        self.fullscreen_notice
             .as_ref()
-            .and(self.fullscreen_notice.as_ref())
+            .filter(|notice| self.is_notice_surface_open(notice.surface))
+    }
+
+    pub(crate) fn fullscreen_notice_for(
+        &self,
+        surface: NoticeSurface,
+    ) -> Option<&FullscreenNotice> {
+        self.fullscreen_notice
+            .as_ref()
+            .filter(|notice| notice.surface == surface && self.is_notice_surface_open(surface))
     }
 
     pub fn set_fullscreen_notice(
@@ -248,17 +297,38 @@ impl App {
         duration: Duration,
         now: Instant,
     ) {
-        let Some(mode) = self.fullscreen.as_mut() else {
+        let Some(surface) = self.active_notice_surface() else {
             return;
         };
-        match mode {
-            FullscreenMode::Resume(state) => state.notice = None,
-            FullscreenMode::TaskPreview(state) => state.notice = None,
-            FullscreenMode::Rewind(_)
-            | FullscreenMode::PluginView(_)
-            | FullscreenMode::EntryViewer(_) => {}
+        self.set_fullscreen_notice_for_at(surface, severity, message, duration, now);
+    }
+
+    pub(crate) fn set_fullscreen_notice_for_at(
+        &mut self,
+        surface: NoticeSurface,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+        duration: Duration,
+        now: Instant,
+    ) {
+        if !self.is_notice_surface_open(surface) {
+            return;
+        }
+        match surface {
+            NoticeSurface::Fullscreen => {
+                if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+                    state.notice = None;
+                }
+            }
+            NoticeSurface::Sessions => {
+                if let Some(state) = self.resume.as_mut() {
+                    state.notice = None;
+                }
+            }
+            NoticeSurface::PluginView => {}
         }
         self.fullscreen_notice = Some(FullscreenNotice {
+            surface,
             severity,
             message: message.into(),
             expires_at: now + duration,
@@ -267,6 +337,16 @@ impl App {
 
     pub fn clear_fullscreen_notice(&mut self) {
         self.fullscreen_notice = None;
+    }
+
+    pub(crate) fn clear_fullscreen_notice_for(&mut self, surface: NoticeSurface) {
+        if self
+            .fullscreen_notice
+            .as_ref()
+            .is_some_and(|notice| notice.surface == surface)
+        {
+            self.fullscreen_notice = None;
+        }
     }
 
     pub fn mark_code_block_copied(&mut self, block: CodeBlockId) {
@@ -517,13 +597,13 @@ mod tests {
         resume_app = resume_app.with_cwd("/repo/ox").with_session_id("s-1");
         type_text(&mut resume_app, "/resume");
         assert_eq!(resume_app.handle_key(key(KeyCode::Enter)), None);
-        if let Some(FullscreenMode::Resume(state)) = resume_app.fullscreen_mut() {
+        if let Some(state) = resume_app.resume_mut() {
             state.notice = Some(crate::app::LocalNotice::new(
                 NoticeSeverity::Warn,
                 "stale inline resume notice",
             ));
         } else {
-            panic!("expected FullscreenMode::Resume");
+            panic!("expected open resume picker");
         }
 
         resume_app.set_fullscreen_notice(
@@ -532,9 +612,9 @@ mod tests {
             Duration::from_secs(5),
         );
 
-        match resume_app.fullscreen() {
-            Some(FullscreenMode::Resume(state)) => assert_eq!(state.notice, None),
-            other => panic!("expected FullscreenMode::Resume, got {other:?}"),
+        match resume_app.resume() {
+            Some(state) => assert_eq!(state.notice, None),
+            None => panic!("expected open resume picker"),
         }
         assert_eq!(
             resume_app.fullscreen_notice().map(|n| n.message.as_str()),
@@ -583,18 +663,13 @@ mod tests {
             &mut resume_app,
             "resume rename",
             [ctrl('r'), key('x'), key(KeyCode::Esc)],
-            |app| matches!(app.fullscreen(), Some(FullscreenMode::Resume(s)) if s.renaming.is_some()),
+            |app| app.resume().is_some_and(|s| s.renaming.is_some()),
         );
         assert_inline_prompt_preserves_notice(
             &mut resume_app,
             "resume delete",
             [ctrl('d'), key('x'), key('n')],
-            |app| {
-                matches!(
-                    app.fullscreen(),
-                    Some(FullscreenMode::Resume(s)) if s.confirm_delete.is_some()
-                )
-            },
+            |app| app.resume().is_some_and(|s| s.confirm_delete.is_some()),
         );
     }
 

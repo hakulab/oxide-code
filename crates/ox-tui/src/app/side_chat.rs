@@ -14,8 +14,7 @@ use super::events::{
     finalize_running_tool_calls_on_error, flush_pending_citations, messages_to_transcript_entries,
 };
 use super::{
-    App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
-    TranscriptEntry,
+    App, AppAction, ExpandOverrides, NormalFocus, ScrollState, TrackedEntries, TranscriptEntry,
 };
 use crate::hints::{HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS};
 use crate::input::keymap::CommandId;
@@ -271,12 +270,7 @@ impl App {
 
     #[must_use]
     pub fn is_side_chat_focused(&self) -> bool {
-        matches!(
-            self.focus_target(),
-            FocusTarget::Normal(NormalFocus::Dock(slot))
-                if self.dock.slot(slot).active == Some(PaneKind::SideChat)
-                    && self.side_chat.is_some()
-        )
+        self.side_chat.is_some() && self.is_dock_pane_focused(PaneKind::SideChat)
     }
 
     pub fn open_side_chat(
@@ -296,22 +290,16 @@ impl App {
     }
 
     pub(crate) fn show_side_chat(&mut self, side: SideChatState) {
-        let default_slot = self.tui_config.layout.panes.side_chat;
-        let slot = self.dock.open_pane(PaneKind::SideChat, default_slot);
         self.side_chat = Some(side);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
-        self.set_normal_focus(NormalFocus::Dock(slot));
-        self.flush_ui_state();
+        _ = self.open_and_focus_dock_pane(PaneKind::SideChat);
     }
 
     pub fn focus_side_chat(&mut self) -> bool {
         if self.side_chat.is_none() {
             return false;
         }
-        let default_slot = self.tui_config.layout.panes.side_chat;
-        let slot = self.dock.open_pane(PaneKind::SideChat, default_slot);
-        self.set_normal_focus(NormalFocus::Dock(slot));
-        self.flush_ui_state();
+        _ = self.open_and_focus_dock_pane(PaneKind::SideChat);
         true
     }
 
@@ -325,14 +313,9 @@ impl App {
     /// Clears the in-memory pane while keeping persisted SQLite history intact.
     /// Returns the closed side chat's session ID, if one was bound.
     pub fn close_side_chat(&mut self) -> Option<String> {
-        let was_focused = self.is_side_chat_focused();
         let session_id = self.side_chat.take().and_then(|side| side.session_id);
-        _ = self.dock.close_pane(PaneKind::SideChat);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
-        if was_focused {
-            self.normal_focus = NormalFocus::Primary;
-        }
-        self.flush_ui_state();
+        self.close_dock_pane_and_refocus(PaneKind::SideChat);
         session_id
     }
 

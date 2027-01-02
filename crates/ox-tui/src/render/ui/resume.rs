@@ -1,4 +1,4 @@
-//! Fullscreen searchable `/resume` session picker rendering.
+//! Dockable searchable `/resume` session picker rendering.
 
 use std::collections::{HashMap, HashSet};
 
@@ -950,7 +950,10 @@ fn render_resume_footer(
         return;
     }
 
-    if let Some(notice) = view.app.fullscreen_notice() {
+    if let Some(notice) = view
+        .app
+        .fullscreen_notice_for(crate::app::NoticeSurface::Sessions)
+    {
         render_fullscreen_notice_footer(notice, view.render, view.config, frame, area);
         return;
     }

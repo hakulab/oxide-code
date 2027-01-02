@@ -165,19 +165,19 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
     app.handle_key(key(KeyCode::Enter));
 
     _ = render_to_string(&app, 100, 8);
-    assert_eq!(resume_state(&app).list_page_size.get(), 2);
+    assert_eq!(resume_state(&app).list_page_size.get(), 1);
 
     app.handle_key(key(KeyCode::PageDown));
-    assert_eq!(resume_state(&app).selected, 2);
+    assert_eq!(resume_state(&app).selected, 1);
 
     _ = render_to_string(&app, 100, 20);
-    assert_eq!(resume_state(&app).list_page_size.get(), 8);
+    assert_eq!(resume_state(&app).list_page_size.get(), 7);
 
     app.handle_key(key(KeyCode::PageDown));
-    assert_eq!(resume_state(&app).selected, 10);
+    assert_eq!(resume_state(&app).selected, 8);
 
     app.handle_key(key(KeyCode::PageUp));
-    assert_eq!(resume_state(&app).selected, 2);
+    assert_eq!(resume_state(&app).selected, 1);
 }
 
 #[test]
@@ -185,8 +185,9 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
     for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
     {
         let preset_table = load_builtin_tui_preset(preset).expect("built-in preset");
-        let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
+        let mut cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
             .expect("resolve built-in preset");
+        cfg.layout.panes.sessions = crate::app::DockSlot::Bottom;
         let (mut app, _store) = test_app_with_sessions([
             SessionSeed::new("s-first")
                 .title("First Session")
@@ -201,13 +202,13 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
         app.handle_key(key(KeyCode::Enter));
 
         let buf = render_buffer(&app, 110, 14);
-        let search_row = row_text(&buf, 0);
+        let search_row = row_text(&buf, 1);
         assert!(
             search_row.contains(&format!("{expected_prefix}Search sessions")),
             "{preset}: expected {expected_prefix:?} before placeholder in `{search_row}`"
         );
-        let title_row = row_text(&buf, 2);
-        let meta_row = row_text(&buf, 3);
+        let title_row = row_text(&buf, 3);
+        let meta_row = row_text(&buf, 4);
 
         let query_col = search_row[..search_row.find("Search sessions").expect("search")].width();
         let title_col = title_row[..title_row
@@ -238,11 +239,11 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    for height in 1..=4 {
+    for height in 1..=6 {
         let rendered = render_to_string(&app, 110, height);
         assert!(
-            !rendered.contains('─') && !rendered.contains('┬') && !rendered.contains('┴'),
-            "height={height}: expected dividers omitted:\n{rendered}"
+            !rendered.contains('┬') && !rendered.contains('┴'),
+            "height={height}: expected internal dividers omitted:\n{rendered}"
         );
     }
 
@@ -395,7 +396,12 @@ fn render_fullscreen_resume_semantic_title_badges_and_full_row_selection() {
                 .unwrap();
         }
     }
-    app = app.with_cwd(dir).with_session_id("s-selected");
+    let mut cfg = TuiConfig::default();
+    cfg.layout.panes.sessions = crate::app::DockSlot::Bottom;
+    app = app
+        .with_tui_config(cfg)
+        .with_cwd(dir)
+        .with_session_id("s-selected");
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
     app.merge_daemon_sessions(vec![
@@ -407,27 +413,27 @@ fn render_fullscreen_resume_semantic_title_badges_and_full_row_selection() {
     let buf = render_buffer(&app, 110, 16);
     let theme = app.theme().clone();
 
-    let selected_row_text = row_text(&buf, 2);
+    let selected_row_text = row_text(&buf, 3);
     assert!(
         selected_row_text.contains("Selected Row [current]"),
-        "expected selected session title and [current] badge on row 2:\n{selected_row_text}"
+        "expected selected session title and [current] badge on row 3:\n{selected_row_text}"
     );
-    for col in 0..49 {
+    for col in 2..48 {
         assert_cell_style(
-            &buf[(col, 2)],
+            &buf[(col, 3)],
             theme.overlay.selected,
             "resume",
             "selected row",
         );
     }
     assert_ne!(
-        Some(buf[(49, 2)].bg),
+        Some(buf[(49, 3)].bg),
         theme.overlay.selected.bg,
         "gutter cell before vertical divider should not be highlighted"
     );
 
     assert_cell_style(
-        &buf[(0, 0)],
+        &buf[(2, 1)],
         theme.chrome.border_focused,
         "resume",
         "search icon",
@@ -540,10 +546,7 @@ fn open_ascii_resume_app() -> (App, String) {
 }
 
 fn resume_state(app: &App) -> &ResumeState {
-    match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state,
-        _ => panic!("expected FullscreenMode::Resume"),
-    }
+    app.resume().expect("expected open resume picker")
 }
 
 #[test]
@@ -780,7 +783,12 @@ fn resume_picker_and_fullscreen_notice_sanitize_untrusted_fields() {
             .set_updated_at("s-other", TEST_WALL_CLOCK_MS - 60_000)
             .unwrap();
     }
-    app = app.with_cwd("/a/b/proj").with_session_id("s-dirty");
+    let mut cfg = TuiConfig::default();
+    cfg.layout.panes.sessions = crate::app::DockSlot::Bottom;
+    app = app
+        .with_tui_config(cfg)
+        .with_cwd("/a/b/proj")
+        .with_session_id("s-dirty");
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -800,7 +808,7 @@ fn resume_picker_and_fullscreen_notice_sanitize_untrusted_fields() {
     );
 
     app.handle_key(key(KeyCode::Right));
-    if let Some(FullscreenMode::Resume(state)) = app.fullscreen_mut()
+    if let Some(state) = app.resume_mut()
         && let Some(epochs) = state.cached_epochs.get_mut("s-dirty")
         && let Some(epoch) = epochs.first_mut()
     {
@@ -847,13 +855,15 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
     let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-cursor")
         .title("Alpha Session")
         .working_dir("/work/ox")]);
-    app = app.with_cwd("/work/ox");
+    let mut cfg = TuiConfig::default();
+    cfg.layout.panes.sessions = crate::app::DockSlot::Bottom;
+    app = app.with_tui_config(cfg).with_cwd("/work/ox");
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
     let (buf, empty_cursor) = render_frame(&app, 100, 14);
-    let search_row = row_text(&buf, 0);
+    let search_row = row_text(&buf, 1);
     let query_start_x = u16::try_from(
         search_row[..search_row
             .find("Search sessions")
@@ -863,7 +873,7 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
     .expect("x fits in u16");
     assert_eq!(
         empty_cursor,
-        Position::new(query_start_x, 0),
+        Position::new(query_start_x, 1),
         "/resume should place cursor at start of search bar when query is empty"
     );
 
@@ -871,7 +881,7 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
     let (_, typed_cursor) = render_frame(&app, 100, 14);
     assert_eq!(
         typed_cursor,
-        Position::new(query_start_x + 3, 0),
+        Position::new(query_start_x + 3, 1),
         "/resume should advance search cursor as query is typed"
     );
 
@@ -879,14 +889,14 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
     let (_, moved_cursor) = render_frame(&app, 100, 14);
     assert_eq!(
         moved_cursor,
-        Position::new(query_start_x + 2, 0),
+        Position::new(query_start_x + 2, 1),
         "/resume search cursor should retreat on Backspace"
     );
 
     // Overflowing query scrolls horizontally and keeps cursor strictly left of badges/count.
     type_text(&mut app, "abcdefghijklmnopqrstuvwxyz0123456789");
     let (overflow_buf, overflow_cursor) = render_frame(&app, 60, 14);
-    let overflow_row = row_text(&overflow_buf, 0);
+    let overflow_row = row_text(&overflow_buf, 1);
     let count_x =
         u16::try_from(overflow_row[..overflow_row.find(" (").expect("count suffix")].width())
             .expect("count x fits in u16");
@@ -898,20 +908,17 @@ fn resume_places_cursor_on_search_bar_and_rename_footer() {
     // Clear query so the session row is visible again before testing rename mode.
     app.handle_key(ctrl('u'));
 
-    // Entering rename mode moves cursor to the inline rename footer on the bottom row.
+    // Entering rename mode moves cursor to the inline rename footer inside the dock frame.
     app.handle_key(ctrl('r'));
     let (rename_buf, rename_cursor) = render_frame(&app, 100, 14);
-    let footer_row = row_text(&rename_buf, 13);
-    assert!(
-        footer_row.contains("Rename: Alpha Session_"),
-        "rename footer expected on bottom row, got: {footer_row:?}"
-    );
+    let (_, footer_y) = find_text(&rename_buf, "Rename: Alpha Session_");
+    let footer_row = row_text(&rename_buf, footer_y);
     let expected_rename_x =
         u16::try_from(footer_row[..footer_row.find('_').expect("rename cursor marker")].width())
             .expect("x fits in u16");
     assert_eq!(
         rename_cursor,
-        Position::new(expected_rename_x, 13),
+        Position::new(expected_rename_x, footer_y),
         "/resume rename mode should place terminal cursor on the rename footer"
     );
 }
@@ -1545,8 +1552,9 @@ fn resume_preview_renders_attachment_chips_across_presets() {
         ),
     ] {
         let preset_table = load_builtin_tui_preset(preset).expect("load preset");
-        let cfg =
+        let mut cfg =
             resolve_tui_config(None, Some(&preset_table), &toml::Table::new()).expect("resolve");
+        cfg.layout.panes.sessions = crate::app::DockSlot::Bottom;
         let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-att")
             .title("Attachments")
             .messages(vec![
@@ -1558,7 +1566,7 @@ fn resume_preview_renders_attachment_chips_across_presets() {
 
         type_text(&mut app, "/resume");
         app.handle_key(key(KeyCode::Enter));
-        let buf = render_buffer(&app, 110, 20);
+        let buf = render_buffer(&app, 110, 16);
         let screen = buffer_text(&buf);
         assert!(
             screen.contains(expected_single) && screen.contains(expected_multi),

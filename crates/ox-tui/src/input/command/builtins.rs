@@ -491,7 +491,7 @@ fn handle_history_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect
 fn handle_layout_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     let prefix = ctx.command_prefix;
     let usage = format!(
-        "Usage: {prefix}layout [reset | dock <agents|chat|diff> <left|right|bottom> | toggle <left|right|bottom|agents|chat|diff> | size <left|right|bottom> <percent>]"
+        "Usage: {prefix}layout [reset | dock <agents|chat|diff|sessions|plugin> <left|right|bottom> | toggle <left|right|bottom|agents|chat|diff|sessions|plugin> | size <left|right|bottom> <percent>]"
     );
     let tokens: Vec<&str> = args.split_whitespace().collect();
     match tokens.as_slice() {
@@ -500,7 +500,7 @@ fn handle_layout_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
         ["dock", pane_raw, slot_raw] => {
             let Some(pane) = PaneKind::parse(pane_raw) else {
                 return CommandEffect::system_message(format!(
-                    "Unknown pane `{pane_raw}` (expected agents, chat, or diff). {usage}"
+                    "Unknown pane `{pane_raw}` (expected agents, chat, diff, sessions, or plugin). {usage}"
                 ));
             };
             let Some(slot) = DockSlot::parse(slot_raw) else {

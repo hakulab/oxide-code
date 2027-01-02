@@ -849,11 +849,7 @@ impl App {
                     }
                 }
             }
-            Some(
-                FullscreenMode::Rewind(_)
-                | FullscreenMode::Resume(_)
-                | FullscreenMode::PluginView(_),
-            ) => {
+            Some(FullscreenMode::Rewind(_)) => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
             }

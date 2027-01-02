@@ -19,6 +19,8 @@ pub enum PaneKind {
     Agents,
     SideChat,
     Diff,
+    Sessions,
+    PluginView,
 }
 
 impl PaneKind {
@@ -28,6 +30,8 @@ impl PaneKind {
             Self::Agents => "agents",
             Self::SideChat => "side_chat",
             Self::Diff => "diff",
+            Self::Sessions => "sessions",
+            Self::PluginView => "plugin_view",
         }
     }
 
@@ -37,6 +41,8 @@ impl PaneKind {
             Self::Agents => "Agents",
             Self::SideChat => "Chat",
             Self::Diff => "Diff",
+            Self::Sessions => "Sessions",
+            Self::PluginView => "Plugin",
         }
     }
 
@@ -46,8 +52,15 @@ impl PaneKind {
             "agents" => Some(Self::Agents),
             "side_chat" | "side-chat" | "chat" | "side" => Some(Self::SideChat),
             "diff" => Some(Self::Diff),
+            "sessions" | "session" | "resume" => Some(Self::Sessions),
+            "plugin_view" | "plugin-view" | "plugin" => Some(Self::PluginView),
             _ => None,
         }
+    }
+
+    #[must_use]
+    pub const fn is_ephemeral(self) -> bool {
+        matches!(self, Self::SideChat | Self::Sessions | Self::PluginView)
     }
 
     #[must_use]
@@ -56,6 +69,8 @@ impl PaneKind {
             Self::Agents => cfg.panes.agents,
             Self::SideChat => cfg.panes.side_chat,
             Self::Diff => cfg.panes.diff,
+            Self::Sessions => cfg.panes.sessions,
+            Self::PluginView => cfg.panes.plugin_view,
         }
     }
 }
@@ -176,7 +191,7 @@ impl DockState {
                 target.tabs.clear();
                 for raw in &saved.tabs {
                     if let Some(pane) = PaneKind::parse(raw)
-                        && pane != PaneKind::SideChat
+                        && !pane.is_ephemeral()
                         && seen.insert(pane)
                     {
                         target.tabs.push(pane);
@@ -402,11 +417,13 @@ mod tests {
 
     use super::{DockSlot, DockState, PaneKind};
     use crate::app::{
-        AppAction, FocusTarget, NormalFocus, SessionTarget, SessionViewState, TranscriptEntry,
+        AppAction, FocusTarget, NO_PLUGIN_VIEW_NOTICE, NormalFocus, SessionTarget,
+        SessionViewState, TranscriptEntry,
     };
     use crate::notices::NoticeSeverity;
     use crate::render::hit_map::HitTarget;
-    use crate::render::ui::render;
+    use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab};
+    use crate::render::ui::{plugin_view_dock_body_size, render};
     use crate::style::config::{
         BOTTOM_DOCK_MAX_RATIO, SIDE_DOCK_MAX_RATIO, SIDE_DOCK_MIN_RATIO, TuiLayoutConfig,
     };
@@ -430,7 +447,12 @@ mod tests {
                 right: Some(PersistedDockSlot {
                     open: true,
                     ratio: Some(0.02),
-                    tabs: vec!["diff".into(), "side_chat".into()],
+                    tabs: vec![
+                        "diff".into(),
+                        "side_chat".into(),
+                        "sessions".into(),
+                        "plugin_view".into(),
+                    ],
                     active: Some("diff".into()),
                 }),
                 bottom: Some(PersistedDockSlot {
@@ -788,5 +810,236 @@ mod tests {
         type_text(&mut app, "/layout dock diff right");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
         assert!(!app.is_diff_pane_open());
+    }
+
+    #[test]
+    fn sessions_and_plugin_view_dock_layout_commands_and_narrow_fallback() {
+        let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
+        let sample_plugin = || CachedPluginView {
+            title: "Stats".into(),
+            subtitle: None,
+            filters: Vec::new(),
+            active_filter: None,
+            footer: None,
+            tabs: vec![CachedViewTab {
+                id: "overview".into(),
+                label: "Overview".into(),
+                scope_label: None,
+                filterable: false,
+                lines: vec![ratatui::text::Line::raw("Tokens: 12k")],
+                regions: Vec::new(),
+            }],
+            single_tab_shorthand: false,
+        };
+
+        app.open_resume_picker(Vec::new());
+        assert!(app.is_resume_picker_open());
+        assert_eq!(
+            app.dock().slot_of(PaneKind::Sessions),
+            Some(DockSlot::Right)
+        );
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Dock(DockSlot::Right))
+        );
+
+        let mut wide_term = Terminal::new(TestBackend::new(120, 30)).expect("wide term");
+        wide_term.draw(|frame| render(&app, frame)).expect("wide");
+        let wide_layout = app.last_dock_layout.get().expect("wide layout");
+        assert!(wide_layout.is_wide);
+        assert!(wide_layout.right.is_some());
+        assert!(wide_layout.narrow_fullscreen.is_none());
+
+        let mut short_narrow = Terminal::new(TestBackend::new(80, 12)).expect("narrow term");
+        short_narrow
+            .draw(|frame| render(&app, frame))
+            .expect("narrow");
+        let narrow_layout = app.last_dock_layout.get().expect("narrow layout");
+        assert!(!narrow_layout.is_wide);
+        assert_eq!(narrow_layout.narrow_fullscreen, Some(DockSlot::Right));
+
+        app.focus_composer();
+        type_text(&mut app, "/layout dock sessions left");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.dock().slot_of(PaneKind::Sessions), Some(DockSlot::Left));
+
+        app.focus_composer();
+        type_text(&mut app, "/layout toggle sessions");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_resume_picker_open());
+
+        app.open_plugin_view(
+            "stats".into(),
+            "stats".into(),
+            sample_plugin(),
+            "30d".into(),
+            (120, 30),
+        );
+        assert!(app.is_plugin_view_open());
+        assert_eq!(
+            app.dock().slot_of(PaneKind::PluginView),
+            Some(DockSlot::Bottom)
+        );
+
+        app.focus_composer();
+        type_text(&mut app, "/layout dock plugin right");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            app.dock().slot_of(PaneKind::PluginView),
+            Some(DockSlot::Right)
+        );
+
+        short_narrow
+            .draw(|frame| render(&app, frame))
+            .expect("narrow plugin");
+        assert_eq!(
+            app.last_dock_layout
+                .get()
+                .expect("narrow plugin layout")
+                .narrow_fullscreen,
+            Some(DockSlot::Right)
+        );
+
+        app.focus_composer();
+        type_text(&mut app, "/layout toggle plugin");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_plugin_view_open());
+    }
+
+    #[test]
+    fn closed_state_layout_commands_and_subagent_guard_for_sessions_and_plugin() {
+        let mut app = test_app();
+
+        // Without a session store or plugin view, `/layout dock` rolls back cleanly.
+        type_text(&mut app, "/layout dock sessions left");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_resume_picker_open());
+        assert_eq!(app.dock().slot_of(PaneKind::Sessions), None);
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Primary)
+        );
+
+        type_text(&mut app, "/layout dock plugin right");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_plugin_view_open());
+        assert_eq!(app.dock().slot_of(PaneKind::PluginView), None);
+        assert!(
+            app.notices()
+                .iter()
+                .any(|n| n.message == NO_PLUGIN_VIEW_NOTICE)
+        );
+
+        type_text(&mut app, "/layout toggle plugin");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_plugin_view_open());
+
+        // Subagent guard blocks `/layout dock|toggle sessions`.
+        _ = app.insert_session(
+            SessionTarget::Subagent("w1".into()),
+            SessionViewState::new("test-model"),
+        );
+        assert!(app.focus_session(SessionTarget::Subagent("w1".into())));
+        type_text(&mut app, "/layout dock sessions right");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_resume_picker_open());
+        type_text(&mut app, "/layout toggle sessions");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.is_resume_picker_open());
+    }
+
+    #[test]
+    fn plugin_view_bottom_min_height_body_size_help_key_and_notice_isolation() {
+        let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
+        let view = CachedPluginView {
+            title: "Stats".into(),
+            subtitle: None,
+            filters: Vec::new(),
+            active_filter: None,
+            footer: None,
+            tabs: vec![CachedViewTab {
+                id: "overview".into(),
+                label: "Overview".into(),
+                scope_label: None,
+                filterable: false,
+                lines: vec![ratatui::text::Line::raw("Tokens: 12k")],
+                regions: Vec::new(),
+            }],
+            single_tab_shorthand: false,
+        };
+
+        // On a wide 120x25 terminal, Bottom PluginView promotes to narrow_fullscreen (< 27 rows),
+        // while at 120x30 it docks at the bottom and moving to Right changes body size.
+        app.open_plugin_view(
+            "stats".into(),
+            "stats".into(),
+            view,
+            "30d".into(),
+            (120, 25),
+        );
+        let mut short_wide = Terminal::new(TestBackend::new(120, 25)).expect("short wide");
+        short_wide
+            .draw(|frame| render(&app, frame))
+            .expect("render short wide");
+        assert_eq!(
+            app.last_dock_layout
+                .get()
+                .expect("layout")
+                .narrow_fullscreen,
+            Some(DockSlot::Bottom)
+        );
+        let full_body = plugin_view_dock_body_size(&app, (120, 25));
+
+        let mut tall_wide = Terminal::new(TestBackend::new(120, 30)).expect("tall wide");
+        tall_wide
+            .draw(|frame| render(&app, frame))
+            .expect("render tall wide");
+        let tall_layout = app.last_dock_layout.get().expect("tall layout");
+        assert!(tall_layout.narrow_fullscreen.is_none());
+        assert!(tall_layout.bottom.is_some());
+
+        // Moving PluginView to Right changes computed body size and marks resize needed.
+        app.dock.move_pane(PaneKind::PluginView, DockSlot::Right);
+        let right_body = plugin_view_dock_body_size(&app, (120, 25));
+        assert!(right_body.0 < full_body.0);
+        assert!(app.needs_plugin_view_resize((120, 25)));
+
+        // `?` opens the help overlay from PluginView.
+        _ = app.handle_key(key(KeyCode::Char('?')));
+        assert!(app.overlay().is_some());
+        _ = app.handle_key(key(KeyCode::Esc));
+        assert!(app.overlay().is_none());
+
+        // Simultaneous Sessions (left) + PluginView (right): notices stay isolated per surface.
+        app.dock.move_pane(PaneKind::PluginView, DockSlot::Right);
+        app.open_resume_picker(Vec::new());
+        app.dock.move_pane(PaneKind::Sessions, DockSlot::Left);
+        app.set_normal_focus(NormalFocus::Dock(DockSlot::Left));
+
+        // `?` on empty Sessions search opens help overlay.
+        _ = app.handle_key(key(KeyCode::Char('?')));
+        assert!(app.overlay().is_some());
+        _ = app.handle_key(key(KeyCode::Esc));
+
+        // Notice set while Sessions is focused does not leak to PluginView or clear on PluginView close.
+        app.set_fullscreen_notice(
+            NoticeSeverity::Info,
+            "sessions-only notice",
+            Duration::from_secs(5),
+        );
+        assert!(
+            app.fullscreen_notice_for(crate::app::NoticeSurface::Sessions)
+                .is_some()
+        );
+        assert!(
+            app.fullscreen_notice_for(crate::app::NoticeSurface::PluginView)
+                .is_none()
+        );
+        app.close_plugin_view();
+        assert_eq!(
+            app.fullscreen_notice_for(crate::app::NoticeSurface::Sessions)
+                .map(|n| n.message.as_str()),
+            Some("sessions-only notice")
+        );
     }
 }

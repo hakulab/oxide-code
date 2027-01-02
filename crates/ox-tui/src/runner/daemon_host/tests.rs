@@ -1085,7 +1085,7 @@ fn resume_overlay_renders_live_daemon_session_badges() {
         app.take_pending_action(),
         Some(AppAction::FetchDaemonSessions)
     );
-    assert!(app.fullscreen().is_some());
+    assert!(app.is_resume_picker_open());
 
     app.merge_daemon_sessions(vec![DaemonSessionInfo {
         session_id: "s-live-render".to_owned(),

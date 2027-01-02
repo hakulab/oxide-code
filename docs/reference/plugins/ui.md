@@ -1,11 +1,11 @@
 ---
 title: Plugin UI
-description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
+description: Shared render context, ANSI statusline and plugin view shell, and semantic tool display blocks for oxide-code plugins.
 sidebar:
   order: 5
 ---
 
-The core plugin wire protocol stays UI-agnostic, while the interactive TUI and other UI hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `display` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
+The core plugin wire protocol stays UI-agnostic, while the interactive TUI and other UI hosts support ANSI-rendered statuslines, ANSI-rendered interactive command views, and semantic `display` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
 
 ## Shared Render Context
 
@@ -59,11 +59,11 @@ The statusline payload shares the `glyphs` object and style format with plugin v
 
 Width-only statusline resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
 
-## Fullscreen Plugin View Shell
+## Plugin View Shell
 
-When `command/invoke` returns a `view` object alongside `content` and `mode`, the interactive TUI parses, clamps, and caches the ANSI lines into a fullscreen interactive shell. Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
+When `command/invoke` returns a `view` object alongside `content` and `mode`, the interactive TUI parses, clamps, and caches the ANSI lines into the dockable `PluginView` shell (expanding to the full frame when terminal height cannot fit the bottom dock). Headless and non-UI hosts ignore `view` and fall back to `content` and `mode`.
 
-![Fullscreen plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
+![Plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
 
 Plugins can also return clickable `file://` links to self-contained offline HTML reports (for example [`/stats`][Stats Plugin] `report`), adapting automatically to light and dark color schemes:
 
@@ -155,7 +155,7 @@ Tabs (and the single-tab shorthand) may include an optional `regions` array of c
 | Action `type`   | Fields                      | Host behavior                                                                                                               |
 | --------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `reinvoke`      | `args`                      | Re-invokes the owning plugin command with sanitized `args` (same security posture as filter `args`)                         |
-| `inspect`       | `content`, optional `title` | Displays a sanitized local inspection notice in the fullscreen footer without an RPC round-trip                             |
+| `inspect`       | `content`, optional `title` | Displays a sanitized local inspection notice in the view footer without an RPC round-trip                                   |
 | `slash_command` | `command`                   | Closes the view and dispatches an allowlisted slash command (`/context`, `/diff`, `/effort`, `/model`, `/resume`, `/stats`) |
 
 ### Debounced Resize Refresh

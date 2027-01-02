@@ -32,8 +32,8 @@ use self::chrome::{
     render_hints, render_session_breadcrumb,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
-pub(crate) use self::dock::MIN_PRIMARY_ROWS;
 pub use self::dock::{DockLayout, compute_dock_layout, statusline_slot_width};
+pub(crate) use self::dock::{MIN_PRIMARY_ROWS, plugin_view_dock_body_size};
 use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
 #[cfg(test)]
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
@@ -144,41 +144,11 @@ fn render_fullscreen(
                 content_area,
                 hits,
             );
-            if let Some(notice) = app.fullscreen_notice() {
+            if let Some(notice) = app.fullscreen_notice_for(crate::app::NoticeSurface::Fullscreen) {
                 render_fullscreen_notice_footer(notice, ctx, config, frame, footer_area);
             } else {
                 render_rewind_footer(app, state, ctx, config, frame, footer_area, hits);
             }
-        }
-
-        FullscreenMode::Resume(state) => {
-            resume::render_resume(
-                resume::ResumeRenderCtx {
-                    app,
-                    state,
-                    render: ctx,
-                    config,
-                },
-                frame,
-                content_area,
-                footer_area,
-                hits,
-            );
-        }
-
-        FullscreenMode::PluginView(state) => {
-            plugin_view::render_plugin_view(
-                plugin_view::PluginViewRenderCtx {
-                    state,
-                    notice: app.fullscreen_notice(),
-                    render: ctx,
-                    config,
-                },
-                frame,
-                content_area,
-                footer_area,
-                hits,
-            );
         }
 
         FullscreenMode::TaskPreview(state) => {

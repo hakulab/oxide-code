@@ -1,4 +1,4 @@
-//! Fullscreen searchable `/resume` session picker state and key handling.
+//! Dockable searchable `/resume` session picker state and key handling.
 
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -13,11 +13,13 @@ use ox_core::session::{
 };
 use ox_core::sqlite::now_millis;
 
+use super::dispatch::is_help_shortcut;
+use super::dock::PaneKind;
 use super::events::messages_to_transcript_entries;
+use super::types::NoticeSurface;
 use super::{
-    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode,
-    LiveSessionBadge, LocalNotice, ResumePreviewTarget, ResumeState, TopScrollState,
-    TranscriptEntry,
+    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, LiveSessionBadge,
+    LocalNotice, ResumePreviewTarget, ResumeState, TopScrollState, TranscriptEntry,
 };
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 use crate::notices::NoticeSeverity;
@@ -1284,20 +1286,59 @@ impl App {
             state.expand_ancestors(active_id, store);
         }
         state.refresh_preview(store);
-        self.set_fullscreen(FullscreenMode::Resume(state));
+        self.resume = Some(state);
+        self.clear_fullscreen_notice_for(NoticeSurface::Sessions);
+        _ = self.open_and_focus_dock_pane(PaneKind::Sessions);
     }
 
     /// Merges live daemon sessions into an open `/resume` picker, adding ephemeral live sessions
     /// that are not yet persisted in SQLite and updating live state badges.
     pub fn merge_daemon_sessions(&mut self, live: Vec<ox_daemon::DaemonSessionInfo>) {
-        if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() {
+        if let Some(state) = self.resume.as_mut() {
             state.merge_live_sessions(live);
         }
     }
 
     #[must_use]
-    pub const fn is_resume_picker_open(&self) -> bool {
-        matches!(self.fullscreen, Some(FullscreenMode::Resume(_)))
+    pub fn is_resume_picker_open(&self) -> bool {
+        self.resume.is_some() && self.dock.is_pane_active(PaneKind::Sessions)
+    }
+
+    #[must_use]
+    pub fn is_resume_focused(&self) -> bool {
+        self.resume.is_some() && self.is_dock_pane_focused(PaneKind::Sessions)
+    }
+
+    pub(crate) const fn has_resume_inline_prompt(&self) -> bool {
+        match &self.resume {
+            Some(state) => state.confirm_delete.is_some() || state.renaming.is_some(),
+            None => false,
+        }
+    }
+
+    pub fn close_resume_picker(&mut self) {
+        let had_resume = self.resume.take().is_some();
+        self.clear_fullscreen_notice_for(NoticeSurface::Sessions);
+        self.last_click = None;
+        self.close_dock_pane_and_refocus(PaneKind::Sessions);
+        if had_resume {
+            self.refresh_recent_sessions();
+            if self.overlay.is_none() && self.permissions.active.is_none() {
+                self.promote_next_permission();
+            }
+        }
+    }
+
+    pub fn toggle_sessions_pane(&mut self) {
+        if self.is_resume_picker_open() {
+            self.close_resume_picker();
+            return;
+        }
+        if self.resume.is_some() {
+            _ = self.open_and_focus_dock_pane(PaneKind::Sessions);
+            return;
+        }
+        self.open_resume_from_store();
     }
 
     pub fn open_resume_from_store(&mut self) {
@@ -1335,9 +1376,15 @@ impl App {
     }
 
     pub(super) fn handle_resume_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
-        let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
+        if is_help_shortcut(key)
+            && self.resume.as_ref().is_some_and(|s| {
+                s.query.is_empty() && s.renaming.is_none() && s.confirm_delete.is_none()
+            })
+        {
+            self.open_help_overlay(None);
             return None;
-        };
+        }
+        let state = self.resume.as_mut()?;
         let (outcome, typing) = state.handle_key(
             key,
             self.sessions.active().meta.session_id.as_deref(),
@@ -1355,13 +1402,11 @@ impl App {
         match outcome {
             ResumeOutcome::Continue => None,
             ResumeOutcome::Close => {
-                _ = self.take_fullscreen();
-                self.last_click = None;
+                self.close_resume_picker();
                 None
             }
             ResumeOutcome::Action(action) => {
-                _ = self.take_fullscreen();
-                self.last_click = None;
+                self.close_resume_picker();
                 Some(action)
             }
         }

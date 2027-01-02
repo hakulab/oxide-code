@@ -668,7 +668,7 @@ impl App {
     /// Builds the serialized frontend render context for `viewport`.
     #[must_use]
     pub fn plugin_render_context(&self, viewport: (u16, u16)) -> Option<serde_json::Value> {
-        let (body_w, body_h) = crate::render::plugin_render::plugin_view_body_size(viewport);
+        let (body_w, body_h) = crate::render::ui::plugin_view_dock_body_size(self, viewport);
         serde_json::to_value(crate::render::plugin_render::render_context_from_app(
             self, body_w, body_h,
         ))

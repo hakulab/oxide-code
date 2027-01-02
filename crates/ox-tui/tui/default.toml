@@ -24,6 +24,8 @@ ratio = 0.28
 agents = "left"
 side_chat = "right"
 diff = "right"
+sessions = "right"
+plugin_view = "bottom"
 
 [input]
 border = "top_bottom"

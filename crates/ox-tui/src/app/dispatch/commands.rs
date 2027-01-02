@@ -563,6 +563,14 @@ impl App {
                 }
                 PaneKind::SideChat => self.toggle_side_chat(),
                 PaneKind::Diff => self.toggle_diff_pane(),
+                PaneKind::Sessions => {
+                    self.toggle_sessions_pane();
+                    None
+                }
+                PaneKind::PluginView => {
+                    self.toggle_plugin_view_pane();
+                    None
+                }
             },
             LayoutCmd::Size { slot, percent } => {
                 let target_ratio = f32::from(percent) / 100.0;
@@ -964,10 +972,10 @@ fn is_subagent_allowed_command_effect(effect: &CommandEffect) -> bool {
         CommandEffect::Layout(cmd) => !matches!(
             cmd,
             LayoutCmd::Dock {
-                pane: PaneKind::SideChat | PaneKind::Diff,
+                pane: PaneKind::SideChat | PaneKind::Diff | PaneKind::Sessions,
                 ..
             } | LayoutCmd::Toggle(LayoutToggleTarget::Pane(
-                PaneKind::SideChat | PaneKind::Diff
+                PaneKind::SideChat | PaneKind::Diff | PaneKind::Sessions
             ))
         ),
         CommandEffect::Quit

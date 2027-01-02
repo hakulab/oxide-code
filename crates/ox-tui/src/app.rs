@@ -93,7 +93,7 @@ pub use self::types::{
 };
 pub(crate) use self::types::{
     CachedEntryViewerLines, DaemonModelOption, EntryViewerCacheKey, LiveSessionBadge,
-    PendingCompact, PluginLoadKind, ViewerLinesCache,
+    NoticeSurface, PendingCompact, PluginLoadKind, ViewerLinesCache,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::{CommandRegistry, DaemonCommandSpec};
@@ -138,6 +138,8 @@ pub(crate) const ARCHIVED_ANCESTOR_UNARCHIVE_WARN: &str =
     "Cannot unarchive while an ancestor session is archived. Unarchive the ancestor first.";
 const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 pub(crate) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
+pub(crate) const NO_PLUGIN_VIEW_NOTICE: &str =
+    "No plugin view is open. Run a plugin command such as /stats first.";
 const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";
 const MAX_RECENT_SESSIONS: usize = 3;
 
@@ -166,6 +168,8 @@ pub struct App {
     side_chat: Option<SideChatState>,
     diff_pane: DiffPaneState,
     agents_pane: AgentsPaneState,
+    resume: Option<ResumeState>,
+    plugin_view: Option<PluginViewState>,
     dock: DockState,
     normal_focus: NormalFocus,
     last_frame_area: Cell<Rect>,
@@ -222,6 +226,8 @@ impl App {
             side_chat: None,
             diff_pane: DiffPaneState::default(),
             agents_pane: AgentsPaneState::default(),
+            resume: None,
+            plugin_view: None,
             dock,
             normal_focus: NormalFocus::Primary,
             last_frame_area: Cell::new(Rect::ZERO),
@@ -1417,6 +1423,8 @@ impl App {
         }
         match s.active {
             Some(PaneKind::SideChat) => self.side_chat.is_some(),
+            Some(PaneKind::Sessions) => self.resume.is_some(),
+            Some(PaneKind::PluginView) => self.plugin_view.is_some(),
             Some(PaneKind::Agents | PaneKind::Diff) => true,
             None => false,
         }
@@ -1500,6 +1508,34 @@ impl App {
         self.flush_ui_state();
     }
 
+    pub(super) fn is_dock_pane_focused(&self, pane: PaneKind) -> bool {
+        matches!(
+            self.focus_target(),
+            FocusTarget::Normal(NormalFocus::Dock(slot))
+                if self.dock.slot(slot).active == Some(pane)
+        )
+    }
+
+    pub(super) fn open_and_focus_dock_pane(&mut self, pane: PaneKind) -> DockSlot {
+        let default_slot = pane.default_slot(&self.tui_config.layout);
+        let slot = self.dock.open_pane(pane, default_slot);
+        self.set_normal_focus(NormalFocus::Dock(slot));
+        self.flush_ui_state();
+        slot
+    }
+
+    pub(super) fn close_dock_pane_and_refocus(&mut self, pane: PaneKind) {
+        let was_focused = matches!(
+            self.normal_focus,
+            NormalFocus::Dock(slot) if self.dock.slot(slot).active == Some(pane)
+        );
+        _ = self.dock.close_pane(pane);
+        if was_focused {
+            self.set_normal_focus(NormalFocus::Primary);
+        }
+        self.flush_ui_state();
+    }
+
     pub(crate) fn ensure_pane_loaded(&mut self, pane: PaneKind) -> Option<AppAction> {
         match pane {
             PaneKind::Diff if self.diff_pane.snapshot.is_none() => {
@@ -1509,7 +1545,23 @@ impl App {
                 topic: None,
                 session_id: None,
             }),
-            PaneKind::Agents | PaneKind::Diff | PaneKind::SideChat => None,
+            PaneKind::Sessions if self.resume.is_none() => {
+                self.open_resume_from_store();
+                if self.resume.is_none() {
+                    self.close_dock_pane_and_refocus(PaneKind::Sessions);
+                }
+                None
+            }
+            PaneKind::PluginView if self.plugin_view.is_none() => {
+                self.close_dock_pane_and_refocus(PaneKind::PluginView);
+                self.push_notice("layout", NoticeSeverity::Info, NO_PLUGIN_VIEW_NOTICE);
+                None
+            }
+            PaneKind::Agents
+            | PaneKind::Diff
+            | PaneKind::SideChat
+            | PaneKind::Sessions
+            | PaneKind::PluginView => None,
         }
     }
 
@@ -1854,18 +1906,15 @@ impl App {
     }
 
     pub(super) fn set_fullscreen(&mut self, mode: FullscreenMode) {
-        self.fullscreen_notice = None;
+        self.clear_fullscreen_notice_for(NoticeSurface::Fullscreen);
         self.mouse_gesture = MouseGesture::Idle;
         self.fullscreen = Some(mode);
     }
 
     pub(super) fn take_fullscreen(&mut self) -> Option<FullscreenMode> {
-        self.fullscreen_notice = None;
+        self.clear_fullscreen_notice_for(NoticeSurface::Fullscreen);
         self.mouse_gesture = MouseGesture::Idle;
         let previous = self.fullscreen.take();
-        if matches!(previous, Some(FullscreenMode::Resume(_))) {
-            self.refresh_recent_sessions();
-        }
         if previous.is_some() && self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission();
         }
@@ -2097,6 +2146,21 @@ impl App {
     #[cfg(test)]
     pub(crate) const fn fullscreen_mut(&mut self) -> Option<&mut FullscreenMode> {
         self.fullscreen.as_mut()
+    }
+
+    #[must_use]
+    pub const fn resume(&self) -> Option<&ResumeState> {
+        self.resume.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn resume_mut(&mut self) -> Option<&mut ResumeState> {
+        self.resume.as_mut()
+    }
+
+    #[must_use]
+    pub const fn plugin_view(&self) -> Option<&PluginViewState> {
+        self.plugin_view.as_ref()
     }
 
     pub const fn theme(&self) -> &Theme {

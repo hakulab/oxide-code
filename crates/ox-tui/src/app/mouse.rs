@@ -9,6 +9,7 @@ use ratatui::layout::Position;
 use super::diff_pane::DIFF_HSCROLL_STEP;
 use super::dock::{DockSlot, PaneKind};
 use super::resume::ResumeOutcome;
+use super::types::NoticeSurface;
 use super::{
     App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, NormalFocus,
     SessionTarget, TranscriptEntry,
@@ -291,12 +292,10 @@ impl App {
 
     fn handle_fullscreen_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-            self.clear_fullscreen_notice();
+            self.clear_fullscreen_notice_for(NoticeSurface::Fullscreen);
         }
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
-            Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
-            Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse, now),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_mouse(mouse),
             Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_mouse(mouse),
             None => None,
@@ -387,137 +386,6 @@ impl App {
         }
     }
 
-    fn handle_resume_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
-        let step = self.tui_config.input.mouse.scroll_lines;
-
-        match mouse.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let over_preview = self
-                    .hit_map()
-                    .borrow()
-                    .hit_test_matching(mouse.column, mouse.row, |t| {
-                        matches!(t, HitTarget::ResumePreviewPane)
-                    })
-                    .is_some();
-                let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
-                    return None;
-                };
-                if state.renaming.is_some() || state.confirm_delete.is_some() {
-                    return None;
-                }
-                let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
-                if over_preview {
-                    state.scroll_preview(step, up);
-                } else {
-                    let delta = if up { -1 } else { 1 };
-                    state.move_selection(delta, self.env.session_store.as_ref());
-                }
-                None
-            }
-
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.handle_resume_click(mouse.column, mouse.row, now)
-            }
-
-            _ => None,
-        }
-    }
-
-    fn handle_resume_click(&mut self, col: u16, row: u16, now: Instant) -> Option<AppAction> {
-        let hit = self.hit_map().borrow().hit_test(col, row);
-        let active_session_id = self.sessions.active().meta.session_id.as_deref();
-        let store = self.env.session_store.as_ref();
-
-        let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
-            return None;
-        };
-        if state.renaming.is_some() {
-            return None;
-        }
-        if state.confirm_delete.is_some() {
-            if let Some(HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(yes))) = hit {
-                state.confirm_delete(yes, store);
-                self.last_click = None;
-            }
-            return None;
-        }
-
-        let outcome = match hit {
-            Some(HitTarget::ResumeChevron(idx)) => {
-                self.last_click = None;
-                _ = state.toggle_expand_row(idx, store);
-                return None;
-            }
-
-            Some(HitTarget::ResumeSessionRow(idx)) => {
-                if !state.select_row(idx, store) {
-                    return None;
-                }
-                if self.is_double_click(HitTarget::ResumeSessionRow(idx), now) {
-                    let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
-                        return None;
-                    };
-                    let selected = state.confirm_selected();
-                    return self.apply_resume_outcome(selected);
-                }
-                return None;
-            }
-
-            Some(
-                HitTarget::ResumeScopeToggle
-                | HitTarget::ResumeAction(ResumeFooterAction::ToggleScope),
-            ) => {
-                state.toggle_scope(store);
-                self.last_click = None;
-                ResumeOutcome::Continue
-            }
-
-            Some(
-                HitTarget::ResumeArchiveToggle
-                | HitTarget::ResumeAction(ResumeFooterAction::CycleArchiveFilter),
-            ) => {
-                state.cycle_archive_filter(store);
-                self.last_click = None;
-                ResumeOutcome::Continue
-            }
-
-            Some(HitTarget::ResumeAction(action)) => {
-                self.last_click = None;
-                match action {
-                    ResumeFooterAction::Resume => state.confirm_selected(),
-                    ResumeFooterAction::TogglePreview => {
-                        state.toggle_preview(store);
-                        ResumeOutcome::Continue
-                    }
-                    ResumeFooterAction::Fork => state.fork_selected(),
-                    ResumeFooterAction::Rename => {
-                        state.start_rename();
-                        ResumeOutcome::Continue
-                    }
-                    ResumeFooterAction::ToggleArchive => {
-                        state.toggle_archive_selected(active_session_id, store);
-                        ResumeOutcome::Continue
-                    }
-                    ResumeFooterAction::Delete => {
-                        state.request_delete(active_session_id);
-                        ResumeOutcome::Continue
-                    }
-                    ResumeFooterAction::Close => ResumeOutcome::Close,
-                    ResumeFooterAction::ToggleScope
-                    | ResumeFooterAction::CycleArchiveFilter
-                    | ResumeFooterAction::ConfirmDelete(_) => ResumeOutcome::Continue,
-                }
-            }
-
-            _ => {
-                self.last_click = None;
-                ResumeOutcome::Continue
-            }
-        };
-
-        self.apply_resume_outcome(outcome)
-    }
-
     fn is_double_click(&mut self, target: HitTarget, now: Instant) -> bool {
         if let Some(ref last) = self.last_click
             && last.target == target
@@ -528,101 +396,6 @@ impl App {
         }
         self.last_click = Some(LastClick { target, at: now });
         false
-    }
-
-    fn handle_plugin_view_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
-        let step = self.tui_config.input.mouse.scroll_lines;
-        match mouse.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() {
-                    state
-                        .scroll
-                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
-                }
-                None
-            }
-
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.last_click = None;
-                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
-                match hit {
-                    Some(HitTarget::PluginViewTab(idx)) => {
-                        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                            state.select_tab(idx);
-                        }
-                        None
-                    }
-
-                    Some(HitTarget::PluginViewFilter(idx)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        state.select_filter_action(idx)
-                    }
-
-                    Some(HitTarget::PluginViewBodyRegion(idx)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        let action = state
-                            .active_tab()
-                            .and_then(|tab| tab.regions.get(idx))
-                            .map(|region| region.action.clone())?;
-                        match action {
-                            CachedHitAction::SlashCommand(cmd) => {
-                                _ = self.take_fullscreen();
-                                self.dispatch_slash_input(cmd.command_name())
-                            }
-                            CachedHitAction::Reinvoke(args) => Some(state.invoke_action(args)),
-                            CachedHitAction::Inspect(message) => {
-                                self.set_fullscreen_notice_at(
-                                    NoticeSeverity::Info,
-                                    message,
-                                    DEFAULT_TOAST_DURATION,
-                                    now,
-                                );
-                                None
-                            }
-                        }
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        state.cycle_filter_action(true)
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        state.copy_action()
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)) => {
-                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
-                        else {
-                            return None;
-                        };
-                        Some(state.refresh_action())
-                    }
-
-                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)) => {
-                        _ = self.take_fullscreen();
-                        None
-                    }
-
-                    _ => None,
-                }
-            }
-
-            _ => None,
-        }
     }
 
     fn handle_task_preview_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
@@ -875,6 +648,14 @@ impl App {
                     Some(PaneKind::SideChat) => self.scroll_side_chat(step, up),
                     Some(PaneKind::Diff) => self.scroll_diff_pane(step, up),
                     Some(PaneKind::Agents) => self.agents_pane.scroll.scroll_by(step, up),
+                    Some(PaneKind::Sessions) => {
+                        self.handle_resume_scroll(mouse.column, mouse.row, step, up);
+                    }
+                    Some(PaneKind::PluginView) => {
+                        if let Some(state) = self.plugin_view.as_ref() {
+                            state.scroll.scroll_by(step, up);
+                        }
+                    }
                     None => self.active_session().transcript.scroll_by(step, up),
                 }
                 None
@@ -908,15 +689,17 @@ impl App {
         now: Instant,
         cleared_pending_quit: bool,
     ) -> Option<AppAction> {
-        self.last_click = None;
         let (hit, dock_slot) = {
             let hits = self.hit_map().borrow();
             (hits.hit_test(col, row), hits.dock_slot_at(col, row))
         };
 
-        if let DockClickOutcome::Handled(action) = self.handle_dock_click(hit.as_ref(), dock_slot) {
+        if let DockClickOutcome::Handled(action) =
+            self.handle_dock_click(hit.as_ref(), dock_slot, now)
+        {
             return action;
         }
+        self.last_click = None;
         if let Some(HitTarget::StatuslineCommand(cmd)) = hit {
             return self.dispatch_slash_input(cmd.command_name());
         }
@@ -986,8 +769,10 @@ impl App {
         &mut self,
         hit: Option<&HitTarget>,
         dock_slot: Option<DockSlot>,
+        now: Instant,
     ) -> DockClickOutcome {
         if let Some(&HitTarget::DockTab { slot, pane }) = hit {
+            self.last_click = None;
             if self.dock.activate_tab(slot, pane) {
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 self.flush_ui_state();
@@ -996,9 +781,19 @@ impl App {
             return DockClickOutcome::Handled(None);
         }
         if let Some(&HitTarget::DockClose(slot)) = hit {
+            self.last_click = None;
+            let had_sessions = self.dock.slot(slot).tabs.contains(&PaneKind::Sessions);
+            let had_plugin = self.dock.slot(slot).tabs.contains(&PaneKind::PluginView);
             if self.dock.close_slot(slot) {
                 if self.normal_focus == NormalFocus::Dock(slot) {
                     self.set_normal_focus(NormalFocus::Primary);
+                }
+                if had_sessions {
+                    self.clear_fullscreen_notice_for(NoticeSurface::Sessions);
+                    self.refresh_recent_sessions();
+                }
+                if had_plugin {
+                    self.clear_fullscreen_notice_for(NoticeSurface::PluginView);
                 }
                 self.flush_ui_state();
             }
@@ -1008,8 +803,12 @@ impl App {
             return DockClickOutcome::Unhandled;
         };
         match self.dock.slot(slot).active {
-            Some(PaneKind::SideChat) => DockClickOutcome::Handled(self.handle_side_chat_click(hit)),
+            Some(PaneKind::SideChat) => {
+                self.last_click = None;
+                DockClickOutcome::Handled(self.handle_side_chat_click(hit))
+            }
             Some(PaneKind::Diff) => {
+                self.last_click = None;
                 _ = self.focus_diff_pane();
                 let action = match hit {
                     Some(&HitTarget::DiffFileRow(idx)) => {
@@ -1022,11 +821,23 @@ impl App {
                 DockClickOutcome::Handled(action)
             }
             Some(PaneKind::Agents) => {
+                self.last_click = None;
                 self.set_normal_focus(NormalFocus::Dock(slot));
                 if let Some(&HitTarget::AgentRow(idx)) = hit {
                     self.activate_agents_row(idx);
                 }
                 DockClickOutcome::Handled(None)
+            }
+            Some(PaneKind::Sessions) => {
+                self.set_normal_focus(NormalFocus::Dock(slot));
+                self.clear_fullscreen_notice_for(NoticeSurface::Sessions);
+                DockClickOutcome::Handled(self.handle_resume_click(hit, now))
+            }
+            Some(PaneKind::PluginView) => {
+                self.last_click = None;
+                self.set_normal_focus(NormalFocus::Dock(slot));
+                self.clear_fullscreen_notice_for(NoticeSurface::PluginView);
+                DockClickOutcome::Handled(self.handle_plugin_view_click(hit, now))
             }
             None => DockClickOutcome::Unhandled,
         }
@@ -1059,6 +870,183 @@ impl App {
                 }
                 None
             }
+            _ => None,
+        }
+    }
+
+    fn handle_resume_scroll(&mut self, col: u16, row: u16, step: u16, up: bool) {
+        let over_preview = self
+            .hit_map()
+            .borrow()
+            .hit_test_matching(col, row, |t| matches!(t, HitTarget::ResumePreviewPane))
+            .is_some();
+        let Some(state) = self.resume.as_mut() else {
+            return;
+        };
+        if state.renaming.is_some() || state.confirm_delete.is_some() {
+            return;
+        }
+        if over_preview {
+            state.scroll_preview(step, up);
+        } else {
+            let delta = if up { -1 } else { 1 };
+            state.move_selection(delta, self.env.session_store.as_ref());
+        }
+    }
+
+    fn handle_resume_click(&mut self, hit: Option<&HitTarget>, now: Instant) -> Option<AppAction> {
+        let active_session_id = self.sessions.active().meta.session_id.as_deref();
+        let store = self.env.session_store.as_ref();
+
+        let state = self.resume.as_mut()?;
+        if state.renaming.is_some() {
+            return None;
+        }
+        if state.confirm_delete.is_some() {
+            if let Some(&HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(yes))) = hit {
+                state.confirm_delete(yes, store);
+                self.last_click = None;
+            }
+            return None;
+        }
+
+        let outcome = match hit {
+            Some(&HitTarget::ResumeChevron(idx)) => {
+                self.last_click = None;
+                _ = state.toggle_expand_row(idx, store);
+                return None;
+            }
+
+            Some(&HitTarget::ResumeSessionRow(idx)) => {
+                if !state.select_row(idx, store) {
+                    return None;
+                }
+                if self.is_double_click(HitTarget::ResumeSessionRow(idx), now) {
+                    let state = self.resume.as_mut()?;
+                    let selected = state.confirm_selected();
+                    return self.apply_resume_outcome(selected);
+                }
+                return None;
+            }
+
+            Some(
+                HitTarget::ResumeScopeToggle
+                | HitTarget::ResumeAction(ResumeFooterAction::ToggleScope),
+            ) => {
+                state.toggle_scope(store);
+                self.last_click = None;
+                ResumeOutcome::Continue
+            }
+
+            Some(
+                HitTarget::ResumeArchiveToggle
+                | HitTarget::ResumeAction(ResumeFooterAction::CycleArchiveFilter),
+            ) => {
+                state.cycle_archive_filter(store);
+                self.last_click = None;
+                ResumeOutcome::Continue
+            }
+
+            Some(&HitTarget::ResumeAction(action)) => {
+                self.last_click = None;
+                match action {
+                    ResumeFooterAction::Resume => state.confirm_selected(),
+                    ResumeFooterAction::TogglePreview => {
+                        state.toggle_preview(store);
+                        ResumeOutcome::Continue
+                    }
+                    ResumeFooterAction::Fork => state.fork_selected(),
+                    ResumeFooterAction::Rename => {
+                        state.start_rename();
+                        ResumeOutcome::Continue
+                    }
+                    ResumeFooterAction::ToggleArchive => {
+                        state.toggle_archive_selected(active_session_id, store);
+                        ResumeOutcome::Continue
+                    }
+                    ResumeFooterAction::Delete => {
+                        state.request_delete(active_session_id);
+                        ResumeOutcome::Continue
+                    }
+                    ResumeFooterAction::Close => ResumeOutcome::Close,
+                    ResumeFooterAction::ToggleScope
+                    | ResumeFooterAction::CycleArchiveFilter
+                    | ResumeFooterAction::ConfirmDelete(_) => ResumeOutcome::Continue,
+                }
+            }
+
+            _ => {
+                self.last_click = None;
+                ResumeOutcome::Continue
+            }
+        };
+
+        self.apply_resume_outcome(outcome)
+    }
+
+    fn handle_plugin_view_click(
+        &mut self,
+        hit: Option<&HitTarget>,
+        now: Instant,
+    ) -> Option<AppAction> {
+        match hit {
+            Some(&HitTarget::PluginViewTab(idx)) => {
+                if let Some(state) = self.plugin_view.as_mut() {
+                    state.select_tab(idx);
+                }
+                None
+            }
+
+            Some(&HitTarget::PluginViewFilter(idx)) => {
+                let state = self.plugin_view.as_ref()?;
+                state.select_filter_action(idx)
+            }
+
+            Some(&HitTarget::PluginViewBodyRegion(idx)) => {
+                let state = self.plugin_view.as_ref()?;
+                let action = state
+                    .active_tab()
+                    .and_then(|tab| tab.regions.get(idx))
+                    .map(|region| region.action.clone())?;
+                match action {
+                    CachedHitAction::SlashCommand(cmd) => {
+                        self.close_plugin_view();
+                        self.dispatch_slash_input(cmd.command_name())
+                    }
+                    CachedHitAction::Reinvoke(args) => Some(state.invoke_action(args)),
+                    CachedHitAction::Inspect(message) => {
+                        self.set_fullscreen_notice_for_at(
+                            NoticeSurface::PluginView,
+                            NoticeSeverity::Info,
+                            message,
+                            DEFAULT_TOAST_DURATION,
+                            now,
+                        );
+                        None
+                    }
+                }
+            }
+
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {
+                let state = self.plugin_view.as_ref()?;
+                state.cycle_filter_action(true)
+            }
+
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)) => {
+                let state = self.plugin_view.as_ref()?;
+                state.copy_action()
+            }
+
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)) => {
+                let state = self.plugin_view.as_ref()?;
+                Some(state.refresh_action())
+            }
+
+            Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)) => {
+                self.close_plugin_view();
+                None
+            }
+
             _ => None,
         }
     }

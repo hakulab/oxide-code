@@ -66,7 +66,8 @@ fn open_plugin_view_ignores_empty_tabs() {
         String::new(),
         (104, 25),
     );
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
 }
 
 #[test]
@@ -123,7 +124,8 @@ fn resize_refresh_preserves_tab_and_clamped_scroll_and_drops_stale_generations()
         .begin_plugin_view_resize((70, 18))
         .expect("resize before close should reserve a generation");
     app.handle_key(key('q'));
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
 
     app.open_plugin_view(
         "ox-stats".into(),
@@ -332,7 +334,8 @@ fn scrolling_and_close_keys_update_state_cleanly() {
     assert_eq!(plugin_state(&app).scroll.offset(), 0);
 
     assert_eq!(app.handle_key(key('q')), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
 
     app.open_plugin_view(
         "ox-stats".into(),
@@ -342,7 +345,8 @@ fn scrolling_and_close_keys_update_state_cleanly() {
         (104, 25),
     );
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
 
     app.open_plugin_view(
         "ox-stats".into(),
@@ -352,7 +356,8 @@ fn scrolling_and_close_keys_update_state_cleanly() {
         (104, 25),
     );
     assert_eq!(app.handle_key(ctrl('c')), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
 }
 
 #[test]
@@ -368,6 +373,10 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
     _ = plugin_state(&app).scroll.record_viewport(10, 15);
 
     let mut hits = HitMap::default();
+    hits.push(
+        Rect::new(0, 0, 104, 25),
+        HitTarget::DockPane(crate::app::DockSlot::Bottom),
+    );
     hits.push(Rect::new(0, 0, 10, 1), HitTarget::PluginViewTab(0));
     hits.push(Rect::new(11, 0, 10, 1), HitTarget::PluginViewTab(1));
     hits.push(Rect::new(50, 0, 4, 1), HitTarget::PluginViewFilter(0));
@@ -429,7 +438,8 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
         })
     );
     assert_eq!(mouse_click(&mut app, 30, 20), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
+    assert!(app.plugin_view().is_none());
 }
 
 #[test]
@@ -499,7 +509,8 @@ fn copy_keys_dispatch_active_tab_and_clear_transient_fullscreen_notice_on_input(
         now,
     );
     assert_eq!(switch_app.handle_key(ctrl('c')), None);
-    assert!(switch_app.fullscreen().is_none());
+    assert!(!switch_app.is_plugin_view_open());
+    assert!(switch_app.plugin_view().is_none());
     assert!(switch_app.fullscreen_notice().is_none());
 
     switch_app.set_input("/rewind".into());
@@ -532,8 +543,8 @@ fn open_plugin_view_preserves_active_permission_overlay() {
         (104, 25),
     );
     assert!(
-        app.fullscreen().is_none(),
-        "open_plugin_view must not bury an active permission prompt behind fullscreen"
+        !app.is_plugin_view_open() && app.plugin_view().is_none(),
+        "open_plugin_view must not bury an active permission prompt behind a docked plugin view"
     );
     assert!(app.active_permission_prompt().is_some());
     assert!(app.overlay().is_some());
@@ -548,7 +559,7 @@ fn open_plugin_view_preserves_active_permission_overlay() {
 }
 
 #[test]
-fn permission_request_closes_active_plugin_view() {
+fn permission_request_overlays_active_plugin_view() {
     let mut app = App::new(TEST_MODEL);
     app.open_plugin_view(
         "ox-stats".into(),
@@ -557,10 +568,7 @@ fn permission_request_closes_active_plugin_view() {
         "week".into(),
         (104, 25),
     );
-    assert!(matches!(
-        app.fullscreen(),
-        Some(FullscreenMode::PluginView(_))
-    ));
+    assert!(app.is_plugin_view_open());
 
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
@@ -569,10 +577,7 @@ fn permission_request_closes_active_plugin_view() {
         Some("dangerous".into()),
         tx,
     ));
-    assert!(
-        app.fullscreen().is_none(),
-        "arriving permission request must close fullscreen PluginView"
-    );
+    assert!(app.is_plugin_view_open());
     assert!(app.active_permission_prompt().is_some());
     assert!(app.overlay().is_some());
 
@@ -608,7 +613,7 @@ fn open_plugin_view_preserves_queued_permission_behind_existing_overlay() {
         (104, 25),
     );
     assert!(
-        app.fullscreen().is_none(),
+        !app.is_plugin_view_open() && app.plugin_view().is_none(),
         "open_plugin_view must not preempt queued permissions or clear their blocking overlay"
     );
     assert!(app.overlay().is_some());
@@ -646,13 +651,10 @@ fn closing_fullscreen_promotes_queued_permission() {
             tx,
         ));
     assert!(app.active_permission_prompt().is_none());
-    assert!(matches!(
-        app.fullscreen(),
-        Some(FullscreenMode::PluginView(_))
-    ));
+    assert!(app.is_plugin_view_open());
 
     assert_eq!(app.handle_key(key('q')), None);
-    assert!(app.fullscreen().is_none());
+    assert!(!app.is_plugin_view_open());
     assert!(
         app.active_permission_prompt().is_some(),
         "closing fullscreen must promote any queued permission"
@@ -715,10 +717,7 @@ fn sample_view(active_filter: Option<&str>, tab_count: usize) -> CachedPluginVie
 }
 
 fn plugin_state(app: &App) -> &PluginViewState {
-    match app.fullscreen() {
-        Some(FullscreenMode::PluginView(state)) => state,
-        other => panic!("expected FullscreenMode::PluginView, got {other:?}"),
-    }
+    app.plugin_view().expect("expected open PluginView")
 }
 
 fn mouse_click(app: &mut App, col: u16, row: u16) -> Option<AppAction> {

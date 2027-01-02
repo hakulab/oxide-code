@@ -692,6 +692,20 @@ impl Keymap {
         })
     }
 
+    #[must_use]
+    pub fn is_prefix_only_for(&self, prefix: &[KeyChord], command: CommandId) -> bool {
+        let mut matched = false;
+        for (seq, &bound) in &self.bindings {
+            if seq.len() > prefix.len() && seq.chords().starts_with(prefix) {
+                if bound != command {
+                    return false;
+                }
+                matched = true;
+            }
+        }
+        matched
+    }
+
     /// Single-chord bindings for `command`, ordered by modifier rank then display name.
     #[must_use]
     pub fn chords_for(&self, command: CommandId) -> Vec<KeyChord> {

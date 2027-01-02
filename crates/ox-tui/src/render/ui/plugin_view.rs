@@ -1,4 +1,4 @@
-//! Minimal fullscreen chrome shell for [`crate::render::plugin_view_types::CachedPluginView`].
+//! Minimal dockable chrome shell for [`crate::render::plugin_view_types::CachedPluginView`].
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};

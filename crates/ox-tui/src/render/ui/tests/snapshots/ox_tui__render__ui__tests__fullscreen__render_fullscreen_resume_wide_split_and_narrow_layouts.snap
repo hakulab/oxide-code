@@ -3,55 +3,55 @@ source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
 expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_list\", narrow_list), (\"narrow_preview\", narrow_preview),])"
 ---
 === wide_split ===
-⌕  Search sessions by title, id, model, or path...                              Current Folder   Active  (1/1)
-──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
-›  Refactor TUI [current]                         │ Refactor TUI  (session-1)
-   now · 2 msgs                                   │
-                                                  │ ❯ preview hello
-                                                  │
-                                                  │ preview reply
-                                                  │
-                                                  │
-                                                  │
-                                                  │
-                                                  │
-                                                  │
-                                                  │
-──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ · Tab scope · Shift+Tab filter · Enter resume · Ctrl+F fork · Ctrl+D delete · Ctrl+A archive · Esc close
+Type a prompt below and press Enter to begin (/help for commands).   │╭ Sessions ───────────────────────── × ╮
+                                                                     ││ ⌕  Search...   Current Folder  (1/1) │
+                                                                     ││ ──────────────────────────────────── │
+                                                                     ││ ›  Refactor TUI [current]            │
+                                                                     ││    now · 2 msgs                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+                                                                     ││                                      │
+───────────────────────────────────────────────────────────── MANUAL ││ ──────────────────────────────────── │
+❯ Ask anything... (/help)                                            ││ ↑/↓ · Enter resume · Esc close       │
+─────────────────────────────────────────────────────────────────────│╰──────────────────────────────────────╯
 
 === narrow_list ===
-⌕  Search...                                      Current Folder   Active  (1/1)
-────────────────────────────────────────────────────────────────────────────────
-›  Refactor TUI [current]
-   now · 2 msgs
-
-
-
-
-
-
-
-
-
-
-────────────────────────────────────────────────────────────────────────────────
-↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close
+╭ Sessions ───────────────────────────────────────────────────────────────── × ╮
+│ ⌕  Search...                                  Current Folder   Active  (1/1) │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ›  Refactor TUI [current]                                                    │
+│    now · 2 msgs                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === narrow_preview ===
-⌕  Search...                                      Current Folder   Active  (1/1)
-────────────────────────────────────────────────────────────────────────────────
-Refactor TUI  (session-1)
-
-❯ preview hello
-
-preview reply
-
-
-
-
-
-
-
-────────────────────────────────────────────────────────────────────────────────
-↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close
+╭ Sessions ───────────────────────────────────────────────────────────────── × ╮
+│ ⌕  Search...                                  Current Folder   Active  (1/1) │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Refactor TUI  (session-1)                                                    │
+│                                                                              │
+│ ❯ preview hello                                                              │
+│                                                                              │
+│ preview reply                                                                │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close │
+╰──────────────────────────────────────────────────────────────────────────────╯

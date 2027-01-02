@@ -63,16 +63,47 @@ When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephe
 
 ### `[tui.layout]`
 
-| Field       | Type       | Default                                 | Description                                                                                                    |
-| ----------- | ---------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                   |
-| `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`≥ 100` columns), leaving focus in input |
+| Field              | Type       | Default                                 | Description                                                                                                                   |
+| ------------------ | ---------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `slots`            | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots inside the primary canvas: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`        |
+| `diff_pane`        | `boolean`  | `false`                                 | Open the `/diff` Git pane by default on wide terminals when no persisted UI state override exists, leaving focus in the input |
+| `side_breakpoint`  | `integer`  | `100`                                   | Terminal column threshold below which active side docks project into the bottom dock without altering saved slot assignments  |
+| `min_primary_cols` | `integer`  | `52`                                    | Minimum column width reserved for the primary conversation canvas when fitting side docks                                     |
+
+#### `[tui.layout.docks]` and `[tui.layout.panes]`
+
+The workspace supports fixed `left`, `right`, and `bottom` dock slots around the primary canvas (see [TUI Layer Model]). Each dock slot hosts one or more dockable panes with clickable tab switching and a close button (`×`), and each divider supports mouse dragging to resize and double-clicking to reset to its configured ratio.
+
+- **Slot defaults (`[tui.layout.docks.<slot>]`)**: Configure `open` (`false` by default) and `ratio` as clamped fractions of terminal width or height, using the defaults shown below.
+- **Pane defaults (`[tui.layout.panes]`)**: Assign each dockable pane to `"left"`, `"right"`, or `"bottom"`. By default, `agents` docks on `"left"`, `side_chat`, `diff`, and `sessions` dock on `"right"`, and `plugin_view` docks on `"bottom"`.
+- **Dockable panes**: `Agents` displays active subagents and background tasks with unread tracking, `SideChat` hosts `/side` conversations, `Diff` hosts `/diff` Git changes, `Sessions` hosts the `/resume` session picker, and `PluginView` hosts interactive plugin views such as `/stats`.
+- **Runtime persistence**: Interactive layout changes from divider dragging, keyboard resizing, tab switches, and `/layout` commands persist atomically to `$XDG_STATE_HOME/ox/ui-state.toml` (`schema_version = 1`) so read-only `config.toml` files are never modified. The `side_chat`, `sessions`, and `plugin_view` panes are ephemeral and excluded from startup restore so fresh launches never render empty tabs. Run `/layout reset` to restore the declarative defaults from `config.toml`.
 
 ```toml title="config.toml"
 [tui.layout]
-# Default slot order
 slots = ["transcript", "input", "statusline"]
 diff_pane = false
+side_breakpoint = 100
+min_primary_cols = 52
+
+[tui.layout.docks.left]
+open = false
+ratio = 0.24
+
+[tui.layout.docks.right]
+open = false
+ratio = 0.36
+
+[tui.layout.docks.bottom]
+open = false
+ratio = 0.28
+
+[tui.layout.panes]
+agents = "left"
+side_chat = "right"
+diff = "right"
+sessions = "right"
+plugin_view = "bottom"
 ```
 
 ![Right-hand /diff Git sidebar beside the transcript](../../assets/tui/diff-pane.webp)
@@ -246,7 +277,7 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Mouse Interaction
 
-[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, scrolling, clicking controls (including plugin-declared body hit regions in fullscreen plugin views), and drag-to-select copy work across TUI surfaces, and you can toggle capture per session via `/mouse` (see [Commands]) or `toggle-mouse-capture` (see [Keybindings]). See [Mouse][keybindings-mouse] for the full interaction table, drag-selection rules, and `Shift` / `Option` native text-selection bypass.
+[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, scrolling, clicking controls (including plugin-declared body hit regions in plugin views), and drag-to-select copy work across TUI surfaces, and you can toggle capture per session via `/mouse` (see [Commands]) or `toggle-mouse-capture` (see [Keybindings]). See [Mouse][keybindings-mouse] for the full interaction table, drag-selection rules, and `Shift` / `Option` native text-selection bypass.
 
 ## Notices and Startup
 

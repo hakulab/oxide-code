@@ -246,7 +246,10 @@ fn render_footer(
         return;
     }
 
-    if let Some(notice) = view.app.fullscreen_notice() {
+    if let Some(notice) = view
+        .app
+        .fullscreen_notice_for(crate::app::NoticeSurface::Fullscreen)
+    {
         render_fullscreen_notice_footer(notice, view.render, view.config, frame, area);
         return;
     }
