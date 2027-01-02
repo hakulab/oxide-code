@@ -5,7 +5,7 @@
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -24,8 +24,8 @@ use ox_core::plugin::{
 };
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool, TEST_MODEL,
-    events_turn, text_turn, tool_call_turn,
+    AgentTestBuilder, RecordingSubscriber, ScriptedPlugin, ScriptedReply, ScriptedWire, StubTool,
+    TEST_MODEL, events_turn, text_turn, tool_call_turn,
 };
 use ox_core::tools::{Tool, ToolOutput, ToolRegistry};
 use ox_daemon::{
@@ -585,10 +585,8 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
 
 #[tokio::test]
 async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
-    ensure_global_tracing_enabled();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let _subscriber =
-        tracing::subscriber::set_default(RecordingSubscriber(Some(Arc::clone(&events))));
+    let (subscriber, events) = RecordingSubscriber::new();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
 
     let dir = TempDir::new().expect("tempdir");
     let socket_path = dir.path().join("already-bound.sock");
@@ -641,54 +639,6 @@ async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
             .any(|msg| msg.contains("ox daemon failed to bind socket")),
         "expected bind-failure tracing event, got: {recorded:?}"
     );
-}
-
-// Install a global no-op subscriber so tracing-core's `has_just_one` callsite cache never caches
-// `INTEREST_NEVER` from a parallel test's `&NONE` dispatcher while a scoped subscriber is active.
-fn ensure_global_tracing_enabled() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        _ = tracing::subscriber::set_global_default(RecordingSubscriber(None));
-    });
-}
-
-struct RecordingSubscriber(Option<Arc<Mutex<Vec<String>>>>);
-
-impl tracing::Subscriber for RecordingSubscriber {
-    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct MessageVisitor(String);
-        impl tracing::field::Visit for MessageVisitor {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-        let Some(events) = &self.0 else {
-            return;
-        };
-        let mut visitor = MessageVisitor(String::new());
-        event.record(&mut visitor);
-        if !visitor.0.is_empty() {
-            events.lock().expect("lock events").push(visitor.0);
-        }
-    }
-
-    fn enter(&self, _span: &tracing::span::Id) {}
-
-    fn exit(&self, _span: &tracing::span::Id) {}
 }
 
 #[tokio::test]

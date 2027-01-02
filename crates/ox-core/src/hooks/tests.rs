@@ -13,8 +13,9 @@ use super::{
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, assert_process_exits, command_hook, grandchild_script,
-    hook_response, mock_hook_command, test_manifest, wait_for_pid_file,
+    ScriptedPlugin, ScriptedReply, assert_process_exits, command_hook,
+    ensure_global_tracing_enabled, grandchild_script, hook_response, mock_hook_command,
+    test_manifest, wait_for_pid_file,
 };
 
 struct MatchCase {
@@ -1161,18 +1162,12 @@ async fn prompt_wait_matchers_filter_by_wait_kind() {
 #[test]
 fn runner_emits_structured_tracing_events_by_severity() {
     let dir = tempdir().expect("create tempdir");
-    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let subscriber = CaptureSubscriber(Arc::clone(&captured));
+    let (subscriber, captured) = CaptureSubscriber::new();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("build current-thread runtime");
 
-    // Keep two live dispatches so tracing-core disables its single-dispatcher cache shortcut
-    // while sibling test threads run with NoSubscriber.
-    let _multi_dispatch = tracing::Dispatch::new(CaptureSubscriber(Arc::new(
-        std::sync::Mutex::new(Vec::new()),
-    )));
     tracing::subscriber::with_default(subscriber, || {
         rt.block_on(async {
             let pre = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }));
@@ -1301,7 +1296,15 @@ impl tracing::field::Visit for FieldCollector {
     }
 }
 
-struct CaptureSubscriber(Arc<std::sync::Mutex<Vec<CapturedEvent>>>);
+struct CaptureSubscriber(Arc<Mutex<Vec<CapturedEvent>>>);
+
+impl CaptureSubscriber {
+    fn new() -> (Self, Arc<Mutex<Vec<CapturedEvent>>>) {
+        ensure_global_tracing_enabled();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        (Self(Arc::clone(&captured)), captured)
+    }
+}
 
 impl tracing::Subscriber for CaptureSubscriber {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
@@ -1370,8 +1373,8 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
     let dir = tempdir().expect("create tempdir");
     let pid_file = dir.path().join("cancel-hook-grandchild.pid");
     let script = grandchild_script();
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let _guard = tracing::subscriber::set_default(CaptureSubscriber(Arc::clone(&captured)));
+    let (subscriber, captured) = CaptureSubscriber::new();
+    let _guard = tracing::subscriber::set_default(subscriber);
 
     let runner = HookRunner::new(vec![HookConfig {
         event: HookEvent::PreToolUse,

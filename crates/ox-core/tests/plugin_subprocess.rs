@@ -1,10 +1,12 @@
 //! Offline integration tests for `PluginClient::spawn` over real OS subprocesses.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Arc;
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError, ToolCallOptions};
-use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
+use ox_core::test_support::{
+    RecordingSubscriber, assert_process_exits, fixture_script, wait_for_pid_file,
+};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tracing::instrument::WithSubscriber as _;
@@ -86,9 +88,7 @@ async fn tool_calls_report_plugin_crashes_and_timeouts() {
         matches!(timeout_err, PluginError::Timeout(1_000)),
         "unexpected error variant: {timeout_err:?}"
     );
-    ensure_global_tracing_enabled();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = RecordingSubscriber(Some(Arc::clone(&events)));
+    let (subscriber, events) = RecordingSubscriber::new();
     let shutdown_err = hang_client
         .shutdown()
         .with_subscriber(subscriber)
@@ -259,52 +259,4 @@ fn slow_init_command() -> Vec<String> {
             .to_string_lossy()
             .into_owned(),
     ]
-}
-
-// Install a global no-op subscriber so tracing-core's `has_just_one` callsite cache never caches
-// `INTEREST_NEVER` from a parallel test's `&NONE` dispatcher while a scoped subscriber is active.
-fn ensure_global_tracing_enabled() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        _ = tracing::subscriber::set_global_default(RecordingSubscriber(None));
-    });
-}
-
-struct RecordingSubscriber(Option<Arc<Mutex<Vec<String>>>>);
-
-impl tracing::Subscriber for RecordingSubscriber {
-    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct MessageVisitor(String);
-        impl tracing::field::Visit for MessageVisitor {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-        let Some(events) = &self.0 else {
-            return;
-        };
-        let mut visitor = MessageVisitor(String::new());
-        event.record(&mut visitor);
-        if !visitor.0.is_empty() {
-            events.lock().expect("lock events").push(visitor.0);
-        }
-    }
-
-    fn enter(&self, _span: &tracing::span::Id) {}
-
-    fn exit(&self, _span: &tracing::span::Id) {}
 }
