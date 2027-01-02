@@ -1,13 +1,17 @@
-//! Daemon client target resolution, config-mismatch checks, and CLI flag override validation.
+//! Daemon client target resolution, daemon mismatch checks, and CLI flag override validation.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
-use ox_daemon::{DaemonMode, OX_NO_DAEMON_ENV, resolve_socket_path};
+use ox_daemon::{DaemonMode, DaemonStatusResult, OX_NO_DAEMON_ENV, resolve_socket_path};
 use ox_sys::env::{env_flag_enabled_from, is_ci_from};
 
-use super::{canonicalize_or_keep, load_daemon_and_attachment_config_from, try_connect_daemon};
+use super::{
+    DAEMON_STOP_WAIT, canonicalize_or_keep, load_daemon_and_attachment_config_from,
+    stop_daemon_with_timeout, try_connect_daemon,
+};
 use crate::runtime::resolve_default_config_path;
 use crate::{DaemonFlags, SessionStorageArgs, WorkspaceArgs};
 
@@ -46,15 +50,16 @@ pub(crate) async fn resolve_daemon_client_target(
         return Ok(None);
     };
 
-    if !req.config_from_cli
-        && let Some(requested_config) = req.workspace.provider.config.as_deref()
-        && !resolve_daemon_config_mismatch(
-            &target.socket_path,
-            requested_config,
-            target.strict,
-            &mut std::io::stderr(),
-        )
-        .await?
+    let requested_config = (!req.config_from_cli)
+        .then_some(req.workspace.provider.config.as_deref())
+        .flatten();
+    if !resolve_daemon_mismatch(
+        &target.socket_path,
+        requested_config,
+        target.strict,
+        &mut std::io::stderr(),
+    )
+    .await?
     {
         return Ok(None);
     }
@@ -136,10 +141,166 @@ pub(super) fn resolve_daemon_client_target_with(
     }))
 }
 
-async fn resolve_daemon_config_mismatch(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DaemonMismatch {
+    Config {
+        daemon_config: Option<PathBuf>,
+        requested_config: PathBuf,
+    },
+    Version {
+        daemon_version: String,
+        client_version: String,
+    },
+    Executable {
+        daemon_exe: PathBuf,
+        client_exe: PathBuf,
+    },
+}
+
+impl DaemonMismatch {
+    fn can_auto_restart(&self, live_sessions: usize) -> bool {
+        match self {
+            Self::Config { .. } => false,
+            Self::Version { .. } | Self::Executable { .. } => live_sessions == 0,
+        }
+    }
+
+    fn description(&self, live_sessions: usize) -> String {
+        match self {
+            Self::Config {
+                daemon_config,
+                requested_config,
+            } => {
+                let requested_display = requested_config.display();
+                let daemon_desc = daemon_config
+                    .as_ref()
+                    .map_or_else(|| "no config file".to_owned(), |p| p.display().to_string());
+                format!(
+                    "running ox daemon uses {daemon_desc}, which differs from OX_CONFIG \
+                     ({requested_display})"
+                )
+            }
+            Self::Version {
+                daemon_version,
+                client_version,
+            } => {
+                let daemon_ver = if daemon_version.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    format!("v{daemon_version}")
+                };
+                let sessions_note = active_sessions_suffix(live_sessions);
+                format!(
+                    "running ox daemon is {daemon_ver}{sessions_note}, which differs from current \
+                     ox v{client_version}"
+                )
+            }
+            Self::Executable {
+                daemon_exe,
+                client_exe,
+            } => {
+                let daemon_display = daemon_exe.display();
+                let client_display = client_exe.display();
+                let sessions_note = active_sessions_suffix(live_sessions);
+                format!(
+                    "running ox daemon uses {daemon_display}{sessions_note}, which differs from \
+                     current binary {client_display}"
+                )
+            }
+        }
+    }
+
+    fn restart_hint(&self) -> String {
+        match self {
+            Self::Config {
+                requested_config, ..
+            } => format!("ox daemon restart --config {}", requested_config.display()),
+            Self::Version { .. } | Self::Executable { .. } => "ox daemon restart".to_owned(),
+        }
+    }
+}
+
+fn active_sessions_suffix(live_sessions: usize) -> String {
+    match live_sessions {
+        0 => String::new(),
+        1 => " (1 active session)".to_owned(),
+        n => format!(" ({n} active sessions)"),
+    }
+}
+
+fn current_exe_path() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .map(|path| canonicalize_or_keep(&path))
+}
+
+pub(super) fn detect_daemon_mismatch(
+    status: &DaemonStatusResult,
+    requested_config: Option<&Path>,
+    client_version: &str,
+    client_exe: Option<&Path>,
+) -> Option<DaemonMismatch> {
+    if let Some(requested_config) = requested_config {
+        let requested = canonicalize_or_keep(requested_config);
+        let daemon_config = status
+            .config_path
+            .as_deref()
+            .map(|path| canonicalize_or_keep(Path::new(path)));
+        if daemon_config.as_deref() != Some(requested.as_path()) {
+            return Some(DaemonMismatch::Config {
+                daemon_config,
+                requested_config: requested,
+            });
+        }
+    }
+
+    if status.version != client_version {
+        return Some(DaemonMismatch::Version {
+            daemon_version: status.version.clone(),
+            client_version: client_version.to_owned(),
+        });
+    }
+
+    if let (Some(daemon_exe), Some(client_exe)) = (status.exe_path.as_deref(), client_exe) {
+        let daemon_exe = canonicalize_or_keep(daemon_exe);
+        let client_exe = canonicalize_or_keep(client_exe);
+        if daemon_exe != client_exe {
+            return Some(DaemonMismatch::Executable {
+                daemon_exe,
+                client_exe,
+            });
+        }
+    }
+
+    None
+}
+
+async fn resolve_daemon_mismatch(
     socket_path: &Path,
-    requested_config: &Path,
+    requested_config: Option<&Path>,
     strict: bool,
+    stderr: &mut impl Write,
+) -> Result<bool> {
+    let client_exe = current_exe_path();
+    resolve_daemon_mismatch_with(
+        socket_path,
+        requested_config,
+        env!("CARGO_PKG_VERSION"),
+        client_exe.as_deref(),
+        strict,
+        DAEMON_STOP_WAIT,
+        stderr,
+    )
+    .await
+}
+
+pub(super) async fn resolve_daemon_mismatch_with(
+    socket_path: &Path,
+    requested_config: Option<&Path>,
+    client_version: &str,
+    client_exe: Option<&Path>,
+    strict: bool,
+    stop_timeout: Duration,
     stderr: &mut impl Write,
 ) -> Result<bool> {
     let Some(mut client) = try_connect_daemon(socket_path).await? else {
@@ -148,32 +309,52 @@ async fn resolve_daemon_config_mismatch(
 
     let status = client.status().await?;
     _ = client.close_connection().await;
+    drop(client);
 
-    let requested = canonicalize_or_keep(requested_config);
-    let daemon_config = status
-        .config_path
-        .as_deref()
-        .map(|path| canonicalize_or_keep(Path::new(path)));
-    if daemon_config.as_deref() == Some(requested.as_path()) {
+    let Some(mismatch) =
+        detect_daemon_mismatch(&status, requested_config, client_version, client_exe)
+    else {
         return Ok(true);
+    };
+
+    let desc = mismatch.description(status.live_sessions);
+    let restart_cmd = mismatch.restart_hint();
+
+    if mismatch.can_auto_restart(status.live_sessions) {
+        match stop_daemon_with_timeout(socket_path, false, stop_timeout, &mut std::io::sink()).await
+        {
+            Ok(()) => {
+                _ = writeln!(stderr, "restarting idle ox daemon ({desc}).");
+                return Ok(true);
+            }
+            Err(err) => {
+                if strict {
+                    bail!(
+                        "{desc}, and automatic restart failed: {err:#} \
+                         (restart with `{restart_cmd}` or pass --no-daemon to run standalone)"
+                    );
+                }
+                _ = writeln!(
+                    stderr,
+                    "warning: {desc}, and automatic restart failed: {err:#}. Running standalone."
+                );
+                return Ok(false);
+            }
+        }
     }
 
-    let requested_display = requested.display();
-    let daemon_desc = daemon_config
-        .as_ref()
-        .map_or_else(|| "no config file".to_owned(), |p| p.display().to_string());
     if strict {
-        bail!(
-            "running ox daemon uses {daemon_desc}, which differs from OX_CONFIG \
-             ({requested_display}) (restart with `ox daemon restart --config \
-             {requested_display}` or pass --no-daemon to run standalone)"
+        bail!("{desc} (restart with `{restart_cmd}` or pass --no-daemon to run standalone)");
+    }
+
+    if matches!(mismatch, DaemonMismatch::Config { .. }) {
+        _ = writeln!(stderr, "warning: {desc}. Running standalone.");
+    } else {
+        _ = writeln!(
+            stderr,
+            "warning: {desc} (run `{restart_cmd}` when ready). Running standalone."
         );
     }
-
-    _ = writeln!(
-        stderr,
-        "warning: running ox daemon uses {daemon_desc}, which differs from OX_CONFIG ({requested_display}). Running standalone."
-    );
     Ok(false)
 }
 

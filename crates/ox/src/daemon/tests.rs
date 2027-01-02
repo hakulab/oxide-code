@@ -6,7 +6,7 @@ use indoc::indoc;
 use ox_core::client::ReasoningEffort;
 use ox_core::permissions::SessionMode as PermissionMode;
 use ox_core::test_support::TEST_MODEL;
-use ox_daemon::{DaemonClient, DaemonFrame, DaemonMode};
+use ox_daemon::{DaemonClient, DaemonFrame, DaemonMode, DaemonStatusResult};
 use ox_jsonrpc::{LineReader, Notification, Request, Response, RpcError, write_message};
 use ox_sys::socket::bind_private_unix_listener;
 use serde_json::{Value, json};
@@ -15,8 +15,9 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 
 use super::client_target::{
-    DaemonClientTarget, DaemonClientTargetRequest, DaemonOverrideMode,
-    resolve_daemon_client_target_with, validate_daemon_client_overrides,
+    DaemonClientTarget, DaemonClientTargetRequest, DaemonMismatch, DaemonOverrideMode,
+    detect_daemon_mismatch, resolve_daemon_client_target_with, resolve_daemon_mismatch_with,
+    validate_daemon_client_overrides,
 };
 use super::headless::{DaemonStreamOutput, bridge_stdio_to_unix, run_headless_via_daemon};
 use super::{
@@ -549,6 +550,221 @@ fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
     assert!(run_msg.contains("--max-turns"));
 }
 
+#[test]
+fn detect_daemon_mismatch_handles_version_exe_config_and_legacy_status() {
+    let base_exe = PathBuf::from("/nix/store/aaa-oxide-code-0.2.0/bin/ox");
+    let upgraded_exe = PathBuf::from("/nix/store/bbb-oxide-code-0.2.0/bin/ox");
+    let base_status = DaemonStatusResult {
+        pid: 1000,
+        version: "0.2.0".to_owned(),
+        exe_path: Some(base_exe.clone()),
+        socket_path: "/tmp/ox/daemon.sock".to_owned(),
+        started_at: "2026-01-01T00:00:00Z".to_owned(),
+        uptime_secs: 10,
+        auto_started: true,
+        attached_clients: 0,
+        live_sessions: 0,
+        active_standing_hooks: 0,
+        config_path: Some("/tmp/ox/config-a.toml".to_owned()),
+    };
+
+    assert_eq!(
+        detect_daemon_mismatch(&base_status, None, "0.2.0", Some(&base_exe)),
+        None,
+        "matching version and binary path must not mismatch"
+    );
+
+    let legacy_status = DaemonStatusResult {
+        exe_path: None,
+        ..base_status.clone()
+    };
+    assert_eq!(
+        detect_daemon_mismatch(&legacy_status, None, "0.2.0", Some(&upgraded_exe)),
+        None,
+        "older daemon without exe_path must not mismatch when version matches"
+    );
+
+    let version_mismatch = detect_daemon_mismatch(&base_status, None, "0.3.0", Some(&upgraded_exe));
+    assert_eq!(
+        version_mismatch,
+        Some(DaemonMismatch::Version {
+            daemon_version: "0.2.0".to_owned(),
+            client_version: "0.3.0".to_owned(),
+        })
+    );
+
+    let legacy_empty_version = DaemonStatusResult {
+        version: String::new(),
+        exe_path: None,
+        ..base_status.clone()
+    };
+    assert_eq!(
+        detect_daemon_mismatch(&legacy_empty_version, None, "0.3.0", Some(&upgraded_exe)),
+        Some(DaemonMismatch::Version {
+            daemon_version: String::new(),
+            client_version: "0.3.0".to_owned(),
+        })
+    );
+
+    let exe_mismatch = detect_daemon_mismatch(&base_status, None, "0.2.0", Some(&upgraded_exe));
+    assert_eq!(
+        exe_mismatch,
+        Some(DaemonMismatch::Executable {
+            daemon_exe: base_exe.clone(),
+            client_exe: upgraded_exe.clone(),
+        })
+    );
+
+    let cfg_mismatch = detect_daemon_mismatch(
+        &base_status,
+        Some(Path::new("/tmp/ox/config-b.toml")),
+        "0.2.0",
+        Some(&base_exe),
+    );
+    assert_eq!(
+        cfg_mismatch,
+        Some(DaemonMismatch::Config {
+            daemon_config: Some(PathBuf::from("/tmp/ox/config-a.toml")),
+            requested_config: PathBuf::from("/tmp/ox/config-b.toml"),
+        })
+    );
+}
+
+#[tokio::test]
+async fn resolve_daemon_mismatch_restarts_idle_daemon_on_version_or_exe_mismatch() {
+    let cases = [
+        (
+            "version mismatch",
+            "0.1.0",
+            Some("/nix/store/aaa-oxide-code-0.1.0/bin/ox"),
+            "0.2.0",
+            "/nix/store/bbb-oxide-code-0.2.0/bin/ox",
+            "v0.1.0",
+        ),
+        (
+            "nix store exe mismatch with same version",
+            "0.2.0",
+            Some("/nix/store/aaa-oxide-code-0.2.0/bin/ox"),
+            "0.2.0",
+            "/nix/store/bbb-oxide-code-0.2.0/bin/ox",
+            "/nix/store/bbb-oxide-code-0.2.0/bin/ox",
+        ),
+    ];
+
+    for (label, daemon_ver, daemon_exe, client_ver, client_exe, expected_stderr) in cases {
+        let dir = TempDir::new().expect("tempdir");
+        let sock_path = dir.path().join("idle-mismatch.sock");
+        let status = json!({
+            "pid": std::process::id(),
+            "version": daemon_ver,
+            "exePath": daemon_exe,
+            "socketPath": sock_path.display().to_string(),
+            "startedAt": "2026-01-01T00:00:00Z",
+            "uptimeSecs": 5,
+            "autoStarted": true,
+            "attachedClients": 0,
+            "liveSessions": 0,
+            "activeStandingHooks": 0,
+        });
+        let (shutdown_called, server) = spawn_mock_mismatch_daemon(&sock_path, status);
+        let mut stderr = Vec::new();
+
+        let keep_daemon = resolve_daemon_mismatch_with(
+            &sock_path,
+            None,
+            client_ver,
+            Some(Path::new(client_exe)),
+            false,
+            Duration::from_secs(2),
+            &mut stderr,
+        )
+        .await
+        .expect("idle mismatch resolves by restarting daemon");
+
+        assert!(keep_daemon, "case `{label}` must stay in daemon mode");
+        assert!(
+            shutdown_called.load(std::sync::atomic::Ordering::Acquire),
+            "case `{label}` must stop the stale idle daemon"
+        );
+        let err_out = String::from_utf8(stderr).expect("utf8 stderr");
+        assert!(
+            err_out.contains("restarting idle ox daemon") && err_out.contains(expected_stderr),
+            "case `{label}` stderr={err_out}"
+        );
+        _ = server.await;
+    }
+}
+
+#[tokio::test]
+async fn resolve_daemon_mismatch_preserves_active_sessions_on_version_or_exe_mismatch() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("active-mismatch.sock");
+    let status = json!({
+        "pid": std::process::id(),
+        "version": "0.1.0",
+        "exePath": "/nix/store/aaa-oxide-code-0.1.0/bin/ox",
+        "socketPath": sock_path.display().to_string(),
+        "startedAt": "2026-01-01T00:00:00Z",
+        "uptimeSecs": 30,
+        "autoStarted": false,
+        "attachedClients": 1,
+        "liveSessions": 2,
+        "activeStandingHooks": 0,
+    });
+    let (shutdown_called, server) = spawn_mock_mismatch_daemon(&sock_path, status);
+
+    let mut auto_stderr = Vec::new();
+    let keep_auto = resolve_daemon_mismatch_with(
+        &sock_path,
+        None,
+        "0.2.0",
+        Some(Path::new("/nix/store/bbb-oxide-code-0.2.0/bin/ox")),
+        false,
+        Duration::from_secs(2),
+        &mut auto_stderr,
+    )
+    .await
+    .expect("auto mode falls back to standalone");
+
+    assert!(!keep_auto, "auto mode must fall back to standalone");
+    assert!(
+        !shutdown_called.load(std::sync::atomic::Ordering::Acquire),
+        "auto mode must not stop a daemon with active sessions"
+    );
+    let auto_out = String::from_utf8(auto_stderr).expect("utf8 stderr");
+    assert!(
+        auto_out.contains("2 active sessions") && auto_out.contains("ox daemon restart"),
+        "auto stderr={auto_out}"
+    );
+
+    let mut strict_stderr = Vec::new();
+    let strict_err = resolve_daemon_mismatch_with(
+        &sock_path,
+        None,
+        "0.2.0",
+        Some(Path::new("/nix/store/bbb-oxide-code-0.2.0/bin/ox")),
+        true,
+        Duration::from_secs(2),
+        &mut strict_stderr,
+    )
+    .await
+    .expect_err("strict mode must reject stale daemon with active sessions");
+
+    assert!(
+        !shutdown_called.load(std::sync::atomic::Ordering::Acquire),
+        "strict mode must not stop a daemon with active sessions"
+    );
+    let strict_msg = strict_err.to_string();
+    assert!(
+        strict_msg.contains("2 active sessions")
+            && strict_msg.contains("ox daemon restart")
+            && strict_msg.contains("--no-daemon"),
+        "strict error={strict_msg}"
+    );
+
+    server.abort();
+}
+
 #[tokio::test]
 async fn run_headless_via_daemon_applies_options_streams_output_and_supports_session_modes() {
     let dir = TempDir::new().expect("tempdir");
@@ -886,6 +1102,49 @@ fn spawn_mock_stop_daemon(
             }
         }
     })
+}
+
+fn spawn_mock_mismatch_daemon(
+    sock_path: &Path,
+    status_payload: Value,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (listener, guard) = bind_private_unix_listener(sock_path).expect("bind mock daemon");
+    let shutdown_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shutdown_flag = std::sync::Arc::clone(&shutdown_called);
+    let task = tokio::spawn(async move {
+        let _socket_guard = guard;
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = LineReader::new(read_half);
+            let mut stop_server = false;
+            while let Ok(Some(line)) = reader.read_line().await {
+                if let Ok(req) = ox_jsonrpc::parse_request(&line)
+                    && let Some(id) = req.id
+                {
+                    let result = match req.method.as_str() {
+                        "daemon/status" => status_payload.clone(),
+                        "daemon/shutdown" => {
+                            shutdown_flag.store(true, std::sync::atomic::Ordering::Release);
+                            stop_server = true;
+                            json!({ "ok": true })
+                        }
+                        _ => json!({ "ok": true }),
+                    };
+                    _ = write_message(&mut write_half, &Response::ok(id, result)).await;
+                    if stop_server || req.method == "shutdown" {
+                        break;
+                    }
+                }
+            }
+            if stop_server {
+                break;
+            }
+        }
+    });
+    (shutdown_called, task)
 }
 
 async fn mock_daemon_with_sessions(

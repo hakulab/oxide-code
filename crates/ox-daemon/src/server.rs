@@ -48,6 +48,7 @@ pub struct DaemonServerConfig {
 pub struct DaemonServer {
     config: DaemonServerConfig,
     host: Arc<SessionHost>,
+    exe_path: Option<PathBuf>,
     connected_clients: Arc<AtomicUsize>,
     active_standing_hooks: Arc<AtomicUsize>,
     activity_notify: Arc<Notify>,
@@ -69,6 +70,7 @@ impl DaemonServer {
         Self {
             config,
             host,
+            exe_path: resolve_current_exe_path(),
             connected_clients: Arc::new(AtomicUsize::new(0)),
             active_standing_hooks: Arc::new(AtomicUsize::new(0)),
             activity_notify: Arc::new(Notify::new()),
@@ -245,6 +247,7 @@ impl DaemonServer {
         shutdown_force: Arc<AtomicBool>,
     ) -> Arc<dyn ExtraMethodHandler> {
         Arc::new(DaemonExtraMethodHandler {
+            exe_path: self.exe_path.clone(),
             socket_path: self.config.socket_path.display().to_string(),
             config_path: self
                 .config
@@ -390,6 +393,7 @@ impl Drop for ConnectedClientGuard {
 }
 
 struct DaemonExtraMethodHandler {
+    exe_path: Option<PathBuf>,
     socket_path: String,
     config_path: Option<String>,
     auto_started: bool,
@@ -398,6 +402,11 @@ struct DaemonExtraMethodHandler {
     active_standing_hooks: Arc<AtomicUsize>,
     shutdown_requested: Arc<AtomicBool>,
     shutdown_force: Arc<AtomicBool>,
+}
+
+fn resolve_current_exe_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(ox_sys::fs::canonicalize_best_effort(&exe).unwrap_or(exe))
 }
 
 #[async_trait]
@@ -430,6 +439,7 @@ impl DaemonExtraMethodHandler {
             let result = DaemonStatusResult {
                 pid: std::process::id(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
+                exe_path: self.exe_path.clone(),
                 socket_path: self.socket_path.clone(),
                 started_at: self.started_at.to_string(),
                 uptime_secs: self.started_instant.elapsed().as_secs(),
