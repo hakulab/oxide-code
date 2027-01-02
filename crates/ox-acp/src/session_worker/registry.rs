@@ -121,28 +121,28 @@ impl InFlightCommandRegistry {
     }
 
     pub(super) fn cancel_request(&self, client_id: ClientId, target_id: &Value) -> bool {
-        let mut tasks = lock_unpoisoned(&self.tasks);
-        let matching_keys: Vec<u64> = tasks
-            .iter()
-            .filter_map(|(&key, entry)| {
-                (entry.client_id == client_id && entry.request_id.as_ref() == Some(target_id))
-                    .then_some(key)
+        let tokens: Vec<CancellationToken> = lock_unpoisoned(&self.tasks)
+            .values()
+            .filter(|entry| {
+                entry.client_id == client_id
+                    && entry.request_id.as_ref() == Some(target_id)
+                    && !entry.cancel.is_cancelled()
             })
+            .map(|entry| entry.cancel.clone())
             .collect();
-        let mut cancelled = false;
-        for key in matching_keys {
-            if let Some(entry) = tasks.remove(&key) {
-                entry.cancel.cancel();
-                cancelled = true;
-            }
+        for token in &tokens {
+            token.cancel();
         }
-        cancelled
+        !tokens.is_empty()
     }
 
     pub(super) fn cancel_all(&self) {
-        let drained: Vec<_> = lock_unpoisoned(&self.tasks).drain().collect();
-        for (_, entry) in drained {
-            entry.cancel.cancel();
+        let tokens: Vec<CancellationToken> = lock_unpoisoned(&self.tasks)
+            .values()
+            .map(|entry| entry.cancel.clone())
+            .collect();
+        for token in tokens {
+            token.cancel();
         }
     }
 

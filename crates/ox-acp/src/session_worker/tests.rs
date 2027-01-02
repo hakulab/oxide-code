@@ -2096,11 +2096,10 @@ async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_err
             .await;
         assert_ne!(status, WriteStatus::Closed, "{case_name}");
 
-        let next_cmd =
-            tokio::time::timeout(std::time::Duration::from_secs(2), worker.cmd_rx.recv())
-                .await
-                .expect("RefreshPluginManifest should be dispatched")
-                .expect("channel open");
+        let next_cmd = tokio::time::timeout(Duration::from_secs(2), worker.cmd_rx.recv())
+            .await
+            .expect("RefreshPluginManifest should be dispatched")
+            .expect("channel open");
         assert!(!worker.handle_idle_command(next_cmd).await, "{case_name}");
 
         loop {
@@ -2574,7 +2573,7 @@ async fn acp_plugin_prompt_command_populates_user_message_context_tags() {
         WriteStatus::Closed
     );
 
-    let next_cmd = tokio::time::timeout(std::time::Duration::from_secs(2), worker.cmd_rx.recv())
+    let next_cmd = tokio::time::timeout(Duration::from_secs(2), worker.cmd_rx.recv())
         .await
         .expect("EnqueuePrompt should be dispatched")
         .expect("channel open");
@@ -3680,9 +3679,10 @@ async fn in_flight_command_defers_auto_close_and_guard_drop_triggers_close() {
         check_pending: false,
     });
 
+    let token = CancellationToken::new();
     let guard = worker
         .in_flight_commands
-        .register(1, Some(json!(50)), CancellationToken::new());
+        .register(1, Some(json!(50)), token.clone());
 
     // While an in-flight command is registered, `maybe_auto_close_idle_detached` must defer, and
     // `handle_in_flight_command(CheckAutoClose)` must record `check_pending`.
@@ -3702,6 +3702,12 @@ async fn in_flight_command_defers_auto_close_and_guard_drop_triggers_close() {
             .as_ref()
             .is_some_and(|state| state.check_pending)
     );
+
+    // Cancelling the registry cancels the token in place without removing the entry early, so
+    // the worker stays alive until the task's guard actually drops.
+    worker.in_flight_commands.cancel_all();
+    assert!(token.is_cancelled());
+    assert!(!worker.in_flight_commands.is_empty());
 
     let run = tokio::spawn(worker.run());
     tokio::task::yield_now().await;
