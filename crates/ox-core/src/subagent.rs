@@ -468,8 +468,9 @@ impl AgentSpawner {
         spec: &SpawnSpec,
     ) -> Result<(ResolvedModelTarget, AgentConfig), SpawnError> {
         let (target, mut config) = self.prepare_spawn_target_and_config(spec)?;
+        let is_fork = matches!(spec.context, SpawnContext::Fork(_));
         if let Some(plugins) = &self.plugins
-            && (matches!(spec.context, SpawnContext::Fresh) || !spec.pinned_context.is_empty())
+            && (!is_fork || !spec.pinned_context.is_empty())
         {
             let params = PromptSectionsParams {
                 cwd: Some(spec.cwd.clone()),
@@ -479,11 +480,20 @@ impl AgentSpawner {
             let (sections, context_tags) = plugins.collect_prompt_sections(&params).await;
             for section in sections {
                 let body = section.content.trim();
-                if !body.is_empty() {
+                let already_present = is_fork
+                    && config
+                        .system
+                        .as_deref()
+                        .is_some_and(|existing| existing.contains(body));
+                if !body.is_empty() && !already_present {
                     append_system_context(&mut config.system, body);
                 }
             }
-            config.preloaded_context_tags = context_tags;
+            for tag in context_tags {
+                if !config.preloaded_context_tags.contains(&tag) {
+                    config.preloaded_context_tags.push(tag);
+                }
+            }
         }
         Ok((target, config))
     }

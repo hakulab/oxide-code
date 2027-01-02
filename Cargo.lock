@@ -2070,12 +2070,12 @@ dependencies = [
  "insta",
  "jiff",
  "ox-core",
+ "ox-frontmatter",
  "ox-jsonrpc",
  "ox-protocol",
  "ox-sys",
  "reqwest",
  "rusqlite",
- "saphyr",
  "semver",
  "serde",
  "serde_json",
@@ -2112,6 +2112,15 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "ox-frontmatter"
+version = "0.4.2"
+dependencies = [
+ "indoc",
+ "saphyr",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -2295,20 +2304,19 @@ name = "ox-plugin-skills"
 version = "0.4.2"
 dependencies = [
  "anyhow",
+ "clap",
  "globset",
  "indoc",
+ "ox-frontmatter",
  "ox-jsonrpc",
  "ox-protocol",
  "ox-sys",
- "saphyr",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.31",
  "tokio",
  "tracing",
- "unicode-general-category",
- "unicode-width",
 ]
 
 [[package]]
@@ -2390,6 +2398,8 @@ dependencies = [
  "serde",
  "serde_json",
  "similar 3.3.0",
+ "unicode-general-category",
+ "unicode-width",
 ]
 
 [[package]]
@@ -2440,7 +2450,6 @@ dependencies = [
  "toml",
  "tracing",
  "two-face",
- "unicode-general-category",
  "unicode-width",
  "walkdir 3.1.1",
 ]

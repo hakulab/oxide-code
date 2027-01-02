@@ -1,4 +1,5 @@
-//! Tool execution, permission gating, hooks, and context-tag propagation for [`Agent`](super::Agent).
+//! Tool execution, permission gating, hooks, and context-tag propagation for
+//! [`Agent`](super::Agent).
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -464,13 +465,15 @@ async fn dispatch_parallel_wave(
                 let active_tags = state.sorted_active_context_tags();
                 let post_output = run_post_tool_hooks(
                     ctx,
-                    state.last_assistant_message,
-                    &invocation.call.name,
-                    &invocation.arguments,
-                    &dispatched.output,
-                    read_only,
-                    dispatched.duration_ms,
-                    active_tags,
+                    PostToolHookRequest {
+                        last_assistant_message: state.last_assistant_message,
+                        name: &invocation.call.name,
+                        arguments: &invocation.arguments,
+                        out: &dispatched.output,
+                        read_only,
+                        duration_ms: dispatched.duration_ms,
+                        active_context_tags: active_tags,
+                    },
                 )
                 .await;
 
@@ -759,13 +762,15 @@ async fn run_single_tool(
     let active_tags = state.sorted_active_context_tags();
     let post_output = run_post_tool_hooks(
         ctx,
-        state.last_assistant_message,
-        name,
-        arguments,
-        &dispatched.output,
-        read_only,
-        dispatched.duration_ms,
-        active_tags,
+        PostToolHookRequest {
+            last_assistant_message: state.last_assistant_message,
+            name,
+            arguments,
+            out: &dispatched.output,
+            read_only,
+            duration_ms: dispatched.duration_ms,
+            active_context_tags: active_tags,
+        },
     )
     .await;
 
@@ -1051,37 +1056,34 @@ fn drain_tool_context_tags(state: &mut ToolBatchState<'_>, output: &mut ToolOutp
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "PostToolUse hook payload requires tool invocation metadata and active context tags"
-)]
-async fn run_post_tool_hooks(
-    ctx: &RunContext,
-    last_assistant_message: Option<&str>,
-    name: &str,
-    arguments: &Value,
-    out: &ToolOutput,
+struct PostToolHookRequest<'a> {
+    last_assistant_message: Option<&'a str>,
+    name: &'a str,
+    arguments: &'a Value,
+    out: &'a ToolOutput,
     read_only: Option<bool>,
     duration_ms: u64,
     active_context_tags: Vec<String>,
-) -> PostToolHookOutput {
+}
+
+async fn run_post_tool_hooks(ctx: &RunContext, req: PostToolHookRequest<'_>) -> PostToolHookOutput {
     if !ctx.runtime.hooks.has_hooks_for(HookEvent::PostToolUse) {
         return PostToolHookOutput::default();
     }
     let post_input = HookInput::post_tool_use(
         &ctx.runtime.tool_ctx.cwd,
-        name,
-        arguments.clone(),
-        &out.content,
-        out.is_error,
+        req.name,
+        req.arguments.clone(),
+        &req.out.content,
+        req.out.is_error,
     )
     .with_trusted(ctx.runtime.tool_ctx.trusted)
     .with_session_id(ctx.session_id())
     .with_session_mode(ctx.session_mode())
-    .with_tool_read_only(read_only)
-    .with_last_assistant_message(last_assistant_message.map(str::to_owned))
-    .with_duration_ms(duration_ms)
-    .with_active_context_tags(active_context_tags);
+    .with_tool_read_only(req.read_only)
+    .with_last_assistant_message(req.last_assistant_message.map(str::to_owned))
+    .with_duration_ms(req.duration_ms)
+    .with_active_context_tags(req.active_context_tags);
     match ctx.runtime.hooks.run(&post_input).await {
         HookOutcome::Allow {
             system_message,
@@ -1104,18 +1106,11 @@ fn finalize_tool_output(
     if let Some(pre) = pre_context {
         append_tool_context(&mut out.content, &pre);
     }
-    let all_tags_already_active = !post_output.context_tags.is_empty()
-        && post_output
-            .context_tags
-            .iter()
-            .all(|tag| state.active_context_tags.contains(tag));
-    if !all_tags_already_active {
-        if let Some(post) = post_output.system_message {
-            append_tool_context(&mut out.content, &post);
-        }
-        for tag in post_output.context_tags {
-            state.record_context_tag(tag);
-        }
+    if let Some(post) = post_output.system_message {
+        append_tool_context(&mut out.content, &post);
+    }
+    for tag in post_output.context_tags {
+        state.record_context_tag(tag);
     }
 }
 

@@ -7,8 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use ox_core::config::{CONCURRENCY_PRESETS, CONCURRENCY_UNLIMITED};
-use unicode_general_category::{GeneralCategory, get_general_category};
-use unicode_width::UnicodeWidthChar as _;
+use ox_protocol::prompt::is_inline_trigger_start;
 use walkdir::WalkDir;
 
 use crate::input::command::CommandRegistry;
@@ -535,35 +534,6 @@ fn cmp_label_case_insensitive(a: &str, b: &str) -> Ordering {
         .map(|byte| byte.to_ascii_lowercase())
         .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
         .then_with(|| a.cmp(b))
-}
-
-fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
-    let prev_ok = text[..idx]
-        .chars()
-        .next_back()
-        .is_none_or(|prev| prev != trigger && is_inline_trigger_leading_boundary(prev));
-    let next_repeats = text[idx + trigger.len_utf8()..].starts_with(trigger);
-    prev_ok && !next_repeats
-}
-
-fn is_inline_trigger_leading_boundary(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(ch, '(' | '[' | '{' | '<' | ',' | ';' | ':')
-        || is_wide_or_unicode_punctuation(ch)
-}
-
-fn is_wide_or_unicode_punctuation(ch: char) -> bool {
-    ch.width() == Some(2)
-        || (!ch.is_ascii()
-            && matches!(
-                get_general_category(ch),
-                GeneralCategory::OpenPunctuation
-                    | GeneralCategory::ClosePunctuation
-                    | GeneralCategory::InitialPunctuation
-                    | GeneralCategory::FinalPunctuation
-                    | GeneralCategory::OtherPunctuation
-                    | GeneralCategory::DashPunctuation
-            ))
 }
 
 #[cfg(test)]

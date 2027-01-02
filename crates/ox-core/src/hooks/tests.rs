@@ -1486,3 +1486,75 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
     cap_plugin.mark_unavailable_for_test("plugin crashed");
     assert!(!cap_runner.has_permission_classifier());
 }
+
+#[tokio::test]
+async fn hook_runner_accumulates_context_tags_and_pre_compact_preserved_context() {
+    let dir = tempdir().expect("create tempdir");
+    let first = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest(
+            "skills-a",
+            vec![PluginHookSubscription {
+                event: HookEvent::PreCompact,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            }],
+        ))
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({
+                "systemMessage": "keep trace",
+                "hookSpecificOutput": {
+                    "contextTags": ["skill:a"],
+                    "preservedContext": "<active-skills>A</active-skills>",
+                    "preservedContextTags": ["skill:a"],
+                }
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect first plugin"),
+    );
+    let second = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest(
+            "skills-b",
+            vec![PluginHookSubscription {
+                event: HookEvent::PreCompact,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            }],
+        ))
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({
+                "hookSpecificOutput": {
+                    "contextTags": ["skill:a", "skill:b"],
+                    "preservedContext": "<active-skills>B</active-skills>",
+                    "preservedContextTags": ["skill:a", "skill:b"],
+                }
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect second plugin"),
+    );
+
+    let runner = HookRunner::default().with_plugins(vec![first, second]);
+    let input = HookInput::pre_compact(dir.path(), None, Some("manual".into()), None);
+    let HookOutcome::Allow {
+        system_message,
+        context_tags,
+        preserved_context,
+        preserved_context_tags,
+        ..
+    } = runner.run(&input).await
+    else {
+        panic!("expected HookOutcome::Allow");
+    };
+    assert_eq!(system_message.as_deref(), Some("keep trace"));
+    assert_eq!(context_tags, vec!["skill:a", "skill:b"]);
+    assert_eq!(
+        preserved_context.as_deref(),
+        Some("<active-skills>A</active-skills>\n\n<active-skills>B</active-skills>")
+    );
+    assert_eq!(preserved_context_tags, vec!["skill:a", "skill:b"]);
+}

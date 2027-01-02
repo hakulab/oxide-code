@@ -559,3 +559,62 @@ pub(crate) fn inject_skills_config(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod skills_config_tests {
+    use std::path::PathBuf;
+
+    use ox_core::plugin::PluginConfig;
+    use ox_core::trust::TrustDecision;
+    use serde_json::json;
+
+    use super::{SkillsConfigInjection, inject_skills_config};
+
+    #[test]
+    fn inject_skills_config_populates_fields_and_preserves_explicit_inline_trigger() {
+        let mut plugins = vec![
+            PluginConfig {
+                name: "skills".to_owned(),
+                command: vec!["ox-plugin-skills".to_owned()],
+                enabled: None,
+                env: std::collections::BTreeMap::new(),
+                config: json!({ "inline_trigger": ":" }),
+                timeout_ms: None,
+                startup_timeout_ms: None,
+            },
+            PluginConfig {
+                name: "tools".to_owned(),
+                command: vec!["ox-plugin-tools".to_owned()],
+                enabled: None,
+                env: std::collections::BTreeMap::new(),
+                config: serde_json::Value::Null,
+                timeout_ms: None,
+                startup_timeout_ms: None,
+            },
+        ];
+
+        inject_skills_config(
+            &mut plugins,
+            &SkillsConfigInjection {
+                workdir: &PathBuf::from("/repo"),
+                trust: TrustDecision::Allowed,
+                user_skills_dir: Some(&PathBuf::from("/user/skills")),
+                package_skill_dirs: &[PathBuf::from("/pkg/skills")],
+                include_global_roots: Some(false),
+                inline_trigger: Some("$"),
+            },
+        )
+        .expect("inject skills config");
+
+        assert_eq!(plugins[0].config["cwd"], json!("/repo"));
+        assert_eq!(plugins[0].config["trusted"], json!(true));
+        assert_eq!(plugins[0].config["user_skills_dir"], json!("/user/skills"));
+        assert_eq!(
+            plugins[0].config["package_skill_dirs"],
+            json!(["/pkg/skills"])
+        );
+        assert_eq!(plugins[0].config["include_global_roots"], json!(false));
+        assert_eq!(plugins[0].config["inline_trigger"], json!(":"));
+        assert_eq!(plugins[1].config, serde_json::Value::Null);
+    }
+}

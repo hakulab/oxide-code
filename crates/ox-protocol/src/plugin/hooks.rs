@@ -88,7 +88,7 @@ pub struct HookSpecificOutput {
     /// Context tags introduced into the session by this hook output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_tags: Vec<String>,
-    /// Optional verbatim block preserved verbatim after compaction (honored on
+    /// Optional block preserved verbatim after compaction (honored on
     /// [`HookEvent::PreCompact`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preserved_context: Option<String>,

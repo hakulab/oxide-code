@@ -75,12 +75,7 @@ impl WorkspaceExtensions {
         let referenced_auth_plugins =
             crate::workspace::collect_referenced_auth_plugins(&cfg.providers);
 
-        let skill_inline_trigger = cfg
-            .tui
-            .get("triggers")
-            .and_then(|value| value.get("skill"))
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned);
+        let skill_inline_trigger = extract_skill_inline_trigger(&cfg.tui).map(str::to_owned);
 
         Ok(Self {
             hooks: std::mem::take(&mut cfg.hooks),
@@ -100,6 +95,13 @@ impl WorkspaceExtensions {
             instruction_files,
         })
     }
+}
+
+pub(crate) fn extract_skill_inline_trigger(tui: &toml::Table) -> Option<&str> {
+    tui.get("input")
+        .and_then(|value| value.get("triggers"))
+        .and_then(|value| value.get("skill"))
+        .and_then(toml::Value::as_str)
 }
 
 #[derive(Debug, Default)]

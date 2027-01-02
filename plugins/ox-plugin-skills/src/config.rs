@@ -11,14 +11,11 @@ pub const DEFAULT_INLINE_TRIGGER: &str = "$";
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillsConfig {
     /// Active working directory for project-local skill discovery.
-    #[serde(default)]
     pub cwd: Option<PathBuf>,
     /// Whether the host trusts [`Self::cwd`] to load project-local skills (fail-closed when
     /// omitted or `false`).
-    #[serde(default)]
     pub trusted: Option<bool>,
     /// Optional explicit user skills directory (highest precedence among non-project roots).
-    #[serde(default)]
     pub user_skills_dir: Option<PathBuf>,
     /// Resource-package skill directories in config order (searched in reverse so later packages
     /// win on name collision).
@@ -26,11 +23,9 @@ pub struct SkillsConfig {
     pub package_skill_dirs: Vec<PathBuf>,
     /// Whether to include default global roots (`$XDG_CONFIG_HOME/ox/skills`,
     /// `~/.config/ox/skills`, `~/.agents/skills`). Defaults to `true`.
-    #[serde(default)]
     pub include_global_roots: Option<bool>,
     /// Optional single-character inline trigger prefix for `user-invocable` skills (defaults to
     /// `"$"`). Empty string disables inline expansion.
-    #[serde(default)]
     pub inline_trigger: Option<String>,
 }
 
@@ -75,5 +70,59 @@ impl SkillsConfig {
     #[must_use]
     pub fn inline_trigger_string(&self) -> Option<String> {
         self.inline_trigger_char().map(|ch| ch.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::SkillsConfig;
+
+    #[test]
+    fn trust_gating_fails_closed_and_params_override_config() {
+        let default_cfg = SkillsConfig::default();
+        assert!(!default_cfg.is_trusted(None));
+        assert!(!default_cfg.is_trusted(Some(false)));
+        assert!(default_cfg.is_trusted(Some(true)));
+
+        let trusted_cfg = SkillsConfig {
+            trusted: Some(true),
+            ..SkillsConfig::default()
+        };
+        assert!(trusted_cfg.is_trusted(None));
+        assert!(!trusted_cfg.is_trusted(Some(false)));
+    }
+
+    #[test]
+    fn inline_trigger_supports_default_custom_and_disabled_forms() {
+        let default_cfg = SkillsConfig::default();
+        assert_eq!(default_cfg.inline_trigger_char(), Some('$'));
+        assert_eq!(default_cfg.inline_trigger_string().as_deref(), Some("$"));
+        assert!(default_cfg.include_global_roots());
+
+        let custom = SkillsConfig {
+            inline_trigger: Some(":".to_owned()),
+            include_global_roots: Some(false),
+            cwd: Some(PathBuf::from("/workspace")),
+            ..SkillsConfig::default()
+        };
+        assert_eq!(custom.inline_trigger_char(), Some(':'));
+        assert_eq!(custom.inline_trigger_string().as_deref(), Some(":"));
+        assert!(!custom.include_global_roots());
+        assert_eq!(custom.resolve_cwd(None), PathBuf::from("/workspace"));
+        assert_eq!(
+            custom.resolve_cwd(Some(PathBuf::from("/other").as_path())),
+            PathBuf::from("/other")
+        );
+
+        for disabled in ["", "$$"] {
+            let cfg = SkillsConfig {
+                inline_trigger: Some(disabled.to_owned()),
+                ..SkillsConfig::default()
+            };
+            assert_eq!(cfg.inline_trigger_char(), None);
+            assert_eq!(cfg.inline_trigger_string(), None);
+        }
     }
 }

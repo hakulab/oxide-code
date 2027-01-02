@@ -471,13 +471,15 @@ async fn pre_compact_hook_returns_compaction_guidance() {
     assert_eq!(
         super::super::compaction::run_pre_compact_hooks(
             &agent.runtime.hooks,
-            &agent.runtime.tool_ctx.cwd,
-            agent.runtime.tool_ctx.trusted,
-            session_id.as_deref(),
-            crate::compaction::CompactionTrigger::Manual,
-            None,
-            Vec::new(),
-            Vec::new(),
+            super::super::compaction::PreCompactHookRequest {
+                cwd: &agent.runtime.tool_ctx.cwd,
+                trusted: agent.runtime.tool_ctx.trusted,
+                session_id: session_id.as_deref(),
+                trigger: crate::compaction::CompactionTrigger::Manual,
+                custom_instructions: None,
+                active_context_tags: Vec::new(),
+                pinned_context: Vec::new(),
+            },
         )
         .await
         .guidance

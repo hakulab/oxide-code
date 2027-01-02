@@ -1,0 +1,18 @@
+[package]
+name = "ox-frontmatter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+saphyr.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+indoc.workspace = true

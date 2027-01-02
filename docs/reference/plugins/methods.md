@@ -89,7 +89,8 @@ Response:
         "pre_mode": 420,
         "oversized": false // defaults to false, omitted when false
       }
-    ]
+    ],
+    "context_tags": ["skill:rust"] // omitted when empty
   }
 }
 ```
@@ -133,7 +134,8 @@ Response:
             "description": "PR number",
             "required": true // defaults to false
           }
-        ]
+        ],
+        "inline_trigger": "$" // optional inline trigger prefix, omitted when unset
       }
     ]
   }
@@ -210,7 +212,8 @@ Response:
     // Optional
     "description": "Weekly usage summary", // omitted when unset
     "mode": "markdown", // "markdown" (default), "system", or "prompt"
-    "manifest": { /* full updated PluginManifest when services or tools changed */ }
+    "manifest": { /* full updated PluginManifest when services or tools changed */ },
+    "context_tags": ["skill:review"] // omitted when empty
   }
 }
 ```
@@ -264,7 +267,10 @@ Response:
     "hookSpecificOutput": {
       "updatedInput": {
         "command": "ls -la"
-      }
+      },
+      "contextTags": ["skill:rust"], // optional, omitted when empty
+      "preservedContext": "<active-skills>...</active-skills>", // PreCompact only
+      "preservedContextTags": ["skill:rust"] // PreCompact only, omitted when empty
     }
   }
 }
@@ -284,7 +290,8 @@ Request:
   "params": {
     // Optional (omitted when unset)
     "cwd": "/workspace",
-    "trusted": true // omitted or false means untrusted workspace
+    "trusted": true, // omitted or false means untrusted workspace
+    "pinned_context": ["review"] // omitted when empty
   }
 }
 ```
@@ -293,7 +300,7 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 7,
@@ -303,7 +310,9 @@ Response:
         "name": "example_guidelines",
         "content": "Dynamic guidance."
       }
-    ]
+    ],
+    // Optional (omitted when empty)
+    "context_tags": ["skill:always-policy"]
   }
 }
 ```
@@ -405,7 +414,7 @@ Response:
 }
 ```
 
-The host owns the `<compaction-summary>` XML envelope and renders `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks one-way from structured compaction metadata.
+The host owns the `<compaction-summary>` XML envelope and renders `<modified-files>`, `<read-files>`, optional `PreCompact` `preservedContext` blocks (such as `<active-skills>`), `<subagent-outputs>`, and `<archived-transcript>` blocks one-way from structured compaction metadata.
 
 Request `messages` are `{ role, content }` objects containing tagged content blocks (`text`, `attachment`, `reasoning`, `redacted_reasoning`, `tool_call`, or `tool_result`). Before serializing `compaction/compact`, the host replaces inline `base64` attachment sources with metadata-only `{ "kind": "omitted", "size_bytes": ... }` placeholders so large binary attachments do not bloat or exceed the JSON-RPC frame cap.
 

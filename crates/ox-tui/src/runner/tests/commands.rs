@@ -842,7 +842,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
         PluginCommandOutcome {
             plugin: "ox-prompts".into(),
             command: "review".into(),
-            args: String::new(),
+            args: "crates/ox-tui".into(),
             viewport: (104, 25),
             resize_generation: None,
             parsed_view: None,
@@ -853,7 +853,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
                 mode: PluginCommandOutputMode::Prompt,
                 view: None,
                 manifest: None,
-                context_tags: Vec::new(),
+                context_tags: vec!["skill:review".into()],
             }),
         },
         &mut active_turn,
@@ -863,6 +863,14 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
     .await;
     drop(host);
     assert_eq!(started.len(), 1);
+    let submitted = &started[0][0];
+    assert_eq!(submitted.context_tags, vec!["skill:review"]);
+    assert_eq!(
+        submitted.display_content(),
+        &[ox_core::message::ContentBlock::Text {
+            text: "/review crates/ox-tui".into(),
+        }]
+    );
     assert!(active_turn.stream.is_some());
 }
 

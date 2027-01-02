@@ -1053,13 +1053,21 @@ async fn parallel_wave_deduplicates_matching_context_tags_and_activates_deferred
     });
     let hook_plugin = Arc::new(
         ScriptedPlugin::new(manifest)
-            .on_request("hook/invoke", |_| {
-                ScriptedReply::Result(json!({
-                    "systemMessage": "<skill name=\"rust-guide\">\nFollow Rust 2024 conventions.\n</skill>",
-                    "hookSpecificOutput": {
-                        "contextTags": ["skill:rust-guide"],
-                    }
-                }))
+            .on_request("hook/invoke", |params| {
+                let already_active = params
+                    .get("active_context_tags")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tags| tags.iter().any(|t| t == "skill:rust-guide"));
+                if already_active {
+                    ScriptedReply::Result(json!({}))
+                } else {
+                    ScriptedReply::Result(json!({
+                        "systemMessage": "<skill name=\"rust-guide\">\nFollow Rust 2024 conventions.\n</skill>",
+                        "hookSpecificOutput": {
+                            "contextTags": ["skill:rust-guide"],
+                        }
+                    }))
+                }
             })
             .connect()
             .await

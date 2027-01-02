@@ -118,3 +118,76 @@ pub fn format_preserved_skills_block_with_budget(
         preserved_tags,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::{
+        MIN_PRESERVED_SKILL_CHARS, format_preserved_skills_block,
+        format_preserved_skills_block_with_budget,
+    };
+    use crate::registry::{SKILL_FILENAME, SkillRegistry};
+
+    fn write_skill(root: &std::path::Path, dir: &str, name: &str, activation: &str, body: &str) {
+        let skill_dir = root.join(dir);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join(SKILL_FILENAME),
+            format!(
+                "---\nname: {name}\ndescription: Desc\nactivation: {activation}\n---\n\n{body}\n"
+            ),
+        )
+        .expect("write SKILL.md");
+    }
+
+    #[test]
+    fn fair_budget_truncates_oversized_and_emits_pointers_below_floor() {
+        let dir = TempDir::new().expect("tempdir");
+        write_skill(dir.path(), "small", "small", "on-demand", "short body");
+        let large_body = "x".repeat(600);
+        write_skill(dir.path(), "large", "large", "on-demand", &large_body);
+        write_skill(dir.path(), "always", "always", "always", "always body");
+        write_skill(dir.path(), "pinned", "pinned", "on-demand", "pinned body");
+        let registry = SkillRegistry::discover(&[dir.path().to_path_buf()]);
+
+        let active = vec![
+            "small".to_owned(),
+            "skill:large".to_owned(),
+            "skill:always".to_owned(),
+            "skill:pinned".to_owned(),
+        ];
+        let pinned = vec!["skill:pinned".to_owned()];
+
+        let (block, tags) =
+            format_preserved_skills_block_with_budget(&active, &pinned, &registry, 320);
+        let block = block.expect("preserved block");
+        assert_eq!(tags, vec!["skill:large", "skill:small"]);
+        assert!(block.contains("short body"));
+        assert!(block.contains(super::TRUNCATION_MARKER));
+        assert!(!block.contains("always body"));
+        assert!(!block.contains("pinned body"));
+
+        // Budget below MIN_PRESERVED_SKILL_CHARS emits load_skill pointers.
+        let (pointer_block, pointer_tags) = format_preserved_skills_block_with_budget(
+            &["skill:large".to_owned()],
+            &[],
+            &registry,
+            MIN_PRESERVED_SKILL_CHARS - 10,
+        );
+        let pointer_block = pointer_block.expect("pointer block");
+        assert_eq!(pointer_tags, vec!["skill:large"]);
+        assert!(pointer_block.contains(r#"call load_skill("large")"#));
+
+        // XML attribute characters in skill names are escaped.
+        write_skill(dir.path(), "xml", r#"a"b&c"#, "on-demand", "xml body");
+        let xml_registry = SkillRegistry::discover(&[dir.path().to_path_buf()]);
+        let (escaped, _) =
+            format_preserved_skills_block(&[r#"skill:a"b&c"#.to_owned()], &[], &xml_registry);
+        assert!(
+            escaped
+                .expect("escaped")
+                .contains(r#"name="a&quot;b&amp;c""#)
+        );
+    }
+}

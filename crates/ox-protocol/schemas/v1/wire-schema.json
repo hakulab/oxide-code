@@ -2314,7 +2314,7 @@
         "type": ["string", "null"]
       },
       "preservedContext": {
-        "description": "Optional verbatim block preserved verbatim after compaction (honored on\n[`HookEvent::PreCompact`]).",
+        "description": "Optional block preserved verbatim after compaction (honored on\n[`HookEvent::PreCompact`]).",
         "type": ["string", "null"]
       },
       "preservedContextTags": {
@@ -4285,7 +4285,7 @@
             "type": ["string", "null"]
           },
           "preservedContext": {
-            "description": "Optional verbatim block preserved verbatim after compaction (honored on\n[`HookEvent::PreCompact`]).",
+            "description": "Optional block preserved verbatim after compaction (honored on\n[`HookEvent::PreCompact`]).",
             "type": ["string", "null"]
           },
           "preservedContextTags": {

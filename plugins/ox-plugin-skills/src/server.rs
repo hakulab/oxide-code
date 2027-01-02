@@ -1,12 +1,13 @@
 //! NDJSON-RPC 2.0 stdio server loop and RPC handlers for `ox-plugin-skills`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    DispatchAction, Response, RpcError, parse_optional_params, parse_params, serve_ndjson,
+    DispatchAction, IncomingRequest, Response, RpcError, parse_optional_params, parse_params,
+    serve_ndjson,
 };
 use ox_protocol::display::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
@@ -26,57 +27,60 @@ use crate::compaction::format_preserved_skills_block;
 use crate::config::SkillsConfig;
 use crate::inline::collect_inline_skill_blocks;
 use crate::registry::{
-    LOAD_SKILL_TOOL_NAME, SkillActivation, SkillDiscovery, SkillError, SkillRegistry,
-    collect_skill_roots, format_skill_block, format_skill_prompt, skill_tag, tag_matches_skill,
+    LOAD_SKILL_TOOL_NAME, SKILL_TAG_PREFIX, SkillActivation, SkillDiscovery, SkillError,
+    SkillRegistry, collect_skill_roots, format_skill_block, format_skill_prompt, skill_tag,
+    tag_matches_skill,
 };
 
 const PLUGIN_NAME: &str = "skills";
-const LIST_COMMAND_PRIMARY: &str = "skills";
-const LIST_COMMAND_FALLBACK: &str = "list";
+const LIST_COMMAND_CANDIDATES: &[&str] = &["skills", "list", "list-skills"];
 
 #[derive(Default)]
 struct PluginState {
     config: SkillsConfig,
-    discovery: SkillDiscovery,
+    cache: HashMap<(PathBuf, bool), SkillDiscovery>,
 }
 
 impl PluginState {
-    fn discover_for(
-        &self,
+    fn discovery_for(
+        &mut self,
         params_cwd: Option<&Path>,
         params_trusted: Option<bool>,
-    ) -> SkillDiscovery {
+    ) -> &SkillDiscovery {
         let cwd = self.config.resolve_cwd(params_cwd);
         let trusted = self.config.is_trusted(params_trusted);
-        let roots = collect_skill_roots(
-            &cwd,
-            trusted,
-            self.config.user_skills_dir.as_deref(),
-            &self.config.package_skill_dirs,
-            self.config.include_global_roots(),
-        );
-        SkillRegistry::discover_with_diagnostics(&roots)
+        let key = (cwd.clone(), trusted);
+        self.cache.entry(key).or_insert_with(|| {
+            let roots = collect_skill_roots(
+                &cwd,
+                trusted,
+                self.config.user_skills_dir.as_deref(),
+                &self.config.package_skill_dirs,
+                self.config.include_global_roots(),
+            );
+            SkillRegistry::discover_with_diagnostics(&roots)
+        })
     }
 
-    fn list_command_name(registry: &SkillRegistry) -> &'static str {
-        if registry.get(LIST_COMMAND_PRIMARY).is_some() {
-            LIST_COMMAND_FALLBACK
-        } else {
-            LIST_COMMAND_PRIMARY
-        }
+    fn list_command_name(registry: &SkillRegistry) -> Option<&'static str> {
+        LIST_COMMAND_CANDIDATES
+            .iter()
+            .copied()
+            .find(|&candidate| registry.get(candidate).is_none())
     }
 
-    fn build_commands(&self, registry: &SkillRegistry) -> Vec<PluginCommand> {
-        let inline_trigger = self.config.inline_trigger_string();
-        let list_cmd_name = Self::list_command_name(registry);
+    fn build_commands(config: &SkillsConfig, registry: &SkillRegistry) -> Vec<PluginCommand> {
+        let inline_trigger = config.inline_trigger_string();
         let mut commands = Vec::with_capacity(registry.user_invocable().len() + 1);
-        commands.push(PluginCommand {
-            name: list_cmd_name.to_owned(),
-            description: "List discovered skills and activation modes".to_owned(),
-            default_keybinding: None,
-            arguments: Vec::new(),
-            inline_trigger: None,
-        });
+        if let Some(list_cmd_name) = Self::list_command_name(registry) {
+            commands.push(PluginCommand {
+                name: list_cmd_name.to_owned(),
+                description: "List discovered skills and activation modes".to_owned(),
+                default_keybinding: None,
+                arguments: Vec::new(),
+                inline_trigger: None,
+            });
+        }
         for skill in registry.user_invocable() {
             commands.push(PluginCommand {
                 name: skill.name.clone(),
@@ -89,9 +93,11 @@ impl PluginState {
         commands
     }
 
-    fn build_manifest(&self) -> PluginManifest {
-        let registry = &self.discovery.registry;
-        let diagnostics = &self.discovery.diagnostics;
+    fn build_manifest(&mut self) -> PluginManifest {
+        let config = self.config.clone();
+        let discovery = self.discovery_for(None, None);
+        let registry = &discovery.registry;
+        let diagnostics = &discovery.diagnostics;
 
         let mut hooks = vec![
             PluginHookSubscription {
@@ -149,7 +155,7 @@ impl PluginState {
                 ..PluginCapabilities::default()
             },
             tools: vec![load_skill_tool_definition()],
-            commands: self.build_commands(registry),
+            commands: Self::build_commands(&config, registry),
             hooks,
             services: vec![service_status],
             ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
@@ -165,41 +171,40 @@ where
 {
     let mut state = PluginState::default();
 
-    serve_ndjson(reader, writer, async |_writer, req| {
-        let Some(id) = req.id else {
-            return DispatchAction::Ignore;
-        };
-        let params = req.params.unwrap_or(Value::Null);
+    serve_ndjson(reader, writer, async move |req| {
+        let IncomingRequest { id, method, params } = req;
 
-        match req.method.as_str() {
+        match method.as_str() {
             "initialize" => match handle_initialize(params, &mut state) {
                 Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "prompt/sections" => match handle_prompt_sections(params, &state) {
+            "prompt/sections" => match handle_prompt_sections(params, &mut state) {
                 Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "tool/call" => match handle_tool_call(params, &state) {
+            "tool/call" => match handle_tool_call(params, &mut state) {
                 Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "hook/invoke" => match handle_hook_invoke(params, &state) {
+            "hook/invoke" => match handle_hook_invoke(params, &mut state) {
                 Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
             "command/list" => {
+                let config = state.config.clone();
+                let registry = &state.discovery_for(None, None).registry;
                 let result = CommandListResult {
-                    commands: state.build_commands(&state.discovery.registry),
+                    commands: PluginState::build_commands(&config, registry),
                 };
                 DispatchAction::Reply(Response::ok_serialize(id, &result))
             }
 
-            "command/invoke" => match handle_command_invoke(params, &state) {
+            "command/invoke" => match handle_command_invoke(params, &mut state) {
                 Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -242,17 +247,18 @@ fn handle_initialize(
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams<SkillsConfig> = parse_optional_params("initialize", params)?;
     state.config = parsed.config;
-    state.discovery = state.discover_for(None, None);
+    state.cache.clear();
     Ok(state.build_manifest())
 }
 
 fn handle_prompt_sections(
     params: Value,
-    state: &PluginState,
+    state: &mut PluginState,
 ) -> std::result::Result<PromptSectionsResult, RpcError> {
     let parsed: PromptSectionsParams = parse_optional_params("prompt/sections", params)?;
-    let discovery = state.discover_for(parsed.cwd.as_deref(), parsed.trusted);
-    let registry = &discovery.registry;
+    let registry = &state
+        .discovery_for(parsed.cwd.as_deref(), parsed.trusted)
+        .registry;
 
     let mut parts = Vec::new();
     let mut preloaded_names = BTreeSet::new();
@@ -276,7 +282,8 @@ fn handle_prompt_sections(
     }
 
     for raw_name in &parsed.pinned_context {
-        let name = raw_name.trim();
+        let trimmed = raw_name.trim();
+        let name = trimmed.strip_prefix(SKILL_TAG_PREFIX).unwrap_or(trimmed);
         if name.is_empty() || preloaded_names.contains(name) {
             continue;
         }
@@ -320,7 +327,7 @@ struct LoadSkillArgs {
 
 fn handle_tool_call(
     params: Value,
-    state: &PluginState,
+    state: &mut PluginState,
 ) -> std::result::Result<ToolCallResult, RpcError> {
     let call: ToolCallParams = parse_params("tool/call", params)?;
     if call.name != LOAD_SKILL_TOOL_NAME {
@@ -334,8 +341,10 @@ fn handle_tool_call(
         return Err(RpcError::invalid_params("name must not be empty"));
     }
 
-    let discovery = state.discover_for(call.cwd.as_deref(), call.trusted);
-    match discovery.registry.load_body(name) {
+    let registry = &state
+        .discovery_for(call.cwd.as_deref(), call.trusted)
+        .registry;
+    match registry.load_body(name) {
         Ok(body) => {
             let line_count = body.lines().count();
             let line_word = if line_count == 1 { "line" } else { "lines" };
@@ -352,12 +361,11 @@ fn handle_tool_call(
                     omitted_lines: truncated.then_some(omitted_lines).flatten(),
                 });
             }
-            let display =
-                serde_json::to_value(display).expect("ToolDisplay serialization should never fail");
+            let display = serde_json::to_value(display).ok();
             Ok(ToolCallResult {
                 content: format_skill_block(name, &body),
                 is_error: false,
-                display: Some(display),
+                display,
                 file_changes: Vec::new(),
                 context_tags: vec![skill_tag(name)],
             })
@@ -383,15 +391,17 @@ fn handle_tool_call(
 
 fn handle_hook_invoke(
     params: Value,
-    state: &PluginState,
+    state: &mut PluginState,
 ) -> std::result::Result<PluginHookResult, RpcError> {
     let input: HookInput = parse_params("hook/invoke", params)?;
-    let discovery = state.discover_for(Some(&input.cwd), input.trusted);
-    let registry = &discovery.registry;
+    let inline_trigger = state.config.inline_trigger_char();
+    let registry = &state
+        .discovery_for(Some(&input.cwd), input.trusted)
+        .registry;
 
     match input.event {
         HookEvent::UserPromptSubmit => {
-            let Some(trigger) = state.config.inline_trigger_char() else {
+            let Some(trigger) = inline_trigger else {
                 return Ok(PluginHookResult::default());
             };
             let Some(prompt) = input.prompt.as_deref() else {
@@ -477,14 +487,14 @@ fn handle_hook_invoke(
 
 fn handle_command_invoke(
     params: Value,
-    state: &PluginState,
+    state: &mut PluginState,
 ) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = parse_params("command/invoke", params)?;
-    let discovery = state.discover_for(invoke.context.cwd.as_deref(), invoke.trusted);
-    let registry = &discovery.registry;
-    let list_cmd = PluginState::list_command_name(registry);
+    let registry = &state
+        .discovery_for(invoke.context.cwd.as_deref(), invoke.trusted)
+        .registry;
 
-    if invoke.name == list_cmd {
+    if PluginState::list_command_name(registry) == Some(invoke.name.as_str()) {
         return Ok(PluginCommandOutput {
             content: render_skills_listing(registry),
             description: Some("Skills".to_owned()),
@@ -521,24 +531,6 @@ fn handle_command_invoke(
     })
 }
 
-fn render_skills_listing(registry: &SkillRegistry) -> String {
-    if registry.is_empty() {
-        return "No skills discovered.".to_owned();
-    }
-    let mut out =
-        String::from("# Skills\n\n| Skill | Activation | Description |\n| --- | --- | --- |\n");
-    for skill in registry.list() {
-        let activation = match skill.activation {
-            SkillActivation::Always => "always",
-            SkillActivation::OnDemand => "on-demand",
-        };
-        let name = &skill.name;
-        let description = &skill.description;
-        _ = writeln!(out, "| `{name}` | {activation} | {description} |");
-    }
-    out
-}
-
 fn extract_file_path<'a>(arguments: &'a Value, cwd: &Path) -> Option<&'a str> {
     let raw = arguments
         .get("path")
@@ -555,6 +547,24 @@ fn is_directory_path(raw: &str, cwd: &Path) -> bool {
         || raw.ends_with("\\.")
         || path.file_name().is_none()
         || cwd.join(path).is_dir()
+}
+
+fn render_skills_listing(registry: &SkillRegistry) -> String {
+    if registry.is_empty() {
+        return "No skills discovered.".to_owned();
+    }
+    let mut out =
+        String::from("# Skills\n\n| Skill | Activation | Description |\n| --- | --- | --- |\n");
+    for skill in registry.list() {
+        let activation = match skill.activation {
+            SkillActivation::Always => "always",
+            SkillActivation::OnDemand => "on-demand",
+        };
+        let name = &skill.name;
+        let description = &skill.description;
+        _ = writeln!(out, "| `{name}` | {activation} | {description} |");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -869,5 +879,149 @@ mod tests {
             pre_compact_res["preservedContextTags"],
             json!(["skill:rust"])
         );
+    }
+
+    #[tokio::test]
+    async fn server_handles_command_list_fallback_degraded_service_and_error_paths() {
+        let dir = TempDir::new().expect("tempdir");
+        let skills_root = dir.path().join(".ox").join("skills");
+        write_skill(
+            &skills_root,
+            "skills",
+            indoc! {"
+                name: skills
+                description: Collides with primary list command
+                user-invocable: true"
+            },
+            "Skills body.",
+        );
+        write_skill(
+            &skills_root,
+            "list",
+            indoc! {"
+                name: list
+                description: Collides with secondary list command
+                user-invocable: true"
+            },
+            "List body.",
+        );
+        write_skill(
+            &skills_root,
+            "hidden",
+            indoc! {"
+                name: hidden
+                description: Model only
+                user-invocable: false
+                on-files: ['**/*.rs']
+                on-tools: [read]"
+            },
+            "Hidden body.",
+        );
+        write_skill(
+            &skills_root,
+            "broken",
+            indoc! {"
+                name: broken
+                description: Malformed activation
+                activation: nope"
+            },
+            "Broken.",
+        );
+        std::fs::create_dir_all(dir.path().join("src")).expect("create src dir");
+
+        let responses = rpc_roundtrip(vec![
+            init_request(dir.path(), true),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "command/list", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompt/sections",
+                "params": {
+                    "cwd": dir.path(),
+                    "trusted": true,
+                    "pinned_context": ["skill:hidden"]
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tool/call",
+                "params": {
+                    "name": "load_skill",
+                    "arguments": { "name": "missing" },
+                    "cwd": dir.path(),
+                    "trusted": true
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "command/invoke",
+                "params": {
+                    "name": "hidden",
+                    "args": "",
+                    "context": { "cwd": dir.path() },
+                    "trusted": true
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "hook/invoke",
+                "params": serde_json::to_value(
+                    HookInput::post_tool_use(
+                        dir.path(),
+                        "read",
+                        json!({ "path": "src" }),
+                        "dir listing",
+                        false,
+                    )
+                    .with_trusted(Some(true))
+                ).expect("serialize dir hook")
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "hook/invoke",
+                "params": serde_json::to_value(
+                    HookInput::post_tool_use(
+                        dir.path(),
+                        "read",
+                        json!({ "path": "src/lib.rs" }),
+                        "error",
+                        true,
+                    )
+                    .with_trusted(Some(true))
+                ).expect("serialize error hook")
+            }),
+            json!({ "jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": {} }),
+        ])
+        .await;
+
+        let service = &responses[0]["result"]["services"][0];
+        assert_eq!(service["state"], "degraded");
+        assert!(
+            service["summary"]
+                .as_str()
+                .unwrap()
+                .contains("3 skill(s) discovered with 1 error(s)")
+        );
+
+        let cmd_names: Vec<&str> = responses[1]["result"]["commands"]
+            .as_array()
+            .expect("commands")
+            .iter()
+            .filter_map(|cmd| cmd["name"].as_str())
+            .collect();
+        assert!(cmd_names.contains(&"list-skills"), "{cmd_names:?}");
+
+        assert_eq!(
+            responses[2]["result"]["context_tags"],
+            json!(["skill:hidden"])
+        );
+        assert_eq!(responses[3]["result"]["is_error"], json!(true));
+        assert!(responses[4].get("error").is_some());
+        assert!(responses[5]["result"].get("systemMessage").is_none());
+        assert!(responses[6]["result"].get("systemMessage").is_none());
     }
 }

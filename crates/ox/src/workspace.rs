@@ -109,6 +109,7 @@ pub(crate) struct PreparedSinglePlugin {
     pub(crate) config_name: String,
     pub(crate) client: Result<Arc<PluginClient>, String>,
     pub(crate) prompt_sections: Vec<PromptSection>,
+    pub(crate) preloaded_context_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -665,9 +666,19 @@ impl WorkspaceRuntime {
             config_names.push((client.manifest().name.clone(), config_name));
             clients.push(client);
         }
+        let pinned_context = self
+            .runtime
+            .active_profile
+            .as_ref()
+            .map_or(&[][..], |profile| profile.profile.skills.as_slice());
         let (plugin_prompt_sections, preloaded_context_tags) =
-            collect_plugin_prompt_sections_by_plugin(&clients, &self.workdir, self.trust, &[])
-                .await;
+            collect_plugin_prompt_sections_by_plugin(
+                &clients,
+                &self.workdir,
+                self.trust,
+                pinned_context,
+            )
+            .await;
         PreparedWorkspacePlugins {
             clients,
             config_names,
@@ -699,17 +710,23 @@ impl WorkspaceRuntime {
         .await
         {
             Ok(client) => {
-                let (prompt_sections, _) = collect_plugin_prompt_sections(
+                let pinned_context = self
+                    .runtime
+                    .active_profile
+                    .as_ref()
+                    .map_or(&[][..], |profile| profile.profile.skills.as_slice());
+                let (prompt_sections, preloaded_context_tags) = collect_plugin_prompt_sections(
                     std::slice::from_ref(&client),
                     &self.workdir,
                     self.trust,
-                    &[],
+                    pinned_context,
                 )
                 .await;
                 Ok(PreparedSinglePlugin {
                     config_name,
                     client: Ok(client),
                     prompt_sections,
+                    preloaded_context_tags,
                 })
             }
 
@@ -717,6 +734,7 @@ impl WorkspaceRuntime {
                 config_name,
                 client: Err(err.to_string()),
                 prompt_sections: Vec::new(),
+                preloaded_context_tags: Vec::new(),
             }),
         }
     }

@@ -341,14 +341,8 @@ async fn collect_plugin_and_hook_checks(
     let package_skill_dirs = effective_config
         .map(LoadedConfig::package_skill_dirs)
         .unwrap_or_default();
-    let inline_trigger = effective_config.and_then(|loaded| {
-        loaded
-            .config
-            .tui
-            .get("triggers")
-            .and_then(|v| v.get("skill"))
-            .and_then(toml::Value::as_str)
-    });
+    let inline_trigger = effective_config
+        .and_then(|loaded| crate::runtime::extract_skill_inline_trigger(&loaded.config.tui));
     _ = inject_skills_config(
         &mut effective_plugins,
         &SkillsConfigInjection {

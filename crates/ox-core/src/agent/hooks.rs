@@ -163,7 +163,7 @@ pub(super) async fn run_user_prompt_submit_hook(
             ..
         } => {
             if let Some(msg) = system_message {
-                if !context_tags.is_empty() && user_msg.display.is_none() {
+                if user_msg.display.is_none() {
                     user_msg.display = Some(Box::new(MessageDisplay::UserPrompt {
                         content: user_msg.content.clone(),
                     }));

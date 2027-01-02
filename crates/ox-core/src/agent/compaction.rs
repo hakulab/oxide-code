@@ -423,13 +423,15 @@ async fn run_compaction(
     let session_id = runtime.session_id();
     let hook_output = run_pre_compact_hooks(
         &runtime.hooks,
-        &runtime.tool_ctx.cwd,
-        runtime.tool_ctx.trusted,
-        session_id.as_deref(),
-        trigger,
-        focus,
-        prefix_tags,
-        config.pinned_context.clone(),
+        PreCompactHookRequest {
+            cwd: &runtime.tool_ctx.cwd,
+            trusted: runtime.tool_ctx.trusted,
+            session_id: session_id.as_deref(),
+            trigger,
+            custom_instructions: focus,
+            active_context_tags: prefix_tags,
+            pinned_context: config.pinned_context.clone(),
+        },
     )
     .await;
     let req = CompactRequest {
@@ -463,32 +465,32 @@ fn refresh_system_prompt(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "PreCompact hook payload requires compaction trigger, focus, and context tag inputs"
-)]
+pub(super) struct PreCompactHookRequest<'a> {
+    pub(super) cwd: &'a Path,
+    pub(super) trusted: Option<bool>,
+    pub(super) session_id: Option<&'a str>,
+    pub(super) trigger: CompactionTrigger,
+    pub(super) custom_instructions: Option<&'a str>,
+    pub(super) active_context_tags: Vec<String>,
+    pub(super) pinned_context: Vec<String>,
+}
+
 pub(super) async fn run_pre_compact_hooks(
     hooks: &HookRunner,
-    cwd: &Path,
-    trusted: Option<bool>,
-    session_id: Option<&str>,
-    trigger: CompactionTrigger,
-    custom_instructions: Option<&str>,
-    active_context_tags: Vec<String>,
-    pinned_context: Vec<String>,
+    req: PreCompactHookRequest<'_>,
 ) -> PreCompactHookOutput {
     if !hooks.has_hooks_for(HookEvent::PreCompact) {
         return PreCompactHookOutput::default();
     }
     let input = HookInput::pre_compact(
-        cwd,
-        session_id.map(ToOwned::to_owned),
-        Some(trigger.as_str().to_owned()),
-        custom_instructions.map(ToOwned::to_owned),
+        req.cwd,
+        req.session_id.map(ToOwned::to_owned),
+        Some(req.trigger.as_str().to_owned()),
+        req.custom_instructions.map(ToOwned::to_owned),
     )
-    .with_trusted(trusted)
-    .with_active_context_tags(active_context_tags)
-    .with_pinned_context(pinned_context);
+    .with_trusted(req.trusted)
+    .with_active_context_tags(req.active_context_tags)
+    .with_pinned_context(req.pinned_context);
     match hooks.run(&input).await {
         HookOutcome::Allow {
             system_message,

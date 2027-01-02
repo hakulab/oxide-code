@@ -7,7 +7,9 @@ use indoc::{formatdoc, indoc};
 use ox_core::catalog::CatalogSources;
 use ox_core::config::{Config, LoadedConfig, SandboxConfig};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
-use ox_core::plugin::{PluginConfig, PluginHookSubscription};
+use ox_core::plugin::{
+    PluginConfig, PluginHookSubscription, PluginServiceState, PluginServiceStatus,
+};
 use ox_core::sqlite::SqliteInspection;
 use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
@@ -2045,4 +2047,75 @@ fn sample_guard_probe() -> PluginProbeResult {
 
 fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
     storage_check_from_inspection_with_wal_threshold(name, inspection, SQLITE_WAL_WARN_BYTES, None)
+}
+
+#[test]
+fn check_skills_from_plugins_projects_ready_degraded_failed_and_missing_states() {
+    let ready = PluginProbeResult {
+        config_name: "skills".to_owned(),
+        manifest_name: Some("skills".to_owned()),
+        permission_classifier: false,
+        hooks: Vec::new(),
+        services: vec![PluginServiceStatus {
+            name: "skills".to_owned(),
+            state: PluginServiceState::Ready,
+            summary: Some("2 skill(s) discovered".to_owned()),
+            error: None,
+        }],
+        status: PluginProbeStatus::Ready,
+    };
+    let degraded = PluginProbeResult {
+        services: vec![PluginServiceStatus {
+            name: "skills".to_owned(),
+            state: PluginServiceState::Degraded,
+            summary: Some("1 skill(s) discovered with 1 error(s)".to_owned()),
+            error: Some("bad SKILL.md".to_owned()),
+        }],
+        ..ready.clone()
+    };
+    let failed = PluginProbeResult {
+        services: Vec::new(),
+        status: PluginProbeStatus::Failed("spawn failed".to_owned()),
+        ..ready.clone()
+    };
+
+    let missing_check = super::workspace::check_skills_from_plugins(&[]);
+    assert_eq!(missing_check.name, "skills");
+    assert_eq!(missing_check.status, CheckStatus::Pass);
+
+    let ready_check = super::workspace::check_skills_from_plugins(&[ready]);
+    assert_eq!(ready_check.status, CheckStatus::Pass);
+    assert_eq!(ready_check.summary, "2 skill(s) discovered");
+    assert_eq!(ready_check.details, Vec::<String>::new());
+
+    let degraded_check = super::workspace::check_skills_from_plugins(&[degraded]);
+    assert_eq!(degraded_check.status, CheckStatus::Warn);
+    assert_eq!(degraded_check.details, vec!["bad SKILL.md"]);
+
+    let failed_check = super::workspace::check_skills_from_plugins(&[failed]);
+    assert_eq!(failed_check.status, CheckStatus::Warn);
+    assert_eq!(failed_check.details, vec!["spawn failed"]);
+}
+
+#[test]
+fn extract_skill_inline_trigger_reads_tui_input_triggers_skill() {
+    let parsed: toml::Table = toml::from_str(
+        r#"
+        [input.triggers]
+        skill = ":"
+        "#,
+    )
+    .expect("parse tui table");
+    assert_eq!(
+        crate::runtime::extract_skill_inline_trigger(&parsed),
+        Some(":")
+    );
+    let legacy: toml::Table = toml::from_str(
+        r#"
+        [triggers]
+        skill = ":"
+        "#,
+    )
+    .expect("parse legacy table");
+    assert_eq!(crate::runtime::extract_skill_inline_trigger(&legacy), None);
 }

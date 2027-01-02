@@ -15,16 +15,10 @@ pub(in crate::workspace) async fn collect_plugin_prompt_sections(
     trust: TrustDecision,
     pinned_context: &[String],
 ) -> (Vec<PromptSection>, Vec<String>) {
-    let params = prompt_sections_params(workdir, trust, pinned_context);
-    let results = join_all(
-        plugins
-            .iter()
-            .map(|client| query_plugin_prompt_sections(client, &params)),
-    )
-    .await;
+    let results = query_all_plugin_prompt_sections(plugins, workdir, trust, pinned_context).await;
     let mut sections = Vec::new();
     let mut context_tags = Vec::new();
-    for result in results {
+    for (_, result) in results {
         sections.extend(result.sections);
         context_tags.extend(result.context_tags);
     }
@@ -37,16 +31,7 @@ pub(crate) async fn collect_plugin_prompt_sections_by_plugin(
     trust: TrustDecision,
     pinned_context: &[String],
 ) -> (BTreeMap<String, Vec<PromptSection>>, Vec<String>) {
-    let params = prompt_sections_params(workdir, trust, pinned_context);
-    let results = join_all(plugins.iter().map(|client| {
-        let params = &params;
-        async move {
-            let name = client.manifest().name.clone();
-            let result = query_plugin_prompt_sections(client, params).await;
-            (name, result)
-        }
-    }))
-    .await;
+    let results = query_all_plugin_prompt_sections(plugins, workdir, trust, pinned_context).await;
     let mut by_plugin = BTreeMap::new();
     let mut context_tags = Vec::new();
     for (name, result) in results {
@@ -54,6 +39,24 @@ pub(crate) async fn collect_plugin_prompt_sections_by_plugin(
         context_tags.extend(result.context_tags);
     }
     (by_plugin, context_tags)
+}
+
+async fn query_all_plugin_prompt_sections(
+    plugins: &[Arc<PluginClient>],
+    workdir: &Path,
+    trust: TrustDecision,
+    pinned_context: &[String],
+) -> Vec<(String, PromptSectionsResult)> {
+    let params = prompt_sections_params(workdir, trust, pinned_context);
+    join_all(plugins.iter().map(|client| {
+        let params = &params;
+        async move {
+            let name = client.manifest().name.clone();
+            let result = query_plugin_prompt_sections(client, params).await;
+            (name, result)
+        }
+    }))
+    .await
 }
 
 pub(crate) fn update_plugin_prompt_section_cache(

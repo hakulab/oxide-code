@@ -11,7 +11,7 @@ nix build '.#ox-plugin-skills'
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-skills` under `name = "skills"` whenever the binary is installed, injecting workspace `cwd`, trust state, `user_skills_dir`, `package_skill_dirs`, and `inline_trigger` from `[tui.triggers].skill` into `initialize`.
+`ox` auto-enables `ox-plugin-skills` under `name = "skills"` whenever the binary is installed, injecting workspace `cwd`, trust state, `user_skills_dir`, `package_skill_dirs`, and `inline_trigger` from `[tui.input.triggers].skill` into `initialize`.
 
 To disable auto-enablement:
 

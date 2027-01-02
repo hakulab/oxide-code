@@ -2,6 +2,7 @@
 members = [
   "crates/ox-sys",
   "crates/ox-oauth",
+  "crates/ox-frontmatter",
   "crates/ox-jsonrpc",
   "crates/ox-protocol",
   "crates/ox-core",
@@ -77,6 +78,7 @@ maud = "0.28"
 ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
 ox-daemon = { path = "crates/ox-daemon" }
+ox-frontmatter = { path = "crates/ox-frontmatter" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-oauth = { path = "crates/ox-oauth" }
 ox-plugin-compaction = { path = "plugins/ox-plugin-compaction" }

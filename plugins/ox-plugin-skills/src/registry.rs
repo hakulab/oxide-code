@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use globset::Glob;
 use indoc::formatdoc;
+use ox_frontmatter::{self as frontmatter, FrontmatterError};
+use ox_protocol::prompt::escape_xml_attr;
 use ox_sys::xdg;
-
-use crate::frontmatter::{self, FrontmatterError};
 
 /// Filename searched inside each skill directory.
 pub const SKILL_FILENAME: &str = "SKILL.md";
@@ -31,22 +31,6 @@ pub fn skill_tag(name: &str) -> String {
 #[must_use]
 pub fn tag_matches_skill(tag: &str, skill_name: &str) -> bool {
     tag.strip_prefix(SKILL_TAG_PREFIX).unwrap_or(tag) == skill_name
-}
-
-/// Escapes XML attribute metacharacters (`&`, `"`, `<`, `>`).
-#[must_use]
-pub fn escape_xml_attr(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 /// Formats a `<skill name="...">` XML block wrapping `body`.
@@ -687,4 +671,125 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         on_match,
     };
     Ok((skill, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::indoc;
+    use tempfile::TempDir;
+
+    use super::{SKILL_FILENAME, SkillRegistry, collect_skill_roots};
+
+    fn write_raw_skill(root: &std::path::Path, dir: &str, content: &str) {
+        let skill_dir = root.join(dir);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
+    }
+
+    #[test]
+    fn root_precedence_symlink_dedup_fault_isolation_and_match_modes() {
+        let dir = TempDir::new().expect("tempdir");
+        let project = dir.path().join("project");
+        let user = dir.path().join("user");
+        let pkg = dir.path().join("pkg");
+
+        write_raw_skill(
+            &project.join(".ox").join("skills"),
+            "shared",
+            indoc! {"
+                ---
+                name: shared
+                description: Project wins
+                on-files: ['*.rs']
+                on-tools: [edit]
+                on-match: all
+                ---
+                Project body.
+            "},
+        );
+        write_raw_skill(
+            &user,
+            "shared",
+            indoc! {"
+                ---
+                name: shared
+                description: User shadowed
+                ---
+                User body.
+            "},
+        );
+        write_raw_skill(
+            &user,
+            "broken",
+            indoc! {"
+                ---
+                name: broken
+                description: Bad activation
+                activation: invalid
+                ---
+                Broken.
+            "},
+        );
+        write_raw_skill(
+            &pkg,
+            "any-match",
+            indoc! {"
+                ---
+                name: any-match
+                description: Matches tool or file
+                on-files: ['*.toml']
+                on-tools: [bash]
+                on-match: any
+                ---
+                Any body.
+            "},
+        );
+
+        let symlink_user = dir.path().join("user-link");
+        std::os::unix::fs::symlink(&user, &symlink_user).expect("symlink user root");
+
+        let trusted_roots = collect_skill_roots(
+            &project,
+            true,
+            Some(&user),
+            &[pkg.clone(), symlink_user],
+            false,
+        );
+        let discovery = SkillRegistry::discover_with_diagnostics(&trusted_roots);
+        assert_eq!(discovery.diagnostics.len(), 1);
+        assert_eq!(
+            discovery
+                .registry
+                .get("shared")
+                .expect("shared skill")
+                .description,
+            "Project wins"
+        );
+        assert_eq!(discovery.registry.len(), 2);
+
+        // `on-match: all` requires both tool and file; `on-match: any` fires on either.
+        let both: Vec<&str> = discovery
+            .registry
+            .matching_skills("edit", Some("src/lib.rs"))
+            .into_iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(both, vec!["shared"]);
+
+        let tool_only: Vec<&str> = discovery
+            .registry
+            .matching_skills("bash", Some("src/lib.rs"))
+            .into_iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(tool_only, vec!["any-match"]);
+
+        // Untrusted omits project roots so user version wins.
+        let untrusted_roots = collect_skill_roots(&project, false, Some(&user), &[pkg], false);
+        let untrusted = SkillRegistry::discover(&untrusted_roots);
+        assert_eq!(
+            untrusted.get("shared").expect("user shared").description,
+            "User shadowed"
+        );
+    }
 }

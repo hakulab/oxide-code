@@ -2,8 +2,7 @@
 
 use std::collections::HashSet;
 
-use unicode_general_category::{GeneralCategory, get_general_category};
-use unicode_width::UnicodeWidthChar as _;
+use ox_protocol::prompt::{is_inline_trigger_start, is_wide_or_unicode_punctuation};
 
 use crate::registry::{SkillRegistry, format_skill_block, skill_tag, tag_matches_skill};
 
@@ -64,21 +63,6 @@ pub fn collect_inline_skill_blocks(
     (blocks, context_tags)
 }
 
-fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
-    let prev_ok = text[..idx]
-        .chars()
-        .next_back()
-        .is_none_or(|prev| prev != trigger && is_inline_trigger_leading_boundary(prev));
-    let next_repeats = text[idx + trigger.len_utf8()..].starts_with(trigger);
-    prev_ok && !next_repeats
-}
-
-fn is_inline_trigger_leading_boundary(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(ch, '(' | '[' | '{' | '<' | ',' | ';' | ':')
-        || is_wide_or_unicode_punctuation(ch)
-}
-
 fn is_skill_name_char(ch: char, trigger: char) -> bool {
     ch != trigger && (ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
 }
@@ -94,16 +78,67 @@ fn is_inline_skill_trailing_boundary(next: Option<char>) -> bool {
     })
 }
 
-fn is_wide_or_unicode_punctuation(ch: char) -> bool {
-    ch.width() == Some(2)
-        || (!ch.is_ascii()
-            && matches!(
-                get_general_category(ch),
-                GeneralCategory::OpenPunctuation
-                    | GeneralCategory::ClosePunctuation
-                    | GeneralCategory::InitialPunctuation
-                    | GeneralCategory::FinalPunctuation
-                    | GeneralCategory::OtherPunctuation
-                    | GeneralCategory::DashPunctuation
-            ))
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::collect_inline_skill_blocks;
+    use crate::registry::{SKILL_FILENAME, SkillRegistry};
+
+    fn write_skill(root: &std::path::Path, name: &str, body: &str, invocable: bool) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("create skill dir");
+        std::fs::write(
+            dir.join(SKILL_FILENAME),
+            format!(
+                "---\nname: {name}\ndescription: Desc {name}\nuser-invocable: {invocable}\n---\n\n{body}\n"
+            ),
+        )
+        .expect("write SKILL.md");
+    }
+
+    #[test]
+    fn expands_cjk_punctuation_deduplicates_and_skips_active_or_hidden_skills() {
+        let dir = TempDir::new().expect("tempdir");
+        write_skill(dir.path(), "review", "Check edge cases.", true);
+        write_skill(dir.path(), "lint", "Run clippy.", true);
+        write_skill(dir.path(), "hidden", "Internal only.", false);
+        let registry = SkillRegistry::discover(&[dir.path().to_path_buf()]);
+
+        let (blocks, tags) = collect_inline_skill_blocks(
+            "用$review（重点）再用$review和$lint！跳过$hidden和$$review以及$HOME",
+            '$',
+            &registry,
+            &[],
+        );
+        assert_eq!(tags, vec!["skill:review", "skill:lint"]);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].contains("Check edge cases."));
+        assert!(blocks[1].contains("Run clippy."));
+
+        // Already-active skill (canonical or legacy bare tag) is skipped.
+        let (blocks, tags) = collect_inline_skill_blocks(
+            "please $review and $lint",
+            '$',
+            &registry,
+            &["review".to_owned(), "skill:lint".to_owned()],
+        );
+        assert_eq!(blocks, Vec::<String>::new());
+        assert_eq!(tags, Vec::<String>::new());
+
+        // Ambiguous trailing syntax stays untouched.
+        for ignored in ["$review(arg)", "$review.rs", "a$review", "$$review"] {
+            let (blocks, tags) = collect_inline_skill_blocks(ignored, '$', &registry, &[]);
+            assert_eq!(
+                blocks,
+                Vec::<String>::new(),
+                "`{ignored}` should not expand"
+            );
+            assert_eq!(
+                tags,
+                Vec::<String>::new(),
+                "`{ignored}` should emit no tags"
+            );
+        }
+    }
 }

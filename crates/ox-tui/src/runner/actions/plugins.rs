@@ -248,10 +248,12 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
                 PluginCommandOutputMode::Prompt => {
                     apply_prompt_plugin_output(
                         app,
-                        &outcome.command,
-                        &outcome.args,
-                        output.content,
-                        output.context_tags,
+                        PromptPluginSubmission {
+                            command: &outcome.command,
+                            args: &outcome.args,
+                            content: output.content,
+                            context_tags: output.context_tags,
+                        },
                         active_turn,
                         active_idle_compact,
                         host,
@@ -271,16 +273,16 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
     false
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal runner helper forwarding the command outcome and active turn handles"
-)]
-async fn apply_prompt_plugin_output<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    command: &str,
-    args: &str,
+struct PromptPluginSubmission<'a> {
+    command: &'a str,
+    args: &'a str,
     content: String,
     context_tags: Vec<String>,
+}
+
+async fn apply_prompt_plugin_output<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    submission: PromptPluginSubmission<'_>,
     active_turn: &mut ActiveTurn,
     active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
@@ -299,20 +301,25 @@ async fn apply_prompt_plugin_output<B: Backend, H: RunnerHost<B>>(
         );
     } else {
         let prefix = app.command_prefix();
-        let args_trimmed = args.trim();
+        let args_trimmed = submission.args.trim();
         let display = if args_trimmed.is_empty() {
-            format!("{prefix}{command}")
+            format!("{prefix}{}", submission.command)
         } else {
-            format!("{prefix}{command} {args_trimmed}")
+            format!("{prefix}{} {args_trimmed}", submission.command)
         };
-        let content_blocks = vec![ContentBlock::Text { text: content }];
+        let content_blocks = vec![ContentBlock::Text {
+            text: submission.content,
+        }];
         let display_content = Some(vec![ContentBlock::Text { text: display }]);
         if app.is_loading_plugins() {
-            app.queue_pending_submit(content_blocks, context_tags, display_content);
+            app.queue_pending_submit(content_blocks, submission.context_tags, display_content);
         } else {
             active_idle_compact.cancel_and_clear();
-            let messages =
-                app.submit_user_blocks_with_display(content_blocks, context_tags, display_content);
+            let messages = app.submit_user_blocks_with_display(
+                content_blocks,
+                submission.context_tags,
+                display_content,
+            );
             start_agent_turn(app, messages, active_turn, host).await;
         }
     }

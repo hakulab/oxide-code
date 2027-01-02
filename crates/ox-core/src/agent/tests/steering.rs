@@ -1502,7 +1502,12 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
                 text: "steer-hook-context".into(),
             },
         ],
-    );
+    )
+    .with_display(crate::message::MessageDisplay::UserPrompt {
+        content: vec![ContentBlock::Text {
+            text: "Also check formatting.".into(),
+        }],
+    });
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {

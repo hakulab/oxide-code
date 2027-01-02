@@ -63,7 +63,7 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 
   - `on-files` matches against `path` / `file_path` arguments pointing to files (skipping directories), and `on-tools` matches against the tool name.
   - When both `on-files` and `on-tools` are set, `on-match` controls combination (`all` by default requires both, `any` fires on either). When only one matcher is set, `on-match` has no effect.
-  - Unloaded matching skills append to the tool result with `context_tags` and deduplicate across active uncompacted history, while compacted-away skills re-fire after compaction unless preserved by `PreCompact` (see [Compaction]).
+  - Unloaded matching skills append to the tool result with `context_tags` and deduplicate across active uncompacted history, while compacted-away skills re-fire after compaction (see [Compaction]).
 
 - **User-invocable slash commands and inline triggers**: `ox-plugin-skills` registers each `user-invocable: true` skill as a plugin command (`/skills:<name>` or unique bare `/<name>`) advertising `inline_trigger` (default `"$"`), plus a `/skills` listing command. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt with its `skill:<name>` context tag, and inline `$<name>` tokens expand in `UserPromptSubmit`.
 

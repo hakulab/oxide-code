@@ -11,7 +11,6 @@ pub mod context;
 pub mod diagnostics;
 pub mod doctor;
 pub mod elicitation;
-pub mod frontmatter;
 pub mod hooks;
 pub mod mailbox;
 pub mod message;
@@ -33,24 +32,12 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+pub use ox_frontmatter as frontmatter;
 pub use ox_protocol::budget;
+pub(crate) use ox_protocol::prompt::escape_xml_attr;
 
 /// Error message emitted when a tool call or turn is cancelled by a user interrupt.
 pub const CANCELLED_BY_USER_MESSAGE: &str = "Cancelled by user interrupt";
-
-pub(crate) fn escape_xml_attr(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
 
 /// Waits for `cancel` to be triggered, or pends forever when no token is provided.
 pub(crate) async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {

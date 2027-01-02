@@ -329,6 +329,23 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
         !req_text.contains("UNTRUSTED_PROMPT_OVERRIDE_MARKER"),
         "untrusted workspace must ignore .ox/prompts: {req_text}"
     );
+
+    // Companion check: with `--trust`, project-local `.ox/skills` is loaded by `ox-plugin-skills`.
+    std::fs::remove_file(ox_dir.join("models.toml")).expect("remove bad models.toml");
+    harness
+        .run_ok("hello trusted", &["--no-session", "--trust"])
+        .await;
+    let received_after = harness
+        .server()
+        .received_requests()
+        .await
+        .expect("received requests after trust");
+    assert_eq!(received_after.len(), 2);
+    let trusted_req_text = String::from_utf8_lossy(&received_after[1].body);
+    assert!(
+        trusted_req_text.contains("UNTRUSTED_SKILL_MARKER"),
+        "trusted workspace must include .ox/skills via ox-plugin-skills: {trusted_req_text}"
+    );
 }
 
 /// Valid 1x1 transparent PNG image bytes.

@@ -982,6 +982,15 @@ impl PluginReloader for WorkspacePluginReloader {
                     _ = sections.remove(name);
                     sections.insert(new_name.clone(), prepared.prompt_sections);
                 }
+                if !prepared.preloaded_context_tags.is_empty() {
+                    let mut merged = agent.config().preloaded_context_tags.clone();
+                    for tag in prepared.preloaded_context_tags {
+                        if !merged.contains(&tag) {
+                            merged.push(tag);
+                        }
+                    }
+                    agent.set_preloaded_context_tags(merged);
+                }
                 let (old_client, clients) = {
                     let mut guard = lock_unpoisoned(&self.active_plugins);
                     let mut replaced = None;
