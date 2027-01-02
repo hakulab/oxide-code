@@ -307,6 +307,17 @@ async fn probe_plugin(
     }
 }
 
+fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
+    let Some((program, args)) = command.split_first() else {
+        return String::new();
+    };
+    if args.is_empty() {
+        program.clone()
+    } else {
+        format!("{program} ({} arg(s) redacted)", args.len())
+    }
+}
+
 fn project_plugin_diagnostics(
     plugin_name: &str,
     diagnostics: &[PluginDiagnostic],
@@ -341,15 +352,4 @@ fn project_plugin_diagnostics(
             }
         })
         .collect()
-}
-
-fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
-    let Some((program, args)) = command.split_first() else {
-        return String::new();
-    };
-    if args.is_empty() {
-        program.clone()
-    } else {
-        format!("{program} ({} arg(s) redacted)", args.len())
-    }
 }
