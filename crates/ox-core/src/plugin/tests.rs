@@ -769,33 +769,6 @@ async fn refresh_dynamic_prompt_sections_returns_none_on_rpc_error() {
 }
 
 #[tokio::test]
-async fn prompt_suggest_skips_rpc_when_capability_disabled() {
-    let rpc_count = Arc::new(AtomicU64::new(0));
-    let rpc_count_ref = Arc::clone(&rpc_count);
-    let mut manifest = test_manifest("no-suggest");
-    manifest.capabilities.prompt_suggest = false;
-    let client = ScriptedPlugin::new(manifest)
-        .on_request(METHOD_PROMPT_SUGGEST, move |_| {
-            rpc_count_ref.fetch_add(1, Ordering::Relaxed);
-            ScriptedReply::Result(json!({ "suggestion": "unexpected" }))
-        })
-        .connect()
-        .await
-        .unwrap();
-
-    let params = PromptSuggestParams {
-        draft: "cargo ".into(),
-        cursor: 6,
-        cwd: None,
-        session_id: None,
-    };
-    let result = client.prompt_suggest(&params).await.unwrap();
-
-    assert_eq!(result, None);
-    assert_eq!(rpc_count.load(Ordering::Relaxed), 0);
-}
-
-#[tokio::test]
 async fn prompt_suggest_returns_suggestion_handles_method_not_found_and_propagates_errors() {
     let mut ok_manifest = test_manifest("suggest-ok");
     ok_manifest.capabilities.prompt_suggest = true;
@@ -850,6 +823,33 @@ async fn prompt_suggest_returns_suggestion_handles_method_not_found_and_propagat
 
     let err = err_client.prompt_suggest(&params).await.unwrap_err();
     assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
+}
+
+#[tokio::test]
+async fn prompt_suggest_skips_rpc_when_capability_disabled() {
+    let rpc_count = Arc::new(AtomicU64::new(0));
+    let rpc_count_ref = Arc::clone(&rpc_count);
+    let mut manifest = test_manifest("no-suggest");
+    manifest.capabilities.prompt_suggest = false;
+    let client = ScriptedPlugin::new(manifest)
+        .on_request(METHOD_PROMPT_SUGGEST, move |_| {
+            rpc_count_ref.fetch_add(1, Ordering::Relaxed);
+            ScriptedReply::Result(json!({ "suggestion": "unexpected" }))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let params = PromptSuggestParams {
+        draft: "cargo ".into(),
+        cursor: 6,
+        cwd: None,
+        session_id: None,
+    };
+    let result = client.prompt_suggest(&params).await.unwrap();
+
+    assert_eq!(result, None);
+    assert_eq!(rpc_count.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

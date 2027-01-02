@@ -4539,17 +4539,28 @@ fn render_composer_ghost_text_inline_truncates_cjk_with_zero_layout_shift() {
     app.set_input(String::new());
     type_text(&mut app, "你好");
     assert_eq!(app.ghost_suffix(), Some("世界测试完成"));
-    let (narrow_buf, narrow_cursor) = render_frame(&app, 12, 12);
+    let (narrow_buf, narrow_cursor) = render_frame(&app, 10, 12);
     let row = row_text(&narrow_buf, narrow_cursor.y);
-    assert!(row.contains("你好"), "expected user draft in row: {row:?}");
     assert!(
-        row.contains("世…") || row.contains('…'),
-        "expected truncated CJK ghost text in row: {row:?}"
+        row.contains("你好世…"),
+        "expected exact truncated CJK ghost text in row: {row:?}"
     );
     assert!(!row.contains("完成"));
 
-    // Unfocused composer (overlay open) suppresses ghost text rendering.
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.ghost_suffix(), None);
+    let (narrow_baseline_buf, narrow_baseline_cursor) = render_frame(&app, 10, 12);
+    assert_eq!(narrow_cursor, narrow_baseline_cursor);
+    let baseline_row = row_text(&narrow_baseline_buf, narrow_baseline_cursor.y);
+    assert!(baseline_row.contains("你好"));
+    assert!(!baseline_row.contains('世'));
+
+    // Unfocused composer (overlay open) suppresses ghost text rendering while keeping the draft.
+    app.set_input(String::new());
+    type_text(&mut app, "你好");
+    assert_eq!(app.ghost_suffix(), Some("世界测试完成"));
     app.open_help_overlay(None);
-    let overlay_buf = render_buffer(&app, 40, 12);
-    assert!(!buffer_text(&overlay_buf).contains("世界测试完成"));
+    let overlay_text = buffer_text(&render_buffer(&app, 40, 12));
+    assert!(overlay_text.contains("你好"));
+    assert!(!overlay_text.contains('世'));
 }

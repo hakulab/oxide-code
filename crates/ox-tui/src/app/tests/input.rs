@@ -3356,13 +3356,6 @@ fn explicit_ctrl_alt_keybinding_is_not_decomposed() {
     assert_eq!(continuation_app.input(), "");
 }
 
-fn test_app_no_hint_cooldown() -> App {
-    let mut cfg = TuiConfig::default();
-    cfg.hints.cooldown_secs = 0;
-    cfg.hints.min_interval_secs = 0;
-    test_app().with_tui_config(cfg)
-}
-
 #[test]
 fn ghost_text_keybinding_precedence_accept_dismiss_and_recompute() {
     let mut app = test_app();
@@ -3374,6 +3367,10 @@ fn ghost_text_keybinding_precedence_accept_dismiss_and_recompute() {
         .composer
         .history
         .push("git status --short".into(), 10);
+    app.active_session_mut()
+        .composer
+        .history
+        .push("!echo hi".into(), 10);
     app.active_session_mut()
         .composer
         .history
@@ -3426,6 +3423,14 @@ fn ghost_text_keybinding_precedence_accept_dismiss_and_recompute() {
     assert_eq!(app.input(), "git status -");
     assert_eq!(app.ghost_suffix(), Some("-short"));
 
+    // Empty shell prefix (`!` or `!!`) suppresses ghost text so Tab/Right do not accept an
+    // invisible suggestion while the shell placeholder is displayed.
+    app.set_input(String::new());
+    type_text(&mut app, "!");
+    assert_eq!(app.ghost_suffix(), None);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.input(), "!");
+
     // When a completion trigger popup is open, Tab is owned by the popup and ghost text stays
     // suppressed.
     app.set_input(String::new());
@@ -3435,4 +3440,11 @@ fn ghost_text_keybinding_precedence_accept_dismiss_and_recompute() {
     app.handle_key(key(KeyCode::Tab));
     assert_eq!(app.input(), "/help ");
     assert!(app.active_trigger().is_none());
+}
+
+fn test_app_no_hint_cooldown() -> App {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.cooldown_secs = 0;
+    cfg.hints.min_interval_secs = 0;
+    test_app().with_tui_config(cfg)
 }

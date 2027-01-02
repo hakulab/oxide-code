@@ -166,7 +166,10 @@ impl App {
             }
         }
 
-        if self.active_session().composer.has_active_ghost()
+        if self
+            .active_session()
+            .composer
+            .has_active_ghost(self.tui_config.input.triggers)
             && matches!(
                 (key.code, key.modifiers),
                 (KeyCode::Tab | KeyCode::Right, KeyModifiers::NONE)
@@ -508,8 +511,9 @@ impl App {
     }
 
     fn accept_ghost_suggestion(&mut self, now: Instant) {
+        let triggers = self.tui_config.input.triggers;
         let session = self.active_session_mut();
-        if session.composer.accept_ghost_suffix() {
+        if session.composer.accept_ghost_suffix(triggers) {
             session.activity.record_typing(now);
             self.refresh_trigger();
         }
@@ -650,7 +654,8 @@ impl App {
                 self.active_session_mut().composer.clear_all();
                 return DismissOutcome::Consumed(None);
             }
-            if self.active_session_mut().composer.dismiss_ghost() {
+            let triggers = self.tui_config.input.triggers;
+            if self.active_session_mut().composer.dismiss_ghost(triggers) {
                 return DismissOutcome::Consumed(None);
             }
             _ = self.dismiss_active_hint();
@@ -676,7 +681,8 @@ impl App {
             self.active_session_mut().composer.clear_all();
             return DismissOutcome::Consumed(None);
         }
-        if self.active_session_mut().composer.dismiss_ghost() {
+        let triggers = self.tui_config.input.triggers;
+        if self.active_session_mut().composer.dismiss_ghost(triggers) {
             return DismissOutcome::Consumed(None);
         }
         if self.is_busy()

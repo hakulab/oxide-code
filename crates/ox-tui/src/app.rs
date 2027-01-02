@@ -1613,7 +1613,16 @@ impl App {
     /// Active inline ghost-text suffix eligible for rendering and acceptance.
     #[must_use]
     pub fn ghost_suffix(&self) -> Option<&str> {
-        self.active_session().composer.ghost_suffix()
+        self.active_session()
+            .composer
+            .ghost_suffix(self.tui_config.input.triggers)
+    }
+
+    #[must_use]
+    pub(crate) fn is_ghost_eligible(&self) -> bool {
+        self.active_session()
+            .composer
+            .is_ghost_eligible(self.tui_config.input.triggers)
     }
 
     #[must_use]
@@ -1623,12 +1632,17 @@ impl App {
 
     pub(crate) fn apply_plugin_ghost_suggestion(
         &mut self,
+        target: &SessionTarget,
         draft_seq: u64,
         suggestion: Option<&str>,
     ) -> bool {
+        if self.focused_target() != target {
+            return false;
+        }
+        let triggers = self.tui_config.input.triggers;
         self.active_session_mut()
             .composer
-            .apply_plugin_ghost_suggestion(draft_seq, suggestion)
+            .apply_plugin_ghost_suggestion(draft_seq, suggestion, triggers)
     }
 
     #[cfg(test)]

@@ -9,30 +9,30 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Global and Session
 
-| Key                           | Action Name            | Description                                                                                                                                                                                                 |
-| ----------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Shift+Up`                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                                                                              |
-| `Shift+Down`                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                                                                            |
-| `PageUp`                      | `page-up`              | Scroll transcript up by one page                                                                                                                                                                            |
-| `PageDown`                    | `page-down`            | Scroll transcript down by one page                                                                                                                                                                          |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`         | Open searchable command palette                                                                                                                                                                             |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                                                       |
-| `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                                                      |
-| `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                                                           |
-| `Ctrl+O`                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool details, shell output, and compaction cards, resetting per-entry click overrides                                                                               |
-| `Ctrl+Shift+O`, `Alt+O`       | `toggle-focus`         | Toggle focus transcript view, collapsing contiguous completed tool calls and thinking blocks into clickable summary rows                                                                                    |
-| `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                                                                                      |
-| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                                                                                    |
-| _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also via `/mouse`, palette, or `[keybindings]`)                                                                                                    |
-| `Alt+M`                       | `select-model`         | Open the filterable model picker for the current session                                                                                                                                                    |
-| `Alt+T`                       | `cycle-effort`         | Cycle the active model's supported reasoning effort levels for the current session                                                                                                                          |
-| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                                                                   |
-| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                                                                |
-| `Esc`                         | `dismiss-overlay`      | Dismiss overlay, popup, or hint, return empty focused subagent composer to `Root`, promote queued steering when busy and empty, or return focus to main (hiding narrow drawer without cancelling side chat) |
-| `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                                                               |
-| `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, cancel focused subagent (empty composer), hide pane, or interrupt main turn / double-press exit                                     |
-| `Ctrl+D`                      | `delete-or-eof`        | Delete character or inline token at cursor, or double-press within 2s when idle and empty to exit (warns on unfinished work)                                                                                |
-| _(unbound)_                   | `quit`                 | Exit the TUI, prompting when unfinished work is active (also via `/quit`, palette, or `[keybindings]`)                                                                                                      |
+| Key                           | Action Name            | Description                                                                                                                                                                                                                    |
+| ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Shift+Up`                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                                                                                                 |
+| `Shift+Down`                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                                                                                               |
+| `PageUp`                      | `page-up`              | Scroll transcript up by one page                                                                                                                                                                                               |
+| `PageDown`                    | `page-down`            | Scroll transcript down by one page                                                                                                                                                                                             |
+| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`         | Open searchable command palette                                                                                                                                                                                                |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                                                                          |
+| `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                                                                         |
+| `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                                                                              |
+| `Ctrl+O`                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool details, shell output, and compaction cards, resetting per-entry click overrides                                                                                                  |
+| `Ctrl+Shift+O`, `Alt+O`       | `toggle-focus`         | Toggle focus transcript view, collapsing contiguous completed tool calls and thinking blocks into clickable summary rows                                                                                                       |
+| `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                                                                                                         |
+| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                                                                                                       |
+| _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also via `/mouse`, palette, or `[keybindings]`)                                                                                                                       |
+| `Alt+M`                       | `select-model`         | Open the filterable model picker for the current session                                                                                                                                                                       |
+| `Alt+T`                       | `cycle-effort`         | Cycle the active model's supported reasoning effort levels for the current session                                                                                                                                             |
+| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                                                                                      |
+| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                                                                                   |
+| `Esc`                         | `dismiss-overlay`      | Dismiss overlay, popup, inline ghost text, or hint, return empty focused subagent composer to `Root`, promote queued steering when busy and empty, or return focus to main (hiding narrow drawer without cancelling side chat) |
+| `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                                                                                  |
+| `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, cancel focused subagent (empty composer), hide pane, or interrupt main turn / double-press exit                                                        |
+| `Ctrl+D`                      | `delete-or-eof`        | Delete character or inline token at cursor, or double-press within 2s when idle and empty to exit (warns on unfinished work)                                                                                                   |
+| _(unbound)_                   | `quit`                 | Exit the TUI, prompting when unfinished work is active (also via `/quit`, palette, or `[keybindings]`)                                                                                                                         |
 
 ## Composer
 
@@ -40,16 +40,16 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 
 ### Cursor Movement
 
-| Key                          | Action Name         | Description                                                                                                            |
-| ---------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `Left`                       | `move-cursor-left`  | Move cursor left by one character                                                                                      |
-| `Right`                      | `move-cursor-right` | Move cursor right by one character, or accept inline ghost-text when at the end of input with no completion popup open |
-| `Ctrl+Left`, `Alt+Left`      | `move-word-left`    | Move cursor left by one word                                                                                           |
-| `Ctrl+Right`, `Alt+Right`    | `move-word-right`   | Move cursor right by one word                                                                                          |
-| `Home`, `Ctrl+A`, `Cmd+Left` | `move-line-start`   | Move cursor to the start of the current line                                                                           |
-| `End`, `Ctrl+E`, `Cmd+Right` | `move-line-end`     | Move cursor to the end of the current line                                                                             |
-| `Ctrl+Home`, `Cmd+Up`        | `move-cursor-home`  | Move cursor to the start of the input buffer                                                                           |
-| `Ctrl+End`, `Cmd+Down`       | `move-cursor-end`   | Move cursor to the end of the input buffer                                                                             |
+| Key                          | Action Name         | Description                                  |
+| ---------------------------- | ------------------- | -------------------------------------------- |
+| `Left`                       | `move-cursor-left`  | Move cursor left by one character            |
+| `Right`                      | `move-cursor-right` | Move cursor right by one character           |
+| `Ctrl+Left`, `Alt+Left`      | `move-word-left`    | Move cursor left by one word                 |
+| `Ctrl+Right`, `Alt+Right`    | `move-word-right`   | Move cursor right by one word                |
+| `Home`, `Ctrl+A`, `Cmd+Left` | `move-line-start`   | Move cursor to the start of the current line |
+| `End`, `Ctrl+E`, `Cmd+Right` | `move-line-end`     | Move cursor to the end of the current line   |
+| `Ctrl+Home`, `Cmd+Up`        | `move-cursor-home`  | Move cursor to the start of the input buffer |
+| `Ctrl+End`, `Cmd+Down`       | `move-cursor-end`   | Move cursor to the end of the input buffer   |
 
 ### Editing, Undo, and Clipboard
 
@@ -74,8 +74,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 | `Up`, `Ctrl+P`            | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in persistent history   |
 | `Down`, `Ctrl+N`          | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
 | `Ctrl+R`                  | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
-| `Tab`                     | _(contextual)_    | Accept the highlighted completion popup candidate when a popup is open, or accept inline ghost-text when at the end of input with no popup open                      |
-| `Esc`                     | `dismiss-overlay` | Dismiss an active overlay, completion popup, or inline ghost-text suggestion                                                                                         |
+| `Tab`, `Right`            | _(contextual)_    | Accept the highlighted completion popup candidate (`Tab`) when a popup is open, or accept inline ghost text when at the end of input with no popup open              |
 | `Enter`                   | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
 | `Ctrl+Enter`, `Alt+Enter` | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
 | `Shift+Enter`, `Ctrl+J`   | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |

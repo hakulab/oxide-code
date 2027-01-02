@@ -10,8 +10,8 @@ use crate::input::tokens::{
     AttachmentStore, InlineTokenSpan, ResolvedSubmission, find_inline_token_spans,
     resolve_composer_blocks, span_containing, span_for_backspace, span_for_delete,
 };
-use crate::input::trigger::ActiveTrigger;
-use crate::style::config::TuiGlyphsConfig;
+use crate::input::trigger::{ActiveTrigger, parse_shell_prefix};
+use crate::style::config::{TuiGlyphsConfig, TuiTriggerConfig};
 
 #[derive(Debug)]
 pub(in crate::app) struct ComposerState {
@@ -22,6 +22,7 @@ pub(in crate::app) struct ComposerState {
     pub(in crate::app) active_trigger: Option<ActiveTrigger>,
     pub(in crate::app) cached_trigger_files: Option<Vec<String>>,
     pub(in crate::app) ghost_suffix: Option<String>,
+    pub(in crate::app) ghost_dismissed: bool,
     pub(in crate::app) draft_seq: u64,
 }
 
@@ -35,6 +36,7 @@ impl Default for ComposerState {
             active_trigger: None,
             cached_trigger_files: None,
             ghost_suffix: None,
+            ghost_dismissed: false,
             draft_seq: 0,
         }
     }
@@ -45,32 +47,41 @@ impl ComposerState {
         self.input.is_empty()
     }
 
-    pub(in crate::app) fn ghost_suffix(&self) -> Option<&str> {
-        self.ghost_suffix.as_deref()
+    pub(in crate::app) fn is_ghost_eligible(&self, triggers: TuiTriggerConfig) -> bool {
+        !self.ghost_dismissed
+            && self.active_trigger.is_none()
+            && !self.input.is_empty()
+            && self.input.cursor() == self.input.as_str().len()
+            && !parse_shell_prefix(self.input.as_str(), triggers)
+                .is_some_and(|prefix| prefix.body.is_empty())
+    }
+
+    pub(in crate::app) fn ghost_suffix(&self, triggers: TuiTriggerConfig) -> Option<&str> {
+        if self.is_ghost_eligible(triggers) {
+            self.ghost_suffix.as_deref()
+        } else {
+            None
+        }
     }
 
     pub(in crate::app) const fn draft_seq(&self) -> u64 {
         self.draft_seq
     }
 
-    pub(in crate::app) fn has_active_ghost(&self) -> bool {
-        self.ghost_suffix.is_some()
-            && self.active_trigger.is_none()
-            && !self.input.is_empty()
-            && self.input.cursor() == self.input.as_str().len()
-    }
-
-    pub(in crate::app) fn bump_draft_seq(&mut self) {
-        self.draft_seq = self.draft_seq.wrapping_add(1);
+    pub(in crate::app) fn has_active_ghost(&self, triggers: TuiTriggerConfig) -> bool {
+        self.ghost_suffix(triggers).is_some()
     }
 
     pub(in crate::app) fn clear_ghost(&mut self) {
         self.ghost_suffix = None;
+        self.ghost_dismissed = false;
         self.bump_draft_seq();
     }
 
-    pub(in crate::app) fn dismiss_ghost(&mut self) -> bool {
-        if self.ghost_suffix.take().is_some() {
+    pub(in crate::app) fn dismiss_ghost(&mut self, triggers: TuiTriggerConfig) -> bool {
+        if self.ghost_suffix(triggers).is_some() {
+            self.ghost_suffix = None;
+            self.ghost_dismissed = true;
             self.bump_draft_seq();
             true
         } else {
@@ -79,6 +90,7 @@ impl ComposerState {
     }
 
     pub(in crate::app) fn recompute_local_ghost(&mut self) {
+        self.ghost_dismissed = false;
         self.bump_draft_seq();
         if self.active_trigger.is_none()
             && !self.input.is_empty()
@@ -90,8 +102,8 @@ impl ComposerState {
         }
     }
 
-    pub(in crate::app) fn accept_ghost_suffix(&mut self) -> bool {
-        if !self.has_active_ghost() {
+    pub(in crate::app) fn accept_ghost_suffix(&mut self, triggers: TuiTriggerConfig) -> bool {
+        if !self.has_active_ghost(triggers) {
             return false;
         }
         let Some(suffix) = self.ghost_suffix.take() else {
@@ -99,6 +111,7 @@ impl ComposerState {
         };
         self.input.insert_str(&suffix);
         self.reset_history_browsing();
+        self.ghost_dismissed = false;
         self.bump_draft_seq();
         true
     }
@@ -107,12 +120,9 @@ impl ComposerState {
         &mut self,
         draft_seq: u64,
         raw_suggestion: Option<&str>,
+        triggers: TuiTriggerConfig,
     ) -> bool {
-        if draft_seq != self.draft_seq
-            || self.active_trigger.is_some()
-            || self.input.is_empty()
-            || self.input.cursor() != self.input.as_str().len()
-        {
+        if draft_seq != self.draft_seq || !self.is_ghost_eligible(triggers) {
             return false;
         }
         let Some(raw) = raw_suggestion else {
@@ -126,6 +136,10 @@ impl ComposerState {
         }
         self.ghost_suffix = Some(suffix);
         true
+    }
+
+    fn bump_draft_seq(&mut self) {
+        self.draft_seq = self.draft_seq.wrapping_add(1);
     }
 
     pub(in crate::app) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {

@@ -141,7 +141,8 @@ pub(crate) fn sanitize_ghost_suffix(draft: &str, raw: &str) -> Option<String> {
 
 fn sanitize_single_line_suffix(raw: &str) -> Option<String> {
     let first_line = raw.split(['\n', '\r']).next().unwrap_or("");
-    let cleaned: String = first_line.chars().filter(|ch| !ch.is_control()).collect();
+    let stripped = crate::strip_ansi_and_controls(first_line);
+    let cleaned: String = stripped.chars().filter(|ch| !ch.is_control()).collect();
     if cleaned.is_empty() {
         None
     } else {
@@ -626,6 +627,7 @@ mod tests {
         history.push("cargo test".into(), 10);
         history.push("你好世界\n下一行".into(), 10);
         history.push("ctrl\x1b[31m red".into(), 10);
+        history.push("osc\x1b]0;title\x07 ok".into(), 10);
 
         assert_eq!(history.prefix_suggestion(""), None);
         // Exact match ("cargo test") is skipped, so the next most-recent longer entry wins and is
@@ -635,7 +637,8 @@ mod tests {
             Some(" --workspace".into())
         );
         assert_eq!(history.prefix_suggestion("你好"), Some("世界".into()));
-        assert_eq!(history.prefix_suggestion("ctrl"), Some("[31m red".into()));
+        assert_eq!(history.prefix_suggestion("ctrl"), Some(" red".into()));
+        assert_eq!(history.prefix_suggestion("osc"), Some(" ok".into()));
         assert_eq!(history.prefix_suggestion("unmatched"), None);
     }
 
@@ -650,7 +653,11 @@ mod tests {
             sanitize_ghost_suffix("cargo ", "test\x07 --lib\r\nignored"),
             Some("test --lib".into())
         );
+        assert_eq!(
+            sanitize_ghost_suffix("cargo ", "\x1b[31m test\x1b[0m\t\x1b]0;title\x07 ok"),
+            Some(" test ok".into())
+        );
         assert_eq!(sanitize_ghost_suffix("cargo ", "\nonly next line"), None);
-        assert_eq!(sanitize_ghost_suffix("cargo ", "\x1b\t"), None);
+        assert_eq!(sanitize_ghost_suffix("cargo ", "\x1b[31m\t"), None);
     }
 }

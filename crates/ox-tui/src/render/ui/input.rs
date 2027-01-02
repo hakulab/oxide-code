@@ -120,10 +120,7 @@ pub(super) fn render_prompted_input(
         .skip(scroll_y)
         .take(usize::from(area.height))
         .collect();
-    if spec.focused
-        && !spec.input.is_empty()
-        && spec.raw_cursor == spec.input.len()
-        && let Some(ghost) = spec.ghost_suffix
+    if let Some(ghost) = spec.ghost_suffix
         && !ghost.is_empty()
         && area.width > 0
         && area.height > 0
@@ -314,11 +311,7 @@ pub(super) fn render_input(
             })
             .collect()
     };
-    let ghost_suffix = if composer_focused && app.active_trigger().is_none() {
-        app.ghost_suffix()
-    } else {
-        None
-    };
+    let ghost_suffix = composer_focused.then(|| app.ghost_suffix()).flatten();
     render_prompted_input(
         PromptedInput {
             input: chrome.input.body,

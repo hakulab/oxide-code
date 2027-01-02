@@ -24,7 +24,7 @@ use super::daemon_host::DaemonHostEvent;
 use super::events::{PromptSuggestTracker, request_today_cost_refresh, spawn_diff_refresh_if_open};
 use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerHost};
 use super::statusline::StatuslineRefresher;
-use crate::app::{App, PluginLoadKind};
+use crate::app::{App, PluginLoadKind, SessionTarget};
 use crate::diff::DiffSnapshot;
 use crate::permissions::PermissionRequestReceiver;
 use crate::render::plugin_view_types::CachedPluginView;
@@ -398,6 +398,7 @@ pub(super) enum BackgroundEvent {
     Recap(RecapOutcome),
     TodayCost(TodayCostOutcome),
     PromptSuggest {
+        target: SessionTarget,
         draft_seq: u64,
         suggestion: Option<String>,
     },

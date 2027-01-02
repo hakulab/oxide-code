@@ -331,6 +331,7 @@ Request:
   "method": "prompt/suggest",
   "params": {
     "draft": "cargo ",
+    // UTF-8 byte offset within `draft`
     "cursor": 6,
     // Optional (omitted when unset)
     "cwd": "/workspace",

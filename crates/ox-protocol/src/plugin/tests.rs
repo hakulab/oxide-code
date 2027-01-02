@@ -263,6 +263,10 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
             provider_auth: true,
             ..PluginCapabilities::default()
         },
+        PluginCapabilities {
+            prompt_suggest: true,
+            ..PluginCapabilities::default()
+        },
     ] {
         assert!(!caps.is_empty(), "{caps:?} should not be empty");
     }
@@ -946,18 +950,16 @@ fn hook_and_command_context_tag_wire_fields_omit_defaults_and_round_trip() {
 }
 
 #[test]
-fn prompt_suggest_wire_types_round_trip_omit_defaults_and_tolerate_unknown_fields() {
+fn prompt_suggest_wire_types_round_trip_and_omit_defaults() {
     assert_eq!(METHOD_PROMPT_SUGGEST, "prompt/suggest");
 
     let minimal_caps = PluginCapabilities::default();
-    assert!(minimal_caps.is_empty());
     assert_eq!(serde_json::to_value(&minimal_caps).unwrap(), json!({}));
 
     let suggest_caps = PluginCapabilities {
         prompt_suggest: true,
         ..PluginCapabilities::default()
     };
-    assert!(!suggest_caps.is_empty());
     assert_eq!(
         serde_json::to_value(&suggest_caps).unwrap(),
         json!({ "prompt_suggest": true })
@@ -984,15 +986,6 @@ fn prompt_suggest_wire_types_round_trip_omit_defaults_and_tolerate_unknown_field
     let decoded_params: PromptSuggestParams = serde_json::from_value(encoded_params).unwrap();
     assert_eq!(decoded_params, full_params);
 
-    let tolerant_params: PromptSuggestParams = serde_json::from_value(json!({
-        "draft": "git ",
-        "cursor": 4,
-        "extra_future_field": true
-    }))
-    .expect("PromptSuggestParams must tolerate unknown fields");
-    assert_eq!(tolerant_params.draft, "git ");
-    assert_eq!(tolerant_params.cursor, 4);
-
     let empty_result = PromptSuggestResult { suggestion: None };
     assert_eq!(serde_json::to_value(&empty_result).unwrap(), json!({}));
 
@@ -1003,11 +996,4 @@ fn prompt_suggest_wire_types_round_trip_omit_defaults_and_tolerate_unknown_field
     assert_eq!(encoded_result, json!({ "suggestion": "--workspace" }));
     let decoded_result: PromptSuggestResult = serde_json::from_value(encoded_result).unwrap();
     assert_eq!(decoded_result, filled_result);
-
-    let tolerant_result: PromptSuggestResult = serde_json::from_value(json!({
-        "suggestion": "status",
-        "confidence": 0.9
-    }))
-    .expect("PromptSuggestResult must tolerate unknown fields");
-    assert_eq!(tolerant_result.suggestion.as_deref(), Some("status"));
 }

@@ -106,7 +106,7 @@ diff_pane = false
 
 #### `[tui.input.history]`
 
-Persists composer prompt history per canonicalized working directory in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`, coordinated by `history.lock`). Press `Ctrl+R` (or run `/history`) to search history, where multiline prompts display with `↵` separators and `Tab` toggles between the current project and all projects. While typing at the end of the composer input without an active completion popup, the TUI also renders dimmed inline ghost-text from the most recent matching project history entry (and optionally upgrades it via non-blocking [`prompt/suggest`][prompt-suggest] plugin RPCs when a plugin advertises `capabilities.prompt_suggest`). Accept ghost text with `Tab` or `Right` at end of input, or dismiss it with `Esc`.
+Persists composer prompt history per canonicalized working directory in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`, coordinated by `history.lock`). Press `Ctrl+R` (or run `/history`) to search history, where multiline prompts display with `↵` separators and `Tab` toggles between the current project and all projects. While typing at the end of the composer input without an active completion popup, the TUI also renders dimmed inline ghost text from the most recent matching project history entry (and optionally supplies or upgrades it via non-blocking [`prompt/suggest`][prompt-suggest] plugin RPCs when a plugin advertises `capabilities.prompt_suggest`). Accept ghost text with `Tab` or `Right` at end of input, or dismiss it with `Esc`.
 
 | Field             | Type      | Default | Description                                                            |
 | ----------------- | --------- | ------- | ---------------------------------------------------------------------- |
