@@ -1144,26 +1144,6 @@ struct UsageSortKey<'a> {
     cost: CostCoverage,
 }
 
-fn cmp_usage_breakdown(
-    a: &UsageSortKey<'_>,
-    b: &UsageSortKey<'_>,
-    sort: StatsSort,
-) -> std::cmp::Ordering {
-    let primary = match sort {
-        StatsSort::Name => a.name.cmp(b.name),
-        StatsSort::Turns => b.turns.cmp(&a.turns),
-        StatsSort::Input => b.input_tokens.cmp(&a.input_tokens),
-        StatsSort::Output => b.output_tokens.cmp(&a.output_tokens),
-        StatsSort::Cache => opt_f64_desc(a.cache_hit_pct, b.cache_hit_pct),
-        StatsSort::Tps => opt_f64_desc(a.output_tps, b.output_tps),
-        StatsSort::Cost => cost_sort_key(b.cost).cmp(&cost_sort_key(a.cost)),
-        _ => b.total_tokens.cmp(&a.total_tokens),
-    };
-    primary
-        .then_with(|| b.total_tokens.cmp(&a.total_tokens))
-        .then_with(|| a.name.cmp(b.name))
-}
-
 fn sort_models(models: &mut [&ModelUsageSummary], sort: StatsSort) {
     models.sort_by(|a, b| {
         let ka = UsageSortKey {
@@ -1247,6 +1227,26 @@ fn sort_tools(tools: &mut [&ToolUsageSummary], sort: StatsSort) {
             .then_with(|| b.calls.cmp(&a.calls))
             .then_with(|| a.tool_name.cmp(&b.tool_name))
     });
+}
+
+fn cmp_usage_breakdown(
+    a: &UsageSortKey<'_>,
+    b: &UsageSortKey<'_>,
+    sort: StatsSort,
+) -> std::cmp::Ordering {
+    let primary = match sort {
+        StatsSort::Name => a.name.cmp(b.name),
+        StatsSort::Turns => b.turns.cmp(&a.turns),
+        StatsSort::Input => b.input_tokens.cmp(&a.input_tokens),
+        StatsSort::Output => b.output_tokens.cmp(&a.output_tokens),
+        StatsSort::Cache => opt_f64_desc(a.cache_hit_pct, b.cache_hit_pct),
+        StatsSort::Tps => opt_f64_desc(a.output_tps, b.output_tps),
+        StatsSort::Cost => cost_sort_key(b.cost).cmp(&cost_sort_key(a.cost)),
+        _ => b.total_tokens.cmp(&a.total_tokens),
+    };
+    primary
+        .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+        .then_with(|| a.name.cmp(b.name))
 }
 
 fn opt_f64_desc(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {

@@ -1331,7 +1331,7 @@ fn build_stats_view_sorts_breakdowns_and_preserves_sort_in_filter_args() {
     let mut report = sample_report();
     let mut unpriced_model = report.usage.by_model[0].clone();
     unpriced_model.model = "alpha-unpriced".to_owned();
-    unpriced_model.input_tokens = 1_000;
+    unpriced_model.input_tokens = 500_000;
     unpriced_model.output_tokens = 500;
     unpriced_model.cache_read_tokens = 0;
     unpriced_model.cache_write_tokens = 0;
@@ -1339,12 +1339,14 @@ fn build_stats_view_sorts_breakdowns_and_preserves_sort_in_filter_args() {
     unpriced_model.output_tps = None;
     unpriced_model.cost_micros = None;
     unpriced_model.priced_turns = 0;
-    report.usage.by_model.push(unpriced_model);
+    report.usage.by_model.insert(0, unpriced_model);
 
     let mut second_provider = report.by_provider[0].clone();
     second_provider.provider = "alpha-provider".to_owned();
     second_provider.input_tokens = 500;
     report.by_provider.push(second_provider);
+
+    report.by_project[2].sessions = 10;
 
     let mut slow_tool = report.tools[0].clone();
     slow_tool.tool_name = "slow-tool".to_owned();
@@ -1391,7 +1393,7 @@ fn build_stats_view_sorts_breakdowns_and_preserves_sort_in_filter_args() {
             "alpha-provider",
             "test-provider",
         ),
-        ("proj", StatsSort::Sessions, 3, "work/api", "(unattributed)"),
+        ("proj", StatsSort::Sessions, 3, "(unattributed)", "work/api"),
         (
             "dur",
             StatsSort::Duration,
