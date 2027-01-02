@@ -2,14 +2,8 @@ import type { APIRoute } from 'astro';
 import { getCollection } from 'astro:content';
 import type { CollectionEntry } from 'astro:content';
 
-import {
-  SIDEBAR_SECTIONS,
-  SITE_DESCRIPTION,
-  SITE_TITLE,
-  SITE_URL,
-  type DirectorySection,
-  type SidebarSection,
-} from '../lib/site';
+import { SIDEBAR_SECTIONS, SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from '../lib/site';
+import type { DirectorySection, SidebarSection } from '../lib/site';
 
 interface LlmsSection {
   readonly title: string;
