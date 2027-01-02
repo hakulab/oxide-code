@@ -40,14 +40,14 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 
 ### Modes & Inspection
 
-| Command                                  | Description                                                                                                                                                  |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (see [`ox doctor`][cli-doctor])                       |
-| `/help [query]`                          | Open the searchable inline help overlay covering slash commands, skills, and keybindings (optionally prefilled with `query`)                                 |
-| `/mode [auto \| plan \| manual \| yolo]` | Switch [session mode][Permissions] directly or open the interactive mode selector with Auto-mode classifier status (use `/doctor` for hooks and guard rules) |
-| `/palette`                               | Open searchable command palette                                                                                                                              |
-| `/peers`                                 | Open an inline info overlay listing active in-process [peers][Subagents] and other running `ox` sessions                                                     |
-| `/plugin [reload]`                       | Open the [plugin][Official Plugins] and child-service status overlay, or reread plugin settings and command hooks and restart plugins with `reload`          |
+| Command                                  | Description                                                                                                                                                                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (see [`ox doctor`][cli-doctor])                                               |
+| `/help [query]`                          | Open the searchable inline help overlay covering slash commands, skills, and keybindings (optionally prefilled with `query`, or press <kbd>?</kbd> on empty input or non-text panes) |
+| `/mode [auto \| plan \| manual \| yolo]` | Switch [session mode][Permissions] directly or open the interactive mode selector with Auto-mode classifier status (use `/doctor` for hooks and guard rules)                         |
+| `/palette`                               | Open searchable command palette                                                                                                                                                      |
+| `/peers`                                 | Open an inline info overlay listing active in-process [peers][Subagents] and other running `ox` sessions                                                                             |
+| `/plugin [reload]`                       | Open the [plugin][Official Plugins] and child-service status overlay, or reread plugin settings and command hooks and restart plugins with `reload`                                  |
 
 ### Workspace & UI
 

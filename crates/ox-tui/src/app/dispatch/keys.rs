@@ -182,6 +182,11 @@ impl App {
             return action;
         }
 
+        if is_help_shortcut(key) && self.active_session().composer.is_empty() {
+            self.open_help_overlay(None);
+            return None;
+        }
+
         self.insert_plain_char(key, now);
         None
     }
@@ -796,6 +801,13 @@ impl App {
             self.active_session().transcript.scroll_by(lines, up);
         }
     }
+}
+
+pub(in crate::app) const fn is_help_shortcut(key: KeyEvent) -> bool {
+    matches!(
+        (key.code, key.modifiers),
+        (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT)
+    )
 }
 
 const fn is_root_only_key_command(command: CommandId) -> bool {

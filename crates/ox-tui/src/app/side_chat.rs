@@ -7,7 +7,7 @@ use crossterm::event::KeyEvent;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::message::Message;
 
-use super::dispatch::apply_text_input_command;
+use super::dispatch::{apply_text_input_command, is_help_shortcut};
 use super::dock::PaneKind;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, finalize_running_tool_calls_on_done,
@@ -367,6 +367,15 @@ impl App {
     ) -> Option<AppAction> {
         if let Some(command) = self.keymap.resolve(&key) {
             return self.execute_side_chat_command(command, now);
+        }
+        if is_help_shortcut(key)
+            && self
+                .side_chat
+                .as_ref()
+                .is_some_and(|side| side.input.is_empty())
+        {
+            self.open_help_overlay(None);
+            return None;
         }
         if let Some(ch) = plain_char(key)
             && let Some(side) = self.side_chat.as_mut()

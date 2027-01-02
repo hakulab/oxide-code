@@ -1745,6 +1745,97 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
 }
 
 #[test]
+fn question_mark_opens_help_on_empty_composer_and_inserts_when_non_empty_or_pasted() {
+    for event in [key('?'), shift('?')] {
+        let mut app = test_app();
+        assert_eq!(app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(app.overlay(), Some(Overlay::Help { .. })),
+            "{event:?}"
+        );
+        assert!(app.input().is_empty(), "{event:?}");
+        assert!(matches!(
+            app.overlay(),
+            Some(Overlay::Help { list, .. })
+                if list.items.iter().any(|entry| {
+                    entry.source == HelpSource::Keybinding
+                        && entry.shortcut.as_deref() == Some("?")
+                })
+        ));
+    }
+
+    let mut app = test_app();
+    type_text(&mut app, "why");
+    assert_eq!(app.handle_key(key('?')), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "why?");
+
+    let mut pasted = test_app();
+    pasted.handle_paste("?".into());
+    assert!(pasted.overlay().is_none());
+    assert_eq!(pasted.input(), "?");
+}
+
+#[test]
+fn question_mark_opens_help_from_task_strip_dock_panes_and_empty_side_chat() {
+    for event in [key('?'), shift('?')] {
+        let mut task_app = test_app();
+        task_app.apply_team_event(spawn_subagent_event(
+            "worker",
+            "task",
+            TeammateState::Running,
+        ));
+        assert!(task_app.focus_task_strip());
+        assert_eq!(task_app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(task_app.overlay(), Some(Overlay::Help { .. })),
+            "TaskStrip {event:?}"
+        );
+
+        let mut agents_app = test_app();
+        agents_app.toggle_agents_pane();
+        assert!(agents_app.is_agents_pane_focused());
+        assert_eq!(agents_app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(agents_app.overlay(), Some(Overlay::Help { .. })),
+            "AgentsPane {event:?}"
+        );
+        assert_eq!(agents_app.handle_key(key(KeyCode::Esc)), None, "{event:?}");
+        assert!(agents_app.overlay().is_none(), "AgentsPane {event:?}");
+        assert!(agents_app.is_agents_pane_focused(), "AgentsPane {event:?}");
+
+        let mut diff_app = test_app();
+        _ = diff_app.open_diff_pane(true);
+        assert!(diff_app.is_diff_pane_focused());
+        assert_eq!(diff_app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(diff_app.overlay(), Some(Overlay::Help { .. })),
+            "DiffPane {event:?}"
+        );
+        assert_eq!(diff_app.handle_key(key(KeyCode::Esc)), None, "{event:?}");
+        assert!(diff_app.overlay().is_none(), "DiffPane {event:?}");
+        assert!(diff_app.is_diff_pane_focused(), "DiffPane {event:?}");
+    }
+
+    let mut side_app = test_app();
+    side_app.open_side_chat(None, "Review".into(), Vec::new(), 0);
+    assert!(side_app.is_side_chat_focused());
+    assert_eq!(side_app.handle_key(key('?')), None);
+    assert!(matches!(side_app.overlay(), Some(Overlay::Help { .. })));
+    assert_eq!(side_app.handle_key(key(KeyCode::Esc)), None);
+    assert!(side_app.overlay().is_none());
+    assert!(side_app.is_side_chat_focused());
+
+    type_text(&mut side_app, "why");
+    assert_eq!(side_app.handle_key(key('?')), None);
+    assert!(side_app.overlay().is_none());
+    assert_eq!(
+        side_app.side_chat().expect("side chat").input.as_str(),
+        "why?"
+    );
+}
+
+#[test]
 fn palette_prefills_required_arg_commands_and_read_only_overlays_copy_with_y() {
     let mut app = test_app();
     app.open_palette();
