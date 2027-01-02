@@ -9,20 +9,20 @@ This page documents the shipped `ox` subcommands, flags, and session storage.
 
 ## Subcommands at a Glance
 
-| Subcommand                       | Purpose                                                                  |
-| -------------------------------- | ------------------------------------------------------------------------ |
-| [`ox` / `ox chat`](#ox--ox-chat) | Launch the interactive terminal UI (default when no subcommand is given) |
-| [`ox run`](#ox-run)              | Run the multi-turn agent loop non-interactively and stream output        |
-| [`ox complete`](#ox-complete)    | Send a single prompt directly to the provider without tools              |
-| [`ox acp`](#ox-acp)              | Serve Agent Client Protocol clients over stdio JSON-RPC                  |
-| [`ox attach`](#ox-attach)        | Attach to a live session hosted by `ox daemon`                           |
-| [`ox daemon`](#ox-daemon)        | Start, stop, inspect, or restart the local session host daemon           |
-| [`ox sessions`](#ox-sessions)    | List, inspect, archive, delete, prune, or vacuum persisted sessions      |
-| [`ox auth`](#ox-auth)            | Log in, check status, or log out for `auth_plugin` providers             |
-| [`ox models`](#ox-models)        | Sync, list, and inspect the layered model catalog                        |
-| [`ox mcp`](#ox-mcp)              | Authenticate, list, and call tools on configured MCP servers             |
-| [`ox doctor`](#ox-doctor)        | Run offline diagnostics across config, extensions, sandbox, and storage  |
-| [`ox plugin`](#ox-plugin)        | Run offline protocol conformance checks against plugins                  |
+| Subcommand                    | Purpose                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------ |
+| [`ox` / `ox chat`][cmd-chat]  | Launch the interactive terminal UI (default when no subcommand is given) |
+| [`ox run`][cmd-run]           | Run the multi-turn agent loop non-interactively and stream output        |
+| [`ox complete`][cmd-complete] | Send a single prompt directly to the provider without tools              |
+| [`ox acp`][cmd-acp]           | Serve Agent Client Protocol clients over stdio JSON-RPC                  |
+| [`ox attach`][cmd-attach]     | Attach to a live session hosted by `ox daemon`                           |
+| [`ox daemon`][cmd-daemon]     | Start, stop, inspect, or restart the local session host daemon           |
+| [`ox sessions`][cmd-sessions] | List, inspect, archive, delete, prune, or vacuum persisted sessions      |
+| [`ox auth`][cmd-auth]         | Log in, check status, or log out for `auth_plugin` providers             |
+| [`ox models`][cmd-models]     | Sync, list, and inspect the layered model catalog                        |
+| [`ox mcp`][cmd-mcp]           | Authenticate, list, and call tools on configured MCP servers             |
+| [`ox doctor`][cmd-doctor]     | Run offline diagnostics across config, extensions, sandbox, and storage  |
+| [`ox plugin`][cmd-plugin]     | Run offline protocol conformance checks against plugins                  |
 
 ## Shared Flags
 
@@ -85,6 +85,29 @@ Launches the interactive terminal UI. Running `ox` with no subcommand is equival
 
 By default (`[daemon].enabled = "auto"`), `ox chat` connects to an on-demand local `ox daemon` and falls back to standalone in CI or when incompatible per-invocation flags are passed. See [Daemon] for routing rules, standalone-only flags, and `OX_CONFIG` inheritance.
 
+### `ox run`
+
+Runs the multi-turn agent loop non-interactively and streams output to stdout. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags.
+
+| Flag                    | Description                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                            |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                    |
+| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                    |
+| `--no-daemon`           | Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`)  |
+| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background |
+| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)   |
+
+By default (`[daemon].enabled = "auto"`), `ox run` connects to an on-demand local `ox daemon` and falls back to standalone in CI or when incompatible per-invocation flags are passed. See [Daemon] for routing rules, `--detach` precedence, and standalone-only flags.
+
+### `ox complete`
+
+Sends a single prompt directly to the configured provider without tools and streams the response. Accepts [Provider][provider-flags] flags.
+
+| Flag                    | Description                                 |
+| ----------------------- | ------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required) |
+
 ### `ox acp`
 
 Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags, plus `--no-session` and `--session-db <path>` from [Session][session-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
@@ -109,16 +132,6 @@ Attaches to a live session hosted by `ox daemon`. When stdin and stdout are TTYs
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)                   |
 | `--config <path>` | Top-level global flag specifying a TOML configuration file (also read from `OX_CONFIG`)                |
 
-### `ox auth`
-
-Manages interactive authentication for providers configured with [`auth_plugin`][configuration-credentials]. Accepts `--config <path>` (also read from `OX_CONFIG`) and `-C` / `--cwd <path>` globally. When `[provider]` is omitted, `ox auth` selects the default model's provider if it configures `auth_plugin`, or the sole provider with `auth_plugin` configured.
-
-| Subcommand                  | Description                                                                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ox auth login [provider]`  | Run interactive authentication via the provider's auth plugin (accepts `--device` for the headless device-code flow and `--no-browser` to skip opening a browser automatically) |
-| `ox auth status [provider]` | Print authentication state, account metadata, and expiry without printing tokens or secrets                                                                                     |
-| `ox auth logout [provider]` | Clear stored credentials for the resolved provider                                                                                                                              |
-
 ### `ox daemon`
 
 Manages the local Unix-socket session host [daemon][Daemon]. Accepts `--socket <path>` (`OX_DAEMON_SOCKET`) and `--config <path>` (`OX_CONFIG`) globally.
@@ -131,47 +144,6 @@ Manages the local Unix-socket session host [daemon][Daemon]. Accepts `--socket <
 | `ox daemon restart` | Stop any running daemon and start a fresh background instance (accepts `--session-db <path>`, `--no-session`, and `--trust`)                      |
 
 For persistent user service supervision, example templates are provided for [systemd][daemon-systemd] and [launchd][daemon-launchd].
-
-### `ox run`
-
-Runs the multi-turn agent loop non-interactively and streams output to stdout. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags.
-
-| Flag                    | Description                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                            |
-| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                    |
-| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                    |
-| `--no-daemon`           | Run standalone without connecting to `ox daemon` (also settable via `OX_NO_DAEMON=1`)  |
-| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background |
-| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)   |
-
-By default (`[daemon].enabled = "auto"`), `ox run` connects to an on-demand local `ox daemon` and falls back to standalone in CI or when incompatible per-invocation flags are passed. See [Daemon] for routing rules, `--detach` precedence, and standalone-only flags.
-
-### `ox complete`
-
-Sends a single prompt directly to the configured provider without tools and streams the response. Accepts [Provider][provider-flags] flags.
-
-| Flag                    | Description                                 |
-| ----------------------- | ------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required) |
-
-### `ox doctor`
-
-Runs offline, read-only diagnostics and exits with a non-zero status when any check fails:
-
-- **Configuration and models**: [Configuration], [model catalogs][Models], and TLS / proxy settings.
-- **Workspace resources**: [Instruction files][System Prompt], [packages][Packages], [skills][Skills], and prompt overrides.
-- **Extensions and policy**: [Plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], and [OS sandbox][configuration-sandbox] backend and policy.
-- **Runtime and storage**: `[daemon]` settings and socket status, plus SQLite databases (`sessions.db` and `stats.db`).
-
-| Flag                  | Description                                                         |
-| --------------------- | ------------------------------------------------------------------- |
-| `--config <path>`     | Path to a TOML configuration file (also read from `OX_CONFIG`)      |
-| `-C`, `--cwd <path>`  | Working directory to inspect (defaults to current)                  |
-| `--trust`             | Trust the working directory when inspecting project-local resources |
-| `--session-db <path>` | Override the SQLite session database path                           |
-| `--stats-db <path>`   | Override the SQLite stats database path                             |
-| `--json`              | Emit the diagnostic report as pretty-printed JSON                   |
 
 ### `ox sessions`
 
@@ -207,6 +179,26 @@ Aborts if liveness cannot be verified, and requires at least one selection filte
 | `--archived-only`         | Restrict pruning to effectively archived sessions (directly archived or descended from an archived ancestor)       |
 | `--dry-run`               | Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data |
 
+### `ox auth`
+
+Manages interactive authentication for providers configured with [`auth_plugin`][configuration-credentials]. Accepts `--config <path>` (also read from `OX_CONFIG`) and `-C` / `--cwd <path>` globally. When `[provider]` is omitted, `ox auth` selects the default model's provider if it configures `auth_plugin`, or the sole provider with `auth_plugin` configured.
+
+| Subcommand                  | Description                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ox auth login [provider]`  | Run interactive authentication via the provider's auth plugin (accepts `--device` for the headless device-code flow and `--no-browser` to skip opening a browser automatically) |
+| `ox auth status [provider]` | Print authentication state, account metadata, and expiry without printing tokens or secrets                                                                                     |
+| `ox auth logout [provider]` | Clear stored credentials for the resolved provider                                                                                                                              |
+
+### `ox models`
+
+Inspects and refreshes the layered [model catalog][Models]:
+
+| Subcommand                | Description                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `ox models sync`          | Fetch `models.dev` into `$XDG_CACHE_HOME/ox/catalog/models.toml` (ETag cached, pass `--force` to bypass cache) |
+| `ox models list [filter]` | List models from the merged catalog, optionally filtered by ID, display name, or wire                          |
+| `ox models info <id>`     | Print resolved metadata, capabilities, reasoning efforts, and pricing for a single model                       |
+
 ### `ox mcp`
 
 Calls, authenticates, and inspects MCP servers via [`ox-plugin-mcp`][MCP Plugin]. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
@@ -219,15 +211,23 @@ Calls, authenticates, and inspects MCP servers via [`ox-plugin-mcp`][MCP Plugin]
 
 For `ox mcp auth <server>`, when `--socket` or `OX_MCP_SOCK` is set, `ox` dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket. Otherwise it resolves user configuration and (when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments. `ox mcp call` writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 
-### `ox models`
+### `ox doctor`
 
-Inspects and refreshes the layered [model catalog][Models]:
+Runs offline, read-only diagnostics and exits with a non-zero status when any check fails:
 
-| Subcommand                | Description                                                                                                    |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `ox models sync`          | Fetch `models.dev` into `$XDG_CACHE_HOME/ox/catalog/models.toml` (ETag cached, pass `--force` to bypass cache) |
-| `ox models list [filter]` | List models from the merged catalog, optionally filtered by ID, display name, or wire                          |
-| `ox models info <id>`     | Print resolved metadata, capabilities, reasoning efforts, and pricing for a single model                       |
+- **Configuration and models**: [Configuration], [model catalogs][Models], and TLS / proxy settings.
+- **Workspace resources**: [Instruction files][System Prompt], [packages][Packages], [skills][Skills], and prompt overrides.
+- **Extensions and policy**: [Plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], and [OS sandbox][configuration-sandbox] backend and policy.
+- **Runtime and storage**: `[daemon]` settings and socket status, plus SQLite databases (`sessions.db` and `stats.db`).
+
+| Flag                  | Description                                                         |
+| --------------------- | ------------------------------------------------------------------- |
+| `--config <path>`     | Path to a TOML configuration file (also read from `OX_CONFIG`)      |
+| `-C`, `--cwd <path>`  | Working directory to inspect (defaults to current)                  |
+| `--trust`             | Trust the working directory when inspecting project-local resources |
+| `--session-db <path>` | Override the SQLite session database path                           |
+| `--stats-db <path>`   | Override the SQLite stats database path                             |
+| `--json`              | Emit the diagnostic report as pretty-printed JSON                   |
 
 ### `ox plugin`
 
@@ -257,6 +257,18 @@ By default, `ox acp`, `ox chat`, `ox daemon`, `ox doctor`, `ox run`, and `ox ses
 Set `OX_LOG=debug` for verbose diagnostics across all components, or `OX_LOG=warn` to reduce log volume.
 
 [ACP]: ../extensions/acp.md
+[cmd-acp]: #ox-acp
+[cmd-attach]: #ox-attach
+[cmd-auth]: #ox-auth
+[cmd-chat]: #ox--ox-chat
+[cmd-complete]: #ox-complete
+[cmd-daemon]: #ox-daemon
+[cmd-doctor]: #ox-doctor
+[cmd-mcp]: #ox-mcp
+[cmd-models]: #ox-models
+[cmd-plugin]: #ox-plugin
+[cmd-run]: #ox-run
+[cmd-sessions]: #ox-sessions
 [Commands]: ../tui/commands.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md

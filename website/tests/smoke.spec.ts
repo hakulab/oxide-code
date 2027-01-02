@@ -279,10 +279,20 @@ test.describe('oxide-code docs smoke tests', () => {
     expect(singleKbdMarginTop).toBe('0px');
 
     const themeSelect = page.locator('starlight-theme-select select').first();
+    const kbdBackgrounds: Record<'dark' | 'light', string> = {
+      dark: '',
+      light: '',
+    };
     for (const nextTheme of ['dark', 'light'] as const) {
       await themeSelect.selectOption(nextTheme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
+      await expect(firstChord).toBeVisible();
+      kbdBackgrounds[nextTheme] = await firstChord
+        .locator('kbd')
+        .first()
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
     }
+    expect(kbdBackgrounds.dark).not.toBe(kbdBackgrounds.light);
 
     await page.goto('/reference/tui/commands/');
     for (const heading of [
@@ -305,10 +315,20 @@ test.describe('oxide-code docs smoke tests', () => {
 
     const body = await response.text();
     expect(body).toMatch(/^# oxide-code\n/);
-    expect(body).toContain('/guides/getting-started/');
-    expect(body).toContain('/reference/core/cli/');
-    expect(body).toContain('/reference/tui/keybindings/');
-    expect(body).toContain('/reference/tui/commands/');
+    expect(body).not.toContain('\n## Other\n');
+    expect(body).not.toMatch(/\/index\/?\)/);
+    expect(body).toContain(
+      '- [Getting Started](https://ox.hakula.xyz/guides/getting-started/): Install ox',
+    );
+    expect(body).toContain(
+      '- [Official Plugins](https://ox.hakula.xyz/reference/plugins/): Shipped official plugins',
+    );
+    expect(body).toContain('https://ox.hakula.xyz/reference/core/cli/');
+    expect(body).toContain('https://ox.hakula.xyz/reference/tui/keybindings/');
+    expect(body).toContain('https://ox.hakula.xyz/reference/tui/commands/');
+    expect(body.indexOf('/guides/getting-started/')).toBeLessThan(
+      body.indexOf('/guides/building-plugins/'),
+    );
   });
 });
 

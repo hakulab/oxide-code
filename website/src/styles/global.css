@@ -14,9 +14,7 @@
   --ox-scroll-shadow: rgba(0, 0, 0, 0.34);
   --ox-text-muted: var(--sl-color-gray-2);
   --ox-kbd-bg: var(--sl-color-gray-5);
-  --ox-kbd-border: var(--sl-color-gray-4);
   --ox-kbd-bevel: #585b70;
-  --ox-kbd-sep: var(--sl-color-gray-3);
   --ox-table-header-bg: rgba(205, 214, 244, 0.04);
   --ox-table-row-hover: rgba(137, 180, 250, 0.06);
 }
@@ -79,34 +77,6 @@
   margin-bottom: 0;
 }
 
-.sl-markdown-content .table-scroll {
-  overflow-x: auto;
-  max-width: 100%;
-  background-color: var(--sl-color-bg);
-  background-image:
-    linear-gradient(to right, var(--sl-color-bg) 30%, transparent),
-    linear-gradient(to left, var(--sl-color-bg) 30%, transparent),
-    radial-gradient(farthest-side at 0 50%, var(--ox-scroll-shadow), transparent),
-    radial-gradient(farthest-side at 100% 50%, var(--ox-scroll-shadow), transparent);
-  background-position:
-    left center,
-    right center,
-    left center,
-    right center;
-  background-repeat: no-repeat;
-  background-size:
-    2.5rem 100%,
-    2.5rem 100%,
-    0.85rem 100%,
-    0.85rem 100%;
-  background-attachment: local, local, scroll, scroll;
-}
-
-.sl-markdown-content .table-scroll:focus-visible {
-  outline: 2px solid var(--sl-color-accent);
-  outline-offset: 2px;
-}
-
 .sl-markdown-content kbd {
   display: inline-block;
   margin-top: 0;
@@ -142,42 +112,32 @@
   user-select: none;
 }
 
-.sl-badge {
-  background-color: transparent;
-  border: 1px solid var(--sl-color-gray-4);
-  color: var(--sl-color-white);
-  font-weight: 500;
+.sl-markdown-content .table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  background-color: var(--sl-color-bg);
+  background-image:
+    linear-gradient(to right, var(--sl-color-bg) 30%, transparent),
+    linear-gradient(to left, var(--sl-color-bg) 30%, transparent),
+    radial-gradient(farthest-side at 0 50%, var(--ox-scroll-shadow), transparent),
+    radial-gradient(farthest-side at 100% 50%, var(--ox-scroll-shadow), transparent);
+  background-position:
+    left center,
+    right center,
+    left center,
+    right center;
+  background-repeat: no-repeat;
+  background-size:
+    2.5rem 100%,
+    2.5rem 100%,
+    0.85rem 100%,
+    0.85rem 100%;
+  background-attachment: local, local, scroll, scroll;
 }
 
-.sl-badge.default,
-.sl-badge.note {
-  background-color: color-mix(in srgb, var(--sl-color-blue) 10%, transparent);
-  border-color: color-mix(in srgb, var(--sl-color-blue) 55%, var(--sl-color-gray-4));
-  color: var(--sl-color-white);
-}
-
-.sl-badge.tip {
-  background-color: color-mix(in srgb, var(--sl-color-purple) 10%, transparent);
-  border-color: color-mix(in srgb, var(--sl-color-purple) 55%, var(--sl-color-gray-4));
-  color: var(--sl-color-white);
-}
-
-.sl-badge.success {
-  background-color: color-mix(in srgb, var(--sl-color-green) 10%, transparent);
-  border-color: color-mix(in srgb, var(--sl-color-green) 55%, var(--sl-color-gray-4));
-  color: var(--sl-color-white);
-}
-
-.sl-badge.caution {
-  background-color: color-mix(in srgb, var(--sl-color-orange) 10%, transparent);
-  border-color: color-mix(in srgb, var(--sl-color-orange) 55%, var(--sl-color-gray-4));
-  color: var(--sl-color-white);
-}
-
-.sl-badge.danger {
-  background-color: color-mix(in srgb, var(--sl-color-red) 10%, transparent);
-  border-color: color-mix(in srgb, var(--sl-color-red) 55%, var(--sl-color-gray-4));
-  color: var(--sl-color-white);
+.sl-markdown-content .table-scroll:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
 }
 
 .sl-markdown-content .table-scroll table {

@@ -1,55 +1,30 @@
 import type { APIRoute } from 'astro';
-import { getCollection, type CollectionEntry } from 'astro:content';
+import { getCollection } from 'astro:content';
+import type { CollectionEntry } from 'astro:content';
 
-const SITE_TITLE = 'oxide-code';
-const SITE_DESCRIPTION =
-  'Minimal Rust core AI coding agent harness with external extension protocols.';
-const FALLBACK_ORIGIN = 'https://ox.hakula.xyz';
+import {
+  SIDEBAR_SECTIONS,
+  SITE_DESCRIPTION,
+  SITE_TITLE,
+  SITE_URL,
+  type DirectorySection,
+  type SidebarSection,
+} from '../lib/site';
 
-interface DocSection {
+interface LlmsSection {
   readonly title: string;
+  readonly slugs?: readonly string[];
   readonly match: (id: string) => boolean;
 }
 
-const SECTIONS: readonly DocSection[] = [
-  {
-    title: 'Guides',
-    match: (id) =>
-      id.startsWith('guides/') && id !== 'guides/migrating' && !id.startsWith('guides/migrating/'),
-  },
-  {
-    title: 'Comparison & Migration',
-    match: (id) => id === 'guides/migrating' || id.startsWith('guides/migrating/'),
-  },
-  {
-    title: 'Core Reference',
-    match: (id) => id.startsWith('reference/core/'),
-  },
-  {
-    title: 'TUI Reference',
-    match: (id) => id.startsWith('reference/tui/'),
-  },
-  {
-    title: 'Extensions',
-    match: (id) => id.startsWith('reference/extensions/'),
-  },
-  {
-    title: 'Plugins',
-    match: (id) => id === 'reference/plugins' || id.startsWith('reference/plugins/'),
-  },
-  {
-    title: 'Architecture',
-    match: (id) => id.startsWith('architecture/'),
-  },
-  {
-    title: 'Contributing',
-    match: (id) => id === 'conventions' || id === 'testing',
-  },
-];
+const SECTIONS: readonly LlmsSection[] = SIDEBAR_SECTIONS.flatMap(toLlmsSections);
 
 export const GET: APIRoute = async ({ site }) => {
-  const origin = (site?.toString() ?? FALLBACK_ORIGIN).replace(/\/+$/, '');
-  const docs = await getCollection('docs');
+  const origin = (site?.toString() ?? SITE_URL).replace(/\/+$/, '');
+  const docs = await getCollection(
+    'docs',
+    ({ data }) => import.meta.env.MODE !== 'production' || !data.draft,
+  );
 
   const grouped = new Map<string, CollectionEntry<'docs'>[]>();
   for (const section of SECTIONS) {
@@ -58,9 +33,6 @@ export const GET: APIRoute = async ({ site }) => {
   const other: CollectionEntry<'docs'>[] = [];
 
   for (const entry of docs) {
-    if (entry.id === 'index') {
-      continue;
-    }
     const section = SECTIONS.find((candidate) => candidate.match(entry.id));
     if (section) {
       grouped.get(section.title)?.push(entry);
@@ -76,7 +48,7 @@ export const GET: APIRoute = async ({ site }) => {
     if (!entries || entries.length === 0) {
       continue;
     }
-    appendSection(lines, section.title, entries, origin);
+    appendSection(lines, section.title, entries, origin, section.slugs);
   }
 
   if (other.length > 0) {
@@ -90,16 +62,41 @@ export const GET: APIRoute = async ({ site }) => {
   });
 };
 
+function toLlmsSections(section: SidebarSection): LlmsSection[] {
+  if (section.kind === 'directory') {
+    return [directoryToLlmsSection(section)];
+  }
+
+  const slugSet = new Set(section.slugs);
+  return [
+    {
+      title: section.label,
+      slugs: section.slugs,
+      match: (id) => slugSet.has(id),
+    },
+    ...(section.nested ?? []).map(directoryToLlmsSection),
+  ];
+}
+
+function directoryToLlmsSection(section: DirectorySection): LlmsSection {
+  const prefix = `${section.directory}/`;
+  return {
+    title: section.label,
+    match: (id) => id === section.directory || id.startsWith(prefix),
+  };
+}
+
 function appendSection(
   lines: string[],
   title: string,
-  entries: CollectionEntry<'docs'>[],
+  entries: readonly CollectionEntry<'docs'>[],
   origin: string,
+  slugs?: readonly string[],
 ): void {
-  const sorted = [...entries].sort(compareDocs);
+  const sorted = [...entries].sort((a, b) => compareDocs(a, b, slugs));
   lines.push('', `## ${title}`, '');
   for (const entry of sorted) {
-    const url = formatDocUrl(origin, entry.id);
+    const url = `${origin}/${entry.id}/`;
     const description = entry.data.description?.trim();
     lines.push(
       description
@@ -109,21 +106,23 @@ function appendSection(
   }
 }
 
-function compareDocs(a: CollectionEntry<'docs'>, b: CollectionEntry<'docs'>): number {
+function compareDocs(
+  a: CollectionEntry<'docs'>,
+  b: CollectionEntry<'docs'>,
+  slugs?: readonly string[],
+): number {
+  if (slugs) {
+    const indexA = slugs.indexOf(a.id);
+    const indexB = slugs.indexOf(b.id);
+    if (indexA !== -1 && indexB !== -1 && indexA !== indexB) {
+      return indexA - indexB;
+    }
+  }
+
   const orderA = a.data.sidebar.order ?? Number.MAX_SAFE_INTEGER;
   const orderB = b.data.sidebar.order ?? Number.MAX_SAFE_INTEGER;
   if (orderA !== orderB) {
     return orderA - orderB;
   }
   return a.data.title.localeCompare(b.data.title);
-}
-
-function formatDocUrl(origin: string, id: string): string {
-  if (id === 'index') {
-    return `${origin}/`;
-  }
-  if (id.endsWith('/index')) {
-    return `${origin}/${id.slice(0, -'/index'.length)}/`;
-  }
-  return `${origin}/${id}/`;
 }

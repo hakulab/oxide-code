@@ -1,0 +1,7 @@
+{
+  "config": {
+    "no-inline-html": {
+      "allowed_elements": ["kbd"],
+    },
+  },
+}

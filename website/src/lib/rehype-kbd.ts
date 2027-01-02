@@ -1,42 +1,26 @@
-interface HastText {
-  type: 'text';
-  value: string;
-}
+import { hasChildren, hasClass, isElement, isRaw, isText } from './hast.ts';
+import type { HastElement, HastNode } from './hast.ts';
 
-interface HastRaw {
-  type: 'raw';
-  value: string;
-}
-
-interface HastElement {
-  type: 'element';
-  tagName: string;
-  properties?: {
-    className?: string | string[];
-    ariaHidden?: string;
-  };
-  children?: HastNode[];
-}
-
-interface HastParent {
-  type: string;
-  children?: HastNode[];
-}
-
-type HastNode = HastElement | HastRaw | HastText | HastParent;
-
-// Match plain opening/closing <kbd> tags without attributes.
+// Match plain opening and closing <kbd> tags without attributes.
 const OPEN_KBD_RE = /^<kbd>$/i;
 const CLOSE_KBD_RE = /^<\/kbd>$/i;
 const INLINE_KBD_RE = /<kbd>([^<]+)<\/kbd>/gi;
 
+const HTML_ENTITY_RE = /&(?:lt|gt|amp|quot|#39);/g;
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+
 /**
- * Split keyboard chord notation inside `<kbd>` elements into individual keycap
- * pills separated by `<span class="kbd-sep" aria-hidden="true">+</span>`.
+ * Split keyboard chord notation inside `<kbd>` elements into individual keycap pills separated by
+ * `<span class="kbd-sep" aria-hidden="true">+</span>`.
  *
- * Runs before `rehype-raw` in Astro's markdown pipeline, so it handles both
- * raw HTML node sequences (`<kbd>` + text + `</kbd>` or single raw nodes) and
- * already-parsed HAST `kbd` elements.
+ * Runs before `rehype-raw` in Astro's markdown pipeline, so it handles both raw HTML node sequences
+ * (`<kbd>` + text + `</kbd>` or single raw nodes) and already-parsed HAST `kbd` elements.
  */
 export function rehypeKbd(): (tree: HastNode) => void {
   return (tree: HastNode): void => {
@@ -45,8 +29,8 @@ export function rehypeKbd(): (tree: HastNode) => void {
 }
 
 /**
- * Split a chord string like `Ctrl+Shift+P` into keycap tokens while preserving
- * single keys (`Esc`, `+`) and trailing literal `+` keys (`Ctrl++`).
+ * Split a chord string like `Ctrl+Shift+P` into keycap tokens while preserving single keys
+ * (`Esc`, `+`) and trailing literal `+` keys (`Ctrl++`).
  */
 export function splitChord(raw: string): string[] {
   if (raw.length === 0) {
@@ -74,7 +58,10 @@ export function splitChord(raw: string): string[] {
 }
 
 function transformNode(node: HastNode): void {
-  if (!hasChildren(node) || isKbdChordSpan(node)) {
+  if (
+    !hasChildren(node) ||
+    (isElement(node) && node.tagName === 'span' && hasClass(node, 'kbd-chord'))
+  ) {
     return;
   }
 
@@ -111,9 +98,9 @@ function transformNode(node: HastNode): void {
     if (isElement(child) && child.tagName === 'kbd') {
       const text = extractTextOnlyChildren(child);
       if (text !== undefined) {
-        const parts = splitChord(text);
-        if (parts.length > 1) {
-          nextChildren.push(buildChordElement(parts));
+        const chord = buildChordIfMultiple(text);
+        if (chord) {
+          nextChildren.push(chord);
           mutated = true;
           continue;
         }
@@ -175,7 +162,7 @@ function expandInlineRawKbd(raw: string): HastNode[] | undefined {
         value: raw.slice(lastIndex, match.index),
       });
     }
-    nodes.push(buildKbdNode(match[1] ?? ''));
+    nodes.push(buildKbdNode(decodeHtmlEntities(match[1] ?? '')));
     lastIndex = match.index + match[0].length;
   }
 
@@ -191,6 +178,10 @@ function expandInlineRawKbd(raw: string): HastNode[] | undefined {
   }
 
   return nodes;
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(HTML_ENTITY_RE, (entity) => HTML_ENTITIES[entity] ?? entity);
 }
 
 function extractTextOnlyChildren(element: HastElement): string | undefined {
@@ -210,24 +201,15 @@ function extractTextOnlyChildren(element: HastElement): string | undefined {
 }
 
 function buildKbdNode(text: string): HastElement {
-  const parts = splitChord(text);
-  if (parts.length > 1) {
-    return buildChordElement(parts);
-  }
-  return {
-    type: 'element',
-    tagName: 'kbd',
-    properties: {},
-    children: [
-      {
-        type: 'text',
-        value: text,
-      },
-    ],
-  };
+  return buildChordIfMultiple(text) ?? kbdElement(text);
 }
 
-function buildChordElement(parts: readonly string[]): HastElement {
+function buildChordIfMultiple(text: string): HastElement | undefined {
+  const parts = splitChord(text);
+  if (parts.length <= 1) {
+    return undefined;
+  }
+
   const children: HastNode[] = [];
   for (let i = 0; i < parts.length; i++) {
     if (i > 0) {
@@ -246,17 +228,7 @@ function buildChordElement(parts: readonly string[]): HastElement {
         ],
       });
     }
-    children.push({
-      type: 'element',
-      tagName: 'kbd',
-      properties: {},
-      children: [
-        {
-          type: 'text',
-          value: parts[i] ?? '',
-        },
-      ],
-    });
+    children.push(kbdElement(parts[i] ?? ''));
   }
 
   return {
@@ -269,32 +241,16 @@ function buildChordElement(parts: readonly string[]): HastElement {
   };
 }
 
-function hasChildren(node: HastNode): node is HastParent & { children: HastNode[] } {
-  return 'children' in node && Array.isArray(node.children);
-}
-
-function isKbdChordSpan(node: HastNode): boolean {
-  if (!isElement(node) || node.tagName !== 'span') {
-    return false;
-  }
-  const className = node.properties?.className;
-  if (Array.isArray(className)) {
-    return className.includes('kbd-chord');
-  }
-  if (typeof className === 'string') {
-    return className.split(/\s+/).includes('kbd-chord');
-  }
-  return false;
-}
-
-function isElement(node: HastNode): node is HastElement {
-  return node.type === 'element' && 'tagName' in node;
-}
-
-function isRaw(node: HastNode): node is HastRaw {
-  return node.type === 'raw' && 'value' in node;
-}
-
-function isText(node: HastNode): node is HastText {
-  return node.type === 'text' && 'value' in node;
+function kbdElement(value: string): HastElement {
+  return {
+    type: 'element',
+    tagName: 'kbd',
+    properties: {},
+    children: [
+      {
+        type: 'text',
+        value,
+      },
+    ],
+  };
 }
