@@ -854,10 +854,12 @@ mod tests {
         )
         .await
         .expect("write stray response");
-        client_write
-            .write_all(b"{\"jsonrpc\":\"2.0\",\"result\":{\"missing_id\":true}}\n")
-            .await
-            .expect("write malformed response");
+        write_message(
+            &mut client_write,
+            &json!({ "jsonrpc": "2.0", "result": { "missing_id": true } }),
+        )
+        .await
+        .expect("write malformed response");
 
         write_message(
             &mut client_write,
@@ -865,10 +867,12 @@ mod tests {
         )
         .await
         .expect("write slow");
-        client_write
-            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fast\"}\n")
-            .await
-            .expect("write fast without params");
+        write_message(
+            &mut client_write,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "fast" }),
+        )
+        .await
+        .expect("write fast without params");
 
         let fast_resp = read_response(&mut client_lines).await;
         assert_eq!(fast_resp.id, json!(2));
