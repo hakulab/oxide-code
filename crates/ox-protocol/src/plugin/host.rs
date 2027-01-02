@@ -296,10 +296,6 @@ pub struct HostNoticeParams {
     pub session_id: Option<String>,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 /// Parameters for the standardized `host/enqueue_prompt` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -546,4 +542,8 @@ impl HostRequest {
             _ => Ok(None),
         }
     }
+}
+
+const fn default_true() -> bool {
+    true
 }

@@ -39,7 +39,8 @@ pub enum TextEditError {
         /// Display path of the target file.
         path: String,
     },
-    /// Edit operation at `index` matched multiple non-overlapping occurrences without `replace_all`.
+    /// Edit operation at `index` matched multiple non-overlapping occurrences without
+    /// `replace_all`.
     AmbiguousMatch {
         /// Zero-based index of the ambiguous edit operation.
         index: usize,

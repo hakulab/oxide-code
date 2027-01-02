@@ -33,8 +33,7 @@ pub fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
     prev_ok && !next_repeats
 }
 
-/// Returns `true` when `ch` may immediately precede an inline trigger token.
-pub fn is_inline_trigger_leading_boundary(ch: char) -> bool {
+fn is_inline_trigger_leading_boundary(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(ch, '(' | '[' | '{' | '<' | ',' | ';' | ':')
         || is_wide_or_unicode_punctuation(ch)
@@ -95,7 +94,45 @@ fn starts_with_delimiter_tag(after_lt: &str, tags: &[&[u8]]) -> bool {
 mod tests {
     use std::borrow::Cow;
 
-    use super::neutralize_delimiter_tags;
+    use super::{
+        escape_xml_attr, is_inline_trigger_leading_boundary, is_inline_trigger_start,
+        is_wide_or_unicode_punctuation, neutralize_delimiter_tags,
+    };
+
+    #[test]
+    fn escape_xml_attr_escapes_special_chars_and_preserves_plain_text() {
+        assert_eq!(escape_xml_attr("plain text"), "plain text");
+        assert_eq!(
+            escape_xml_attr(r#"a & "b" <c> 'd'"#),
+            "a &amp; &quot;b&quot; &lt;c&gt; 'd'"
+        );
+    }
+
+    #[test]
+    fn inline_trigger_helpers_detect_valid_boundaries_and_reject_repeats_or_word_chars() {
+        assert!(is_inline_trigger_start("$skill", 0, '$'));
+        assert!(is_inline_trigger_start("run $skill", 4, '$'));
+        assert!(is_inline_trigger_start("($skill)", 1, '$'));
+        assert!(is_inline_trigger_start("请$skill", "请".len(), '$'));
+        assert!(is_inline_trigger_start("a—$skill", "a—".len(), '$'));
+
+        assert!(!is_inline_trigger_start("foo$skill", 3, '$'));
+        assert!(!is_inline_trigger_start("$$skill", 0, '$'));
+        assert!(!is_inline_trigger_start("$$skill", 1, '$'));
+
+        assert!(is_inline_trigger_leading_boundary(' '));
+        assert!(is_inline_trigger_leading_boundary('('));
+        assert!(is_inline_trigger_leading_boundary('中'));
+        assert!(is_inline_trigger_leading_boundary('—'));
+        assert!(!is_inline_trigger_leading_boundary('a'));
+        assert!(!is_inline_trigger_leading_boundary('/'));
+
+        assert!(is_wide_or_unicode_punctuation('汉'));
+        assert!(is_wide_or_unicode_punctuation('「'));
+        assert!(is_wide_or_unicode_punctuation('—'));
+        assert!(!is_wide_or_unicode_punctuation('-'));
+        assert!(!is_wide_or_unicode_punctuation('a'));
+    }
 
     #[test]
     fn neutralizes_matching_tags_case_insensitively_and_preserves_benign_lt() {

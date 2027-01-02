@@ -345,17 +345,17 @@ pub struct ProtocolVersionMismatch {
 
 impl fmt::Display for ProtocolVersionMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.plugin_versions.is_empty() {
+        let host = &self.host_versions;
+        let plugin = &self.plugin_versions;
+        if plugin.is_empty() {
             write!(
                 f,
-                "incompatible plugin protocol version: host supports {:?}, plugin advertised no protocol versions",
-                self.host_versions
+                "incompatible plugin protocol version: host supports {host:?}, plugin advertised no protocol versions"
             )
         } else {
             write!(
                 f,
-                "incompatible plugin protocol version: host supports {:?}, plugin supports {:?}",
-                self.host_versions, self.plugin_versions
+                "incompatible plugin protocol version: host supports {host:?}, plugin supports {plugin:?}"
             )
         }
     }

@@ -1,7 +1,7 @@
 //! Structured JSON verdict parsing for guard hook model responses.
 
 use anyhow::Result;
-use ox_protocol::llm_json::{LlmJsonError, LlmJsonOptions, parse_llm_json_with_options};
+use ox_protocol::llm_json::{LlmJsonError, LlmJsonOptions, parse_llm_json};
 use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error as _};
@@ -149,13 +149,11 @@ fn parse_payload<T: DeserializeOwned>(
     stop_reason: Option<&str>,
     label: &str,
 ) -> Result<T> {
-    parse_llm_json_with_options(raw, LlmJsonOptions::for_stop_reason(stop_reason)).map_err(|err| {
-        match err {
-            LlmJsonError::Empty => format_empty_failure(label, stop_reason),
-            LlmJsonError::ThinkingOnly => format_thinking_only_failure(label, raw, stop_reason),
-            LlmJsonError::NoValidJson { cleaned } => {
-                format_parse_failure(label, raw, &cleaned, stop_reason)
-            }
+    parse_llm_json(raw, LlmJsonOptions::for_stop_reason(stop_reason)).map_err(|err| match err {
+        LlmJsonError::Empty => format_empty_failure(label, stop_reason),
+        LlmJsonError::ThinkingOnly => format_thinking_only_failure(label, raw, stop_reason),
+        LlmJsonError::NoValidJson { cleaned } => {
+            format_parse_failure(label, raw, &cleaned, stop_reason)
         }
     })
 }

@@ -26,9 +26,10 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     match fs::metadata(dir) {
         Ok(meta) => {
             if !meta.is_dir() {
+                let dir_display = dir.display();
                 return Err(io::Error::new(
                     ErrorKind::AlreadyExists,
-                    format!("{} exists and is not a directory", dir.display()),
+                    format!("{dir_display} exists and is not a directory"),
                 ));
             }
             let mode = meta.mode();
@@ -202,10 +203,11 @@ pub fn acquire_private_lock_until(
     timeout: Duration,
     mut should_cancel: impl FnMut() -> bool,
 ) -> io::Result<File> {
+    let lock_display = lock_path.display();
     let cancelled_err = || {
         io::Error::new(
             ErrorKind::Interrupted,
-            format!("cancelled waiting for lock `{}`", lock_path.display()),
+            format!("cancelled waiting for lock `{lock_display}`"),
         )
     };
     if should_cancel() {
@@ -223,7 +225,7 @@ pub fn acquire_private_lock_until(
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(
                         ErrorKind::TimedOut,
-                        format!("timed out waiting for lock `{}`", lock_path.display()),
+                        format!("timed out waiting for lock `{lock_display}`"),
                     ));
                 }
                 std::thread::sleep(LOCK_POLL_INTERVAL);
@@ -251,6 +253,7 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
 }
 
 fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let path_display = path.display();
     let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
     let file = options
         .mode(0o600)
@@ -262,7 +265,7 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
             if Errno::from_io_error(&err) == Some(Errno::NXIO) {
                 io::Error::new(
                     ErrorKind::InvalidInput,
-                    format!("{} must be a regular file", path.display()),
+                    format!("{path_display} must be a regular file"),
                 )
             } else {
                 err
@@ -272,7 +275,7 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
     if !meta.file_type().is_file() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            format!("{} must be a regular file", path.display()),
+            format!("{path_display} must be a regular file"),
         ));
     }
     let current_flags = fcntl_getfl(&file)?;
@@ -291,6 +294,7 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
 /// Rejects symlinks (mapping `ELOOP`) and non-regular files such as directories, FIFOs, or device
 /// nodes with [`ErrorKind::InvalidInput`] without blocking on `open`.
 pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
+    let path_display = path.display();
     open_regular_readonly(
         path,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -299,7 +303,7 @@ pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
         if Errno::from_io_error(&err) == Some(Errno::LOOP) {
             io::Error::new(
                 ErrorKind::InvalidInput,
-                format!("{} must not be a symlink", path.display()),
+                format!("{path_display} must not be a symlink"),
             )
         } else {
             err
@@ -308,7 +312,7 @@ pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
     .ok_or_else(|| {
         io::Error::new(
             ErrorKind::InvalidInput,
-            format!("{} must be a regular file", path.display()),
+            format!("{path_display} must be a regular file"),
         )
     })
 }
@@ -582,23 +586,11 @@ mod tests {
         acquire_private_lock, acquire_private_lock_until, atomic_create, atomic_write,
         atomic_write_private, atomic_write_with_mode_bits, canonicalize_best_effort,
         collapse_tilde, ensure_private_dir, ensure_private_parent_dir, expand_tilde,
-        list_files_with_extension, lock_path_for, normalize_lexical_path, open_private_append,
-        open_private_lock_file, open_regular_nofollow_nonblocking, open_regular_nonblocking,
+        list_files_with_extension, lock_path_for, normalize_lexical_path,
+        open_existing_private_lock_file, open_private_append, open_private_lock_file,
+        open_regular_nofollow_nonblocking, open_regular_nonblocking,
         path_starts_with_case_insensitive, read_optional, set_private_file_mode,
     };
-
-    fn assert_mode(path: &Path, mask: u32, expected: u32) {
-        let actual = fs::metadata(path).expect("metadata").permissions().mode() & mask;
-        assert_eq!(actual, expected, "unexpected mode for {}", path.display());
-    }
-
-    fn mkfifo(path: &Path) {
-        let status = Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .expect("run mkfifo");
-        assert!(status.success(), "mkfifo failed");
-    }
 
     #[test]
     fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {
@@ -799,6 +791,116 @@ mod tests {
         mkfifo(&fifo);
         let err = open_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn open_existing_private_lock_file_opens_tightens_and_rejects_missing_symlinks_dirs_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let missing = dir.path().join("missing.lock");
+        let missing_err = open_existing_private_lock_file(&missing)
+            .expect_err("missing lock file must not be created");
+        assert_eq!(missing_err.kind(), ErrorKind::NotFound);
+        assert!(!missing.exists());
+
+        let loose = dir.path().join("existing.lock");
+        fs::write(&loose, b"existing").expect("write existing file");
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        let _file =
+            open_existing_private_lock_file(&loose).expect("open and tighten existing lock file");
+        assert_mode(&loose, 0o777, 0o600);
+
+        let target = dir.path().join("target.txt");
+        fs::write(&target, b"untouched").expect("write target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod target");
+        let symlink_path = dir.path().join("link.lock");
+        symlink(&target, &symlink_path).expect("create symlink");
+        assert!(
+            open_existing_private_lock_file(&symlink_path).is_err(),
+            "symlink lock path must be rejected via O_NOFOLLOW"
+        );
+        assert_mode(&target, 0o777, 0o644);
+
+        assert!(
+            open_existing_private_lock_file(dir.path()).is_err(),
+            "directory lock path must be rejected"
+        );
+
+        let fifo = dir.path().join("pipe.lock");
+        mkfifo(&fifo);
+        let err =
+            open_existing_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn acquire_private_lock_waits_times_out_sets_0600_and_rejects_symlinks() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_path = dir.path().join("state.json");
+        let lock_path = lock_path_for(&data_path);
+        assert_eq!(lock_path, dir.path().join("state.json.lock"));
+
+        let held = acquire_private_lock(&lock_path, Duration::from_millis(50))
+            .expect("initial lock acquisition");
+        assert_mode(&lock_path, 0o777, 0o600);
+
+        let err = acquire_private_lock(&lock_path, Duration::from_millis(30))
+            .expect_err("contended lock must time out");
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(held);
+        });
+        let acquired = acquire_private_lock(&lock_path, Duration::from_secs(2))
+            .expect("lock acquisition succeeds once holder drops");
+        releaser.join().expect("join releaser");
+        drop(acquired);
+
+        let target = dir.path().join("target.lock");
+        fs::write(&target, b"").expect("write target");
+        let link = dir.path().join("symlink.lock");
+        symlink(&target, &link).expect("create symlink");
+        assert!(acquire_private_lock(&link, Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn acquire_private_lock_until_honors_cancellation() {
+        let dir = TempDir::new().expect("tempdir");
+        let untouched = dir.path().join("pre-cancelled.lock");
+
+        let err = acquire_private_lock_until(&untouched, Duration::from_secs(5), || true)
+            .expect_err("pre-cancelled acquisition must fail");
+
+        assert_eq!(err.kind(), ErrorKind::Interrupted);
+        assert!(
+            !untouched.exists(),
+            "pre-cancelled lock must not create the lock file"
+        );
+
+        let lock_path = dir.path().join("contended.lock");
+        let _held = acquire_private_lock(&lock_path, Duration::from_millis(50))
+            .expect("initial lock acquisition");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = Arc::clone(&cancelled);
+        let trigger_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            cancel_trigger.store(true, Ordering::Release);
+        });
+
+        let start = Instant::now();
+        let err = acquire_private_lock_until(&lock_path, Duration::from_secs(5), || {
+            cancelled.load(Ordering::Acquire)
+        })
+        .expect_err("cancelled lock wait must fail");
+        let elapsed = start.elapsed();
+
+        trigger_thread.join().expect("join trigger thread");
+        assert_eq!(err.kind(), ErrorKind::Interrupted);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancellation should exit well before timeout, elapsed: {elapsed:?}"
+        );
     }
 
     #[test]
@@ -1021,10 +1123,9 @@ mod tests {
             resolved_broken_tail,
             canonical_root.join("missing_target/child/file.txt")
         );
-        assert_eq!(
-            canonicalize_best_effort(rel_probe),
-            canonicalize_best_effort(&cwd.join(rel_probe))
-        );
+        let resolved_rel = canonicalize_best_effort(rel_probe);
+        assert!(resolved_rel.is_some());
+        assert_eq!(resolved_rel, canonicalize_best_effort(&cwd.join(rel_probe)));
 
         assert_eq!(
             canonicalize_best_effort(Path::new("/../nonexistent_ox_test_foo")),
@@ -1179,73 +1280,17 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn acquire_private_lock_waits_times_out_sets_0600_and_rejects_symlinks() {
-        let dir = TempDir::new().expect("tempdir");
-        let data_path = dir.path().join("state.json");
-        let lock_path = lock_path_for(&data_path);
-        assert_eq!(lock_path, dir.path().join("state.json.lock"));
-
-        let held = acquire_private_lock(&lock_path, Duration::from_millis(50))
-            .expect("initial lock acquisition");
-        assert_mode(&lock_path, 0o777, 0o600);
-
-        let err = acquire_private_lock(&lock_path, Duration::from_millis(30))
-            .expect_err("contended lock must time out");
-        assert_eq!(err.kind(), ErrorKind::TimedOut);
-
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            drop(held);
-        });
-        let acquired = acquire_private_lock(&lock_path, Duration::from_secs(2))
-            .expect("lock acquisition succeeds once holder drops");
-        releaser.join().expect("join releaser");
-        drop(acquired);
-
-        let target = dir.path().join("target.lock");
-        fs::write(&target, b"").expect("write target");
-        let link = dir.path().join("symlink.lock");
-        symlink(&target, &link).expect("create symlink");
-        assert!(acquire_private_lock(&link, Duration::from_millis(50)).is_err());
+    fn assert_mode(path: &Path, mask: u32, expected: u32) {
+        let actual = fs::metadata(path).expect("metadata").permissions().mode() & mask;
+        let path_display = path.display();
+        assert_eq!(actual, expected, "unexpected mode for {path_display}");
     }
 
-    #[test]
-    fn acquire_private_lock_until_honors_cancellation() {
-        let dir = TempDir::new().expect("tempdir");
-        let untouched = dir.path().join("pre-cancelled.lock");
-
-        let err = acquire_private_lock_until(&untouched, Duration::from_secs(5), || true)
-            .expect_err("pre-cancelled acquisition must fail");
-
-        assert_eq!(err.kind(), ErrorKind::Interrupted);
-        assert!(
-            !untouched.exists(),
-            "pre-cancelled lock must not create the lock file"
-        );
-
-        let lock_path = dir.path().join("contended.lock");
-        let _held = acquire_private_lock(&lock_path, Duration::from_millis(50))
-            .expect("initial lock acquisition");
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancel_trigger = Arc::clone(&cancelled);
-        let trigger_thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            cancel_trigger.store(true, Ordering::Release);
-        });
-
-        let start = Instant::now();
-        let err = acquire_private_lock_until(&lock_path, Duration::from_secs(5), || {
-            cancelled.load(Ordering::Acquire)
-        })
-        .expect_err("cancelled lock wait must fail");
-        let elapsed = start.elapsed();
-
-        trigger_thread.join().expect("join trigger thread");
-        assert_eq!(err.kind(), ErrorKind::Interrupted);
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "cancellation should exit well before timeout, elapsed: {elapsed:?}"
-        );
+    fn mkfifo(path: &Path) {
+        let status = Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
     }
 }

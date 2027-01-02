@@ -13,6 +13,7 @@ workspace = true
 [features]
 default = ["tokio"]
 schemars = ["dep:schemars"]
+test-support = ["tokio"]
 tokio = ["dep:tokio", "dep:tokio-util"]
 
 [dependencies]

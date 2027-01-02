@@ -6,7 +6,7 @@ use std::fmt::{self, Write as _};
 
 use serde::de::DeserializeOwned;
 
-/// Error returned by [`parse_llm_json`] and [`parse_llm_json_with_options`].
+/// Error returned by [`parse_llm_json`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmJsonError {
     /// Input contained only whitespace or a UTF-8 BOM.
@@ -34,7 +34,7 @@ impl fmt::Display for LlmJsonError {
 
 impl std::error::Error for LlmJsonError {}
 
-/// Options controlling [`parse_llm_json_with_options`].
+/// Options controlling [`parse_llm_json`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LlmJsonOptions {
     /// When `true` (for example when a completion ended with `stop_reason = "max_tokens"`),
@@ -56,13 +56,8 @@ impl LlmJsonOptions {
 }
 
 /// Parses a JSON value `T` from an LLM response wrapped in thinking tags, Markdown fences, or
-/// surrounding prose.
-pub fn parse_llm_json<T: DeserializeOwned>(raw: &str) -> Result<T, LlmJsonError> {
-    parse_llm_json_with_options(raw, LlmJsonOptions::default())
-}
-
-/// Parses a JSON value `T` from an LLM response with configurable truncation handling.
-pub fn parse_llm_json_with_options<T: DeserializeOwned>(
+/// surrounding prose, with configurable truncation handling.
+pub fn parse_llm_json<T: DeserializeOwned>(
     raw: &str,
     options: LlmJsonOptions,
 ) -> Result<T, LlmJsonError> {
@@ -99,28 +94,20 @@ pub fn parse_llm_json_with_options<T: DeserializeOwned>(
     })
 }
 
-/// Result of stripping `<thinking>` and `<think>` blocks from a model response.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StrippedThinking<'a> {
-    /// Text remaining after removing thinking blocks.
-    pub text: Cow<'a, str>,
-    /// Whether at least one thinking block was removed.
-    pub stripped: bool,
-    /// Whether every removed thinking block appeared before any non-whitespace output.
-    pub only_leading: bool,
-    /// Whether a thinking open tag lacked a matching closing tag.
-    pub had_unclosed: bool,
+struct StrippedThinking<'a> {
+    text: Cow<'a, str>,
+    stripped: bool,
+    only_leading: bool,
+    had_unclosed: bool,
 }
 
-/// Strips a leading UTF-8 BOM and trims surrounding whitespace.
 #[must_use]
-pub fn strip_bom_and_trim(raw: &str) -> &str {
+fn strip_bom_and_trim(raw: &str) -> &str {
     raw.trim().trim_start_matches('\u{feff}').trim()
 }
 
-/// Attempts to deserialize `slice` as `T`, falling back to normalizing unescaped control
-/// characters inside strings and trailing commas before `}` or `]`.
-pub fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
+fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
     let trimmed = slice.trim();
     if trimmed.is_empty() {
         return None;
@@ -132,9 +119,8 @@ pub fn try_parse_candidate<T: DeserializeOwned>(slice: &str) -> Option<T> {
     serde_json::from_str::<T>(&normalized).ok()
 }
 
-/// Removes `<thinking>...</thinking>` and `<think>...</think>` blocks outside JSON strings.
 #[must_use]
-pub fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
+fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
     let bytes = input.as_bytes();
     let mut out: Option<String> = None;
     let mut copy_from = 0usize;
@@ -206,8 +192,7 @@ pub fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
     }
 }
 
-/// Extracts the last valid `T` JSON object from Markdown code fences or inline top-level objects.
-pub fn try_extract_payload<T: DeserializeOwned>(cleaned: &str) -> Option<T> {
+fn try_extract_payload<T: DeserializeOwned>(cleaned: &str) -> Option<T> {
     let fenced =
         extract_fenced_blocks(cleaned)
             .into_iter()
@@ -275,7 +260,8 @@ fn normalize_json_candidate(input: &str) -> Option<String> {
                     changed = true;
                 }
                 c if c < '\x20' => {
-                    _ = write!(out, "\\u{:04x}", u32::from(c));
+                    let code = u32::from(c);
+                    _ = write!(out, "\\u{code:04x}");
                     changed = true;
                 }
                 _ => out.push(ch),
@@ -441,8 +427,8 @@ mod tests {
     use serde::Deserialize;
 
     use super::{
-        LlmJsonError, LlmJsonOptions, parse_llm_json, parse_llm_json_with_options,
-        strip_bom_and_trim, strip_thinking_blocks, try_extract_payload, try_parse_candidate,
+        LlmJsonError, LlmJsonOptions, parse_llm_json, strip_bom_and_trim, strip_thinking_blocks,
+        try_extract_payload, try_parse_candidate,
     };
 
     #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -455,16 +441,17 @@ mod tests {
 
     #[test]
     fn parse_llm_json_handles_errors_and_strict_truncation_options() {
+        let default_opts = LlmJsonOptions::default();
         assert_eq!(
-            parse_llm_json::<Sample>("  \u{feff}  "),
+            parse_llm_json::<Sample>("  \u{feff}  ", default_opts),
             Err(LlmJsonError::Empty)
         );
         assert_eq!(
-            parse_llm_json::<Sample>("<think>only reasoning</think>"),
+            parse_llm_json::<Sample>("<think>only reasoning</think>", default_opts),
             Err(LlmJsonError::ThinkingOnly)
         );
         assert_eq!(
-            parse_llm_json::<Sample>("Prose without JSON <think>hidden</think>"),
+            parse_llm_json::<Sample>("Prose without JSON <think>hidden</think>", default_opts),
             Err(LlmJsonError::NoValidJson {
                 cleaned: "Prose without JSON".to_owned(),
             })
@@ -473,12 +460,11 @@ mod tests {
         let strict = LlmJsonOptions {
             strict_truncation: true,
         };
-        let plain =
-            parse_llm_json_with_options::<Sample>(r#"{"ok": true, "note": "plain"}"#, strict)
-                .expect("direct JSON without thinking passes strict truncation");
+        let plain = parse_llm_json::<Sample>(r#"{"ok": true, "note": "plain"}"#, strict)
+            .expect("direct JSON without thinking passes strict truncation");
         assert_eq!(plain.note.as_deref(), Some("plain"));
 
-        let direct = parse_llm_json_with_options::<Sample>(
+        let direct = parse_llm_json::<Sample>(
             r#"<think>checked</think>{"ok": true, "note": "direct"}"#,
             strict,
         )
@@ -490,20 +476,17 @@ mod tests {
             {"ok": true, "note": "fenced"}
             ```
         "#};
-        assert!(parse_llm_json::<Sample>(fenced).is_ok());
+        assert!(parse_llm_json::<Sample>(fenced, default_opts).is_ok());
         assert!(matches!(
-            parse_llm_json_with_options::<Sample>(fenced, strict),
+            parse_llm_json::<Sample>(fenced, strict),
             Err(LlmJsonError::NoValidJson { .. })
         ));
         assert!(matches!(
-            parse_llm_json_with_options::<Sample>(
-                r#"{"ok": true} <think>afterthought</think>"#,
-                strict
-            ),
+            parse_llm_json::<Sample>(r#"{"ok": true} <think>afterthought</think>"#, strict),
             Err(LlmJsonError::NoValidJson { .. })
         ));
         assert!(matches!(
-            parse_llm_json_with_options::<Sample>(r#"{"ok": true} <think>cut off"#, strict),
+            parse_llm_json::<Sample>(r#"{"ok": true} <think>cut off"#, strict),
             Err(LlmJsonError::NoValidJson { .. })
         ));
     }
@@ -618,15 +601,6 @@ mod tests {
         );
     }
 
-    fn assert_extracted_cases(cases: &[(&str, &str, bool, Option<&str>)]) {
-        for &(label, input, expected_ok, expected_note) in cases {
-            let extracted: Sample = try_extract_payload(input)
-                .unwrap_or_else(|| panic!("case `{label}` should extract payload"));
-            assert_eq!(extracted.ok, expected_ok, "case `{label}`");
-            assert_eq!(extracted.note.as_deref(), expected_note, "case `{label}`");
-        }
-    }
-
     #[test]
     fn extracts_fenced_tilde_and_unclosed_payloads() {
         assert_extracted_cases(&[
@@ -735,5 +709,14 @@ mod tests {
                 Some("after-stray"),
             ),
         ]);
+    }
+
+    fn assert_extracted_cases(cases: &[(&str, &str, bool, Option<&str>)]) {
+        for &(label, input, expected_ok, expected_note) in cases {
+            let extracted: Sample = try_extract_payload(input)
+                .unwrap_or_else(|| panic!("case `{label}` should extract payload"));
+            assert_eq!(extracted.ok, expected_ok, "case `{label}`");
+            assert_eq!(extracted.note.as_deref(), expected_note, "case `{label}`");
+        }
     }
 }

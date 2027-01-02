@@ -11,7 +11,7 @@ use super::{
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT,
     HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_COMMANDS, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
     HOST_METHOD_NOTICE, HOST_METHOD_SELECT, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
-    HookInput, HookSpecificOutput, HostAskPermissionParams, HostCompleteParams,
+    HookInput, HookSpecificOutput, HostAskPermissionParams, HostCapabilities, HostCompleteParams,
     HostEnqueuePromptParams, HostInvokeToolParams, HostListCommandsParams, HostListPeersParams,
     HostLogLevel, HostLogParams, HostNoticeParams, HostRequest, HostSelectItem, HostSelectParams,
     HostSelectResult, HostSendMessageParams, HostStandingStateParams, InitializeParams,
@@ -199,6 +199,46 @@ fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
 }
 
 #[test]
+fn host_capabilities_v1_default_stays_in_sync_with_host_request_parse() {
+    let advertised = HostCapabilities::v1_default().host_callbacks;
+    let unique: std::collections::BTreeSet<&str> = advertised.iter().map(String::as_str).collect();
+    assert_eq!(
+        unique.len(),
+        advertised.len(),
+        "HostCapabilities::v1_default().host_callbacks must not contain duplicates"
+    );
+
+    let known_methods = [
+        HOST_METHOD_ASK_PERMISSION,
+        HOST_METHOD_COMPLETE,
+        HOST_METHOD_EMIT_HINT,
+        HOST_METHOD_ENQUEUE_PROMPT,
+        HOST_METHOD_INVOKE_TOOL,
+        HOST_METHOD_LIST_COMMANDS,
+        HOST_METHOD_LIST_PEERS,
+        HOST_METHOD_LOG,
+        HOST_METHOD_NOTICE,
+        HOST_METHOD_SELECT,
+        HOST_METHOD_SEND_MESSAGE,
+        HOST_METHOD_STANDING_STATE,
+    ];
+    let expected: std::collections::BTreeSet<&str> = known_methods.into_iter().collect();
+    assert_eq!(
+        unique, expected,
+        "HostCapabilities::v1_default().host_callbacks drifted from HOST_METHOD_* constants"
+    );
+
+    for method in &advertised {
+        let err = HostRequest::parse(method, json!(123))
+            .expect_err("every advertised host callback must be recognized by HostRequest::parse");
+        assert_eq!(
+            err.code, INVALID_PARAMS,
+            "advertised callback `{method}` should fail param parsing rather than return Ok(None)"
+        );
+    }
+}
+
+#[test]
 fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
     #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
     struct CustomConfig {
@@ -329,8 +369,9 @@ fn reasoning_effort_display_and_from_str_round_trip() {
             ReasoningEffort::from_str(&label).expect("parse effort"),
             effort
         );
+        let upper = label.to_ascii_uppercase();
         assert_eq!(
-            ReasoningEffort::from_str(&format!("  {}  ", label.to_ascii_uppercase()))
+            ReasoningEffort::from_str(&format!("  {upper}  "))
                 .expect("parse padded uppercase effort"),
             effort
         );
@@ -384,9 +425,9 @@ fn session_mode_defaults_cycling_and_from_str() {
     for &mode in SessionMode::ALL {
         let label = mode.to_string();
         assert_eq!(SessionMode::from_str(&label).expect("parse mode"), mode);
+        let upper = label.to_ascii_uppercase();
         assert_eq!(
-            SessionMode::from_str(&format!("  {}  ", label.to_ascii_uppercase()))
-                .expect("parse padded uppercase mode"),
+            SessionMode::from_str(&format!("  {upper}  ")).expect("parse padded uppercase mode"),
             mode
         );
     }

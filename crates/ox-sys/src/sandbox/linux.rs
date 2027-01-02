@@ -224,7 +224,8 @@ fn probe_bwrap() -> Result<(), String> {
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             if stderr.is_empty() {
-                Err(format!("probe exited with {}", output.status))
+                let status = output.status;
+                Err(format!("probe exited with {status}"))
             } else {
                 Err(stderr)
             }

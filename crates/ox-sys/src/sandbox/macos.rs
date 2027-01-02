@@ -75,7 +75,8 @@ pub(super) fn probe_backend() -> SandboxProbe {
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             let reason = if stderr.is_empty() {
-                format!("{SANDBOX_EXEC_PATH} probe exited with {}", output.status)
+                let status = output.status;
+                format!("{SANDBOX_EXEC_PATH} probe exited with {status}")
             } else {
                 format!("{SANDBOX_EXEC_PATH} probe failed: {stderr}")
             };

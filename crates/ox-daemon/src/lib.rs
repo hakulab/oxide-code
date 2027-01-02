@@ -36,7 +36,7 @@ pub use protocol::{
     SessionInjectContextResult, SessionInvokePluginCommandParams, SessionInvokePluginCommandResult,
     SessionPromptTokenBreakdown, SessionRewindParams, SessionRewindResult,
     decode_acp_content_block, decode_acp_content_blocks, encode_base64_attachment_block,
-    encode_prompt_block, encode_prompt_blocks,
+    encode_prompt_blocks,
 };
 #[cfg(feature = "server")]
 pub use server::{BoundDaemonServer, DaemonServer, DaemonServerConfig};

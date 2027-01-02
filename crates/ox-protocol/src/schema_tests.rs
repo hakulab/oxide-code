@@ -44,19 +44,17 @@ fn wire_schema_matches_golden() {
     let current = current_v1_wire_schema();
     let update = std::env::var_os("UPDATE_WIRE_SCHEMA").is_some();
 
+    let golden_display = golden_path.display();
     if !golden_path.exists() {
         assert!(
             update,
-            "missing golden wire schema at {}. Re-run with UPDATE_WIRE_SCHEMA=1 to generate it.",
-            golden_path.display()
+            "missing golden wire schema at {golden_display}. Re-run with UPDATE_WIRE_SCHEMA=1 to generate it."
         );
         if let Some(parent) = golden_path.parent() {
             std::fs::create_dir_all(parent).expect("create schemas/v1 directory");
         }
-        let formatted = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&current).expect("format schema")
-        );
+        let serialized = serde_json::to_string_pretty(&current).expect("format schema");
+        let formatted = format!("{serialized}\n");
         std::fs::write(&golden_path, formatted).expect("write golden schema");
         return;
     }
@@ -66,16 +64,13 @@ fn wire_schema_matches_golden() {
 
     if current != golden {
         if update {
-            let formatted = format!(
-                "{}\n",
-                serde_json::to_string_pretty(&current).expect("format updated schema")
-            );
+            let serialized = serde_json::to_string_pretty(&current).expect("format updated schema");
+            let formatted = format!("{serialized}\n");
             std::fs::write(&golden_path, formatted).expect("update golden schema");
             return;
         }
         panic!(
-            "v1 wire schema drifted from {}. Re-run with UPDATE_WIRE_SCHEMA=1 to refresh the golden file if intentional.",
-            golden_path.display()
+            "v1 wire schema drifted from {golden_display}. Re-run with UPDATE_WIRE_SCHEMA=1 to refresh the golden file if intentional."
         );
     }
 }
@@ -377,9 +372,9 @@ fn assert_tolerates_unknown<T: DeserializeOwned>(name: &str, mut value: Value) {
         json!({ "nested": [1, "two", true] }),
     );
     let result = serde_json::from_value::<T>(value);
+    let err = result.err();
     assert!(
-        result.is_ok(),
-        "DTO `{name}` rejected unknown field: {:?}",
-        result.err()
+        err.is_none(),
+        "DTO `{name}` rejected unknown field: {err:?}"
     );
 }

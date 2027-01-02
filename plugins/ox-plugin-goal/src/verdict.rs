@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use anyhow::{Result, bail};
 use indoc::{formatdoc, indoc};
 use ox_protocol::budget::truncate_chars_with_marker;
-use ox_protocol::llm_json::{LlmJsonError, LlmJsonOptions, parse_llm_json_with_options};
+use ox_protocol::llm_json::{LlmJsonError, LlmJsonOptions, parse_llm_json};
 use ox_protocol::plugin::{WireContentBlock, WireMessage, WireRole};
 use ox_protocol::prompt::neutralize_delimiter_tags;
 use serde::de::{Deserializer, Error as _};
@@ -145,10 +145,7 @@ where
 /// When `stop_reason` is `"max_tokens"` (trimmed, case-insensitive), enables strict truncation
 /// mode so truncated prose or decoy JSON fragments are rejected.
 pub fn parse_verdict(raw: &str, stop_reason: Option<&str>) -> Result<GoalVerdict> {
-    match parse_llm_json_with_options::<GoalVerdict>(
-        raw,
-        LlmJsonOptions::for_stop_reason(stop_reason),
-    ) {
+    match parse_llm_json::<GoalVerdict>(raw, LlmJsonOptions::for_stop_reason(stop_reason)) {
         Ok(verdict) => Ok(normalize_verdict(verdict)),
         Err(LlmJsonError::Empty) => bail!("verifier returned an empty response"),
         Err(LlmJsonError::ThinkingOnly) => {

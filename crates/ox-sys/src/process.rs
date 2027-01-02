@@ -161,10 +161,10 @@ pub async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
         {
             return pid;
         }
+        let path_display = path.display();
         assert!(
             tokio::time::Instant::now() < deadline,
-            "timed out waiting for pid file {}",
-            path.display()
+            "timed out waiting for pid file {path_display}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -558,7 +558,6 @@ mod tests {
 
     #[test]
     fn graceful_terminate_blocking_handles_already_exited_sigterm_and_escalation() {
-        // 1. Already exited is a fast no-op that never calls `force_kill`.
         let mut force_called = false;
         let started = Instant::now();
         graceful_terminate_blocking(
@@ -571,7 +570,6 @@ mod tests {
         assert!(!force_called);
         assert!(started.elapsed() < Duration::from_millis(200));
 
-        // 2. Normal child exits on `SIGTERM` without escalating to `force_kill`.
         let mut normal = std::process::Command::new("sleep")
             .arg("30")
             .stdin(Stdio::null())
@@ -597,7 +595,6 @@ mod tests {
             "normal sleep should exit on SIGTERM without force_kill"
         );
 
-        // 3. Process trapping `SIGTERM` escalates to `force_kill` after the grace window.
         let mut trapped = std::process::Command::new("sh")
             .args(["-c", r"trap '' TERM; printf 'ready\n'; exec sleep 30"])
             .stdin(Stdio::null())
@@ -965,11 +962,11 @@ mod tests {
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
 
         let started = Instant::now();
-        open_with_program("sleep", OsStr::new("0.5"), Duration::from_millis(10))
+        open_with_program("sleep", OsStr::new("2"), Duration::from_millis(50))
             .await
             .expect("slow launcher should detach cleanly on timeout");
         assert!(
-            started.elapsed() < Duration::from_millis(250),
+            started.elapsed() < Duration::from_secs(1),
             "timeout detach should return promptly without waiting for child exit"
         );
     }
