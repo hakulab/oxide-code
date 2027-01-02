@@ -1097,3 +1097,31 @@ impl SessionFactory for StaticSessionFactory {
         Ok(AcpSession::new(agent))
     }
 }
+
+#[tokio::test]
+async fn headless_workspace_callback_returns_unsupported_for_host_select_and_empty_command_catalog()
+{
+    let dir = TempDir::new().expect("create temp dir");
+    let cb = test_callback(dir.path());
+
+    let select_reply = cb
+        .handle_request(
+            ox_core::plugin::HOST_METHOD_SELECT,
+            json!({
+                "title": "Pick",
+                "items": [{ "id": "a", "label": "Alpha" }]
+            }),
+        )
+        .await
+        .expect("headless host/select should reply cleanly");
+    assert_eq!(
+        select_reply,
+        json!({ "cancelled": true, "unsupported": true })
+    );
+
+    let list_reply = cb
+        .handle_request(ox_core::plugin::HOST_METHOD_LIST_COMMANDS, json!({}))
+        .await
+        .expect("headless host/list_commands should reply cleanly");
+    assert_eq!(list_reply, json!({ "commands": [] }));
+}

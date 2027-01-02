@@ -38,6 +38,12 @@ pub const HOST_METHOD_NOTICE: &str = "host/notice";
 /// Standardized host callback request for enqueuing a prompt into a live session.
 pub const HOST_METHOD_ENQUEUE_PROMPT: &str = "host/enqueue_prompt";
 
+/// Standardized host callback request for presenting an interactive single-choice picker.
+pub const HOST_METHOD_SELECT: &str = "host/select";
+
+/// Standardized host callback request for querying the live command and keymap action catalog.
+pub const HOST_METHOD_LIST_COMMANDS: &str = "host/list_commands";
+
 /// Log severity for standardized `host/log` callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -340,6 +346,145 @@ pub struct HostEnqueuePromptResult {
     pub delivery: EnqueueDelivery,
 }
 
+/// Selectable entry displayed by the host for a `host/select` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostSelectItem {
+    /// Opaque item identifier echoed back in [`HostSelectResult::selected_id`].
+    pub id: String,
+    /// Primary display label shown in the picker list.
+    pub label: String,
+    /// Optional secondary description shown beside [`Self::label`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional keybinding or shortcut hint shown beside the entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+    /// Optional logical group label (for example `"Commands"` or `"Actions"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// Parameters for the standardized `host/select` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostSelectParams {
+    /// Heading displayed on the inline picker overlay.
+    pub title: String,
+    /// Optional filter input placeholder shown when the query is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// Selectable entries presented to the user.
+    #[serde(default)]
+    pub items: Vec<HostSelectItem>,
+    /// Whether submitting free-text input is allowed when no item is selected (defaults to
+    /// `false`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_custom: bool,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Result returned by the host for a `host/select` callback request.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostSelectResult {
+    /// Identifier of the selected [`HostSelectItem`], if the user chose an entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_id: Option<String>,
+    /// Free-text value submitted when [`HostSelectParams::allow_custom`] was `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_value: Option<String>,
+    /// Whether the picker was dismissed or could not be shown.
+    #[serde(default)]
+    pub cancelled: bool,
+    /// Whether the host does not support interactive selection overlays (for example headless or
+    /// ACP hosts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
+}
+
+impl HostSelectResult {
+    /// Returns a result indicating the user dismissed the picker without selecting an item.
+    #[must_use]
+    pub const fn cancelled() -> Self {
+        Self {
+            selected_id: None,
+            custom_value: None,
+            cancelled: true,
+            unsupported: false,
+        }
+    }
+
+    /// Returns a result indicating the host does not support interactive pickers.
+    #[must_use]
+    pub const fn unsupported() -> Self {
+        Self {
+            selected_id: None,
+            custom_value: None,
+            cancelled: true,
+            unsupported: true,
+        }
+    }
+}
+
+/// Parameters for the standardized `host/list_commands` callback request.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostListCommandsParams {
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Live slash command entry returned by `host/list_commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostCommandInfo {
+    /// Canonical command name without the leading prefix (for example `"compact"` or
+    /// `"ox-stats:stats"`).
+    pub name: String,
+    /// Short human-readable description.
+    pub description: String,
+    /// Optional usage string describing expected arguments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+    /// Whether the command requires arguments when invoked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_args: bool,
+    /// Command origin (`"built_in"`, `"plugin:<name>"`, or `"skill"`).
+    pub source: String,
+    /// Alternative command aliases without the leading prefix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+}
+
+/// Live keymap action entry returned by `host/list_commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostActionInfo {
+    /// Canonical action identifier (for example `"toggle-expand"`).
+    pub id: String,
+    /// Short human-readable description.
+    pub description: String,
+    /// Formatted keybinding shortcut(s), if bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+}
+
+/// Result returned by the host for a `host/list_commands` callback request.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostListCommandsResult {
+    /// Live slash commands registered in the host.
+    #[serde(default)]
+    pub commands: Vec<HostCommandInfo>,
+    /// Live keymap actions available in interactive hosts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<HostActionInfo>,
+}
+
 /// Parsed standardized plugin-to-host callback request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostRequest {
@@ -363,6 +508,10 @@ pub enum HostRequest {
     Notice(HostNoticeParams),
     /// Session prompt enqueue (`host/enqueue_prompt`).
     EnqueuePrompt(HostEnqueuePromptParams),
+    /// Interactive single-choice picker (`host/select`).
+    Select(HostSelectParams),
+    /// Live command and keymap action catalog discovery (`host/list_commands`).
+    ListCommands(HostListCommandsParams),
 }
 
 impl HostRequest {
@@ -390,6 +539,10 @@ impl HostRequest {
             HOST_METHOD_ENQUEUE_PROMPT => {
                 Ok(Some(Self::EnqueuePrompt(parse_params(method, params)?)))
             }
+            HOST_METHOD_SELECT => Ok(Some(Self::Select(parse_params(method, params)?))),
+            HOST_METHOD_LIST_COMMANDS => Ok(Some(Self::ListCommands(parse_optional_params(
+                method, params,
+            )?))),
             _ => Ok(None),
         }
     }

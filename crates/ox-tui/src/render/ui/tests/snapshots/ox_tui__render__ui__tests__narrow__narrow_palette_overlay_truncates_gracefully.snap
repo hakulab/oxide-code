@@ -1,5 +1,6 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/narrow.rs
+assertion_line: 239
 expression: "render_width_matrix(&app, &NARROW_OVERLAY_WIDTHS, 20)"
 ---
 === width 20 ===
@@ -40,7 +41,7 @@ begin (/help for commands).
 │    /compact       Compact conversat… │
 │    /concurrency   Show or set max p… │
 │                                      │
-╰ ↑/↓ select · Enter run · Esc… ↓ 1/78 ╯
+╰ ↑/↓ select · Enter confirm ·… ↓ 1/78 ╯
 
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
@@ -57,12 +58,12 @@ Type a prompt below and press Enter to begin (/help for commands).
 │ ──────────────────────────────────────────────────────────────────────────── │
 │ ›  /archive       Archive the current session and start a new session        │
 │    /btw           Ask an ephemeral read-only side question without changing… │
-│    /clear         Clear the transcript and start a new session               │
-│    /clear-screen  Hide earlier turns while keeping history                   │
-│    /compact       Compact conversation history ([focus])                     │
-│    /concurrency   Show or set max parallel tool calls                        │
+│    /clear         Clear the transcript and start a new session  [Commands]   │
+│    /clear-screen  Hide earlier turns while keeping history  [Commands]       │
+│    /compact       Compact conversation history ([focus])  [Commands]         │
+│    /concurrency   Show or set max parallel tool calls  [Commands]            │
 │                                                                              │
-╰ ↑/↓ select · Enter run · Esc cancel ───────────────────────────────── ↓ 1/78 ╯
+╰ ↑/↓ select · Enter confirm · Esc cancel ───────────────────────────── ↓ 1/78 ╯
 
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

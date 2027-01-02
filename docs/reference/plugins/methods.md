@@ -212,7 +212,7 @@ Response:
     "content": "## Weekly Usage\n...",
     // Optional
     "description": "Weekly usage summary", // omitted when unset
-    "mode": "markdown", // "markdown" (default), "system", or "prompt"
+    "mode": "markdown", // "markdown" (default), "system", "prompt", "command", "action", or "none"
     "manifest": { /* full updated PluginManifest when services or tools changed */ },
     "context_tags": ["skill:review"] // omitted when empty
   }
@@ -224,6 +224,9 @@ Response:
 - `"markdown"` (default): Presents Markdown output in the host (a scrollable inline info overlay without modifying the transcript in the interactive TUI, or Markdown output in headless hosts).
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
+- `"command"`: Dispatches `content` as a slash command in interactive hosts (must start with `/`, capped at a recursion depth of `1` to prevent infinite loops).
+- `"action"`: Executes an allowlisted host keymap action by canonical identifier (for example `"toggle-expand"`).
+- `"none"`: Completes silently without modifying the transcript or opening an overlay (useful when the user cancels a `host/select` picker).
 
 The result may also include an optional `view` object with an ANSI-rendered payload for interactive UI hosts. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views] for `view` schemas, shell controls, resize refresh, and safety caps.
 

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use ox_jsonrpc::{CANCEL_REQUEST_METHOD, InFlightRequests, LineReader, RpcError};
-use ox_protocol::plugin::{METHOD_TASK_DETACH, TaskDetachParams};
+use ox_protocol::plugin::{
+    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_SELECT, METHOD_TASK_DETACH, TaskDetachParams,
+};
 use ox_sys::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
@@ -17,12 +19,12 @@ use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
 };
 use tokio::process::Command;
-use tokio::sync::{Mutex as TokioMutex, mpsc, oneshot};
+use tokio::sync::{Mutex as TokioMutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{HostCallback, PluginConfig, PluginError};
-use crate::{cancelled_or_pending, sleep_or_pending};
+use crate::cancelled_or_pending;
 
 const MAX_CANCELLED_IDS: usize = 1024;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
@@ -109,6 +111,7 @@ pub(super) struct PluginTransport {
     stderr_task: TokioMutex<Option<AbortOnDrop>>,
     writer_tx: WriterTx,
     pending: Arc<StdMutex<PendingState>>,
+    interactive_pause_rx: watch::Receiver<usize>,
     reader_task: JoinHandle<()>,
     writer_task: JoinHandle<()>,
 }
@@ -222,6 +225,8 @@ impl PluginTransport {
         let (tx, rx) = mpsc::unbounded_channel();
         let writer_tx = Arc::new(StdMutex::new(Some(tx)));
         let pending = Arc::new(StdMutex::new(PendingState::new()));
+        let (interactive_pause_tx, interactive_pause_rx) = watch::channel(0usize);
+        let interactive_pause_tx = Arc::new(interactive_pause_tx);
 
         let writer_task = tokio::spawn(run_writer(Box::pin(writer), rx, Arc::clone(&pending)));
         let reader_task = tokio::spawn(run_reader(
@@ -229,6 +234,7 @@ impl PluginTransport {
             callback,
             Arc::clone(&writer_tx),
             Arc::clone(&pending),
+            interactive_pause_tx,
         ));
 
         Self {
@@ -238,6 +244,7 @@ impl PluginTransport {
             stderr_task: TokioMutex::new(stderr_task),
             writer_tx,
             pending,
+            interactive_pause_rx,
             reader_task,
             writer_task,
         }
@@ -307,7 +314,7 @@ impl PluginTransport {
         let mut rx = rx;
         let mut detach_sent = false;
         let detach_token = call.detach.map(|d| d.token);
-        let timeout = sleep_or_pending(call.timeout);
+        let timeout = wait_pausable_timeout(call.timeout, self.interactive_pause_rx.clone());
         tokio::pin!(timeout);
         let outcome = loop {
             tokio::select! {
@@ -505,6 +512,7 @@ async fn run_reader<R>(
     callback: Arc<dyn HostCallback>,
     writer_tx: WriterTx,
     pending: Arc<StdMutex<PendingState>>,
+    interactive_pause_tx: Arc<watch::Sender<usize>>,
 ) where
     R: AsyncRead + Unpin,
 {
@@ -545,6 +553,7 @@ async fn run_reader<R>(
                 &writer_tx,
                 &in_flight_callbacks,
                 &disconnect_token,
+                &interactive_pause_tx,
                 &req_method,
                 msg,
             )
@@ -562,11 +571,62 @@ async fn run_reader<R>(
     callback.handle_disconnect().await;
 }
 
+struct InteractivePauseGuard {
+    tx: Arc<watch::Sender<usize>>,
+}
+
+impl InteractivePauseGuard {
+    fn acquire(tx: &Arc<watch::Sender<usize>>) -> Self {
+        tx.send_modify(|count| *count += 1);
+        Self { tx: Arc::clone(tx) }
+    }
+}
+
+impl Drop for InteractivePauseGuard {
+    fn drop(&mut self) {
+        self.tx
+            .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+async fn wait_pausable_timeout(
+    timeout: Option<Duration>,
+    mut pause_rx: watch::Receiver<usize>,
+) -> Duration {
+    let Some(budget) = timeout else {
+        return std::future::pending().await;
+    };
+    let mut remaining = budget;
+    loop {
+        if *pause_rx.borrow_and_update() > 0 {
+            if pause_rx.changed().await.is_err() {
+                tokio::time::sleep(remaining).await;
+                return budget;
+            }
+            continue;
+        }
+
+        let started = tokio::time::Instant::now();
+        let sleep = tokio::time::sleep(remaining);
+        tokio::select! {
+            () = sleep => return budget,
+            changed = pause_rx.changed() => {
+                remaining = remaining.saturating_sub(started.elapsed());
+                if changed.is_err() {
+                    tokio::time::sleep(remaining).await;
+                    return budget;
+                }
+            }
+        }
+    }
+}
+
 async fn dispatch_host_message(
     callback: &Arc<dyn HostCallback>,
     writer_tx: &WriterTx,
     in_flight_callbacks: &InFlightRequests,
     disconnect_token: &CancellationToken,
+    interactive_pause_tx: &Arc<watch::Sender<usize>>,
     method: &str,
     mut msg: Value,
 ) {
@@ -582,12 +642,15 @@ async fn dispatch_host_message(
 
     let cancel = disconnect_token.child_token();
     let guard = in_flight_callbacks.track(&req_id, cancel.clone());
+    let pause_guard = matches!(method, HOST_METHOD_SELECT | HOST_METHOD_ASK_PERMISSION)
+        .then(|| InteractivePauseGuard::acquire(interactive_pause_tx));
 
     let callback = Arc::clone(callback);
     let writer_tx = Arc::clone(writer_tx);
     let method = method.to_owned();
     _ = tokio::spawn(async move {
         let _guard = guard;
+        let _pause_guard = pause_guard;
         let reply = match callback
             .handle_request_cancellable(&method, params, cancel)
             .await
@@ -789,7 +852,8 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use ox_jsonrpc::{Notification, REQUEST_CANCELLED, Request, Response};
+    use ox_jsonrpc::{LineReader, Notification, REQUEST_CANCELLED, Request, Response};
+    use ox_protocol::plugin::{HOST_METHOD_ASK_PERMISSION, HOST_METHOD_SELECT};
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{AsyncWriteExt as _, BufReader};
@@ -1479,5 +1543,179 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), cancelled.notified())
             .await
             .expect("dropping transport should cancel in-flight callback");
+    }
+
+    #[tokio::test]
+    async fn interactive_host_callback_pauses_and_resumes_request_timeout() {
+        struct InteractiveCallback {
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl HostCallback for InteractiveCallback {
+            async fn handle_request(
+                &self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<Value, RpcError> {
+                self.started.notify_one();
+                self.release.notified().await;
+                Ok(json!({ "selected_id": "cmd:compact", "cancelled": false }))
+            }
+        }
+
+        for method in [HOST_METHOD_SELECT, HOST_METHOD_ASK_PERMISSION] {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let callback = Arc::new(InteractiveCallback {
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            });
+
+            let (host_io, plugin_io) = tokio::io::duplex(4096);
+            let (host_read, host_write) = tokio::io::split(host_io);
+            let (plugin_read, mut plugin_write) = tokio::io::split(plugin_io);
+            let transport = PluginTransport::from_io(host_read, host_write, callback);
+
+            let req_task = tokio::spawn(async move {
+                let res = transport
+                    .send_request(RpcCall {
+                        id: 1,
+                        method: "command/invoke",
+                        params: json!({ "name": "palette" }),
+                        timeout: Some(Duration::from_millis(80)),
+                        cancel: None,
+                        detach: None,
+                    })
+                    .await;
+                (res, transport)
+            });
+
+            let mut plugin_reader = LineReader::new(plugin_read);
+            let incoming = plugin_reader
+                .read_line()
+                .await
+                .expect("read host request")
+                .expect("request line");
+            assert!(incoming.contains("command/invoke"));
+
+            ox_jsonrpc::write_message(
+                &mut plugin_write,
+                &Request::new("cb-1", method, json!({ "title": "Pick" })),
+            )
+            .await
+            .expect("write interactive callback");
+
+            started.notified().await;
+
+            // Sleep well past the 80ms RPC timeout while the interactive callback is awaiting input.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !req_task.is_finished(),
+                "timeout should remain paused while `{method}` awaits input"
+            );
+
+            // Release the interactive callback and verify the plugin receives its reply and can
+            // still complete the outer request within the remaining budget.
+            release.notify_one();
+            let cb_reply = plugin_reader
+                .read_line()
+                .await
+                .expect("read callback reply")
+                .expect("reply line");
+            assert!(cb_reply.contains("cb-1"));
+
+            ox_jsonrpc::write_message(
+                &mut plugin_write,
+                &Response::ok(
+                    json!(1),
+                    json!({ "content": "/compact", "mode": "command" }),
+                ),
+            )
+            .await
+            .expect("write outer response");
+
+            let (res, _transport) = req_task.await.expect("join request task");
+            assert_eq!(
+                res.expect("request should succeed after pause"),
+                json!({ "content": "/compact", "mode": "command" }),
+                "method `{method}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn interactive_host_callback_resumes_timeout_when_plugin_stalls_after_reply() {
+        struct InteractiveCallback {
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl HostCallback for InteractiveCallback {
+            async fn handle_request(
+                &self,
+                _method: &str,
+                _params: Value,
+            ) -> Result<Value, RpcError> {
+                self.started.notify_one();
+                self.release.notified().await;
+                Ok(json!({ "selected_id": "cmd:compact", "cancelled": false }))
+            }
+        }
+
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let callback = Arc::new(InteractiveCallback {
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        });
+
+        let (host_io, plugin_io) = tokio::io::duplex(4096);
+        let (host_read, host_write) = tokio::io::split(host_io);
+        let (plugin_read, mut plugin_write) = tokio::io::split(plugin_io);
+        let transport = PluginTransport::from_io(host_read, host_write, callback);
+
+        let req_task = tokio::spawn(async move {
+            let res = transport
+                .send_request(RpcCall {
+                    id: 1,
+                    method: "command/invoke",
+                    params: json!({ "name": "palette" }),
+                    timeout: Some(Duration::from_millis(60)),
+                    cancel: None,
+                    detach: None,
+                })
+                .await;
+            (res, transport)
+        });
+
+        let mut plugin_reader = LineReader::new(plugin_read);
+        _ = plugin_reader.read_line().await.expect("read request");
+
+        ox_jsonrpc::write_message(
+            &mut plugin_write,
+            &Request::new("cb-1", HOST_METHOD_SELECT, json!({ "title": "Pick" })),
+        )
+        .await
+        .expect("write interactive callback");
+
+        started.notified().await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(!req_task.is_finished());
+
+        release.notify_one();
+        _ = plugin_reader
+            .read_line()
+            .await
+            .expect("read callback reply");
+
+        // Do not send the outer response; the resumed timeout should fire.
+        let (res, _transport) = tokio::time::timeout(Duration::from_secs(2), req_task)
+            .await
+            .expect("request should time out once callback returns")
+            .expect("join request task");
+        assert!(matches!(res, Err(PluginError::Timeout(_))));
     }
 }

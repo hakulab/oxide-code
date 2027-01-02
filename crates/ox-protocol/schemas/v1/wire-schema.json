@@ -2413,6 +2413,27 @@
     "title": "HookUsage",
     "type": "object"
   },
+  "HostActionInfo": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Live keymap action entry returned by `host/list_commands`.",
+    "properties": {
+      "description": {
+        "description": "Short human-readable description.",
+        "type": "string"
+      },
+      "id": {
+        "description": "Canonical action identifier (for example `\"toggle-expand\"`).",
+        "type": "string"
+      },
+      "shortcut": {
+        "description": "Formatted keybinding shortcut(s), if bound.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["id", "description"],
+    "title": "HostActionInfo",
+    "type": "object"
+  },
   "HostAskPermissionParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the standardized `host/ask_permission` callback request.",
@@ -2493,6 +2514,42 @@
       }
     },
     "title": "HostCapabilities",
+    "type": "object"
+  },
+  "HostCommandInfo": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Live slash command entry returned by `host/list_commands`.",
+    "properties": {
+      "aliases": {
+        "description": "Alternative command aliases without the leading prefix.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": {
+        "description": "Short human-readable description.",
+        "type": "string"
+      },
+      "name": {
+        "description": "Canonical command name without the leading prefix (for example `\"compact\"` or\n`\"ox-stats:stats\"`).",
+        "type": "string"
+      },
+      "requires_args": {
+        "description": "Whether the command requires arguments when invoked.",
+        "type": "boolean"
+      },
+      "source": {
+        "description": "Command origin (`\"built_in\"`, `\"plugin:<name>\"`, or `\"skill\"`).",
+        "type": "string"
+      },
+      "usage": {
+        "description": "Optional usage string describing expected arguments.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["name", "description", "source"],
+    "title": "HostCommandInfo",
     "type": "object"
   },
   "HostCompleteParams": {
@@ -2725,6 +2782,96 @@
     "title": "HostInvokeToolResult",
     "type": "object"
   },
+  "HostListCommandsParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/list_commands` callback request.",
+    "properties": {
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "HostListCommandsParams",
+    "type": "object"
+  },
+  "HostListCommandsResult": {
+    "$defs": {
+      "HostActionInfo": {
+        "description": "Live keymap action entry returned by `host/list_commands`.",
+        "properties": {
+          "description": {
+            "description": "Short human-readable description.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Canonical action identifier (for example `\"toggle-expand\"`).",
+            "type": "string"
+          },
+          "shortcut": {
+            "description": "Formatted keybinding shortcut(s), if bound.",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["id", "description"],
+        "type": "object"
+      },
+      "HostCommandInfo": {
+        "description": "Live slash command entry returned by `host/list_commands`.",
+        "properties": {
+          "aliases": {
+            "description": "Alternative command aliases without the leading prefix.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "description": "Short human-readable description.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Canonical command name without the leading prefix (for example `\"compact\"` or\n`\"ox-stats:stats\"`).",
+            "type": "string"
+          },
+          "requires_args": {
+            "description": "Whether the command requires arguments when invoked.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "Command origin (`\"built_in\"`, `\"plugin:<name>\"`, or `\"skill\"`).",
+            "type": "string"
+          },
+          "usage": {
+            "description": "Optional usage string describing expected arguments.",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["name", "description", "source"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/list_commands` callback request.",
+    "properties": {
+      "actions": {
+        "description": "Live keymap actions available in interactive hosts.",
+        "items": {
+          "$ref": "#/$defs/HostActionInfo"
+        },
+        "type": "array"
+      },
+      "commands": {
+        "default": [],
+        "description": "Live slash commands registered in the host.",
+        "items": {
+          "$ref": "#/$defs/HostCommandInfo"
+        },
+        "type": "array"
+      }
+    },
+    "title": "HostListCommandsResult",
+    "type": "object"
+  },
   "HostListPeersParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the standardized `host/list_peers` callback request.",
@@ -2936,6 +3083,122 @@
     },
     "required": ["key"],
     "title": "HostNoticeParams",
+    "type": "object"
+  },
+  "HostSelectItem": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Selectable entry displayed by the host for a `host/select` callback request.",
+    "properties": {
+      "description": {
+        "description": "Optional secondary description shown beside [`Self::label`].",
+        "type": ["string", "null"]
+      },
+      "group": {
+        "description": "Optional logical group label (for example `\"Commands\"` or `\"Actions\"`).",
+        "type": ["string", "null"]
+      },
+      "id": {
+        "description": "Opaque item identifier echoed back in [`HostSelectResult::selected_id`].",
+        "type": "string"
+      },
+      "label": {
+        "description": "Primary display label shown in the picker list.",
+        "type": "string"
+      },
+      "shortcut": {
+        "description": "Optional keybinding or shortcut hint shown beside the entry.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["id", "label"],
+    "title": "HostSelectItem",
+    "type": "object"
+  },
+  "HostSelectParams": {
+    "$defs": {
+      "HostSelectItem": {
+        "description": "Selectable entry displayed by the host for a `host/select` callback request.",
+        "properties": {
+          "description": {
+            "description": "Optional secondary description shown beside [`Self::label`].",
+            "type": ["string", "null"]
+          },
+          "group": {
+            "description": "Optional logical group label (for example `\"Commands\"` or `\"Actions\"`).",
+            "type": ["string", "null"]
+          },
+          "id": {
+            "description": "Opaque item identifier echoed back in [`HostSelectResult::selected_id`].",
+            "type": "string"
+          },
+          "label": {
+            "description": "Primary display label shown in the picker list.",
+            "type": "string"
+          },
+          "shortcut": {
+            "description": "Optional keybinding or shortcut hint shown beside the entry.",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["id", "label"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/select` callback request.",
+    "properties": {
+      "allow_custom": {
+        "description": "Whether submitting free-text input is allowed when no item is selected (defaults to\n`false`).",
+        "type": "boolean"
+      },
+      "items": {
+        "default": [],
+        "description": "Selectable entries presented to the user.",
+        "items": {
+          "$ref": "#/$defs/HostSelectItem"
+        },
+        "type": "array"
+      },
+      "placeholder": {
+        "description": "Optional filter input placeholder shown when the query is empty.",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      },
+      "title": {
+        "description": "Heading displayed on the inline picker overlay.",
+        "type": "string"
+      }
+    },
+    "required": ["title"],
+    "title": "HostSelectParams",
+    "type": "object"
+  },
+  "HostSelectResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/select` callback request.",
+    "properties": {
+      "cancelled": {
+        "default": false,
+        "description": "Whether the picker was dismissed or could not be shown.",
+        "type": "boolean"
+      },
+      "custom_value": {
+        "description": "Free-text value submitted when [`HostSelectParams::allow_custom`] was `true`.",
+        "type": ["string", "null"]
+      },
+      "selected_id": {
+        "description": "Identifier of the selected [`HostSelectItem`], if the user chose an entry.",
+        "type": ["string", "null"]
+      },
+      "unsupported": {
+        "description": "Whether the host does not support interactive selection overlays (for example headless or\nACP hosts).",
+        "type": "boolean"
+      }
+    },
+    "title": "HostSelectResult",
     "type": "object"
   },
   "HostSendMessageParams": {
@@ -3762,6 +4025,21 @@
             "const": "prompt",
             "description": "Submit the output as a user prompt to the agent.",
             "type": "string"
+          },
+          {
+            "const": "command",
+            "description": "Dispatch `content` as a slash command (must start with `/`).",
+            "type": "string"
+          },
+          {
+            "const": "action",
+            "description": "Execute a host keymap action by canonical identifier (for example `\"toggle-expand\"`).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "No-op success without modifying the transcript or opening an overlay.",
+            "type": "string"
           }
         ]
       },
@@ -4137,6 +4415,21 @@
       {
         "const": "prompt",
         "description": "Submit the output as a user prompt to the agent.",
+        "type": "string"
+      },
+      {
+        "const": "command",
+        "description": "Dispatch `content` as a slash command (must start with `/`).",
+        "type": "string"
+      },
+      {
+        "const": "action",
+        "description": "Execute a host keymap action by canonical identifier (for example `\"toggle-expand\"`).",
+        "type": "string"
+      },
+      {
+        "const": "none",
+        "description": "No-op success without modifying the transcript or opening an overlay.",
         "type": "string"
       }
     ],

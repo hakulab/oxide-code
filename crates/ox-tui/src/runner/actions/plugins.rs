@@ -11,7 +11,10 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::turns::start_agent_turn;
-use crate::app::{AUTH_LOGIN_NOTICE_KEY, App, BUSY_COMMAND_NOTICE_KEY, PluginLoadKind};
+use crate::app::{
+    AUTH_LOGIN_NOTICE_KEY, App, AppAction, BUSY_COMMAND_NOTICE_KEY,
+    MAX_PLUGIN_COMMAND_RECURSION_DEPTH, PluginLoadKind,
+};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
@@ -30,6 +33,7 @@ pub(in crate::runner) struct PluginCommandInvocation {
     pub(in crate::runner) args: String,
     pub(in crate::runner) viewport: (u16, u16),
     pub(in crate::runner) resize_generation: Option<u64>,
+    pub(in crate::runner) recursion_depth: u8,
 }
 
 pub(super) fn handle_invoke_plugin_action<B: Backend, H: RunnerHost<B>>(
@@ -68,6 +72,7 @@ pub(in crate::runner) fn spawn_plugin_command<B: Backend, H: RunnerHost<B>>(
             args,
             viewport,
             resize_generation: None,
+            recursion_depth: 0,
         },
     );
 }
@@ -93,6 +98,7 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
         args,
         viewport,
         resize_generation,
+        recursion_depth,
     } = invocation;
     if host.is_daemon_mode() {
         let render = app.plugin_render_context(viewport);
@@ -113,6 +119,8 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
     let Some(client) = app.plugin_by_name(&plugin) else {
         if let Some(expected_generation) = resize_generation {
             app.clear_plugin_view_resize_request(&plugin, &command, expected_generation);
+        } else if command == "palette" {
+            app.open_palette();
         } else {
             app.push_system_message(format!("plugin `{plugin}` is not available"));
         }
@@ -147,6 +155,7 @@ fn spawn_plugin_command_inner<B: Backend, H: RunnerHost<B>>(
                 args,
                 viewport,
                 resize_generation,
+                recursion_depth,
                 parsed_view,
                 refreshed_prompt_sections,
                 result,
@@ -180,6 +189,7 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
     active_turn: &mut ActiveTurn,
     active_idle_compact: &mut ActiveBackgroundOp,
     host: &mut H,
+    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) -> bool {
     if let Some(expected_generation) = outcome.resize_generation {
         if outcome.result.is_ok()
@@ -221,55 +231,133 @@ pub(in crate::runner) async fn apply_plugin_command_outcome<B: Backend, H: Runne
                 );
                 return true;
             }
-            match output.mode {
-                PluginCommandOutputMode::Markdown => {
-                    let title = output
-                        .description
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map_or_else(
-                            || {
-                                format!(
-                                    "{}{}:{}",
-                                    app.command_prefix(),
-                                    outcome.plugin,
-                                    outcome.command
-                                )
+            apply_plugin_command_mode(
+                app,
+                PluginCommandModeContext {
+                    plugin: &outcome.plugin,
+                    command: &outcome.command,
+                    args: &outcome.args,
+                    viewport: outcome.viewport,
+                    recursion_depth: outcome.recursion_depth,
+                },
+                output,
+                active_turn,
+                active_idle_compact,
+                host,
+                background_tx,
+            )
+            .await;
+        }
+
+        Err(err) => {
+            if outcome.command == "palette" {
+                tracing::warn!(
+                    plugin = %outcome.plugin,
+                    error = %err,
+                    "palette plugin failed, falling back to built-in command palette"
+                );
+                app.open_palette();
+            } else {
+                app.push_system_message(format!(
+                    "plugin `{}` command `/{}` failed: {err}",
+                    outcome.plugin, outcome.command
+                ));
+            }
+        }
+    }
+    false
+}
+
+struct PluginCommandModeContext<'a> {
+    plugin: &'a str,
+    command: &'a str,
+    args: &'a str,
+    viewport: (u16, u16),
+    recursion_depth: u8,
+}
+
+async fn apply_plugin_command_mode<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    ctx: PluginCommandModeContext<'_>,
+    output: ox_core::plugin::PluginCommandOutput,
+    active_turn: &mut ActiveTurn,
+    active_idle_compact: &mut ActiveBackgroundOp,
+    host: &mut H,
+    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) {
+    match output.mode {
+        PluginCommandOutputMode::Markdown => {
+            let title = output
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(
+                    || format!("{}{}:{}", app.command_prefix(), ctx.plugin, ctx.command),
+                    str::to_owned,
+                );
+            app.open_overlay(Overlay::info(title, output.content, false));
+        }
+
+        PluginCommandOutputMode::System => app.push_system_message(output.content),
+
+        PluginCommandOutputMode::Prompt => {
+            apply_prompt_plugin_output(
+                app,
+                PromptPluginSubmission {
+                    command: ctx.command,
+                    args: ctx.args,
+                    content: output.content,
+                    context_tags: output.context_tags,
+                },
+                active_turn,
+                active_idle_compact,
+                host,
+            )
+            .await;
+        }
+
+        PluginCommandOutputMode::Command => {
+            if ctx.recursion_depth >= MAX_PLUGIN_COMMAND_RECURSION_DEPTH {
+                app.push_system_message("Plugin command recursion limit reached.");
+            } else {
+                match app.dispatch_plugin_output_command(&output.content) {
+                    Ok(Some(AppAction::InvokePluginCommand {
+                        plugin,
+                        command,
+                        args,
+                    })) => {
+                        spawn_plugin_command_inner(
+                            app,
+                            host,
+                            background_tx,
+                            PluginCommandInvocation {
+                                plugin,
+                                command,
+                                args,
+                                viewport: ctx.viewport,
+                                resize_generation: None,
+                                recursion_depth: ctx.recursion_depth.saturating_add(1),
                             },
-                            str::to_owned,
                         );
-                    app.open_overlay(Overlay::info(title, output.content, false));
-                }
-
-                PluginCommandOutputMode::System => app.push_system_message(output.content),
-
-                PluginCommandOutputMode::Prompt => {
-                    apply_prompt_plugin_output(
-                        app,
-                        PromptPluginSubmission {
-                            command: &outcome.command,
-                            args: &outcome.args,
-                            content: output.content,
-                            context_tags: output.context_tags,
-                        },
-                        active_turn,
-                        active_idle_compact,
-                        host,
-                    )
-                    .await;
+                    }
+                    Ok(Some(action)) => app.enqueue_pending_action(action),
+                    Ok(None) => {}
+                    Err(msg) => app.push_system_message(msg),
                 }
             }
         }
 
-        Err(err) => {
-            app.push_system_message(format!(
-                "plugin `{}` command `/{}` failed: {err}",
-                outcome.plugin, outcome.command
-            ));
+        PluginCommandOutputMode::Action => {
+            match app.dispatch_plugin_output_action(&output.content) {
+                Ok(Some(action)) => app.enqueue_pending_action(action),
+                Ok(None) => {}
+                Err(msg) => app.push_system_message(msg),
+            }
         }
+
+        PluginCommandOutputMode::None => {}
     }
-    false
 }
 
 struct PromptPluginSubmission<'a> {

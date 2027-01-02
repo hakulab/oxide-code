@@ -577,6 +577,7 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
             args: "week".into(),
             viewport: (120, 30),
             resize_generation: Some(7),
+            recursion_depth: 0,
         },
     );
 
@@ -597,6 +598,7 @@ async fn spawn_plugin_view_resize_refresh_forwards_generation_and_ignores_missin
             args: String::new(),
             viewport: (120, 30),
             resize_generation: Some(8),
+            recursion_depth: 0,
         },
     );
     assert_eq!(app.entries(), []);
@@ -644,6 +646,7 @@ fn spawn_plugin_command_and_resize_refresh_route_through_daemon_host() {
             args: "week".into(),
             viewport: (120, 32),
             resize_generation: Some(4),
+            recursion_depth: 0,
         },
     );
 
@@ -716,6 +719,7 @@ async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_err
         let mut active_turn = ActiveTurn::default();
         let mut handlers = TestHost::<TestBackend>::default();
 
+        let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
         apply_plugin_command_outcome(
             &mut app,
             PluginCommandOutcome {
@@ -724,6 +728,7 @@ async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_err
                 args: String::new(),
                 viewport: (104, 25),
                 resize_generation: None,
+                recursion_depth: 0,
                 parsed_view: None,
                 refreshed_prompt_sections: None,
                 result,
@@ -731,6 +736,7 @@ async fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_err
             &mut active_turn,
             &mut ActiveBackgroundOp::default(),
             &mut handlers,
+            &bg_tx,
         )
         .await;
 
@@ -785,6 +791,7 @@ async fn apply_plugin_command_outcome_uses_trimmed_markdown_description_as_title
         let mut active_turn = ActiveTurn::default();
         let mut host = TestHost::<TestBackend>::default();
 
+        let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
         apply_plugin_command_outcome(
             &mut app,
             PluginCommandOutcome {
@@ -793,6 +800,7 @@ async fn apply_plugin_command_outcome_uses_trimmed_markdown_description_as_title
                 args: "status".into(),
                 viewport: (104, 25),
                 resize_generation: None,
+                recursion_depth: 0,
                 parsed_view: None,
                 refreshed_prompt_sections: None,
                 result: Ok(PluginCommandOutput {
@@ -807,6 +815,7 @@ async fn apply_plugin_command_outcome_uses_trimmed_markdown_description_as_title
             &mut active_turn,
             &mut ActiveBackgroundOp::default(),
             &mut host,
+            &bg_tx,
         )
         .await;
 
@@ -837,6 +846,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
         ..TestHost::default()
     };
 
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
     apply_plugin_command_outcome(
         &mut app,
         PluginCommandOutcome {
@@ -845,6 +855,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
             args: "crates/ox-tui".into(),
             viewport: (104, 25),
             resize_generation: None,
+            recursion_depth: 0,
             parsed_view: None,
             refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
@@ -859,6 +870,7 @@ async fn apply_plugin_command_outcome_starts_prompt_turn() {
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut host,
+        &bg_tx,
     )
     .await;
     drop(host);
@@ -882,6 +894,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
         args: String::new(),
         viewport: (104, 25),
         resize_generation: None,
+        recursion_depth: 0,
         parsed_view: None,
         refreshed_prompt_sections: None,
         result: Ok(PluginCommandOutput {
@@ -893,6 +906,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
             context_tags: Vec::new(),
         }),
     };
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
     let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let make_host = || {
         let count = Arc::clone(&started);
@@ -915,6 +929,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut make_host(),
+        &bg_tx,
     )
     .await;
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -939,6 +954,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
         &mut idle_turn,
         &mut ActiveBackgroundOp::default(),
         &mut make_host(),
+        &bg_tx,
     )
     .await;
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -961,6 +977,7 @@ async fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loa
         &mut ro_turn,
         &mut ActiveBackgroundOp::default(),
         &mut make_host(),
+        &bg_tx,
     )
     .await;
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -992,6 +1009,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
         .expect("valid view")
     };
 
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
     apply_plugin_command_outcome(
         &mut app,
         PluginCommandOutcome {
@@ -1000,6 +1018,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
             args: "week".into(),
             viewport: (104, 25),
             resize_generation: None,
+            recursion_depth: 0,
             parsed_view: Some(make_view("week")),
             refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
@@ -1014,6 +1033,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut handlers,
+        &bg_tx,
     )
     .await;
 
@@ -1036,6 +1056,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
             args: "all".into(),
             viewport: (104, 25),
             resize_generation: None,
+            recursion_depth: 0,
             parsed_view: Some(make_view("all")),
             refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
@@ -1050,6 +1071,7 @@ async fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appe
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut handlers,
+        &bg_tx,
     )
     .await;
 
@@ -1069,6 +1091,7 @@ async fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_ta
     let mut active_turn = ActiveTurn::default();
     let mut handlers = TestHost::<TestBackend>::default();
 
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
     apply_plugin_command_outcome(
         &mut app,
         PluginCommandOutcome {
@@ -1077,6 +1100,7 @@ async fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_ta
             args: String::new(),
             viewport: (104, 25),
             resize_generation: None,
+            recursion_depth: 0,
             parsed_view: Some(crate::render::plugin_view_types::CachedPluginView::default()),
             refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
@@ -1091,6 +1115,7 @@ async fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_ta
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut handlers,
+        &bg_tx,
     )
     .await;
 
@@ -1128,6 +1153,7 @@ async fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifes
     };
     let manifest = ox_core::plugin::PluginManifest::new("ox-plugin-mcp", "0.2.0");
 
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
     apply_plugin_command_outcome(
         &mut app,
         PluginCommandOutcome {
@@ -1136,6 +1162,7 @@ async fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifes
             args: "reconnect remote".into(),
             viewport: (104, 25),
             resize_generation: None,
+            recursion_depth: 0,
             parsed_view: None,
             refreshed_prompt_sections: Some(vec![refreshed_section.clone()]),
             result: Ok(PluginCommandOutput {
@@ -1150,6 +1177,7 @@ async fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifes
         &mut active_turn,
         &mut ActiveBackgroundOp::default(),
         &mut host,
+        &bg_tx,
     )
     .await;
 
@@ -1276,6 +1304,7 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
             args: "week".into(),
             viewport,
             resize_generation: Some(generation),
+            recursion_depth: 0,
             parsed_view: Some(make_view(filter)),
             refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {
@@ -1288,6 +1317,7 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
             }),
         };
 
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
     assert!(
         !apply_plugin_command_outcome(
             &mut app,
@@ -1295,15 +1325,13 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
             &mut active_turn,
             &mut ActiveBackgroundOp::default(),
             &mut host,
+            &bg_tx,
         )
         .await
     );
     assert!(matches!(
         app.fullscreen(),
-        Some(FullscreenMode::PluginView(state))
-            if state.view.active_filter.as_deref() == Some("initial")
-                && state.rendered_viewport == (104, 25)
-                && state.requested_viewport == Some((120, 30))
+        Some(FullscreenMode::PluginView(s)) if s.view.active_filter.as_deref() == Some("initial") && s.rendered_viewport == (104, 25) && s.requested_viewport == Some((120, 30))
     ));
 
     assert!(
@@ -1313,15 +1341,13 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
             &mut active_turn,
             &mut ActiveBackgroundOp::default(),
             &mut host,
+            &bg_tx,
         )
         .await
     );
     assert!(matches!(
         app.fullscreen(),
-        Some(FullscreenMode::PluginView(state))
-            if state.view.active_filter.as_deref() == Some("resized")
-                && state.rendered_viewport == (120, 30)
-                && state.requested_viewport.is_none()
+        Some(FullscreenMode::PluginView(s)) if s.view.active_filter.as_deref() == Some("resized") && s.rendered_viewport == (120, 30) && s.requested_viewport.is_none()
     ));
 
     let (plugin, command, args, missing_gen) = app
@@ -1338,6 +1364,7 @@ async fn apply_plugin_command_outcome_guards_plugin_view_resize_by_generation() 
             args,
             viewport: (140, 36),
             resize_generation: Some(missing_gen),
+            recursion_depth: 0,
         },
     );
     assert!(matches!(
@@ -3330,4 +3357,154 @@ fn profile_switching_fixture(cwd: &std::path::Path) -> (Agent, Arc<ConfigModelRe
         AgentConfig::new(TEST_MODEL),
     );
     (agent, resolver)
+}
+
+fn palette_plugin_outcome(
+    mode: PluginCommandOutputMode,
+    content: &str,
+    recursion_depth: u8,
+) -> PluginCommandOutcome {
+    PluginCommandOutcome {
+        plugin: "launcher".into(),
+        command: "palette".into(),
+        args: String::new(),
+        viewport: (100, 24),
+        resize_generation: None,
+        recursion_depth,
+        parsed_view: None,
+        refreshed_prompt_sections: None,
+        result: Ok(PluginCommandOutput {
+            content: content.into(),
+            description: None,
+            mode,
+            view: None,
+            manifest: None,
+            context_tags: Vec::new(),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn apply_plugin_command_outcome_handles_none_action_and_palette_fallback() {
+    let mut app = App::new(TEST_MODEL);
+    let mut active_turn = ActiveTurn::default();
+    let mut host = TestHost::<TestBackend>::default();
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    // `mode: "none"` is a silent no-op.
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::None, "", 0),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert_eq!(app.entries(), []);
+    assert!(app.overlay().is_none());
+
+    // `mode: "action"` executes allowlisted actions and rejects disallowed or unknown actions.
+    assert!(!app.expanded());
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::Action, "toggle-expand", 0),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert!(app.expanded());
+
+    for disallowed in ["quit", "open-palette", "not-a-real-action"] {
+        let before = app.entries().len();
+        apply_plugin_command_outcome(
+            &mut app,
+            palette_plugin_outcome(PluginCommandOutputMode::Action, disallowed, 0),
+            &mut active_turn,
+            &mut ActiveBackgroundOp::default(),
+            &mut host,
+            &bg_tx,
+        )
+        .await;
+        assert!(
+            !app.should_quit(),
+            "disallowed action `{disallowed}` must not quit"
+        );
+        assert_eq!(
+            app.entries().len(),
+            before + 1,
+            "disallowed action `{disallowed}` should emit a system error message"
+        );
+    }
+
+    // Palette plugin error or timeout falls back to the built-in Command Palette.
+    apply_plugin_command_outcome(
+        &mut app,
+        PluginCommandOutcome {
+            result: Err(PluginError::Timeout(5_000)),
+            ..palette_plugin_outcome(PluginCommandOutputMode::None, "", 0)
+        },
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Select { title, .. }) if title == "Command Palette"
+    ));
+}
+
+#[tokio::test]
+async fn apply_plugin_command_outcome_handles_command_prefix_and_recursion_limit() {
+    let mut app = App::new(TEST_MODEL);
+    let mut active_turn = ActiveTurn::default();
+    let mut host = TestHost::<TestBackend>::default();
+    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    // Missing leading `/` is rejected.
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::Command, "compact", 0),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("must start with `/`")
+    ));
+
+    // Recursion depth cap = 1 rejects nested command dispatch.
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::Command, "/help", 1),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert!(app.overlay().is_none());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("recursion limit")
+    ));
+
+    // Valid `/help` at depth 0 dispatches cleanly.
+    apply_plugin_command_outcome(
+        &mut app,
+        palette_plugin_outcome(PluginCommandOutputMode::Command, "/help", 0),
+        &mut active_turn,
+        &mut ActiveBackgroundOp::default(),
+        &mut host,
+        &bg_tx,
+    )
+    .await;
+    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
 }

@@ -18,7 +18,7 @@ use super::{OverlayChrome, list_position_indicator, prepare_overlay};
 use crate::app::{App, PluginLoadKind};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{
-    HelpAction, HelpEntry, HelpSource, Overlay, PaletteEntry, PaletteTarget, PermissionChoice,
+    HelpAction, HelpEntry, HelpSource, Overlay, PermissionChoice, SelectItem,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::parse_ansi_lines;
@@ -27,17 +27,14 @@ use crate::test_support::{buffer_text, is_blank_boxed_row, line_text};
 
 #[test]
 fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
-    let entry = PaletteEntry {
-        name: "/clear".into(),
-        description: "Clear transcript".into(),
-        shortcut: Some("Ctrl+L".into()),
-        target: PaletteTarget::SlashCommand("clear".into()),
-    };
+    let entry = SelectItem::new("cmd:clear", "/clear")
+        .with_description("Clear transcript")
+        .with_shortcut("Ctrl+L");
     let render = |width: usize| -> String {
         let line = fit_two_column_row(
             TwoColumnRow {
-                name: &entry.name,
-                description: &entry.description,
+                name: &entry.label,
+                description: entry.description.as_deref().unwrap_or(""),
                 tag: entry.shortcut.as_deref(),
             },
             ">  ",
@@ -823,28 +820,23 @@ fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
         "empty Select overlay must omit Enter confirm:\n{select_text}"
     );
 
-    let empty_palette = Overlay::palette("Command Palette", Vec::new());
+    let empty_palette = Overlay::select_items("Command Palette", Vec::new());
     let palette_h = overlay_height(&app, &empty_palette, ctx, 12, false);
     let palette_text = draw_overlay_text(&app, &empty_palette, ctx, 60, palette_h);
     assert!(
         !palette_text.contains("Enter "),
-        "empty Palette overlay must omit Enter hint:\n{palette_text}"
+        "empty structured Select overlay must omit Enter hint:\n{palette_text}"
     );
 
-    let prefill_palette = Overlay::palette(
+    let structured_select = Overlay::select_items(
         "Command Palette",
-        vec![PaletteEntry {
-            name: "/btw".into(),
-            description: "Ask side question".into(),
-            shortcut: None,
-            target: PaletteTarget::Prefill("/btw ".into()),
-        }],
+        vec![SelectItem::new("cmd:btw", "/btw").with_description("Ask side question")],
     );
-    let prefill_h = overlay_height(&app, &prefill_palette, ctx, 12, false);
-    let prefill_text = draw_overlay_text(&app, &prefill_palette, ctx, 60, prefill_h);
+    let structured_h = overlay_height(&app, &structured_select, ctx, 12, false);
+    let structured_text = draw_overlay_text(&app, &structured_select, ctx, 60, structured_h);
     assert!(
-        prefill_text.contains("Enter prefill"),
-        "prefill Palette entry must show Enter prefill:\n{prefill_text}"
+        structured_text.contains("Enter confirm"),
+        "non-empty structured Select entry must show Enter confirm:\n{structured_text}"
     );
 
     let generic_select = Overlay::select("Pick item", vec!["one".into()]);

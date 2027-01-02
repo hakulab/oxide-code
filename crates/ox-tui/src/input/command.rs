@@ -367,6 +367,15 @@ impl CommandRegistry {
         ctx: &CommandContext<'_>,
     ) -> Option<CommandEffect> {
         let canonical = self.aliases.get(name).map_or(name, String::as_str);
+        if is_plugin_overridable_builtin(canonical)
+            && let PluginSuffixMatch::Unique(single) = resolve_plugin_suffix(
+                canonical,
+                self.commands.values().map(|cmd| (&cmd.spec, cmd)),
+            )
+        {
+            return Some((single.handler)(args, ctx));
+        }
+
         if let Some(cmd) = self.commands.get(canonical) {
             return Some((cmd.handler)(args, ctx));
         }
@@ -421,6 +430,10 @@ impl CommandRegistry {
         };
         self.dispatch(input, &ctx)
     }
+}
+
+const fn is_plugin_overridable_builtin(name: &str) -> bool {
+    matches!(name.as_bytes(), b"palette")
 }
 
 #[cfg(test)]

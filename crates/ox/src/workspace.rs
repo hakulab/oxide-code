@@ -30,7 +30,8 @@ use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{
-    EnqueuePromptFuture, EnqueuePromptHandler, SessionCallbackSet, SessionContextUpdate,
+    EnqueuePromptFuture, EnqueuePromptHandler, HostListCommandsFuture, HostListCommandsHandler,
+    HostSelectFuture, HostSelectHandler, SessionCallbackSet, SessionContextUpdate,
     WorkspaceHostCallback, format_auth_challenge_notice,
 };
 pub(crate) use self::plugins::{

@@ -672,6 +672,7 @@ where
                     args: req.args,
                     viewport: req.viewport,
                     resize_generation: req.resize_generation,
+                    recursion_depth: 0,
                     parsed_view: None,
                     refreshed_prompt_sections: None,
                     result: Err(PluginError::Protocol("no active daemon session".to_owned())),
@@ -708,6 +709,7 @@ where
                         args: req.args,
                         viewport: req.viewport,
                         resize_generation: req.resize_generation,
+                        recursion_depth: 0,
                         parsed_view,
                         refreshed_prompt_sections: None,
                         result: Ok(PluginCommandOutput {
@@ -726,6 +728,7 @@ where
                     args: req.args,
                     viewport: req.viewport,
                     resize_generation: req.resize_generation,
+                    recursion_depth: 0,
                     parsed_view: None,
                     refreshed_prompt_sections: None,
                     result: Err(PluginError::Protocol(msg)),

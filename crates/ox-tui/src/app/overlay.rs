@@ -11,8 +11,12 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::session::SessionSummary;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
-use ox_protocol::plugin::PluginServiceState;
+use ox_protocol::plugin::{
+    HostActionInfo, HostCommandInfo, HostListCommandsResult, HostSelectParams, HostSelectResult,
+    PluginServiceState,
+};
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::types::{
     ActiveOverlay, FullscreenMode, OverlayKind, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY,
@@ -24,8 +28,7 @@ use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
 use crate::input::overlay::{
-    HelpAction, HelpEntry, HelpSource, Overlay, PaletteEntry, PaletteTarget,
-    is_text_cursor_edit_key,
+    HelpAction, HelpEntry, HelpSource, Overlay, PaletteTarget, SelectItem, is_text_cursor_edit_key,
 };
 use crate::input::plain_char;
 use crate::notices::NoticeSeverity;
@@ -292,17 +295,26 @@ impl App {
             return;
         }
         self.cancel_mouse_gesture();
-        if let Some(ActiveOverlay {
-            kind: OverlayKind::ThemePicker { previous, .. },
-            ..
-        }) = mem::replace(&mut self.overlay, next)
-        {
-            self.restore_theme(*previous);
+        match mem::replace(&mut self.overlay, next) {
+            Some(ActiveOverlay {
+                kind: OverlayKind::ThemePicker { previous, .. },
+                ..
+            }) => {
+                self.restore_theme(*previous);
+            }
+            Some(ActiveOverlay {
+                kind: OverlayKind::HostSelect { reply_tx, .. },
+                ..
+            }) => {
+                _ = reply_tx.send(HostSelectResult::cancelled());
+            }
+            _ => {}
         }
     }
 
     pub fn open_palette(&mut self) {
-        let mut entries = Vec::new();
+        let mut items = Vec::new();
+        let mut targets = Vec::new();
 
         let prefix = self.command_prefix();
         for spec in self.commands.specs() {
@@ -312,24 +324,124 @@ impl App {
             } else {
                 PaletteTarget::SlashCommand(spec.name.clone())
             };
-            entries.push(PaletteEntry {
-                name: format!("{prefix}{name}"),
-                description: spec.description.clone(),
-                shortcut: None,
-                target,
-            });
+            items.push(
+                SelectItem::new(format!("cmd:{name}"), format!("{prefix}{name}"))
+                    .with_description(spec.description.clone())
+                    .with_group("Commands"),
+            );
+            targets.push(target);
         }
 
         for &action in CommandId::ALL {
-            entries.push(PaletteEntry {
-                name: action.name().to_owned(),
-                description: action.description().to_owned(),
-                shortcut: self.format_key_sequences(action),
-                target: PaletteTarget::KeyAction(action),
-            });
+            let mut item = SelectItem::new(format!("action:{}", action.name()), action.name())
+                .with_description(action.description())
+                .with_group("Actions");
+            if let Some(shortcut) = self.format_key_sequences(action) {
+                item = item.with_shortcut(shortcut);
+            }
+            items.push(item);
+            targets.push(PaletteTarget::KeyAction(action));
         }
 
-        self.open_overlay(Overlay::palette("Command Palette", entries));
+        self.open_overlay_with_kind(
+            Overlay::select_items("Command Palette", items),
+            OverlayKind::Palette { targets },
+        );
+    }
+
+    /// Presents a plugin-initiated `host/select` inline picker overlay.
+    ///
+    /// Replies immediately with [`HostSelectResult::cancelled`] when a permission prompt owns the
+    /// overlay slot or the caller already dropped its receiver.
+    pub fn open_host_select(
+        &mut self,
+        params: HostSelectParams,
+        reply_tx: oneshot::Sender<HostSelectResult>,
+    ) {
+        if reply_tx.is_closed() || self.has_active_permission_overlay() {
+            _ = reply_tx.send(HostSelectResult::cancelled());
+            return;
+        }
+        let mut item_ids = Vec::with_capacity(params.items.len());
+        let mut items = Vec::with_capacity(params.items.len());
+        for entry in params.items {
+            item_ids.push(entry.id.clone());
+            items.push(SelectItem {
+                id: entry.id,
+                label: entry.label,
+                description: entry.description,
+                shortcut: entry.shortcut,
+                group: entry.group,
+            });
+        }
+        self.open_overlay_with_kind(
+            Overlay::select_with_options(
+                params.title,
+                items,
+                params.placeholder,
+                params.allow_custom,
+            ),
+            OverlayKind::HostSelect { item_ids, reply_tx },
+        );
+    }
+
+    /// Builds and sends the live slash-command and keymap-action catalog for `host/list_commands`.
+    pub fn handle_host_list_commands(&self, reply_tx: oneshot::Sender<HostListCommandsResult>) {
+        let commands = self
+            .commands
+            .specs()
+            .into_iter()
+            .map(|spec| {
+                let source = match &spec.source {
+                    CommandSource::BuiltIn => "built_in".to_owned(),
+                    CommandSource::Plugin(target) => {
+                        if spec.inline_trigger.is_some() {
+                            "skill".to_owned()
+                        } else {
+                            format!("plugin:{}", target.plugin)
+                        }
+                    }
+                };
+                let aliases = self
+                    .commands
+                    .aliases_for(&spec.name)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                HostCommandInfo {
+                    name: spec.name.clone(),
+                    description: spec.description.clone(),
+                    usage: spec.usage.clone(),
+                    requires_args: spec.requires_args,
+                    source,
+                    aliases,
+                }
+            })
+            .collect();
+
+        let actions = CommandId::ALL
+            .iter()
+            .map(|&action| HostActionInfo {
+                id: action.name().to_owned(),
+                description: action.description().to_owned(),
+                shortcut: self.format_key_sequences(action),
+            })
+            .collect();
+
+        _ = reply_tx.send(HostListCommandsResult { commands, actions });
+    }
+
+    /// Replies cancelled to any active `host/select` overlay (used on TUI teardown).
+    pub fn cancel_pending_host_select(&mut self) {
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::HostSelect { .. },
+                ..
+            })
+        ) {
+            self.clear_overlay();
+        }
     }
 
     pub fn open_help_overlay(&mut self, initial_query: Option<&str>) {

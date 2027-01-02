@@ -170,7 +170,7 @@ async fn permission_confirm_allows_tool_and_fires_prompt_wait_once() {
             confirm_events: vec![Event::Key(key(KeyCode::Enter))],
         },
     ] {
-        assert_permission_confirm_allows_tool(case).await;
+        Box::pin(assert_permission_confirm_allows_tool(case)).await;
     }
 }
 
@@ -642,7 +642,7 @@ async fn permission_request_queues_behind_open_overlay_and_promotes_on_dismiss()
     assert!(app.active_permission_prompt().is_none());
     assert!(matches!(
         app.overlay(),
-        Some(crate::input::overlay::Overlay::Palette { .. })
+        Some(crate::input::overlay::Overlay::Select { .. })
     ));
 
     _ = app.handle_key(key(KeyCode::Esc));
@@ -763,7 +763,7 @@ async fn denying_queued_subagent_permission_never_stalls_sibling_prompts_or_exec
             key: ctrl('c'),
         },
     ] {
-        assert_denying_queued_subagent_permission(case).await;
+        Box::pin(assert_denying_queued_subagent_permission(case)).await;
     }
 }
 

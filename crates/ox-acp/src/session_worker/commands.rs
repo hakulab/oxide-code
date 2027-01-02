@@ -508,6 +508,22 @@ impl SessionWorker {
                         self.prompt_queue.push_back(QueuedWork::Prompt(queued));
                         self.is_worker_closed()
                     }
+
+                    PluginCommandOutputMode::Command | PluginCommandOutputMode::Action => {
+                        let msg = format!(
+                            "Plugin command `/{plugin_name}:{command_name}` returned interactive output mode `{:?}`, which is not supported in headless ACP sessions.",
+                            output.mode
+                        );
+                        self.finish_command_reply(&queued.reply_to, queued.id, &msg)
+                            .await
+                            == WriteStatus::Closed
+                    }
+
+                    PluginCommandOutputMode::None => {
+                        self.finish_command_reply(&queued.reply_to, queued.id, "")
+                            .await
+                            == WriteStatus::Closed
+                    }
                 }
             }
 
@@ -581,6 +597,32 @@ impl SessionWorker {
                             &session_id,
                             &cmd_tx,
                             &task_cancel,
+                        )
+                        .await;
+                    }
+
+                    PluginCommandOutputMode::Command | PluginCommandOutputMode::Action => {
+                        let msg = format!(
+                            "Plugin command returned interactive output mode `{:?}`, which is not supported in headless ACP sessions.",
+                            output.mode
+                        );
+                        _ = finish_command_reply_with_bus(
+                            &event_bus,
+                            &queued.reply_to,
+                            &session_id,
+                            queued.id,
+                            &msg,
+                        )
+                        .await;
+                    }
+
+                    PluginCommandOutputMode::None => {
+                        _ = finish_command_reply_with_bus(
+                            &event_bus,
+                            &queued.reply_to,
+                            &session_id,
+                            queued.id,
+                            "",
                         )
                         .await;
                     }

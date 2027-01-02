@@ -14,9 +14,10 @@ use ox_core::hooks::{HookEvent, HookInput, PermissionDecision, PromptWaitKind};
 use ox_core::plugin::{
     AttachmentConvertParams, CANCEL_REQUEST_METHOD, CompactionRpcParams, EnqueueDelivery,
     HostAskPermissionResult, HostCallback, HostCompleteResult, HostEnqueuePromptResult,
-    HostInvokeToolResult, HostListPeersResult, HostRequest, HostSendMessageResult, PluginClient,
-    PluginConfig, PluginError, PromptSectionsParams, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
-    RpcError, ToolCallOptions, WireContentBlock, WireMessage, WireRole, resolve_plugin_binary,
+    HostInvokeToolResult, HostListCommandsResult, HostListPeersResult, HostRequest,
+    HostSelectResult, HostSendMessageResult, PluginClient, PluginConfig, PluginError,
+    PromptSectionsParams, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, RpcError, ToolCallOptions,
+    WireContentBlock, WireMessage, WireRole, resolve_plugin_binary,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -160,6 +161,12 @@ impl HostCallback for ConformanceHostCallback {
                 delivery: EnqueueDelivery::StartedTurn,
             })
             .map_err(|err| RpcError::internal_error(err.to_string()))?,
+
+            HostRequest::Select(_) => serde_json::to_value(HostSelectResult::unsupported())
+                .map_err(|err| RpcError::internal_error(err.to_string()))?,
+
+            HostRequest::ListCommands(_) => serde_json::to_value(HostListCommandsResult::default())
+                .map_err(|err| RpcError::internal_error(err.to_string()))?,
         };
         Ok(reply)
     }

@@ -14,8 +14,8 @@ use ox_core::permissions::{
 use ox_core::plugin::{
     EnqueueDelivery, HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams,
     HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostListPeersParams, HostListPeersResult, HostSendMessageParams, HostSendMessageResult,
-    RpcError,
+    HostListCommandsParams, HostListCommandsResult, HostListPeersParams, HostListPeersResult,
+    HostSelectParams, HostSelectResult, HostSendMessageParams, HostSendMessageResult, RpcError,
 };
 use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, TeamHandle};
 use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
@@ -354,6 +354,35 @@ impl WorkspaceHostCallback {
         };
         serde_json::to_value(result).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize enqueue_prompt result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_select(
+        &self,
+        params: HostSelectParams,
+        cancel: Option<CancellationToken>,
+    ) -> Result<Value, RpcError> {
+        let handler = self.read_state().select_handler.clone();
+        let result = match handler {
+            Some(handler) => handler(params, cancel).await?,
+            None => HostSelectResult::unsupported(),
+        };
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize select result: {err}"))
+        })
+    }
+
+    pub(super) async fn handle_list_commands(
+        &self,
+        params: HostListCommandsParams,
+    ) -> Result<Value, RpcError> {
+        let handler = self.read_state().list_commands_handler.clone();
+        let result = match handler {
+            Some(handler) => handler(params).await?,
+            None => HostListCommandsResult::default(),
+        };
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize list_commands result: {err}"))
         })
     }
 

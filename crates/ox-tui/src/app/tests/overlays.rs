@@ -14,6 +14,7 @@ use ox_core::permissions::{
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::SessionSeed;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
+use ox_protocol::plugin::{HostSelectItem, HostSelectParams, HostSelectResult};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -102,7 +103,7 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
     );
 
     assert_eq!(app.handle_key(ctrl(shift('P'))), None);
-    assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Select { .. })));
 
     type_text(&mut app, "/help");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -117,7 +118,7 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
 
     type_text(&mut app, "/palette");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Select { .. })));
 
     type_text(&mut app, "Ctrl+G");
     assert_eq!(
@@ -140,15 +141,13 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
     assert!(!app.expanded());
 
     app.open_palette();
-    let Some(Overlay::Palette { list, .. }) = app.overlay() else {
+    let Some(Overlay::Select { list, .. }) = app.overlay() else {
         panic!("expected palette overlay");
     };
     let entry = list
         .items
         .iter()
-        .find(|entry| {
-            entry.target == crate::input::overlay::PaletteTarget::KeyAction(CommandId::ToggleExpand)
-        })
+        .find(|entry| entry.id == format!("action:{}", CommandId::ToggleExpand.name()))
         .expect("toggle_expand palette entry");
     assert_eq!(entry.shortcut, None);
 }
@@ -1285,8 +1284,8 @@ fn theme_picker_live_previews_reverts_on_esc_and_applies_session_only_on_enter()
         panic!("expected theme select overlay");
     };
     assert_eq!(title, "Theme");
-    assert_eq!(list.items[0], "catppuccin-mocha (active)");
-    assert!(list.items.iter().any(|item| item == "ocean (custom)"));
+    assert_eq!(list.items[0].label, "catppuccin-mocha (active)");
+    assert!(list.items.iter().any(|item| item.label == "ocean (custom)"));
 
     // Navigate down to catppuccin-latte -> live preview updates immediately.
     assert_eq!(app.handle_key(key(KeyCode::Down)), None);
@@ -1723,7 +1722,7 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
     // Selecting an immediate no-arg command (`/palette`) runs it directly.
     app.open_help_overlay(Some("palette"));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
+    assert!(matches!(app.overlay(), Some(Overlay::Select { .. })));
     app.handle_key(key(KeyCode::Esc));
 
     // Selecting a queued no-arg command (`/clear`) prefills without executing immediately.
@@ -1865,4 +1864,132 @@ fn left_click_at(app: &mut App, column: u16, row: u16, now: Instant) -> Option<A
         },
         now,
     )
+}
+
+#[test]
+fn host_select_handles_selection_custom_value_and_cancel() {
+    let mut app = test_app();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.open_host_select(
+        HostSelectParams {
+            title: "Custom Picker".into(),
+            placeholder: Some("Search items...".into()),
+            items: vec![
+                HostSelectItem {
+                    id: "cmd:compact".into(),
+                    label: "/compact".into(),
+                    description: Some("Compact history".into()),
+                    shortcut: None,
+                    group: Some("Commands".into()),
+                },
+                HostSelectItem {
+                    id: "act:expand".into(),
+                    label: "toggle-expand".into(),
+                    description: Some("Toggle expand".into()),
+                    shortcut: Some("Ctrl+O".into()),
+                    group: Some("Actions".into()),
+                },
+            ],
+            allow_custom: true,
+            session_id: None,
+        },
+        tx,
+    );
+
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Select {
+            title,
+            placeholder,
+            allow_custom: true,
+            ..
+        }) if title == "Custom Picker" && placeholder.as_deref() == Some("Search items...")
+    ));
+
+    _ = app.handle_key(key(KeyCode::Down));
+    _ = app.handle_key(key(KeyCode::Enter));
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        rx.try_recv().expect("host select reply"),
+        HostSelectResult {
+            selected_id: Some("act:expand".into()),
+            custom_value: None,
+            cancelled: false,
+            unsupported: false,
+        }
+    );
+
+    let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+    app.open_host_select(
+        HostSelectParams {
+            title: "Custom Input".into(),
+            placeholder: None,
+            items: vec![HostSelectItem {
+                id: "one".into(),
+                label: "Alpha".into(),
+                description: None,
+                shortcut: None,
+                group: None,
+            }],
+            allow_custom: true,
+            session_id: None,
+        },
+        tx2,
+    );
+    type_text(&mut app, "freeform");
+    _ = app.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        rx2.try_recv().expect("custom value reply"),
+        HostSelectResult {
+            selected_id: None,
+            custom_value: Some("freeform".into()),
+            cancelled: false,
+            unsupported: false,
+        }
+    );
+
+    let (tx3, mut rx3) = tokio::sync::oneshot::channel();
+    app.open_host_select(
+        HostSelectParams {
+            title: "Cancel Me".into(),
+            placeholder: None,
+            items: Vec::new(),
+            allow_custom: false,
+            session_id: None,
+        },
+        tx3,
+    );
+    _ = app.handle_key(key(KeyCode::Esc));
+    assert_eq!(
+        rx3.try_recv().expect("cancelled reply"),
+        HostSelectResult::cancelled()
+    );
+}
+
+#[test]
+fn host_list_commands_returns_live_commands_and_keymap_actions() {
+    let app = app_with_review_skill();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+
+    app.handle_host_list_commands(tx);
+
+    let catalog = rx.try_recv().expect("list_commands reply");
+    assert!(
+        catalog
+            .commands
+            .iter()
+            .any(|cmd| cmd.name == "compact" && cmd.source == "built_in")
+    );
+    assert!(
+        catalog
+            .commands
+            .iter()
+            .any(|cmd| cmd.name == "skills:review" && cmd.source == "skill")
+    );
+    assert!(
+        catalog
+            .actions
+            .iter()
+            .any(|act| act.id == CommandId::ToggleExpand.name() && act.shortcut.is_some())
+    );
 }

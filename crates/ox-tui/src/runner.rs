@@ -72,7 +72,7 @@ use self::state::{
 use self::statusline::StatuslineRefresher;
 pub(crate) use self::terminal::TerminalGuard;
 pub use self::terminal::restore_terminal_on_panic;
-use crate::app::App;
+use crate::app::{App, PendingPluginUiRequest};
 
 trait SyncOutputBackend: Backend {
     fn begin_synchronized_update(&mut self) -> io::Result<()> {
@@ -347,18 +347,8 @@ where
         notify_observer(&mut on_iteration, app);
         let deadlines = next_loop_deadlines(app, &state, host);
         tokio::select! {
-            maybe_signal = signals.next(), if !state.signals_closed => {
-                if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, host)?, LoopControl::Break) {
-                    break;
-                }
-            }
-
-            maybe_event = events.next() => {
-                if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, host).await?, LoopControl::Break) {
-                    break;
-                }
-            }
-
+            maybe_signal = signals.next(), if !state.signals_closed => if matches!(handle_signal_event(maybe_signal, terminal, app, &mut state, host)?, LoopControl::Break) { break; },
+            maybe_event = events.next() => if matches!(handle_terminal_select(maybe_event, terminal, app, &mut state, host).await?, LoopControl::Break) { break; },
             maybe_agent = next_agent_event(&mut state.active_turn.stream), if state.active_turn.stream.is_some() => {
                 handle_agent_select(maybe_agent, terminal, app, &mut state, host, redraw_timer.as_mut()).await?;
             }
@@ -396,7 +386,9 @@ where
             maybe_hint = next_from_rx(&mut state.plugin_hint_rx), if state.plugin_hint_rx.is_some() => {
                 handle_optional_event(maybe_hint, &mut state.plugin_hint_rx, &mut state.redraw, |(plugin, hint)| apply_plugin_hint(app, &plugin, &hint));
             }
-
+            maybe_plugin_ui = next_from_rx(&mut state.plugin_ui_rx), if state.plugin_ui_rx.is_some() => {
+                handle_optional_event(maybe_plugin_ui, &mut state.plugin_ui_rx, &mut state.redraw, |req| apply_plugin_ui_request(app, req));
+            }
             maybe_lifecycle = next_from_rx(&mut state.plugin_lifecycle_rx), if state.plugin_lifecycle_rx.is_some() => {
                 handle_plugin_lifecycle_select(maybe_lifecycle, app, &mut state, host);
             }
@@ -505,10 +497,22 @@ fn apply_plugin_hint(app: &mut App, plugin_name: &str, hint: &ox_core::plugin::P
     }
 }
 
+fn apply_plugin_ui_request(app: &mut App, req: PendingPluginUiRequest) {
+    match req {
+        PendingPluginUiRequest::Select { params, reply_tx } => {
+            app.open_host_select(params, reply_tx);
+        }
+        PendingPluginUiRequest::ListCommands { reply_tx } => {
+            app.handle_host_list_commands(reply_tx);
+        }
+    }
+}
+
 fn finalize_run_loop<B: Backend, H: RunnerHost<B>>(app: &mut App, host: &H) {
     if !host.is_daemon_mode() {
         app.cancel_pending_permissions();
     }
+    app.cancel_pending_host_select();
     app.clear_permission_cache();
 }
 

@@ -26,11 +26,61 @@ pub enum PaletteTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaletteEntry {
-    pub name: String,
-    pub description: String,
+pub struct SelectItem {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
     pub shortcut: Option<String>,
-    pub target: PaletteTarget,
+    pub group: Option<String>,
+}
+
+impl SelectItem {
+    #[must_use]
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: None,
+            shortcut: None,
+            group: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+}
+
+impl From<String> for SelectItem {
+    fn from(label: String) -> Self {
+        Self {
+            id: label.clone(),
+            label,
+            description: None,
+            shortcut: None,
+            group: None,
+        }
+    }
+}
+
+impl From<&str> for SelectItem {
+    fn from(label: &str) -> Self {
+        Self::from(label.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,10 +275,12 @@ impl PermissionChoice {
 pub enum Overlay {
     Select {
         title: String,
-        list: FilterableList<String>,
+        list: FilterableList<SelectItem>,
         /// Read-only lines rendered below the list.
         details: Vec<String>,
         filterable: bool,
+        allow_custom: bool,
+        placeholder: Option<String>,
     },
     Confirm {
         title: String,
@@ -257,10 +309,6 @@ pub enum Overlay {
         /// Byte offset within `value`.
         cursor: usize,
     },
-    Palette {
-        title: String,
-        list: FilterableList<PaletteEntry>,
-    },
     Help {
         title: String,
         list: FilterableList<HelpEntry>,
@@ -284,10 +332,12 @@ pub enum OverlayOutcome {
         index: usize,
         value: String,
     },
+    /// Free-text value submitted from [`Overlay::Select`] when `allow_custom` is `true` and no
+    /// item matches.
+    CustomSubmitted(String),
     Confirmed(bool),
     Permission(PermissionChoice),
     Submitted(String),
-    PaletteSelected(PaletteTarget),
     HelpSelected(HelpAction),
     Copied(String),
     /// Non-dismissing action triggered inside [`Overlay::Inspector`].
@@ -298,6 +348,26 @@ pub enum OverlayOutcome {
 impl Overlay {
     pub fn select(title: impl Into<String>, items: Vec<String>) -> Self {
         Self::select_with_selected(title, items, 0)
+    }
+
+    pub fn select_items(title: impl Into<String>, items: Vec<SelectItem>) -> Self {
+        Self::select_with_options(title, items, None, false)
+    }
+
+    pub fn select_with_options(
+        title: impl Into<String>,
+        items: Vec<SelectItem>,
+        placeholder: Option<String>,
+        allow_custom: bool,
+    ) -> Self {
+        Self::Select {
+            title: title.into(),
+            list: FilterableList::new(items),
+            details: Vec::new(),
+            filterable: true,
+            allow_custom,
+            placeholder,
+        }
     }
 
     pub fn select_with_selected(
@@ -333,7 +403,7 @@ impl Overlay {
         details: Vec<String>,
         filterable: bool,
     ) -> Self {
-        let mut list = FilterableList::new(items);
+        let mut list = FilterableList::new(items.into_iter().map(SelectItem::from).collect());
         if !list.items.is_empty() {
             list.selected = selected.min(list.items.len() - 1);
         }
@@ -342,6 +412,8 @@ impl Overlay {
             list,
             details,
             filterable,
+            allow_custom: false,
+            placeholder: None,
         }
     }
 
@@ -420,13 +492,6 @@ impl Overlay {
         }
     }
 
-    pub fn palette(title: impl Into<String>, entries: Vec<PaletteEntry>) -> Self {
-        Self::Palette {
-            title: title.into(),
-            list: FilterableList::new(entries),
-        }
-    }
-
     pub fn help(
         title: impl Into<String>,
         entries: Vec<HelpEntry>,
@@ -466,7 +531,20 @@ impl Overlay {
         let Self::Select { list, .. } = self else {
             return Vec::new();
         };
-        filter_items(&list.items, &list.query)
+        filter_select_items_indexed(&list.items, &list.query)
+            .into_iter()
+            .map(|(_, item)| item.label.as_str())
+            .collect()
+    }
+
+    pub fn filtered_select_items(&self) -> Vec<&SelectItem> {
+        let Self::Select { list, .. } = self else {
+            return Vec::new();
+        };
+        filter_select_items_indexed(&list.items, &list.query)
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect()
     }
 
     /// Returns the unfiltered index of the currently highlighted row in [`Self::Select`].
@@ -475,15 +553,8 @@ impl Overlay {
         let Self::Select { list, .. } = self else {
             return None;
         };
-        let filtered = filter_items_indexed(&list.items, &list.query);
+        let filtered = filter_select_items_indexed(&list.items, &list.query);
         filtered.get(list.selected).map(|&(idx, _)| idx)
-    }
-
-    pub fn filtered_palette_entries(&self) -> Vec<&PaletteEntry> {
-        let Self::Palette { list, .. } = self else {
-            return Vec::new();
-        };
-        filter_palette_entries(&list.items, &list.query)
     }
 
     pub fn filtered_help_entries(&self) -> Vec<&HelpEntry> {
@@ -512,7 +583,6 @@ impl Overlay {
             | Self::Confirm { .. }
             | Self::Permission { .. }
             | Self::Input { .. }
-            | Self::Palette { .. }
             | Self::Help { .. } => DismissPolicy::EscOnly,
         }
     }
@@ -527,8 +597,11 @@ impl Overlay {
 
         match self {
             Self::Select {
-                list, filterable, ..
-            } => handle_select_key(list, *filterable, key),
+                list,
+                filterable,
+                allow_custom,
+                ..
+            } => handle_select_key(list, *filterable, *allow_custom, key),
 
             Self::Confirm {
                 selected, scroll, ..
@@ -542,8 +615,6 @@ impl Overlay {
             } => handle_permission_key(*allow_session, selected, scroll, key),
 
             Self::Input { value, cursor, .. } => handle_input_key(value, cursor, key),
-
-            Self::Palette { list, .. } => handle_palette_key(list, key),
 
             Self::Help {
                 list,
@@ -600,20 +671,13 @@ impl Overlay {
     pub fn select_filtered_row(&mut self, filtered_idx: usize) -> Option<OverlayOutcome> {
         match self {
             Self::Select { list, .. } => {
-                let filtered = filter_items_indexed(&list.items, &list.query);
+                let filtered = filter_select_items_indexed(&list.items, &list.query);
                 let &(index, item) = filtered.get(filtered_idx)?;
                 list.selected = filtered_idx;
                 Some(OverlayOutcome::Selected {
                     index,
-                    value: item.to_owned(),
+                    value: item.label.clone(),
                 })
-            }
-
-            Self::Palette { list, .. } => {
-                let filtered = filter_palette_entries(&list.items, &list.query);
-                let entry = filtered.get(filtered_idx)?;
-                list.selected = filtered_idx;
-                Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
             Self::Help {
@@ -638,12 +702,7 @@ impl Overlay {
     pub fn move_selection(&mut self, delta: isize) {
         match self {
             Self::Select { list, .. } => {
-                let len = filter_items_indexed(&list.items, &list.query).len();
-                list.move_selection(delta, len);
-            }
-
-            Self::Palette { list, .. } => {
-                let len = filter_palette_entries(&list.items, &list.query).len();
+                let len = filter_select_items_indexed(&list.items, &list.query).len();
                 list.move_selection(delta, len);
             }
 
@@ -686,56 +745,94 @@ pub(crate) fn clamp_move(selected: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-fn filter_items_indexed<'a>(items: &'a [String], filter: &str) -> Vec<(usize, &'a str)> {
+fn filter_select_items_indexed<'a>(
+    items: &'a [SelectItem],
+    filter: &str,
+) -> Vec<(usize, &'a SelectItem)> {
     if filter.is_empty() {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| (idx, item.as_str()))
-            .collect();
+        return items.iter().enumerate().collect();
     }
     let needle = filter.to_lowercase();
+    let query_bare = needle.strip_prefix('/').unwrap_or(&needle);
+    let slash_prefixed = needle.starts_with('/');
     items
         .iter()
         .enumerate()
-        .filter(|(_, item)| item.to_lowercase().contains(&needle))
-        .map(|(idx, item)| (idx, item.as_str()))
-        .collect()
-}
-
-fn filter_items<'a>(items: &'a [String], filter: &str) -> Vec<&'a str> {
-    filter_items_indexed(items, filter)
-        .into_iter()
-        .map(|(_, item)| item)
+        .filter(|(_, item)| {
+            let label_lower = item.label.to_lowercase();
+            if label_lower.contains(&needle) {
+                return true;
+            }
+            let structured =
+                item.description.is_some() || item.shortcut.is_some() || item.group.is_some();
+            if structured {
+                if !query_bare.is_empty() && (!slash_prefixed || label_lower.starts_with('/')) {
+                    let bare_label = label_lower.strip_prefix('/').unwrap_or(&label_lower);
+                    if is_subsequence(bare_label, query_bare) {
+                        return true;
+                    }
+                }
+                if item
+                    .description
+                    .as_deref()
+                    .is_some_and(|d| d.to_lowercase().contains(&needle))
+                    || item
+                        .shortcut
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(&needle))
+                    || item
+                        .group
+                        .as_deref()
+                        .is_some_and(|g| g.to_lowercase().contains(&needle))
+                {
+                    return true;
+                }
+            }
+            false
+        })
         .collect()
 }
 
 fn handle_select_key(
-    list: &mut FilterableList<String>,
+    list: &mut FilterableList<SelectItem>,
     filterable: bool,
+    allow_custom: bool,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
     if matches!(
         (key.code, key.modifiers),
         (KeyCode::Char('r'), KeyModifiers::CONTROL)
     ) {
-        let len = filter_items_indexed(&list.items, &list.query).len();
+        let len = filter_select_items_indexed(&list.items, &list.query).len();
         list.cycle_next(len);
+        return None;
+    }
+
+    if matches!(
+        (key.code, key.modifiers),
+        (KeyCode::Enter, KeyModifiers::NONE)
+    ) && allow_custom
+        && filter_select_items_indexed(&list.items, &list.query).is_empty()
+    {
+        let custom = list.query.trim();
+        if !custom.is_empty() {
+            return Some(OverlayOutcome::CustomSubmitted(custom.to_owned()));
+        }
         return None;
     }
 
     let chosen = list.handle_key_with_mode(key, filterable, |l| {
         if filterable {
-            filter_items_indexed(&l.items, &l.query).len()
+            filter_select_items_indexed(&l.items, &l.query).len()
         } else {
             l.items.len()
         }
     })?;
-    let filtered = filter_items_indexed(&list.items, &list.query);
+    let filtered = filter_select_items_indexed(&list.items, &list.query);
     let &(index, item) = filtered.get(chosen)?;
     Some(OverlayOutcome::Selected {
         index,
-        value: item.to_owned(),
+        value: item.label.clone(),
     })
 }
 
@@ -856,35 +953,6 @@ fn handle_permission_key(
     }
 }
 
-fn filter_palette_entries<'a>(entries: &'a [PaletteEntry], query: &str) -> Vec<&'a PaletteEntry> {
-    if query.is_empty() {
-        return entries.iter().collect();
-    }
-    let needle = query.to_lowercase();
-    let query_bare = needle.strip_prefix('/').unwrap_or(&needle);
-    let slash_prefixed = needle.starts_with('/');
-    entries
-        .iter()
-        .filter(|entry| {
-            let name_lower = entry.name.to_lowercase();
-            if name_lower.contains(&needle) {
-                return true;
-            }
-            if !query_bare.is_empty() && (!slash_prefixed || name_lower.starts_with('/')) {
-                let bare_name = name_lower.strip_prefix('/').unwrap_or(&name_lower);
-                if is_subsequence(bare_name, query_bare) {
-                    return true;
-                }
-            }
-            entry.description.to_lowercase().contains(&needle)
-                || entry
-                    .shortcut
-                    .as_deref()
-                    .is_some_and(|s| s.to_lowercase().contains(&needle))
-        })
-        .collect()
-}
-
 fn handle_input_key(
     value: &mut String,
     cursor: &mut usize,
@@ -898,16 +966,6 @@ fn handle_input_key(
     }
     _ = handle_text_cursor_key(value, cursor, key);
     None
-}
-
-fn handle_palette_key(
-    list: &mut FilterableList<PaletteEntry>,
-    key: KeyEvent,
-) -> Option<OverlayOutcome> {
-    let chosen = list.handle_key(key, |l| filter_palette_entries(&l.items, &l.query).len())?;
-    let filtered = filter_palette_entries(&list.items, &list.query);
-    let entry = filtered.get(chosen)?;
-    Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
 }
 
 fn handle_help_key(
@@ -1138,11 +1196,9 @@ mod tests {
 
     use super::{
         HelpAction, HelpEntry, HelpSource, InspectorAction, InspectorActionKind, InspectorItem,
-        InspectorState, InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget,
-        PermissionChoice,
+        InspectorState, InspectorStatus, Overlay, OverlayOutcome, PermissionChoice, SelectItem,
     };
     use crate::input::dismiss::DismissPolicy;
-    use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
 
     #[test]
@@ -1537,94 +1593,92 @@ mod tests {
     }
 
     #[test]
-    fn palette_filters_navigates_and_selects_targets() {
-        let entries = vec![
-            PaletteEntry {
-                name: "/help".into(),
-                description: "Show available slash commands and keybindings".into(),
-                shortcut: None,
-                target: PaletteTarget::SlashCommand("help".into()),
-            },
-            PaletteEntry {
-                name: "toggle-expand".into(),
-                description: "Toggle expanded thinking and tool output".into(),
-                shortcut: Some("Ctrl+O".into()),
-                target: PaletteTarget::KeyAction(CommandId::ToggleExpand),
-            },
-            PaletteEntry {
-                name: "clear-screen".into(),
-                description: "Clear screen (keep recent turns)".into(),
-                shortcut: Some("Ctrl+L".into()),
-                target: PaletteTarget::KeyAction(CommandId::ClearScreen),
-            },
+    fn structured_select_filters_navigates_and_supports_custom_values() {
+        let items = vec![
+            SelectItem::new("cmd:help", "/help")
+                .with_description("Show available slash commands and keybindings")
+                .with_group("Commands"),
+            SelectItem::new("act:toggle-expand", "toggle-expand")
+                .with_description("Toggle expanded thinking and tool output")
+                .with_shortcut("Ctrl+O")
+                .with_group("Actions"),
+            SelectItem::new("act:clear-screen", "clear-screen")
+                .with_description("Clear screen (keep recent turns)")
+                .with_shortcut("Ctrl+L")
+                .with_group("Actions"),
         ];
 
-        let mut overlay = Overlay::palette("Command Palette", entries);
-        assert_eq!(overlay.filtered_palette_entries().len(), 3);
+        let mut overlay = Overlay::select_items("Command Palette", items.clone());
+        assert_eq!(overlay.filtered_select_items().len(), 3);
 
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
         assert_eq!(overlay.handle_key(ctrl('n')), None);
         assert_eq!(overlay.handle_key(ctrl('p')), None);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::PaletteSelected(PaletteTarget::KeyAction(
-                CommandId::ToggleExpand
-            )))
+            Some(OverlayOutcome::Selected {
+                index: 1,
+                value: "toggle-expand".into(),
+            })
         );
 
         for ch in "ctrl+l".chars() {
             overlay.handle_key(key(ch));
         }
-        assert_eq!(overlay.filtered_palette_entries().len(), 1);
+        assert_eq!(overlay.filtered_select_items().len(), 1);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::PaletteSelected(PaletteTarget::KeyAction(
-                CommandId::ClearScreen
-            )))
+            Some(OverlayOutcome::Selected {
+                index: 2,
+                value: "clear-screen".into(),
+            })
         );
 
         assert_eq!(
             overlay.handle_key(key(KeyCode::Esc)),
             Some(OverlayOutcome::Dismissed)
         );
+
+        let mut custom = Overlay::select_with_options(
+            "Pick or type",
+            items,
+            Some("Filter or enter custom...".into()),
+            true,
+        );
+        for ch in "brand-new".chars() {
+            custom.handle_key(key(ch));
+        }
+        assert_eq!(custom.filtered_select_items(), [] as [&SelectItem; 0]);
+        assert_eq!(
+            custom.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::CustomSubmitted("brand-new".into()))
+        );
     }
 
     #[test]
-    fn palette_matches_plugin_commands_by_suffix_slash_prefix_and_fuzzy_query() {
-        let entries = vec![
-            PaletteEntry {
-                name: "/ox-plugin-stats:stats".into(),
-                description: "Usage statistics".into(),
-                shortcut: None,
-                target: PaletteTarget::SlashCommand("ox-plugin-stats:stats".into()),
-            },
-            PaletteEntry {
-                name: "/alpha:deploy".into(),
-                description: "Alpha deploy".into(),
-                shortcut: None,
-                target: PaletteTarget::SlashCommand("alpha:deploy".into()),
-            },
-            PaletteEntry {
-                name: "clear-screen".into(),
-                description: "Clear screen".into(),
-                shortcut: Some("Ctrl+L".into()),
-                target: PaletteTarget::KeyAction(CommandId::ClearScreen),
-            },
+    fn structured_select_matches_plugin_commands_by_suffix_slash_prefix_and_fuzzy_query() {
+        let items = vec![
+            SelectItem::new("cmd:ox-plugin-stats:stats", "/ox-plugin-stats:stats")
+                .with_description("Usage statistics"),
+            SelectItem::new("cmd:alpha:deploy", "/alpha:deploy").with_description("Alpha deploy"),
+            SelectItem::new("act:clear-screen", "clear-screen")
+                .with_description("Clear screen")
+                .with_shortcut("Ctrl+L"),
         ];
 
         for query in ["/stats", "/sta", "stats", "sts", "ox-plugin-stats"] {
-            let mut overlay = Overlay::palette("Command Palette", entries.clone());
+            let mut overlay = Overlay::select_items("Command Palette", items.clone());
             for ch in query.chars() {
                 overlay.handle_key(key(ch));
             }
-            let filtered = overlay.filtered_palette_entries();
+            let filtered = overlay.filtered_select_items();
             assert!(
-                filtered.iter().any(|e| e.name == "/ox-plugin-stats:stats"),
+                filtered.iter().any(|e| e.label == "/ox-plugin-stats:stats"),
                 "query `{query}` should match `/ox-plugin-stats:stats`"
             );
             if query.starts_with('/') {
                 assert!(
-                    !filtered.iter().any(|e| e.name == "clear-screen"),
+                    !filtered.iter().any(|e| e.label == "clear-screen"),
                     "slash-prefixed query `{query}` should not match key action"
                 );
             }
@@ -1753,8 +1807,8 @@ mod tests {
                 false,
             ),
             (
-                "palette",
-                Overlay::palette("Palette", Vec::new()),
+                "select_structured",
+                Overlay::select_items("Palette", Vec::new()),
                 DismissPolicy::EscOnly,
                 false,
             ),

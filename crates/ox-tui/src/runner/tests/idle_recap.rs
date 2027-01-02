@@ -784,6 +784,7 @@ async fn plugin_prompt_command_cancels_active_idle_compaction() {
             args: String::new(),
             viewport: (80, 16),
             resize_generation: None,
+            recursion_depth: 0,
             parsed_view: None,
             refreshed_prompt_sections: None,
             result: Ok(PluginCommandOutput {

@@ -11,7 +11,7 @@ use super::{
     OVERLAY_HORIZONTAL_CHROME, OverlayChrome, apply_overlay_footer, format_overlay_title,
     list_position_indicator, overlay_block, overlay_block_padded,
 };
-use crate::input::overlay::{HelpAction, HelpEntry, PaletteEntry, PaletteTarget};
+use crate::input::overlay::{HelpAction, HelpEntry, SelectItem};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::ui::hint_bar::{join_hints, nav_vertical_key};
 use crate::render::ui::primitives::{
@@ -76,8 +76,14 @@ pub(super) struct ListView<'a, T> {
     pub(super) filterable: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches sibling overlay renderer signature while carrying optional placeholder and allow_custom"
+)]
 pub(super) fn render_select_overlay(
-    view: ListView<'_, &str>,
+    view: ListView<'_, &SelectItem>,
+    placeholder: Option<&str>,
+    allow_custom: bool,
     extra_hint: Option<&str>,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
@@ -93,6 +99,8 @@ pub(super) fn render_select_overlay(
     }
     if !view.items.is_empty() {
         parts.push("Enter confirm");
+    } else if allow_custom && !view.query.trim().is_empty() {
+        parts.push("Enter submit");
     }
     if let Some(extra) = extra_hint {
         parts.push(extra);
@@ -117,6 +125,7 @@ pub(super) fn render_select_overlay(
             hint: &hint,
             query: view.query,
             cursor: view.cursor,
+            placeholder: placeholder.unwrap_or(SEARCH_PLACEHOLDER),
             empty_label: "(no matches)",
             selected: view.selected,
             items: view.items,
@@ -127,29 +136,52 @@ pub(super) fn render_select_overlay(
         },
         ctx,
         |visible, local_selected, inner_width, gutter_width| {
-            visible
+            let structured = visible
                 .iter()
-                .enumerate()
-                .map(|(offset, item)| {
-                    let is_selected = offset == local_selected;
-                    let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
-                    let prefix_w = prefix.width();
-                    let row_text = if inner_width > prefix_w {
-                        format!(
-                            "{prefix}{}",
-                            truncate_to_width(item, inner_width - prefix_w, chrome.ascii)
-                        )
-                    } else {
-                        truncate_to_width(&prefix, inner_width, chrome.ascii)
-                    };
-                    let line = Line::from(Span::styled(row_text, ctx.theme.overlay.item));
-                    if is_selected {
-                        highlight_selected_row(line, inner_width, ctx.theme.overlay.selected)
-                    } else {
-                        line
-                    }
-                })
-                .collect()
+                .any(|item| item.description.is_some() || item.shortcut.is_some());
+            if structured {
+                render_two_column_rows(
+                    visible,
+                    |item| TwoColumnRow {
+                        name: &item.label,
+                        description: item.description.as_deref().unwrap_or(""),
+                        tag: item.shortcut.as_deref().or(item.group.as_deref()),
+                    },
+                    local_selected,
+                    inner_width,
+                    gutter_width,
+                    ctx,
+                    chrome.ascii,
+                )
+            } else {
+                visible
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, item)| {
+                        let is_selected = offset == local_selected;
+                        let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
+                        let prefix_w = prefix.width();
+                        let row_text = if inner_width > prefix_w {
+                            format!(
+                                "{prefix}{}",
+                                truncate_to_width(
+                                    &item.label,
+                                    inner_width - prefix_w,
+                                    chrome.ascii
+                                )
+                            )
+                        } else {
+                            truncate_to_width(&prefix, inner_width, chrome.ascii)
+                        };
+                        let line = Line::from(Span::styled(row_text, ctx.theme.overlay.item));
+                        if is_selected {
+                            highlight_selected_row(line, inner_width, ctx.theme.overlay.selected)
+                        } else {
+                            line
+                        }
+                    })
+                    .collect()
+            }
         },
         frame,
         area,
@@ -192,69 +224,6 @@ pub(super) fn render_input_overlay(
     place_line_cursor(inner, cursor_col, frame);
 }
 
-pub(super) fn render_palette_overlay(
-    view: ListView<'_, &PaletteEntry>,
-    ctx: RenderCtx<'_>,
-    chrome: OverlayChrome<'_>,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let cancel_hint = chrome.dismiss.hint_label("cancel");
-    let nav_hint = format!("{} select", nav_vertical_key(chrome.ascii));
-    let selected_entry = view
-        .items
-        .get(view.selected.min(view.items.len().saturating_sub(1)))
-        .copied();
-    let enter_hint = selected_entry.map(|entry| match &entry.target {
-        PaletteTarget::Prefill(_) => "Enter prefill",
-        PaletteTarget::SlashCommand(_) | PaletteTarget::KeyAction(_) => "Enter run",
-    });
-    let mut parts: Vec<&str> = Vec::with_capacity(3);
-    if view.items.len() > 1 {
-        parts.push(&nav_hint);
-    }
-    if let Some(enter) = enter_hint {
-        parts.push(enter);
-    }
-    parts.push(&cancel_hint);
-    let hint = join_hints(&parts, chrome.ascii);
-    render_searchable_list_overlay(
-        &SearchableListSpec {
-            title: view.title,
-            hint: &hint,
-            query: view.query,
-            cursor: view.cursor,
-            empty_label: "(no matching commands)",
-            selected: view.selected,
-            items: view.items,
-            details: &[],
-            filterable: true,
-            search_icon: chrome.search_icon,
-            ascii: chrome.ascii,
-        },
-        ctx,
-        |visible, local_selected, inner_width, gutter_width| {
-            render_two_column_rows(
-                visible,
-                |entry| TwoColumnRow {
-                    name: &entry.name,
-                    description: &entry.description,
-                    tag: entry.shortcut.as_deref(),
-                },
-                local_selected,
-                inner_width,
-                gutter_width,
-                ctx,
-                chrome.ascii,
-            )
-        },
-        frame,
-        area,
-        hits,
-    );
-}
-
 pub(super) fn render_help_overlay(
     view: ListView<'_, &HelpEntry>,
     details: &[Line<'static>],
@@ -291,6 +260,7 @@ pub(super) fn render_help_overlay(
             hint: &hint,
             query: view.query,
             cursor: view.cursor,
+            placeholder: SEARCH_PLACEHOLDER,
             empty_label: "(no matching help entries)",
             selected: view.selected,
             items: view.items,
@@ -490,6 +460,7 @@ struct SearchableListSpec<'a, T> {
     hint: &'a str,
     query: &'a str,
     cursor: usize,
+    placeholder: &'a str,
     empty_label: &'a str,
     selected: usize,
     items: &'a [T],
@@ -516,7 +487,7 @@ fn render_searchable_list_overlay<T>(
         let (bar_lines, col) = search_bar_lines(
             spec.query,
             spec.cursor,
-            SEARCH_PLACEHOLDER,
+            spec.placeholder,
             inner_width,
             ctx,
             spec.search_icon,

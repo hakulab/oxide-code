@@ -9,17 +9,18 @@ use serde_json::{Value, json};
 use super::{
     AuthResolveResult, ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE,
-    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HookInput, HookSpecificOutput,
-    HostAskPermissionParams, HostCompleteParams, HostEnqueuePromptParams, HostInvokeToolParams,
-    HostListPeersParams, HostLogLevel, HostLogParams, HostNoticeParams, HostRequest,
-    HostSendMessageParams, HostStandingStateParams, InitializeParams, METHOD_PROMPT_SUGGEST,
-    PROTOCOL_VERSION, PluginCapabilities, PluginCommand, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginDiagnostic, PluginDiagnosticStatus, PluginHint,
-    PluginManifest, PluginNoticeSeverity, PluginServiceState, PromptSectionsParams,
-    PromptSectionsResult, PromptSuggestParams, PromptSuggestResult, ProviderWireHints,
-    ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams,
-    ToolCallResult, WireContentBlock, WireMessage, WireRole,
+    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_COMMANDS, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_SELECT, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
+    HookInput, HookSpecificOutput, HostAskPermissionParams, HostCompleteParams,
+    HostEnqueuePromptParams, HostInvokeToolParams, HostListCommandsParams, HostListPeersParams,
+    HostLogLevel, HostLogParams, HostNoticeParams, HostRequest, HostSelectItem, HostSelectParams,
+    HostSelectResult, HostSendMessageParams, HostStandingStateParams, InitializeParams,
+    METHOD_PROMPT_SUGGEST, PROTOCOL_VERSION, PluginCapabilities, PluginCommand,
+    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginDiagnostic,
+    PluginDiagnosticStatus, PluginHint, PluginManifest, PluginNoticeSeverity, PluginServiceState,
+    PromptSectionsParams, PromptSectionsResult, PromptSuggestParams, PromptSuggestResult,
+    ProviderWireHints, ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot,
+    SessionMode, ToolCallParams, ToolCallResult, WireContentBlock, WireMessage, WireRole,
 };
 
 #[test]
@@ -996,4 +997,71 @@ fn prompt_suggest_wire_types_round_trip_and_omit_defaults() {
     assert_eq!(encoded_result, json!({ "suggestion": "--workspace" }));
     let decoded_result: PromptSuggestResult = serde_json::from_value(encoded_result).unwrap();
     assert_eq!(decoded_result, filled_result);
+}
+
+#[test]
+fn host_request_parse_handles_select_and_list_commands() {
+    let select = HostRequest::parse(
+        HOST_METHOD_SELECT,
+        json!({
+            "title": "Command Palette",
+            "placeholder": "Type to filter...",
+            "items": [{
+                "id": "cmd:compact",
+                "label": "/compact",
+                "description": "Summarize earlier turns",
+                "group": "Commands"
+            }],
+            "allow_custom": true
+        }),
+    )
+    .expect("parse host/select");
+    assert_eq!(
+        select,
+        Some(HostRequest::Select(HostSelectParams {
+            title: "Command Palette".to_owned(),
+            placeholder: Some("Type to filter...".to_owned()),
+            items: vec![HostSelectItem {
+                id: "cmd:compact".to_owned(),
+                label: "/compact".to_owned(),
+                description: Some("Summarize earlier turns".to_owned()),
+                shortcut: None,
+                group: Some("Commands".to_owned()),
+            }],
+            allow_custom: true,
+            session_id: None,
+        }))
+    );
+
+    assert_eq!(
+        HostRequest::parse(HOST_METHOD_LIST_COMMANDS, json!({})).expect("parse empty object"),
+        Some(HostRequest::ListCommands(HostListCommandsParams::default()))
+    );
+    assert_eq!(
+        HostRequest::parse(HOST_METHOD_LIST_COMMANDS, Value::Null).expect("parse null"),
+        Some(HostRequest::ListCommands(HostListCommandsParams::default()))
+    );
+}
+
+#[test]
+fn plugin_command_output_mode_new_variants_and_host_select_result_roundtrip() {
+    for (mode, wire) in [
+        (PluginCommandOutputMode::Command, json!("command")),
+        (PluginCommandOutputMode::Action, json!("action")),
+        (PluginCommandOutputMode::None, json!("none")),
+    ] {
+        assert_eq!(serde_json::to_value(mode).expect("serialize mode"), wire);
+        assert_eq!(
+            serde_json::from_value::<PluginCommandOutputMode>(wire).expect("deserialize mode"),
+            mode
+        );
+    }
+
+    let unsupported = HostSelectResult::unsupported();
+    let wire = serde_json::to_value(&unsupported).expect("serialize unsupported");
+    assert_eq!(wire, json!({ "cancelled": true, "unsupported": true }));
+    assert_eq!(
+        serde_json::from_value::<HostSelectResult>(wire).expect("deserialize unsupported"),
+        unsupported
+    );
 }

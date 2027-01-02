@@ -6,7 +6,7 @@ use crate::app::{App, AppAction, OverlayKind};
 use crate::hints::HINT_ID_CLEAR_INPUT;
 use crate::input::history::format_history_preview;
 use crate::input::keymap::CommandId;
-use crate::input::overlay::Overlay;
+use crate::input::overlay::{Overlay, SelectItem};
 use crate::input::text_input::TextInput;
 use crate::input::trigger::parse_shell_prefix;
 
@@ -225,7 +225,7 @@ impl App {
         if let Some(active) = self.overlay.as_mut() {
             if let Overlay::Select { title, list, .. } = &mut active.overlay {
                 next_title.clone_into(title);
-                list.items = next_items;
+                list.items = next_items.into_iter().map(SelectItem::from).collect();
                 list.selected = 0;
             }
             if let OverlayKind::ReverseSearch {

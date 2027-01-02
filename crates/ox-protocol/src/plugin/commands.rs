@@ -80,6 +80,12 @@ pub enum PluginCommandOutputMode {
     System,
     /// Submit the output as a user prompt to the agent.
     Prompt,
+    /// Dispatch `content` as a slash command (must start with `/`).
+    Command,
+    /// Execute a host keymap action by canonical identifier (for example `"toggle-expand"`).
+    Action,
+    /// No-op success without modifying the transcript or opening an overlay.
+    None,
 }
 
 /// Snapshot of the active session's context window utilization and message breakdown.

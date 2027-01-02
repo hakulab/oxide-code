@@ -5,6 +5,7 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
+use ox_protocol::plugin::HostSelectResult;
 
 use crate::app::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, OverlayKind, PROFILE_SWITCH_BUSY_MESSAGE,
@@ -91,8 +92,6 @@ impl App {
         }
         let result = if action.is_some() {
             action
-        } else if let OverlayOutcome::PaletteSelected(target) = outcome {
-            self.execute_palette_target(target.clone(), now)
         } else if let OverlayOutcome::HelpSelected(help_action) = outcome {
             self.execute_help_action(help_action.clone())
         } else {
@@ -111,6 +110,14 @@ impl App {
         now: Instant,
     ) -> Option<AppAction> {
         match (kind, outcome) {
+            (OverlayKind::Palette { targets }, OverlayOutcome::Selected { index, .. }) => targets
+                .get(*index)
+                .cloned()
+                .and_then(|target| self.execute_palette_target(target, now)),
+            (OverlayKind::HostSelect { item_ids, reply_tx }, outcome) => {
+                Self::complete_host_select_overlay(&item_ids, reply_tx, outcome);
+                None
+            }
             (
                 OverlayKind::ReverseSearch { raw_entries, .. },
                 OverlayOutcome::Selected { index, .. },
@@ -208,6 +215,32 @@ impl App {
         }
     }
 
+    fn complete_host_select_overlay(
+        item_ids: &[String],
+        reply_tx: tokio::sync::oneshot::Sender<HostSelectResult>,
+        outcome: &OverlayOutcome,
+    ) {
+        let result = match outcome {
+            OverlayOutcome::Selected { index, .. } => match item_ids.get(*index) {
+                Some(id) => HostSelectResult {
+                    selected_id: Some(id.clone()),
+                    custom_value: None,
+                    cancelled: false,
+                    unsupported: false,
+                },
+                None => HostSelectResult::cancelled(),
+            },
+            OverlayOutcome::CustomSubmitted(value) => HostSelectResult {
+                selected_id: None,
+                custom_value: Some(value.clone()),
+                cancelled: false,
+                unsupported: false,
+            },
+            _ => HostSelectResult::cancelled(),
+        };
+        _ = reply_tx.send(result);
+    }
+
     fn complete_permission_overlay(&mut self, outcome: &OverlayOutcome, now: Instant) {
         let (decision, scope) = match outcome {
             OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
@@ -242,7 +275,7 @@ impl App {
         }
     }
 
-    fn dispatch_slash_command_by_name(&mut self, name: &str) -> Option<AppAction> {
+    pub(super) fn dispatch_slash_command_by_name(&mut self, name: &str) -> Option<AppAction> {
         let ctx = self.command_context();
         self.commands
             .dispatch_by_name(name, "", &ctx)

@@ -950,3 +950,34 @@ fn concurrency_slash_command_parses_show_set_and_invalid_values() {
         );
     }
 }
+
+#[tokio::test]
+async fn palette_prefers_unique_plugin_override_and_falls_back_to_builtin() {
+    let mut registry = CommandRegistry::with_builtins();
+    assert_eq!(
+        registry.dispatch_stateless("/palette"),
+        Some(CommandEffect::Local(LocalEffect::OpenPalette))
+    );
+
+    let custom = mock_plugin("launcher", vec![plugin_cmd("palette", "Custom palette")]).await;
+    assert_eq!(
+        registry.register_plugin_commands(std::slice::from_ref(&custom)),
+        1
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/palette"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "launcher".into(),
+            command: "palette".into(),
+            args: String::new(),
+        })
+    );
+
+    // Multiple plugins providing `:palette` fall back cleanly to the built-in palette.
+    let second = mock_plugin("alt-pal", vec![plugin_cmd("palette", "Alt palette")]).await;
+    assert_eq!(registry.register_plugin_commands(&[second]), 1);
+    assert_eq!(
+        registry.dispatch_stateless("/palette"),
+        Some(CommandEffect::Local(LocalEffect::OpenPalette))
+    );
+}

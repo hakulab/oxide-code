@@ -391,18 +391,11 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
             messages: Vec::new(),
         });
     }
-    clear_app.open_overlay(crate::input::overlay::Overlay::palette(
-        "Command Palette",
-        vec![crate::input::overlay::PaletteEntry {
-            name: "clear-screen".into(),
-            description: "Clear screen".into(),
-            shortcut: Some("Ctrl+L".into()),
-            target: crate::input::overlay::PaletteTarget::KeyAction(
-                crate::input::keymap::CommandId::ClearScreen,
-            ),
-        }],
-    ));
-    let (clear_col, clear_row) = find_rendered_text(&clear_app, 80, 14, "clear-screen");
+    clear_app.open_palette();
+    for ch in "clear-screen".chars() {
+        _ = clear_app.handle_key(key(ch));
+    }
+    let (clear_col, clear_row) = find_rendered_text(&clear_app, 80, 14, "[Ctrl+L]");
     let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("create test terminal");
     let mut clear_events = Box::pin(stream::iter(vec![
         Ok(Event::Mouse(MouseEvent {
@@ -428,16 +421,11 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
     assert!(!clear_app.should_quit());
 
     let mut quit_app = test_app();
-    quit_app.open_overlay(crate::input::overlay::Overlay::palette(
-        "Command Palette",
-        vec![crate::input::overlay::PaletteEntry {
-            name: "/quit".into(),
-            description: "Exit TUI".into(),
-            shortcut: None,
-            target: crate::input::overlay::PaletteTarget::SlashCommand("quit".into()),
-        }],
-    ));
-    let (quit_col, quit_row) = find_rendered_text(&quit_app, 80, 14, "/quit");
+    quit_app.open_palette();
+    for ch in "/quit".chars() {
+        _ = quit_app.handle_key(key(ch));
+    }
+    let (quit_col, quit_row) = find_rendered_text(&quit_app, 80, 14, "Exit the TUI");
     let mut quit_events = Box::pin(stream::iter(vec![
         Ok(Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

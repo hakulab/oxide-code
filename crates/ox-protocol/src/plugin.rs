@@ -36,13 +36,15 @@ pub use self::hooks::{
 };
 pub use self::host::{
     EnqueueDelivery, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
-    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
-    HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostCompleteResult,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_COMMANDS,
+    HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SELECT,
+    HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, HostActionInfo, HostAskPermissionParams,
+    HostAskPermissionResult, HostCommandInfo, HostCompleteParams, HostCompleteResult,
     HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
-    HostNoticeParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
-    HostStandingStateParams, PeerSessionInfo, PluginNoticeSeverity,
+    HostInvokeToolResult, HostListCommandsParams, HostListCommandsResult, HostListPeersParams,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostNoticeParams, HostRequest,
+    HostSelectItem, HostSelectParams, HostSelectResult, HostSendMessageParams,
+    HostSendMessageResult, HostStandingStateParams, PeerSessionInfo, PluginNoticeSeverity,
 };
 pub use self::manifest::{
     DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,

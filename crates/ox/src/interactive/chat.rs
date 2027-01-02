@@ -10,14 +10,15 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use ox_core::agent::{Agent, PermissionHandler, steering_channel};
+use ox_core::agent::{Agent, CancellationToken, PermissionHandler, steering_channel};
 use ox_core::config::{AgentProfile, Config, default_bundled_package_dirs};
 use ox_core::hooks::HookEvent;
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode as PermissionSessionMode;
 use ox_core::plugin::{
-    EnqueueDelivery, HostEnqueuePromptParams, PluginClient, PluginConfig, PluginHint,
-    PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent,
+    EnqueueDelivery, HostEnqueuePromptParams, HostListCommandsParams, HostListCommandsResult,
+    HostSelectParams, HostSelectResult, PluginClient, PluginConfig, PluginHint,
+    PluginLifecycleEvent, PluginNoticeEvent, PluginTaskEvent, RpcError,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::{
@@ -27,11 +28,11 @@ use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandl
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use ox_tui::{
-    App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PluginReloadOutcome,
-    PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, Theme, TrustPromptChoice,
-    WorkspaceTrustPrompt, prompt_workspace_trust_tui,
+    App, DaemonSessionStartup, DaemonTuiOptions, HintStore, HistoryStore, PendingPluginUiRequest,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, Theme,
+    TrustPromptChoice, WorkspaceTrustPrompt, prompt_workspace_trust_tui,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::WorkspaceDoctorRunner;
 use super::tui_config::{ParsedTuiConfig, parse_tui_config, resolve_theme};
@@ -45,7 +46,8 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, InitialSessionMode,
+    AssembleAgentInputs, EnqueuePromptFuture, EnqueuePromptHandler, HostListCommandsFuture,
+    HostListCommandsHandler, HostSelectFuture, HostSelectHandler, InitialSessionMode,
     PluginApplyInputs, PluginChannels, PreparedSinglePlugin, PreparedWorkspacePlugins,
     ProcessPluginDiscoveryEnv, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
@@ -399,12 +401,15 @@ pub(super) async fn build_chat_agent(
         }
     };
     wire_standalone_enqueue_prompt(&assembled.host_callback, &mailbox, &app);
+    let (plugin_ui_tx, plugin_ui_rx) = mpsc::unbounded_channel();
+    wire_standalone_plugin_ui(&assembled.host_callback, plugin_ui_tx);
     let standalone_auth = StandaloneAuthContext {
         trust: ws.trust,
         model_resolver: config_model_resolver,
         active_plugins: Arc::clone(&active_plugins),
     };
     let app = finalize_chat_app(app, &mailbox, &ws, session_title, options.register_peer_ipc)
+        .with_plugin_ui_receiver(plugin_ui_rx)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
         .with_auth_login_executor(Arc::new(WorkspaceAuthLoginExecutor::for_standalone(
             config_path.clone(),
@@ -613,6 +618,65 @@ fn wire_standalone_enqueue_prompt(
         Arc::clone(mailbox),
         app.root_busy_flag(),
     )));
+}
+
+fn wire_standalone_plugin_ui(
+    host_callback: &WorkspaceHostCallback,
+    ui_tx: mpsc::UnboundedSender<PendingPluginUiRequest>,
+) {
+    host_callback.set_select_handler(Some(standalone_host_select_handler(ui_tx.clone())));
+    host_callback.set_list_commands_handler(Some(standalone_host_list_commands_handler(ui_tx)));
+}
+
+fn standalone_host_select_handler(
+    ui_tx: mpsc::UnboundedSender<PendingPluginUiRequest>,
+) -> HostSelectHandler {
+    Arc::new(
+        move |params: HostSelectParams, cancel: Option<CancellationToken>| -> HostSelectFuture {
+            let ui_tx = ui_tx.clone();
+            Box::pin(async move {
+                if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                    return Err(RpcError::request_cancelled("select cancelled"));
+                }
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if ui_tx
+                    .send(PendingPluginUiRequest::Select { params, reply_tx })
+                    .is_err()
+                {
+                    return Ok(HostSelectResult::unsupported());
+                }
+                match cancel {
+                    Some(token) => tokio::select! {
+                        () = token.cancelled() => Err(RpcError::request_cancelled("select cancelled")),
+                        res = reply_rx => Ok(res.unwrap_or_else(|_| HostSelectResult::cancelled())),
+                    },
+                    None => Ok(reply_rx
+                        .await
+                        .unwrap_or_else(|_| HostSelectResult::cancelled())),
+                }
+            })
+        },
+    )
+}
+
+fn standalone_host_list_commands_handler(
+    ui_tx: mpsc::UnboundedSender<PendingPluginUiRequest>,
+) -> HostListCommandsHandler {
+    Arc::new(
+        move |_params: HostListCommandsParams| -> HostListCommandsFuture {
+            let ui_tx = ui_tx.clone();
+            Box::pin(async move {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if ui_tx
+                    .send(PendingPluginUiRequest::ListCommands { reply_tx })
+                    .is_err()
+                {
+                    return Ok(HostListCommandsResult::default());
+                }
+                Ok(reply_rx.await.unwrap_or_default())
+            })
+        },
+    )
 }
 
 fn standalone_enqueue_prompt_handler(

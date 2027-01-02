@@ -8,5 +8,6 @@ mod paste;
 mod submit;
 mod triggers;
 
+pub(crate) use self::commands::MAX_PLUGIN_COMMAND_RECURSION_DEPTH;
 pub(super) use self::input::apply_text_input_command;
 pub(super) use self::keys::ChordStep;
