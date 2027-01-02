@@ -63,6 +63,8 @@ pub(super) struct ChatBuildOptions {
     pub(super) bundled_package_dirs: Option<Vec<PathBuf>>,
     pub(super) register_peer_ipc: bool,
     pub(super) force_untrusted: bool,
+    #[cfg(test)]
+    pub(super) disable_cache_catalog: bool,
 }
 
 impl ChatBuildOptions {
@@ -71,6 +73,8 @@ impl ChatBuildOptions {
             bundled_package_dirs: None,
             register_peer_ipc: true,
             force_untrusted,
+            #[cfg(test)]
+            disable_cache_catalog: false,
         }
     }
 
@@ -80,6 +84,7 @@ impl ChatBuildOptions {
             bundled_package_dirs: Some(Vec::new()),
             register_peer_ipc: false,
             force_untrusted: false,
+            disable_cache_catalog: true,
         }
     }
 }
@@ -498,6 +503,8 @@ async fn resolve_chat_workspace(
             clear_reasoning_effort: false,
             bundled_package_dirs: options.bundled_package_dirs.clone(),
             force_untrusted: options.force_untrusted,
+            #[cfg(test)]
+            disable_cache_catalog: options.disable_cache_catalog,
         },
     )
     .await?;
@@ -958,7 +965,7 @@ impl WorkspacePluginReloader {
             host_callback: &self.host_callback,
             explicit_system: self.explicit_system.as_deref(),
             active_profile,
-            model_resolver: Some(Arc::clone(&self.model_resolver)),
+            model_resolver: Arc::clone(&self.model_resolver),
             permission_handler: self.permission_handler.clone(),
             mailbox: self.mailbox.clone(),
             session_store: self.session_store.clone(),

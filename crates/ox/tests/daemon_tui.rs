@@ -312,22 +312,47 @@ async fn daemon_tui_submit_detach_completes_in_daemon_and_reattach_replays_inner
         "idle re-attached session must not remain stuck in busy status"
     );
 
+    assert_observer_attach_blocked(&socket_path, dir.path(), &session_id, &store).await;
+
+    shutdown.cancel();
+    _ = server_join.await;
+}
+
+async fn assert_observer_attach_blocked(
+    socket_path: &Path,
+    cwd: &Path,
+    session_id: &str,
+    store: &Mutex<SessionStore>,
+) {
+    let persisted_before = count_persisted_messages(store, session_id);
     let (obs_rendered, obs_busy) = attach_and_wait_for_replay(
-        &socket_path,
-        dir.path(),
-        &session_id,
+        socket_path,
+        cwd,
+        session_id,
         DaemonAttachMode::Observer,
         "turn finished while detached",
     )
     .await;
     assert!(obs_rendered.contains("turn finished while detached"));
     assert!(
-        !obs_busy,
-        "idle observer session must not remain stuck in busy status"
+        !obs_rendered.contains("blocked observer prompt"),
+        "observer prompt must not be submitted into the transcript, got: {obs_rendered}"
     );
+    assert!(!obs_busy, "idle observer session must not stay busy");
+    assert_eq!(
+        count_persisted_messages(store, session_id),
+        persisted_before,
+        "observer attach must not persist an extra turn"
+    );
+}
 
-    shutdown.cancel();
-    _ = server_join.await;
+fn count_persisted_messages(store: &Mutex<SessionStore>, session_id: &str) -> usize {
+    store
+        .lock()
+        .expect("lock store")
+        .load_messages(session_id)
+        .expect("load persisted messages")
+        .len()
 }
 
 async fn attach_and_wait_for_replay(

@@ -36,10 +36,9 @@ use crate::workspace::{
     AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, GlobalPluginMode,
     PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionCallbackSet, SessionContextUpdate,
     SessionPluginLease, SessionToolOverlay, SubagentWiring, WorkspacePlugins, WorkspaceRuntime,
-    build_attachment_resolver, build_tool_registry_with_overlay,
-    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
-    resolve_initial_session_mode, resolve_official_plugin_binary, resolve_session_trust,
-    spawn_single_plugin,
+    build_attachment_resolver, build_tool_registry, collect_plugin_prompt_sections_by_plugin,
+    flatten_plugin_prompt_sections, resolve_initial_session_mode, resolve_official_plugin_binary,
+    resolve_session_trust, spawn_single_plugin,
 };
 use crate::{AcpArgs, WorkspaceArgs};
 
@@ -191,8 +190,8 @@ impl StandaloneAcpSessionFactory {
                     resolve_default_config_path(),
                     ResolveWorkspaceOptions {
                         clear_reasoning_effort: true,
-                        bundled_package_dirs: None,
                         force_untrusted: req.untrusted,
+                        ..ResolveWorkspaceOptions::default()
                     },
                 )
                 .await?,
@@ -615,7 +614,7 @@ impl AcpSessionBuilder<'_> {
     ) -> (Arc<ToolRegistry>, SessionContextUpdate) {
         let is_trusted = assembly.is_trusted();
 
-        let (tools, spawner) = build_tool_registry_with_overlay(
+        let (tools, spawner) = build_tool_registry(
             &self.plugins.clients,
             self.ws.runtime.active_profile(),
             Some(session_overlay),

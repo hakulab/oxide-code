@@ -66,14 +66,13 @@ impl WorkspaceExtensions {
         let instruction_files = loaded.instruction_files();
         let cfg = &mut loaded.config;
         let plugins =
-            crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
-                .with_context(|| match path {
-                    Some(path) => {
-                        let path = path.display();
-                        format!("invalid inline plugin configuration in {path}")
-                    }
-                    None => "invalid inline plugin configuration in bundled packages".to_owned(),
-                })?;
+            crate::workspace::merge_inline_plugin_tables(cfg).with_context(|| match path {
+                Some(path) => {
+                    let path = path.display();
+                    format!("invalid inline plugin configuration in {path}")
+                }
+                None => "invalid inline plugin configuration in bundled packages".to_owned(),
+            })?;
 
         let referenced_auth_plugins =
             crate::workspace::collect_referenced_auth_plugins(&cfg.providers);
@@ -210,62 +209,6 @@ impl ResolvedRuntime {
         self.build_config_model_resolver(parent_wire, default_reasoning_effort)
     }
 
-    pub(crate) fn build_model_resolver_for_agent(
-        &self,
-        agent: &ox_core::agent::Agent,
-        startup_wire: &Arc<dyn Wire>,
-        active_profile: Option<&AgentProfile>,
-    ) -> Arc<dyn ModelResolver> {
-        let live_wire = Arc::clone(agent.wire());
-        let active_provider = Arc::ptr_eq(&live_wire, startup_wire)
-            .then(|| self.subagent.active_provider.clone())
-            .flatten();
-        let cfg = agent.config();
-        let catalog_model = agent
-            .attachment_resolver()
-            .map(|resolver| resolver.model().clone())
-            .or_else(|| self.subagent.catalog.get(&cfg.model).cloned());
-        let display_name = catalog_model
-            .as_ref()
-            .map(|entry| entry.display_name().to_owned());
-        let default_target = ResolvedModelTarget {
-            wire: Arc::clone(&live_wire),
-            model: cfg.model.clone(),
-            provider: cfg.provider.clone(),
-            pricing: cfg.pricing,
-            display_name,
-            context_window: cfg.context_window,
-            max_output_tokens: cfg.max_output_tokens,
-            reasoning_effort: cfg.reasoning_effort,
-            server_tools: cfg.server_tools.clone(),
-            extra_body: cfg.extra_body.clone(),
-            catalog_model,
-            resolution: ox_core::subagent::ModelResolution::Inherited,
-        };
-        Arc::new(
-            ConfigModelResolver::new(
-                live_wire,
-                active_provider,
-                default_target,
-                self.subagent.providers.clone(),
-                self.subagent.models.clone(),
-                self.subagent.profiles.clone(),
-                self.subagent.catalog.clone(),
-            )
-            .with_model_roles(self.subagent.model_roles.clone())
-            .with_active_profile_model_roles(
-                active_profile
-                    .map(|p| p.model_roles.clone())
-                    .unwrap_or_default(),
-            )
-            .with_base_model_fallback(
-                self.subagent.default_model_key.clone(),
-                self.subagent.cli_reasoning_effort,
-            )
-            .with_auth_registry(self.auth_registry.clone()),
-        )
-    }
-
     pub(crate) fn build_config_model_resolver(
         &self,
         parent_wire: Arc<dyn Wire>,
@@ -331,6 +274,8 @@ pub(crate) struct ProviderLookup<'a> {
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) default_config_path: Option<PathBuf>,
     pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
+    #[cfg(test)]
+    pub(crate) disable_cache_catalog: bool,
     pub(crate) project_root: Option<&'a Path>,
     pub(crate) model_arg: Option<&'a str>,
     pub(crate) profile_arg: Option<&'a str>,
@@ -376,13 +321,24 @@ pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
     let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
-    let (catalog, sources) = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
+    let sources = catalog_sources(user_catalog_path.as_deref(), lookup.project_root);
+    #[cfg(test)]
+    let sources = if lookup.disable_cache_catalog {
+        CatalogSources {
+            cache_path: None,
+            ..sources
+        }
+    } else {
+        sources
+    };
+    let catalog = ModelCatalog::load_layers(&sources)
+        .map_err(|err| anyhow!(format_catalog_error(&err, &sources)))?;
     let bundled_dirs = lookup
         .bundled_package_dirs
         .take()
         .unwrap_or_else(default_bundled_package_dirs);
 
-    let (mut fallback_loaded, path) = load_workspace_config(
+    let (fallback_loaded, path) = load_workspace_config(
         lookup.config_path.take(),
         lookup.default_config_path.take(),
         bundled_dirs,
@@ -392,36 +348,18 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         return resolve_runtime_from_config(fallback_loaded, &path, lookup, catalog, &sources);
     }
 
-    let tui = resolve_tui_from_loaded(&mut fallback_loaded, None);
-    let extensions = WorkspaceExtensions::take_from(&mut fallback_loaded, None)?;
-    let cfg = fallback_loaded.config;
-    let base_profiles = cfg.profiles;
-    let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
-    let active_profile = resolve_active_profile(
-        lookup.no_profile,
-        lookup.profile_arg,
-        cfg.default_profile.as_deref(),
-        &profiles,
-    )?;
+    let preamble = prepare_runtime_preamble(fallback_loaded, None, &lookup)?;
     let raw_model = lookup
         .model_arg
         .or_else(|| {
-            active_profile
+            preamble
+                .active_profile
                 .as_ref()
                 .and_then(|active| active.profile.model.as_deref())
         })
         .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?;
-    let empty_roles = BTreeMap::new();
-    let profile_roles = active_profile
-        .as_ref()
-        .map_or(&empty_roles, |active| &active.profile.model_roles);
-    let model = resolve_model_role(raw_model, &[profile_roles, &cfg.model_roles])?.to_owned();
-    let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
-        active_profile
-            .as_ref()
-            .and_then(|active| active.profile.reasoning_effort)
-    });
-    let metadata = catalog.resolve_metadata_for_id(&model, requested_effort);
+    let model = preamble.resolve_model_role(raw_model)?.to_owned();
+    let metadata = catalog.resolve_metadata_for_id(&model, preamble.requested_effort);
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -456,15 +394,15 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             extra_body: BTreeMap::new(),
             catalog_model: metadata.catalog_model,
         },
-        active_profile,
-        extensions,
-        tui,
-        acp: cfg.acp,
+        active_profile: preamble.active_profile,
+        extensions: preamble.extensions,
+        tui: preamble.tui,
+        acp: preamble.cfg.acp,
         subagent: SubagentRuntimeConfig {
-            model_roles: cfg.model_roles,
+            model_roles: preamble.cfg.model_roles,
             cli_reasoning_effort: lookup.reasoning_effort_arg,
-            base_profiles,
-            profiles,
+            base_profiles: preamble.base_profiles,
+            profiles: preamble.profiles,
             catalog,
             ..SubagentRuntimeConfig::default()
         },
@@ -499,83 +437,61 @@ pub(crate) async fn load_workspace_config(
 }
 
 fn resolve_runtime_from_config(
-    mut loaded: LoadedConfig,
+    loaded: LoadedConfig,
     path: &Path,
     lookup: ProviderLookup<'_>,
     catalog: ModelCatalog,
     catalog_sources: &CatalogSources,
 ) -> Result<ResolvedRuntime> {
-    let tui = resolve_tui_from_loaded(&mut loaded, Some(path));
-    let extensions = WorkspaceExtensions::take_from(&mut loaded, Some(path))?;
-    let cfg = loaded.config;
+    let preamble = prepare_runtime_preamble(loaded, Some(path), &lookup)?;
+    let path_display = path.display();
 
     catalog
-        .validate_model_configs(&cfg.models)
+        .validate_model_configs(&preamble.cfg.models)
         .map_err(|err| anyhow!(format_catalog_error(&err, catalog_sources)))
-        .with_context(|| format!("failed to validate model overrides from {}", path.display()))?;
-
-    let base_profiles = cfg.profiles;
-    let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
-    let active_profile = resolve_active_profile(
-        lookup.no_profile,
-        lookup.profile_arg,
-        cfg.default_profile.as_deref(),
-        &profiles,
-    )?;
+        .with_context(|| format!("failed to validate model overrides from {path_display}"))?;
 
     let raw_model_key = select_model_key(
-        cfg.default_model.as_deref(),
+        preamble.cfg.default_model.as_deref(),
         path,
         lookup.model_arg,
-        active_profile
+        preamble
+            .active_profile
             .as_ref()
             .and_then(|active| active.profile.model.as_deref()),
     )?;
-    let empty_roles = BTreeMap::new();
-    let profile_roles = active_profile
-        .as_ref()
-        .map_or(&empty_roles, |active| &active.profile.model_roles);
-    let model_key = resolve_model_role(raw_model_key, &[profile_roles, &cfg.model_roles])?;
-    let Some(model_cfg) = cfg.models.get(model_key) else {
-        if cfg.models.is_empty() {
-            bail!(
-                "model `{model_key}` not found in {} (no models configured)",
-                path.display()
-            );
+    let model_key = preamble.resolve_model_role(raw_model_key)?;
+    let Some(model_cfg) = preamble.cfg.models.get(model_key) else {
+        if preamble.cfg.models.is_empty() {
+            bail!("model `{model_key}` not found in {path_display} (no models configured)");
         }
-        let available: Vec<&str> = cfg.models.keys().map(String::as_str).collect();
-        bail!(
-            "model `{model_key}` not found in {} (available models: {})",
-            path.display(),
-            available.join(", ")
-        );
+        let available = preamble
+            .cfg
+            .models
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("model `{model_key}` not found in {path_display} (available models: {available})");
     };
     let active_provider = model_cfg.provider.clone();
-    let mut provider_cfg = cfg
+    let mut provider_cfg = preamble
+        .cfg
         .providers
         .get(&active_provider)
-        .with_context(|| {
-            format!(
-                "provider `{active_provider}` not found in {}",
-                path.display()
-            )
-        })?
+        .with_context(|| format!("provider `{active_provider}` not found in {path_display}"))?
         .clone();
     apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
 
-    let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
-        active_profile
-            .as_ref()
-            .and_then(|active| active.profile.reasoning_effort)
-    });
-    let metadata = catalog.resolve_metadata_for_config(model_cfg, requested_effort);
+    let metadata = catalog.resolve_metadata_for_config(model_cfg, preamble.requested_effort);
     let wire_model = model_cfg.model.clone();
     let server_tools = merge_server_tools(&provider_cfg.server_tools, &model_cfg.server_tools);
     let extra_body = merge_extra_body(&provider_cfg.extra_body, &model_cfg.extra_body);
+    let config_key = Some(model_key.to_owned());
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
-            config_key: Some(model_key.to_owned()),
+            config_key,
             provider: provider_cfg,
             wire_model,
             display_name: metadata.display_name,
@@ -587,22 +503,77 @@ fn resolve_runtime_from_config(
             extra_body,
             catalog_model: metadata.catalog_model,
         },
-        active_profile,
-        extensions,
-        tui,
-        acp: cfg.acp,
+        active_profile: preamble.active_profile,
+        extensions: preamble.extensions,
+        tui: preamble.tui,
+        acp: preamble.cfg.acp,
         subagent: SubagentRuntimeConfig {
-            providers: cfg.providers,
-            models: cfg.models,
-            model_roles: cfg.model_roles,
-            default_model_key: cfg.default_model,
+            providers: preamble.cfg.providers,
+            models: preamble.cfg.models,
+            model_roles: preamble.cfg.model_roles,
+            default_model_key: preamble.cfg.default_model,
             cli_reasoning_effort: lookup.reasoning_effort_arg,
-            base_profiles,
-            profiles,
+            base_profiles: preamble.base_profiles,
+            profiles: preamble.profiles,
             active_provider: Some(active_provider),
             catalog,
         },
         auth_registry: AuthPluginRegistry::new(),
+    })
+}
+
+struct PreparedRuntimePreamble {
+    tui: RawTuiConfig,
+    extensions: WorkspaceExtensions,
+    cfg: Config,
+    base_profiles: BTreeMap<String, AgentProfile>,
+    profiles: BTreeMap<String, AgentProfile>,
+    active_profile: Option<ActiveProfile>,
+    requested_effort: Option<ReasoningEffort>,
+}
+
+impl PreparedRuntimePreamble {
+    fn resolve_model_role<'a>(&'a self, raw_model: &'a str) -> Result<&'a str> {
+        let resolved = match &self.active_profile {
+            Some(active) => resolve_model_role(
+                raw_model,
+                &[&active.profile.model_roles, &self.cfg.model_roles],
+            ),
+            None => resolve_model_role(raw_model, &[&self.cfg.model_roles]),
+        }?;
+        Ok(resolved)
+    }
+}
+
+fn prepare_runtime_preamble(
+    mut loaded: LoadedConfig,
+    path: Option<&Path>,
+    lookup: &ProviderLookup<'_>,
+) -> Result<PreparedRuntimePreamble> {
+    let tui = resolve_tui_from_loaded(&mut loaded, path);
+    let extensions = WorkspaceExtensions::take_from(&mut loaded, path)?;
+    let mut cfg = loaded.config;
+    let base_profiles = std::mem::take(&mut cfg.profiles);
+    let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
+    let active_profile = resolve_active_profile(
+        lookup.no_profile,
+        lookup.profile_arg,
+        cfg.default_profile.as_deref(),
+        &profiles,
+    )?;
+    let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
+        active_profile
+            .as_ref()
+            .and_then(|active| active.profile.reasoning_effort)
+    });
+    Ok(PreparedRuntimePreamble {
+        tui,
+        extensions,
+        cfg,
+        base_profiles,
+        profiles,
+        active_profile,
+        requested_effort,
     })
 }
 
@@ -2016,6 +1987,7 @@ mod tests {
         if lookup.bundled_package_dirs.is_none() {
             lookup.bundled_package_dirs = Some(Vec::new());
         }
+        lookup.disable_cache_catalog = true;
         resolve_provider(lookup).await
     }
 
@@ -2228,6 +2200,7 @@ mod tests {
     fn isolated_lookup<'a>() -> ProviderLookup<'a> {
         ProviderLookup {
             bundled_package_dirs: Some(Vec::new()),
+            disable_cache_catalog: true,
             ..ProviderLookup::default()
         }
     }

@@ -33,6 +33,7 @@ let
       "--prefix PATH : ${esc (lib.makeBinPath plugins)}"
     ]
     ++ lib.optionals (resourcePackages != { }) [
+      "--set-default XDG_DATA_DIRS /usr/local/share:/usr/share"
       ''--prefix XDG_DATA_DIRS : "$out/share"''
     ]
     ++ lib.optionals (extraWrapperArgs != [ ]) [

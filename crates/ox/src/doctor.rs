@@ -144,6 +144,10 @@ impl DoctorEnv {
         }
     }
 
+    pub(super) fn env_var(&self, var: &str) -> Option<String> {
+        self.lookup_env_vars.then(|| env::var(var).ok()).flatten()
+    }
+
     #[cfg(test)]
     pub(super) fn isolated() -> Self {
         Self {
@@ -173,7 +177,8 @@ pub(super) async fn run_doctor_with_env(
     let report = collect_report_with_env(&args, doctor_env).await?;
     write_report(&report, args.json, &mut stdout)?;
     if report.summary.fail > 0 {
-        bail!("doctor found {} failure(s)", report.summary.fail);
+        let failures = report.summary.fail;
+        bail!("doctor found {failures} failure(s)");
     }
     Ok(())
 }
@@ -203,12 +208,7 @@ pub(super) async fn collect_report_with_env(
         args.config.clone(),
         default_config_path.clone(),
         &doctor_env.bundled_packages,
-        |var| {
-            doctor_env
-                .lookup_env_vars
-                .then(|| env::var(var).ok())
-                .flatten()
-        },
+        |var| doctor_env.env_var(var),
     );
     checks.push(config_check);
 
@@ -261,7 +261,9 @@ pub(super) async fn collect_report_with_env(
         doctor_env.stats_db_env.as_deref(),
     ));
 
-    checks.push(check_tls_proxy(effective_config));
+    checks.push(check_tls_proxy(effective_config, |var| {
+        doctor_env.env_var(var)
+    }));
     checks.push(check_sandbox(effective_config, &workdir));
     checks.push(check_daemon(effective_config, doctor_env).await);
 
@@ -274,26 +276,28 @@ fn check_environment(workdir: &Path, trust: TrustDecision) -> DiagnosticCheck {
         TrustDecision::Allowed => "trusted",
         TrustDecision::Untrusted => "untrusted",
     };
+    let version = env!("CARGO_PKG_VERSION");
+    let os = env::consts::OS;
+    let arch = env::consts::ARCH;
+    let workdir_display = workdir.display();
     let mut details = vec![
-        format!("version: {}", env!("CARGO_PKG_VERSION")),
-        format!("platform: {}/{}", env::consts::OS, env::consts::ARCH),
-        format!("cwd: {}", workdir.display()),
+        format!("version: {version}"),
+        format!("platform: {os}/{arch}"),
+        format!("cwd: {workdir_display}"),
         format!("workspace trust: {trust_label}"),
     ];
     match logging::default_log_path() {
-        Some(path) => details.push(format!("log path: {}", path.display())),
+        Some(path) => {
+            let path_display = path.display();
+            details.push(format!("log path: {path_display}"));
+        }
         None => details.push("log path: unresolved (XDG_STATE_HOME / HOME unset)".to_owned()),
     }
 
     DiagnosticCheck {
         name: "environment".to_owned(),
         status: CheckStatus::Pass,
-        summary: format!(
-            "ox {} ({}/{}, workspace {trust_label})",
-            env!("CARGO_PKG_VERSION"),
-            env::consts::OS,
-            env::consts::ARCH
-        ),
+        summary: format!("ox {version} ({os}/{arch}, workspace {trust_label})"),
         details,
     }
 }
@@ -306,11 +310,7 @@ async fn collect_plugin_and_hook_checks(
     doctor_env: &DoctorEnv,
 ) -> Vec<PluginConfig> {
     let configured_plugins = match effective_config {
-        Some(loaded) => match merge_inline_plugin_tables(
-            &loaded.config.plugins,
-            &loaded.config.mcp,
-            &loaded.config.guard,
-        ) {
+        Some(loaded) => match merge_inline_plugin_tables(&loaded.config) {
             Ok(plugins) => plugins,
             Err(err) => {
                 checks.push(DiagnosticCheck {
@@ -390,22 +390,21 @@ fn write_report(report: &DoctorReport, json: bool, mut out: impl Write) -> Resul
     }
 
     for check in &report.checks {
-        writeln!(
-            out,
-            "[{}] {}: {}",
-            check.status.tag(),
-            check.name,
-            check.summary
-        )?;
+        let tag = check.status.tag();
+        let name = &check.name;
+        let summary = &check.summary;
+        writeln!(out, "[{tag}] {name}: {summary}")?;
         for detail in &check.details {
             writeln!(out, "  - {detail}")?;
         }
     }
 
+    let pass = report.summary.pass;
+    let warn = report.summary.warn;
+    let fail = report.summary.fail;
     writeln!(
         out,
-        "\nSummary: {} passed, {} warning(s), {} failed",
-        report.summary.pass, report.summary.warn, report.summary.fail
+        "\nSummary: {pass} passed, {warn} warning(s), {fail} failed"
     )?;
     Ok(())
 }

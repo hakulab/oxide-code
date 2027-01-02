@@ -101,8 +101,10 @@ async fn execute_standalone_mcp_auth(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
 
-    let mut child = ProcessGroupChild::spawn(&mut cmd)
-        .with_context(|| format!("failed to spawn `{}`", invocation.binary.display()))?;
+    let mut child = ProcessGroupChild::spawn(&mut cmd).with_context(|| {
+        let binary = invocation.binary.display();
+        format!("failed to spawn `{binary}`")
+    })?;
 
     let output = match child
         .wait_with_output(payload.as_deref(), None, None)
@@ -120,10 +122,8 @@ async fn execute_standalone_mcp_auth(
     }
 
     if !output.status.success() {
-        bail!(
-            "`ox-plugin-mcp auth {server}` exited with {}",
-            output.status
-        );
+        let status = output.status;
+        bail!("`ox-plugin-mcp auth {server}` exited with {status}");
     }
 
     Ok(())
@@ -155,16 +155,10 @@ fn resolve_standalone_mcp_auth_invocation_with_ctx(
 
     if let Some(source) = resolve_config_source(config_path, default_config_path) {
         let loaded = source.load().with_context(|| {
-            format!(
-                "failed to load configuration from {}",
-                source.path().display()
-            )
+            let path = source.path().display();
+            format!("failed to load configuration from {path}")
         })?;
-        configured_plugins.extend(merge_inline_plugin_tables(
-            &loaded.config.plugins,
-            &loaded.config.mcp,
-            &loaded.config.guard,
-        )?);
+        configured_plugins.extend(merge_inline_plugin_tables(&loaded.config)?);
     }
 
     let effective = resolve_effective_plugins_with_ctx(&configured_plugins, ctx);
@@ -185,9 +179,10 @@ fn resolve_standalone_mcp_auth_invocation_with_ctx(
     }
 
     if ctx.trust != TrustDecision::Allowed && has_project_mcp_config(ctx.workdir) {
+        let dot_ox = ctx.workdir.join(".ox");
+        let dot_ox_display = dot_ox.display();
         bail!(
-            "project-local MCP configuration in `{}` is ignored because the workspace is not trusted; trust the workspace or configure the server in your user config",
-            ctx.workdir.join(".ox").display()
+            "project-local MCP configuration in `{dot_ox_display}` is ignored because the workspace is not trusted; trust the workspace or configure the server in your user config"
         );
     }
 
@@ -199,39 +194,6 @@ fn resolve_standalone_mcp_auth_invocation_with_ctx(
 fn has_project_mcp_config(workdir: &Path) -> bool {
     let dot_ox = workdir.join(".ox");
     dot_ox.join("mcp.toml").is_file() || dot_ox.join("mcp.json").is_file()
-}
-
-/// Lists available MCP tools over the given Unix socket.
-pub(crate) async fn run_mcp_list(
-    socket: &Path,
-    json_output: bool,
-    mut stdout: impl Write,
-) -> Result<()> {
-    let result = call_mcp(socket, "tools/list", json!({})).await?;
-    let tools = result
-        .get("tools")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow!("invalid `tools/list` response: missing `tools` array"))?;
-
-    if json_output {
-        writeln!(stdout, "{}", serde_json::to_string_pretty(tools)?)?;
-        return Ok(());
-    }
-
-    for tool in tools {
-        let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
-        let description = tool
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if description.is_empty() {
-            writeln!(stdout, "{name}")?;
-        } else {
-            writeln!(stdout, "{name}\t{description}")?;
-        }
-    }
-    Ok(())
 }
 
 /// Calls a single MCP tool over the given Unix socket and writes its output to `stdout`.
@@ -308,12 +270,47 @@ fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value
     Ok(value)
 }
 
+/// Lists available MCP tools over the given Unix socket.
+pub(crate) async fn run_mcp_list(
+    socket: &Path,
+    json_output: bool,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let result = call_mcp(socket, "tools/list", json!({})).await?;
+    let tools = result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow!("invalid `tools/list` response: missing `tools` array"))?;
+
+    if json_output {
+        let serialized = serde_json::to_string_pretty(tools)?;
+        writeln!(stdout, "{serialized}")?;
+        return Ok(());
+    }
+
+    for tool in tools {
+        let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+        let description = tool
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if description.is_empty() {
+            writeln!(stdout, "{name}")?;
+        } else {
+            writeln!(stdout, "{name}\t{description}")?;
+        }
+    }
+    Ok(())
+}
+
 /// Connects to the MCP Unix socket, verifies peer UID ownership, and invokes a single
 /// JSON-RPC 2.0 method.
 async fn call_mcp(socket: &Path, method: &str, params: Value) -> Result<Value> {
-    let mut stream = connect_verified(socket)
-        .await
-        .with_context(|| format!("failed to connect to MCP socket {}", socket.display()))?;
+    let mut stream = connect_verified(socket).await.with_context(|| {
+        let socket_display = socket.display();
+        format!("failed to connect to MCP socket {socket_display}")
+    })?;
     send_rpc_request(&mut stream, method, params).await
 }
 
@@ -328,9 +325,11 @@ where
     let response = send_request(&mut reader, &mut write_half, &request)
         .await
         .context("MCP JSON-RPC request failed")?;
-    response
-        .into_result()
-        .map_err(|err| anyhow!("MCP RPC error ({}): {}", err.code, err.message))
+    response.into_result().map_err(|err| {
+        let code = err.code;
+        let message = &err.message;
+        anyhow!("MCP RPC error ({code}): {message}")
+    })
 }
 
 #[cfg(test)]
@@ -545,37 +544,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("list.sock");
-        let server_task = spawn_mock_mcp_server(&sock, 2);
-
-        let mut list_out = Vec::new();
-        run_mcp_list(&sock, false, &mut list_out)
-            .await
-            .expect("list");
-        assert_eq!(
-            String::from_utf8(list_out).expect("utf8"),
-            indoc! {"
-                demo__echo\tEcho input
-            "}
-        );
-
-        let mut list_json_out = Vec::new();
-        run_mcp_list(&sock, true, &mut list_json_out)
-            .await
-            .expect("list --json");
-        let parsed_tools: Value =
-            serde_json::from_slice(&list_json_out).expect("valid pretty JSON array");
-        assert_eq!(
-            parsed_tools,
-            json!([{"name": "demo__echo", "description": "Echo input", "input_schema": {}}])
-        );
-
-        server_task.await.expect("server");
-    }
-
-    #[tokio::test]
     async fn run_mcp_call_handles_newlines_empty_and_errors_over_unix_socket() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("call.sock");
@@ -665,6 +633,37 @@ mod tests {
                 "invalid case `{label}`: {err:#}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("list.sock");
+        let server_task = spawn_mock_mcp_server(&sock, 2);
+
+        let mut list_out = Vec::new();
+        run_mcp_list(&sock, false, &mut list_out)
+            .await
+            .expect("list");
+        assert_eq!(
+            String::from_utf8(list_out).expect("utf8"),
+            indoc! {"
+                demo__echo\tEcho input
+            "}
+        );
+
+        let mut list_json_out = Vec::new();
+        run_mcp_list(&sock, true, &mut list_json_out)
+            .await
+            .expect("list --json");
+        let parsed_tools: Value =
+            serde_json::from_slice(&list_json_out).expect("valid pretty JSON array");
+        assert_eq!(
+            parsed_tools,
+            json!([{"name": "demo__echo", "description": "Echo input", "input_schema": {}}])
+        );
+
+        server_task.await.expect("server");
     }
 
     #[tokio::test]

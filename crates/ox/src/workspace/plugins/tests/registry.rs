@@ -12,9 +12,7 @@ use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
 use serde_json::{Value, json};
 
-use super::super::{
-    SessionToolOverlay, SubagentWiring, build_tool_registry, build_tool_registry_with_overlay,
-};
+use super::super::{SessionToolOverlay, SubagentWiring, build_tool_registry};
 use super::EmptyWire;
 
 #[test]
@@ -31,6 +29,7 @@ fn build_tool_registry_registers_invoke_subagent_only_when_profiles_exist() {
 
         let (tools, _spawner) = build_tool_registry(
             &[],
+            None,
             None,
             SubagentWiring {
                 wire: &wire,
@@ -78,6 +77,7 @@ async fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
         build_tool_registry(
             &clients,
             Some(profile),
+            None,
             SubagentWiring {
                 wire: &wire,
                 wire_model: TEST_MODEL,
@@ -136,8 +136,7 @@ async fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
 }
 
 #[tokio::test]
-async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_before_profile_filter()
-{
+async fn build_tool_registry_layers_overrides_mcp_and_ask_user_before_profile_filter() {
     let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
     let hooks = HookRunner::default();
 
@@ -198,7 +197,7 @@ async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_befo
 
     let resolver = stub_model_resolver(&wire);
 
-    let (tools, _spawner) = build_tool_registry_with_overlay(
+    let (tools, _spawner) = build_tool_registry(
         &[Arc::clone(&workspace_plugin)],
         Some(&profile),
         Some(&overlay),

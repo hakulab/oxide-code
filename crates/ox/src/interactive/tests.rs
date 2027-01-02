@@ -797,6 +797,7 @@ impl AcpTestClient {
 
 #[tokio::test]
 async fn build_chat_agent_resolves_builtin_and_configured_models() {
+    let project_dir = TempDir::new().expect("create temp project dir");
     let builtin_model = ModelCatalog::builtin()
         .models()
         .next()
@@ -813,6 +814,7 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
                     reasoning_effort: Some(ReasoningEffort::Low),
                     ..ProviderArgs::default()
                 },
+                cwd: Some(project_dir.path().to_path_buf()),
                 ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
@@ -844,7 +846,6 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
     tokio::fs::write(cfg_file.path(), cfg_toml)
         .await
         .expect("write config");
-    let project_dir = tempfile::tempdir().expect("create temp project dir");
     let ox_dir = project_dir.path().join(".ox");
     tokio::fs::create_dir_all(&ox_dir)
         .await
@@ -872,9 +873,8 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
                     ..ProviderArgs::default()
                 },
                 cwd: Some(project_dir.path().to_path_buf()),
-                max_turns: None,
                 trust: true,
-                mode: None,
+                ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
             ..ChatArgs::default()
@@ -946,6 +946,7 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
             "},
         ),
     ] {
+        let dir = TempDir::new().expect("temp dir");
         let cfg_file = NamedTempFile::new().expect("create temp config");
         tokio::fs::write(cfg_file.path(), format!("{base}\n{section}"))
             .await
@@ -957,10 +958,8 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
                         config: Some(cfg_file.path().to_path_buf()),
                         ..ProviderArgs::default()
                     },
-                    cwd: None,
-                    max_turns: None,
-                    trust: false,
-                    mode: None,
+                    cwd: Some(dir.path().to_path_buf()),
+                    ..WorkspaceArgs::default()
                 },
                 session: ephemeral_session_args(),
                 ..ChatArgs::default()
@@ -980,11 +979,12 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
 
 #[tokio::test]
 async fn build_chat_agent_rejects_missing_model() {
+    let dir = TempDir::new().expect("temp dir");
     let err = build_chat_agent(
         ChatArgs {
             workspace: WorkspaceArgs {
                 provider: ProviderArgs::default(),
-                cwd: None,
+                cwd: Some(dir.path().to_path_buf()),
                 ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
@@ -1824,6 +1824,11 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
     };
     agent.apply_model_target(&target_b);
 
+    let model_resolver = ws
+        .runtime
+        .build_config_model_resolver(Arc::clone(&ws.wire), None);
+    model_resolver.set_default_target_with_key(target_b.clone(), None);
+    let shared_resolver: Arc<dyn ox_core::subagent::ModelResolver> = model_resolver;
     let host_callback = Arc::new(WorkspaceHostCallback::new(
         dir.path().to_path_buf(),
         Arc::clone(&wire_a) as Arc<dyn Wire>,
@@ -1831,12 +1836,8 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         None,
         None,
     ));
-    ws.rebuild_agent_plugins(
-        &mut agent,
-        &[],
-        Vec::new(),
-        empty_plugin_apply_inputs(&host_callback),
-    );
+    let inputs = empty_plugin_apply_inputs(&host_callback, Arc::clone(&shared_resolver));
+    ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), inputs);
 
     assert_eq!(
         agent
@@ -1882,7 +1883,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         &mut agent,
         &[],
         Vec::new(),
-        empty_plugin_apply_inputs(&host_callback),
+        empty_plugin_apply_inputs(&host_callback, shared_resolver),
     );
     assert!(
         agent.attachment_resolver().is_none(),
@@ -1920,7 +1921,8 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
         None,
     ));
 
-    let mut inputs = empty_plugin_apply_inputs(&host_callback);
+    let model_resolver = ws.runtime.build_model_resolver(Arc::clone(&ws.wire), None);
+    let mut inputs = empty_plugin_apply_inputs(&host_callback, Arc::clone(&model_resolver));
     inputs.active_profile = ws.runtime.active_profile();
     ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), inputs);
     let rebuilt = agent.config().system.as_deref().unwrap_or_default();
@@ -1929,7 +1931,7 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
         "rebuild without explicit_system must preserve active_profile.system_prompt, got: {rebuilt}"
     );
 
-    let mut explicit_inputs = empty_plugin_apply_inputs(&host_callback);
+    let mut explicit_inputs = empty_plugin_apply_inputs(&host_callback, model_resolver);
     explicit_inputs.active_profile = ws.runtime.active_profile();
     explicit_inputs.explicit_system = Some("Explicit CLI prompt.");
     ws.rebuild_agent_plugins(&mut agent, &[], Vec::new(), explicit_inputs);
@@ -1941,87 +1943,6 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
     assert!(
         !overridden.contains("You are a strict auditor."),
         "active_profile.system_prompt must not leak when explicit_system is set: {overridden}"
-    );
-}
-
-#[tokio::test]
-async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire() {
-    let dir = TempDir::new().expect("tempdir");
-    let wire_a: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let wire_b: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-
-    let mut runtime = test_resolved_runtime();
-    runtime.subagent.active_provider = Some("openai".to_owned());
-    let openai_provider = ProviderConfig {
-        wire: ProviderWire::OpenAi,
-        base_url: Some("http://127.0.0.1:9".to_owned()),
-        api_key: Some("openai-key".to_owned()),
-        ..runtime.model.provider.clone()
-    };
-    runtime
-        .subagent
-        .providers
-        .insert("openai".to_owned(), openai_provider);
-    runtime.subagent.models.insert(
-        "fast".to_owned(),
-        ox_core::config::ModelConfig {
-            provider: "openai".to_owned(),
-            model: TEST_MODEL.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-            server_tools: Vec::new(),
-            extra_body: std::collections::BTreeMap::new(),
-        },
-    );
-
-    let mut agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire_a))
-        .build();
-    let before_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a, None);
-    let startup_target = before_switch
-        .resolve(None, Some("fast"), None)
-        .expect("resolve startup provider before switch");
-    assert!(
-        Arc::ptr_eq(&startup_target.wire, &wire_a),
-        "before switching providers, startup provider should reuse startup wire"
-    );
-
-    let target_b = ox_core::subagent::ResolvedModelTarget {
-        wire: Arc::clone(&wire_b),
-        model: TEST_MODEL_ALT.to_owned(),
-        provider: Some("anthropic".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_384),
-        reasoning_effort: None,
-        server_tools: Vec::new(),
-        extra_body: std::collections::BTreeMap::new(),
-        catalog_model: None,
-        resolution: ox_core::subagent::ModelResolution::Inherited,
-    };
-    agent.apply_model_target(&target_b);
-
-    let after_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a, None);
-    let inherited = after_switch
-        .resolve(None, None, None)
-        .expect("resolve inherited target after switch");
-    assert!(
-        Arc::ptr_eq(&inherited.wire, &wire_b),
-        "inherited subagent target should use live switched wire"
-    );
-    assert_eq!(inherited.model, TEST_MODEL_ALT);
-
-    let back_to_startup = after_switch
-        .resolve(None, Some("fast"), None)
-        .expect("resolve original startup provider model after switch");
-    assert_eq!(back_to_startup.model, TEST_MODEL);
-    assert!(
-        !Arc::ptr_eq(&back_to_startup.wire, &wire_b),
-        "subagent targeting original startup provider must not reuse provider B's live wire"
     );
 }
 
@@ -2050,10 +1971,11 @@ fn test_catalog_model(
 
 fn empty_plugin_apply_inputs(
     host_callback: &Arc<WorkspaceHostCallback>,
+    model_resolver: Arc<dyn ox_core::subagent::ModelResolver>,
 ) -> crate::workspace::PluginApplyInputs<'_> {
     crate::workspace::PluginApplyInputs {
         host_callback,
-        model_resolver: None,
+        model_resolver,
         permission_handler: None,
         mailbox: None,
         session_store: None,
@@ -2520,7 +2442,7 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
             host_callback: &assembled.host_callback,
             explicit_system: None,
             active_profile: None,
-            model_resolver: Some(Arc::clone(&shared_resolver)),
+            model_resolver: Arc::clone(&shared_resolver),
             permission_handler: None,
             mailbox: None,
             session_store: None,

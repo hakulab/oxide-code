@@ -233,6 +233,83 @@ async fn models_cli_sync_list_info_and_project_trust() {
     );
 }
 
+#[tokio::test]
+async fn models_cli_uses_xdg_user_catalog_under_config_override() {
+    let sandbox = TempDir::new().expect("create sandbox");
+    let workdir = TempDir::new().expect("create workdir");
+
+    let user_catalog = sandbox.path().join("xdg_config/ox/models.toml");
+    std::fs::create_dir_all(user_catalog.parent().expect("user catalog parent"))
+        .expect("create user config dir");
+    std::fs::write(
+        &user_catalog,
+        indoc! {r#"
+            [[models]]
+            id = "xdg-user-model"
+            name = "XDG User Model"
+            provider_wire = "openai"
+            context_window = 32000
+            max_output_tokens = 4096
+        "#},
+    )
+    .expect("write user models.toml");
+
+    let custom_cfg_dir = sandbox.path().join("custom_cfg");
+    std::fs::create_dir_all(&custom_cfg_dir).expect("create custom config dir");
+    let custom_cfg_path = custom_cfg_dir.join("config.toml");
+    std::fs::write(&custom_cfg_path, "").expect("write custom config.toml");
+    std::fs::write(
+        custom_cfg_dir.join("models.toml"),
+        indoc! {r#"
+            [[models]]
+            id = "custom-sibling-model"
+            name = "Custom Sibling Model"
+            provider_wire = "openai"
+            context_window = 16000
+            max_output_tokens = 2048
+        "#},
+    )
+    .expect("write custom sibling models.toml");
+
+    let mut xdg_user_info = common::isolated_ox_cmd(sandbox.path());
+    xdg_user_info
+        .current_dir(workdir.path())
+        .arg("--config")
+        .arg(&custom_cfg_path)
+        .args(["models", "info", "xdg-user-model"]);
+    let xdg_user_out =
+        common::run_blocking_output(xdg_user_info, "run ox --config models info xdg-user-model")
+            .await;
+    let xdg_stderr = String::from_utf8_lossy(&xdg_user_out.stderr);
+    assert!(
+        xdg_user_out.status.success(),
+        "expected XDG user catalog model under --config: {xdg_stderr}"
+    );
+    let xdg_stdout = String::from_utf8(xdg_user_out.stdout).expect("utf8 stdout");
+    assert!(xdg_stdout.contains("Name: XDG User Model"), "{xdg_stdout}");
+
+    let mut sibling_info = common::isolated_ox_cmd(sandbox.path());
+    sibling_info
+        .current_dir(workdir.path())
+        .arg("--config")
+        .arg(&custom_cfg_path)
+        .args(["models", "info", "custom-sibling-model"]);
+    let sibling_out = common::run_blocking_output(
+        sibling_info,
+        "run ox --config models info custom-sibling-model",
+    )
+    .await;
+    let sibling_stderr = String::from_utf8_lossy(&sibling_out.stderr);
+    assert!(
+        !sibling_out.status.success(),
+        "sibling models.toml next to --config should not override $XDG_CONFIG_HOME/ox/models.toml"
+    );
+    assert!(
+        sibling_stderr.contains("not found in catalog"),
+        "expected missing-model error for sibling catalog entry, got: {sibling_stderr}"
+    );
+}
+
 fn sample_models_dev_payload() -> serde_json::Value {
     serde_json::json!({
         "anthropic": {

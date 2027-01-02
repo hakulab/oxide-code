@@ -170,8 +170,8 @@ impl SessionFactory for DaemonSessionFactory {
             resolve_default_config_path(),
             ResolveWorkspaceOptions {
                 clear_reasoning_effort: true,
-                bundled_package_dirs: None,
                 force_untrusted: req.untrusted,
+                ..ResolveWorkspaceOptions::default()
             },
         )
         .await?;

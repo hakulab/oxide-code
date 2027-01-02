@@ -276,12 +276,7 @@ fn resolve_from_config(
         .load()
         .with_context(|| format!("failed to load config `{}`", source.path().display()))?;
 
-    let merged = merge_inline_plugin_tables(
-        &loaded.config.plugins,
-        &loaded.config.mcp,
-        &loaded.config.guard,
-    )
-    .with_context(|| {
+    let merged = merge_inline_plugin_tables(&loaded.config).with_context(|| {
         let path = source.path().display();
         format!("invalid inline plugin configuration in {path}")
     })?;

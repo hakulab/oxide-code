@@ -67,8 +67,10 @@ pub(crate) struct ActiveSession {
 /// Opens the SQLite session store at `override_path` or the default XDG data location.
 pub(crate) fn open_session_store(override_path: Option<PathBuf>) -> Result<SessionStore> {
     let db_path = resolve_session_db_path(override_path)?;
-    SessionStore::open(&db_path)
-        .with_context(|| format!("failed to open session database {}", db_path.display()))
+    SessionStore::open(&db_path).with_context(|| {
+        let path = db_path.display();
+        format!("failed to open session database {path}")
+    })
 }
 
 /// Opens a shared SQLite session store when `session_mode` enables persistence.
@@ -250,6 +252,9 @@ pub(crate) fn run_sessions_list(
     )?;
     for node in &tree {
         let session = &sessions[node.summary_index];
+        let id = &session.id;
+        let model = &session.model;
+        let title = &session.title;
         let updated = format_timestamp_millis(session.updated_at);
         let prefix = session_tree_prefix(
             node.depth,
@@ -258,11 +263,11 @@ pub(crate) fn run_sessions_list(
         );
         write!(
             stdout,
-            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {prefix}{}",
-            session.id, session.model, updated, session.title
+            "{id:<id_width$}  {model:<model_width$}  {updated:<updated_width$}  {prefix}{title}"
         )?;
         if session.compaction_count > 0 {
-            write!(stdout, " [{} compacted]", session.compaction_count)?;
+            let count = session.compaction_count;
+            write!(stdout, " [{count} compacted]")?;
         }
         if effectively_archived[node.summary_index] {
             write!(stdout, " [archived]")?;
@@ -290,6 +295,78 @@ fn session_tree_prefix(
         "├─ "
     });
     prefix
+}
+
+/// Lists live running `ox` sessions discovered via the local peer registry.
+pub(crate) async fn run_sessions_live(json: bool, stdout: impl Write) -> Result<()> {
+    let registry = PeerRegistry::default_registry()
+        .context("failed to resolve peer registry directory for live sessions")?;
+    run_sessions_live_in(&registry, json, stdout).await
+}
+
+async fn run_sessions_live_in(
+    registry: &PeerRegistry,
+    json: bool,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let live = registry
+        .discover_live()
+        .await
+        .context("failed to discover live sessions")?;
+    if json {
+        serde_json::to_writer_pretty(&mut stdout, &live)
+            .context("failed to serialize live sessions as JSON")?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+
+    if live.is_empty() {
+        writeln!(stdout, "No live sessions found.")?;
+        return Ok(());
+    }
+
+    let peer_width = live
+        .iter()
+        .map(|record| record.peer_id().chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("PEER".len());
+    let pid_width = live
+        .iter()
+        .map(|record| record.pid.to_string().len())
+        .max()
+        .unwrap_or(0)
+        .max("PID".len());
+    let repo_names: Vec<&str> = live
+        .iter()
+        .map(|record| record.repo_name().unwrap_or("-"))
+        .collect();
+    let repo_width = repo_names
+        .iter()
+        .map(|name| name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("REPO".len());
+
+    writeln!(
+        stdout,
+        "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  CWD",
+        "PEER", "PID", "REPO"
+    )?;
+    for (record, repo) in live.iter().zip(&repo_names) {
+        let peer_id = record.peer_id();
+        let pid = record.pid;
+        let cwd = record.cwd.display();
+        write!(
+            stdout,
+            "{peer_id:<peer_width$}  {pid:<pid_width$}  {repo:<repo_width$}  {cwd}"
+        )?;
+        if let Some(title) = record.title.as_deref() {
+            write!(stdout, " ({title})")?;
+        }
+        writeln!(stdout)?;
+    }
+    Ok(())
 }
 
 /// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
@@ -536,24 +613,18 @@ async fn run_sessions_prune_with_registry(
                 return Ok(());
             }
             Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("failed to inspect session database {}", db_path.display())
-                });
+                let path = db_path.display();
+                return Err(err)
+                    .with_context(|| format!("failed to inspect session database {path}"));
             }
         }
 
-        let store = SessionStore::open_readonly(&db_path).with_context(|| {
-            format!(
-                "failed to open session database read-only {}",
-                db_path.display()
-            )
-        })?;
-        let excluded = lease_dir.probe_live_readonly().with_context(|| {
-            format!(
-                "failed to inspect live session leases for {}",
-                db_path.display()
-            )
-        })?;
+        let path = db_path.display();
+        let store = SessionStore::open_readonly(&db_path)
+            .with_context(|| format!("failed to open session database read-only {path}"))?;
+        let excluded = lease_dir
+            .probe_live_readonly()
+            .with_context(|| format!("failed to inspect live session leases for {path}"))?;
         return run_sessions_prune_with_policy(
             &store,
             &PrunePolicy {
@@ -567,14 +638,12 @@ async fn run_sessions_prune_with_registry(
         );
     }
 
-    let lease_guard = lease_dir.lock_for_prune().with_context(|| {
-        format!(
-            "failed to verify live session leases for {}",
-            db_path.display()
-        )
-    })?;
+    let path = db_path.display();
+    let lease_guard = lease_dir
+        .lock_for_prune()
+        .with_context(|| format!("failed to verify live session leases for {path}"))?;
     let store = SessionStore::open(&db_path)
-        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+        .with_context(|| format!("failed to open session database {path}"))?;
     let mut excluded = lease_guard.live_session_ids().clone();
     excluded.extend(discover_live_session_ids(peer_registry).await);
 
@@ -633,8 +702,11 @@ fn run_sessions_prune_with_policy(
         .context("failed to prune sessions")?;
 
     let blob_size = format_byte_size(report.reclaimed_blob_bytes);
+    let session_count = report.pruned_sessions.len();
+    let message_count = report.pruned_messages;
+    let blob_count = report.pruned_blobs;
     if report.dry_run {
-        if report.pruned_sessions.is_empty() && report.pruned_blobs == 0 {
+        if report.pruned_sessions.is_empty() && blob_count == 0 {
             writeln!(
                 stdout,
                 "Dry run: no sessions or orphaned blobs match the prune policy."
@@ -642,26 +714,21 @@ fn run_sessions_prune_with_policy(
         } else {
             writeln!(
                 stdout,
-                "Dry run: would prune {} session(s) ({} message(s)) and {} orphaned blob(s) ({blob_size}).",
-                report.pruned_sessions.len(),
-                report.pruned_messages,
-                report.pruned_blobs,
+                "Dry run: would prune {session_count} session(s) ({message_count} message(s)) and {blob_count} orphaned blob(s) ({blob_size})."
             )?;
             for session in &report.pruned_sessions {
+                let id = &session.id;
+                let title = &session.title;
                 let updated = format_timestamp_millis(session.updated_at);
                 let archived_tag = if session.effectively_archived {
                     " [archived]"
                 } else {
                     ""
                 };
-                writeln!(
-                    stdout,
-                    "  {}  {updated}  {}{archived_tag}",
-                    session.id, session.title
-                )?;
+                writeln!(stdout, "  {id}  {updated}  {title}{archived_tag}")?;
             }
         }
-    } else if report.pruned_sessions.is_empty() && report.pruned_blobs == 0 {
+    } else if report.pruned_sessions.is_empty() && blob_count == 0 {
         writeln!(
             stdout,
             "No sessions or orphaned blobs matched the prune policy."
@@ -669,19 +736,13 @@ fn run_sessions_prune_with_policy(
     } else {
         writeln!(
             stdout,
-            "Pruned {} session(s) ({} message(s)) and {} orphaned blob(s) ({blob_size}).",
-            report.pruned_sessions.len(),
-            report.pruned_messages,
-            report.pruned_blobs,
+            "Pruned {session_count} session(s) ({message_count} message(s)) and {blob_count} orphaned blob(s) ({blob_size})."
         )?;
     }
 
     if report.skipped_excluded > 0 {
-        writeln!(
-            stdout,
-            "Skipped {} live/excluded session(s).",
-            report.skipped_excluded
-        )?;
+        let skipped = report.skipped_excluded;
+        writeln!(stdout, "Skipped {skipped} live/excluded session(s).")?;
     }
 
     Ok(())
@@ -785,79 +846,6 @@ pub(crate) fn format_byte_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
-}
-
-/// Lists live running `ox` sessions discovered via the local peer registry.
-pub(crate) async fn run_sessions_live(json: bool, stdout: impl Write) -> Result<()> {
-    let registry = PeerRegistry::default_registry()
-        .context("failed to resolve peer registry directory for live sessions")?;
-    run_sessions_live_in(&registry, json, stdout).await
-}
-
-async fn run_sessions_live_in(
-    registry: &PeerRegistry,
-    json: bool,
-    mut stdout: impl Write,
-) -> Result<()> {
-    let live = registry
-        .discover_live()
-        .await
-        .context("failed to discover live sessions")?;
-    if json {
-        serde_json::to_writer_pretty(&mut stdout, &live)
-            .context("failed to serialize live sessions as JSON")?;
-        writeln!(stdout)?;
-        return Ok(());
-    }
-
-    if live.is_empty() {
-        writeln!(stdout, "No live sessions found.")?;
-        return Ok(());
-    }
-
-    let peer_width = live
-        .iter()
-        .map(|record| record.peer_id().chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("PEER".len());
-    let pid_width = live
-        .iter()
-        .map(|record| record.pid.to_string().len())
-        .max()
-        .unwrap_or(0)
-        .max("PID".len());
-    let repo_names: Vec<&str> = live
-        .iter()
-        .map(|record| record.repo_name().unwrap_or("-"))
-        .collect();
-    let repo_width = repo_names
-        .iter()
-        .map(|name| name.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("REPO".len());
-
-    writeln!(
-        stdout,
-        "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  CWD",
-        "PEER", "PID", "REPO"
-    )?;
-    for (record, repo) in live.iter().zip(&repo_names) {
-        write!(
-            stdout,
-            "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  {}",
-            record.peer_id(),
-            record.pid,
-            repo,
-            record.cwd.display()
-        )?;
-        if let Some(title) = record.title.as_deref() {
-            write!(stdout, " ({title})")?;
-        }
-        writeln!(stdout)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1188,6 +1176,108 @@ mod tests {
                 "└─ Branch B",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn run_sessions_live_formats_empty_table_and_json_output() {
+        let dir = TempDir::new().expect("tempdir");
+        let registry = PeerRegistry::new(dir.path().join("peers"));
+
+        let mut empty_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut empty_out)
+            .await
+            .expect("empty live sessions");
+        assert_eq!(
+            String::from_utf8(empty_out).expect("utf8"),
+            "No live sessions found.\n"
+        );
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx, _rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, tx);
+        let handle = PeerSessionHandle::start(
+            registry.clone(),
+            mailbox,
+            ROOT_PEER_ID,
+            "live-1",
+            dir.path().to_path_buf(),
+            Some("Demo".to_owned()),
+        )
+        .expect("start live peer handle");
+
+        let mut table_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut table_out)
+            .await
+            .expect("table live sessions");
+        let table = String::from_utf8(table_out).expect("utf8");
+        assert!(table.contains("PEER"));
+        assert!(table.contains("session:live-1"));
+        assert!(table.contains("(Demo)"));
+
+        let mut json_out = Vec::new();
+        run_sessions_live_in(&registry, true, &mut json_out)
+            .await
+            .expect("json live sessions");
+        let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON array");
+        assert_eq!(parsed.as_array().map(Vec::len), Some(1));
+        assert_eq!(parsed[0]["session_id"], "live-1");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn run_sessions_live_aligns_non_ascii_repo_column_by_char_width() {
+        let dir = TempDir::new().expect("tempdir");
+        let registry = PeerRegistry::new(dir.path().join("peers"));
+        let repo_dir = dir.path().join("café");
+        std::fs::create_dir_all(&repo_dir).expect("create non-ascii repo dir");
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx, _rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, tx);
+        let handle = PeerSessionHandle::start(
+            registry.clone(),
+            mailbox,
+            ROOT_PEER_ID,
+            "live-utf8",
+            repo_dir.clone(),
+            None,
+        )
+        .expect("start live peer handle");
+
+        let mut table_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut table_out)
+            .await
+            .expect("table live sessions");
+
+        let table = String::from_utf8(table_out).expect("utf8");
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 2);
+
+        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns
+        // at the same character column.
+        let header_cwd_col = lines[0]
+            .split_once("CWD")
+            .expect("header has CWD")
+            .0
+            .chars()
+            .count();
+        let row_cwd_col = lines[1]
+            .split_once(&repo_dir.display().to_string())
+            .expect("row has cwd")
+            .0
+            .chars()
+            .count();
+        assert_eq!(
+            header_cwd_col, row_cwd_col,
+            "non-ASCII repo name must align CWD column with header:\n{table}"
+        );
+        assert!(
+            lines[0].contains("REPO  CWD"),
+            "4-char repo name should not inflate REPO column width:\n{table}"
+        );
+
+        handle.shutdown().await;
     }
 
     #[test]
@@ -1582,108 +1672,6 @@ mod tests {
         let err = run_sessions_delete(&store, "session-1", &mut stdout)
             .expect_err("deleting missing session must fail");
         assert!(err.to_string().contains("session not found: session-1"));
-    }
-
-    #[tokio::test]
-    async fn run_sessions_live_formats_empty_table_and_json_output() {
-        let dir = TempDir::new().expect("tempdir");
-        let registry = PeerRegistry::new(dir.path().join("peers"));
-
-        let mut empty_out = Vec::new();
-        run_sessions_live_in(&registry, false, &mut empty_out)
-            .await
-            .expect("empty live sessions");
-        assert_eq!(
-            String::from_utf8(empty_out).expect("utf8"),
-            "No live sessions found.\n"
-        );
-
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (tx, _rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, tx);
-        let handle = PeerSessionHandle::start(
-            registry.clone(),
-            mailbox,
-            ROOT_PEER_ID,
-            "live-1",
-            dir.path().to_path_buf(),
-            Some("Demo".to_owned()),
-        )
-        .expect("start live peer handle");
-
-        let mut table_out = Vec::new();
-        run_sessions_live_in(&registry, false, &mut table_out)
-            .await
-            .expect("table live sessions");
-        let table = String::from_utf8(table_out).expect("utf8");
-        assert!(table.contains("PEER"));
-        assert!(table.contains("session:live-1"));
-        assert!(table.contains("(Demo)"));
-
-        let mut json_out = Vec::new();
-        run_sessions_live_in(&registry, true, &mut json_out)
-            .await
-            .expect("json live sessions");
-        let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON array");
-        assert_eq!(parsed.as_array().map(Vec::len), Some(1));
-        assert_eq!(parsed[0]["session_id"], "live-1");
-
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn run_sessions_live_aligns_non_ascii_repo_column_by_char_width() {
-        let dir = TempDir::new().expect("tempdir");
-        let registry = PeerRegistry::new(dir.path().join("peers"));
-        let repo_dir = dir.path().join("café");
-        std::fs::create_dir_all(&repo_dir).expect("create non-ascii repo dir");
-
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (tx, _rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, tx);
-        let handle = PeerSessionHandle::start(
-            registry.clone(),
-            mailbox,
-            ROOT_PEER_ID,
-            "live-utf8",
-            repo_dir.clone(),
-            None,
-        )
-        .expect("start live peer handle");
-
-        let mut table_out = Vec::new();
-        run_sessions_live_in(&registry, false, &mut table_out)
-            .await
-            .expect("table live sessions");
-
-        let table = String::from_utf8(table_out).expect("utf8");
-        let lines: Vec<&str> = table.lines().collect();
-        assert_eq!(lines.len(), 2);
-
-        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns
-        // at the same character column.
-        let header_cwd_col = lines[0]
-            .split_once("CWD")
-            .expect("header has CWD")
-            .0
-            .chars()
-            .count();
-        let row_cwd_col = lines[1]
-            .split_once(&repo_dir.display().to_string())
-            .expect("row has cwd")
-            .0
-            .chars()
-            .count();
-        assert_eq!(
-            header_cwd_col, row_cwd_col,
-            "non-ASCII repo name must align CWD column with header:\n{table}"
-        );
-        assert!(
-            lines[0].contains("REPO  CWD"),
-            "4-char repo name should not inflate REPO column width:\n{table}"
-        );
-
-        handle.shutdown().await;
     }
 
     #[test]

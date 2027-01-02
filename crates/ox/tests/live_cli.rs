@@ -42,6 +42,7 @@ fn live_cli_run_text_completion() {
 #[test]
 #[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
 fn live_cli_run_tool_call_roundtrip() {
+    common::ensure_skills_plugin_built();
     let target = load_live_cli_target();
     let tmp = TempDir::new().expect("create temp dir");
 

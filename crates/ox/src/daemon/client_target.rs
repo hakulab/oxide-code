@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use ox_daemon::{
-    DaemonClient, DaemonMode, DaemonStatusResult, OX_NO_DAEMON_ENV, resolve_socket_path,
-};
+use ox_daemon::{DaemonMode, DaemonStatusResult, OX_NO_DAEMON_ENV, resolve_socket_path};
 use ox_sys::env::{env_flag_enabled_from, is_ci_from};
 use ox_sys::fs::current_exe_canonical;
 
@@ -304,28 +302,8 @@ async fn wait_for_daemon_pid_exit(
     target_pid: u32,
     deadline: tokio::time::Instant,
 ) -> Result<()> {
-    let check_pid = (target_pid != std::process::id()).then_some(target_pid);
-    while tokio::time::Instant::now() < deadline {
-        if let Some(pid) = check_pid
-            && ox_sys::process::is_pid_alive(pid)
-        {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            continue;
-        }
-        match DaemonClient::connect(socket_path).await {
-            Err(_) => return Ok(()),
-            Ok(mut probe) => match tokio::time::timeout_at(deadline, probe.status()).await {
-                Ok(Ok(status)) => {
-                    _ = tokio::time::timeout_at(deadline, probe.close_connection()).await;
-                    if status.pid != target_pid {
-                        return Ok(());
-                    }
-                }
-                Ok(Err(_)) => {}
-                Err(_) => break,
-            },
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    if super::wait_for_daemon_stop(socket_path, Some(target_pid), deadline).await {
+        return Ok(());
     }
     let socket_display = socket_path.display();
     bail!("timed out waiting for ox daemon (pid {target_pid}) at {socket_display} to stop");

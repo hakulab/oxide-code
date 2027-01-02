@@ -50,15 +50,7 @@ pub(crate) struct SessionToolOverlay {
     pub(crate) read_only: bool,
 }
 
-pub(in crate::workspace) fn build_tool_registry(
-    plugins: &[Arc<PluginClient>],
-    active_profile: Option<&AgentProfile>,
-    subagent: SubagentWiring<'_>,
-) -> (Arc<ToolRegistry>, AgentSpawner) {
-    build_tool_registry_with_overlay(plugins, active_profile, None, subagent)
-}
-
-pub(crate) fn build_tool_registry_with_overlay(
+pub(crate) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     active_profile: Option<&AgentProfile>,
     overlay: Option<&SessionToolOverlay>,

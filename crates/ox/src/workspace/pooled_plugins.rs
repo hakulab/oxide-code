@@ -495,7 +495,7 @@ pub(super) fn spawn_session_host_notice_forwarder(
 /// Splits effective workspace plugins into unchanged process-global singletons and workspace-pooled
 /// plugin configs. Disabled plugins are omitted, and global plugins whose config differs from
 /// startup are pooled per workspace config hash.
-pub(crate) fn partition_session_plugins<C: Clone>(
+fn partition_session_plugins<C: Clone>(
     effective_plugins: &[PluginConfig],
     base_globals: &[(PluginConfig, C)],
 ) -> (Vec<C>, Vec<PluginConfig>) {

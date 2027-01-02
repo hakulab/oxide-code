@@ -35,12 +35,7 @@ pub(super) async fn check_daemon(
         socket_env.as_deref(),
         runtime_dir.as_deref(),
         state_home.as_deref(),
-        |var| {
-            doctor_env
-                .lookup_env_vars
-                .then(|| env::var(var).ok())
-                .flatten()
-        },
+        |var| doctor_env.env_var(var),
     )
     .await
 }
@@ -72,13 +67,13 @@ pub(super) async fn check_daemon_with(
         DetachedPermissionPolicyConfig::Deny => "deny",
     };
 
+    let mode = cfg.enabled;
+    let idle_timeout_secs = cfg.idle_timeout_secs;
+    let detached_timeout_secs = cfg.detached_permission_timeout_secs;
     let mut details = vec![
-        format!("mode: {}", cfg.enabled),
-        format!("idle_timeout_secs: {}", cfg.idle_timeout_secs),
-        format!(
-            "detached_permission_policy: {policy_label} (timeout: {}s)",
-            cfg.detached_permission_timeout_secs
-        ),
+        format!("mode: {mode}"),
+        format!("idle_timeout_secs: {idle_timeout_secs}"),
+        format!("detached_permission_policy: {policy_label} (timeout: {detached_timeout_secs}s)"),
     ];
 
     if env_flag_enabled_from(OX_NO_DAEMON_ENV, &env_lookup) {
@@ -89,7 +84,10 @@ pub(super) async fn check_daemon_with(
     }
 
     match default_log_path_from(state_home) {
-        Some(path) => details.push(format!("stderr log: {}", path.display())),
+        Some(path) => {
+            let path_display = path.display();
+            details.push(format!("stderr log: {path_display}"));
+        }
         None => details.push("stderr log: unresolved (XDG_STATE_HOME / HOME unset)".to_owned()),
     }
 
@@ -106,13 +104,14 @@ pub(super) async fn check_daemon_with(
             return DiagnosticCheck {
                 name: "daemon".to_owned(),
                 status: CheckStatus::Warn,
-                summary: format!("daemon mode {} (socket path unresolved)", cfg.enabled),
+                summary: format!("daemon mode {mode} (socket path unresolved)"),
                 details,
             };
         }
     };
 
-    details.push(format!("socket: {}", socket_path.display()));
+    let socket_display = socket_path.display();
+    details.push(format!("socket: {socket_display}"));
 
     let (status, state_label) = match probe_daemon_socket(&socket_path).await {
         SocketProbe::Listening => (CheckStatus::Pass, "running"),
@@ -131,7 +130,7 @@ pub(super) async fn check_daemon_with(
     DiagnosticCheck {
         name: "daemon".to_owned(),
         status,
-        summary: format!("daemon mode {} ({state_label})", cfg.enabled),
+        summary: format!("daemon mode {mode} ({state_label})"),
         details,
     }
 }

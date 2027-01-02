@@ -683,7 +683,6 @@ async fn untrusted_session_restricts_trust_flag_daemon() {
     )
     .await;
 
-    // 1. Session with `untrusted: true` must NOT load AGENTS.md or persist trusted.toml.
     let _untrusted_sid = send_daemon_prompt(&socket_path, &workdir, true).await;
     let requests = server.received_requests().await.expect("received requests");
     assert_eq!(requests.len(), 1);
@@ -691,13 +690,11 @@ async fn untrusted_session_restricts_trust_flag_daemon() {
     let trusted_toml = dir.path().join("xdg_state").join("ox").join("trusted.toml");
     assert!(!trusted_toml.exists());
 
-    // 2. Session without `untrusted: true` against the `--trust` daemon DOES load AGENTS.md.
     let trusted_sid = send_daemon_prompt(&socket_path, &workdir, false).await;
     let requests = server.received_requests().await.expect("received requests");
     assert_eq!(requests.len(), 2);
     assert!(String::from_utf8_lossy(&requests[1].body).contains(MARKER));
 
-    // 3. `session/load` with `untrusted: true` rejects attaching to a live trusted session.
     let mut client = connect_initialized_daemon(&socket_path).await;
     let load_live_err = client
         .call(
@@ -713,7 +710,6 @@ async fn untrusted_session_restricts_trust_flag_daemon() {
         "unexpected error: {load_live_err}"
     );
 
-    // 4. `session/fork` with `untrusted: true` enforces untrusted on the forked session.
     let forked = client
         .call(
             "session/fork",
@@ -727,8 +723,6 @@ async fn untrusted_session_restricts_trust_flag_daemon() {
     assert_eq!(requests.len(), 3);
     assert!(!String::from_utf8_lossy(&requests[2].body).contains(MARKER));
 
-    // 5. After closing the live trusted session, `session/load` with `untrusted: true` loads it
-    // untrusted without AGENTS.md.
     _ = client
         .call("session/close", json!({ "sessionId": trusted_sid }))
         .await
@@ -1773,21 +1767,16 @@ impl Drop for ForegroundDaemonGuard {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        if child.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        if let Some(pid) = child.id() {
-            _ = std::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status();
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            if child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let pid = child.id();
+        ox_sys::process::graceful_terminate_blocking(
+            &mut child,
+            pid,
+            Duration::from_secs(5),
+            |c| c.try_wait().ok().flatten().is_some(),
+            |c| {
+                _ = c.start_kill();
+            },
+        );
     }
 }
 

@@ -1,7 +1,5 @@
 //! TLS certificate, credential file, and proxy environment diagnostics.
 
-use std::env;
-
 use ox_core::client::validate_ca_cert_file;
 use ox_core::config::LoadedConfig;
 
@@ -18,11 +16,7 @@ const PROXY_ENV_VARS: &[&str] = &[
     "no_proxy",
 ];
 
-pub(super) fn check_tls_proxy(loaded_config: Option<&LoadedConfig>) -> DiagnosticCheck {
-    check_tls_proxy_with_env(loaded_config, |var| env::var(var).ok())
-}
-
-pub(super) fn check_tls_proxy_with_env(
+pub(super) fn check_tls_proxy(
     loaded_config: Option<&LoadedConfig>,
     env_lookup: impl Fn(&str) -> Option<String>,
 ) -> DiagnosticCheck {
@@ -50,9 +44,9 @@ pub(super) fn check_tls_proxy_with_env(
                 match validate_ca_cert_file(cert_path) {
                     Ok(count) => {
                         cert_count += count;
+                        let cert_display = cert_path.display();
                         details.push(format!(
-                            "provider `{provider_name}` CA bundle {}: {count} cert(s)",
-                            cert_path.display()
+                            "provider `{provider_name}` CA bundle {cert_display}: {count} cert(s)"
                         ));
                     }
                     Err(err) => {
@@ -63,25 +57,23 @@ pub(super) fn check_tls_proxy_with_env(
             }
 
             if let Some(key_file) = &provider.api_key_file {
+                let key_display = key_file.display();
                 match std::fs::read_to_string(key_file) {
                     Ok(content) if content.trim().is_empty() => {
                         has_warn = true;
                         details.push(format!(
-                            "provider `{provider_name}` api_key_file {} is empty",
-                            key_file.display()
+                            "provider `{provider_name}` api_key_file {key_display} is empty"
                         ));
                     }
                     Ok(_) => {
                         details.push(format!(
-                            "provider `{provider_name}` api_key_file {} is readable",
-                            key_file.display()
+                            "provider `{provider_name}` api_key_file {key_display} is readable"
                         ));
                     }
                     Err(err) => {
                         has_fail = true;
                         details.push(format!(
-                            "provider `{provider_name}` api_key_file {} is unreadable: {err}",
-                            key_file.display()
+                            "provider `{provider_name}` api_key_file {key_display} is unreadable: {err}"
                         ));
                     }
                 }
@@ -144,7 +136,10 @@ pub(super) fn redact_proxy_url(raw: &str) -> String {
     let suffix = &rest[authority_end..];
 
     match authority.rfind('@') {
-        Some(at_idx) => format!("{prefix}[REDACTED]@{}{suffix}", &authority[at_idx + 1..]),
+        Some(at_idx) => {
+            let host = &authority[at_idx + 1..];
+            format!("{prefix}[REDACTED]@{host}{suffix}")
+        }
         None => raw.to_owned(),
     }
 }
@@ -246,7 +241,7 @@ mod tests {
         ];
 
         for (label, loaded, expected_status, expected_detail, forbidden) in cases {
-            let check = check_tls_proxy_with_env(Some(&loaded), |_| None);
+            let check = check_tls_proxy(Some(&loaded), |_| None);
             assert_eq!(check.status, expected_status, "case `{label}` status");
             let joined = check.details.join("\n");
             assert!(

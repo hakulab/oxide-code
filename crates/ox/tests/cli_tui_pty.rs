@@ -105,7 +105,6 @@ fn chat_tui_trust_modal_real_pty() {
     let trusted_toml = tmp.path().join("xdg_state").join("ox").join("trusted.toml");
     let trusted_toml_display = trusted_toml.display();
 
-    // 1. Quit exits cleanly without creating trusted.toml.
     let mut quit_pty = PtySession::spawn(
         build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
         PTY_COLS,
@@ -122,7 +121,6 @@ fn chat_tui_trust_modal_real_pty() {
         "Quit must not create trusted.toml at {trusted_toml_display}"
     );
 
-    // 2. Default Enter selects "Continue untrusted" (fail-closed) and enters chat without saving.
     let mut untrusted_pty = PtySession::spawn(
         build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
         PTY_COLS,
@@ -147,7 +145,6 @@ fn chat_tui_trust_modal_real_pty() {
         "Continue untrusted must not create trusted.toml at {trusted_toml_display}"
     );
 
-    // 3. Trust ('y') persists trusted.toml and opens the chat composer.
     let mut trust_pty = PtySession::spawn(
         build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
         PTY_COLS,
@@ -177,7 +174,6 @@ fn chat_tui_trust_modal_real_pty() {
         "trusted.toml should contain canonical workdir:\n{persisted}"
     );
 
-    // 4. Relaunch skips the trust modal once the workspace is persisted.
     let mut relaunch_pty = PtySession::spawn(
         build_chat_command(tmp.path(), &workdir, &config_path, &["--no-daemon"]),
         PTY_COLS,
@@ -244,7 +240,6 @@ async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
     let start_out = run_blocking_output(start_cmd, "ox daemon start --trust").await;
     assert!(start_out.status.success());
 
-    // 1. Quit exits cleanly without persisting trust or creating a daemon session.
     let quit_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
     let (quit_status, quit_stripped) = tokio::task::spawn_blocking(move || {
         let mut pty = PtySession::spawn(quit_cmd, PTY_COLS, PTY_ROWS);
@@ -269,7 +264,6 @@ async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
             .is_empty()
     );
 
-    // 2. Continue untrusted (Enter) enforces untrusted session even against `--trust` daemon.
     let untrusted_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
     run_daemon_trust_choice_turn(untrusted_cmd, b"\r", b"check untrusted\r").await;
     assert!(!trusted_toml.exists());
@@ -277,7 +271,6 @@ async fn chat_tui_daemon_trust_modal_enforces_untrusted_against_trust_daemon() {
     assert_eq!(requests.len(), 1);
     assert!(!String::from_utf8_lossy(&requests[0].body).contains(MARKER));
 
-    // 3. Trust ('y') persists trusted.toml and loads AGENTS.md marker on the daemon session.
     let trust_cmd = build_daemon_chat_command(tmp.path(), &workdir, &socket_path, &config_path);
     run_daemon_trust_choice_turn(trust_cmd, b"y", b"check trusted\r").await;
     assert!(trusted_toml.is_file());
@@ -310,15 +303,15 @@ fn build_daemon_chat_command(
     ]);
     cmd.arg("-C");
     cmd.arg(workdir);
+    for key in isolated_env_removals() {
+        cmd.env_remove(key);
+    }
     for (key, path) in prepare_xdg_sandbox(sandbox_root) {
         cmd.env(key, path);
     }
     cmd.env("OX_CONFIG", config_path);
     if let Some(path) = isolated_path() {
         cmd.env("PATH", path);
-    }
-    for key in isolated_env_removals() {
-        cmd.env_remove(key);
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
