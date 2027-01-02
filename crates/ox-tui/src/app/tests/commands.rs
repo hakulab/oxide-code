@@ -1943,7 +1943,7 @@ fn user_steering_recall_hides_peer_mail_and_preserves_display_content() {
     app.set_active_steering(Some(tx.clone()));
     let message =
         SteeringMessage::text("also $review that").with_context_tags(vec!["skill:review".into()]);
-    assert_eq!(message.message.context_tags, vec!["skill:review"]);
+    assert_eq!(message.message().context_tags, vec!["skill:review"]);
     tx.send(message, SteeringMode::Queue)
         .expect("queue user steering");
     tx.send(

@@ -1084,16 +1084,16 @@ impl WireProjectionBudget {
 }
 
 /// Options controlling [`project_message_to_wire`].
-pub(crate) struct WireProjectionOptions<'a> {
+pub(crate) struct WireProjectionOptions {
     pub(crate) attachment_policy: WireAttachmentPolicy,
     pub(crate) preserve_signatures: bool,
-    pub(crate) budget: Option<&'a mut WireProjectionBudget>,
+    pub(crate) budget: Option<WireProjectionBudget>,
 }
 
 /// Projects a core [`Message`] into a protocol [`WireMessage`] according to `options`.
 pub(crate) fn project_message_to_wire(
     message: &Message,
-    options: &mut WireProjectionOptions<'_>,
+    options: &mut WireProjectionOptions,
 ) -> WireMessage {
     let role = match message.role {
         Role::User => WireRole::User,
@@ -1109,11 +1109,11 @@ pub(crate) fn project_message_to_wire(
 
 fn project_block_to_wire(
     block: &ContentBlock,
-    options: &mut WireProjectionOptions<'_>,
+    options: &mut WireProjectionOptions,
 ) -> WireContentBlock {
     match block {
         ContentBlock::Text { text, .. } => WireContentBlock::Text {
-            text: project_text(text, options.budget.as_deref_mut(), false),
+            text: project_text(text, options.budget.as_mut(), false),
         },
 
         ContentBlock::Attachment {
@@ -1148,7 +1148,7 @@ fn project_block_to_wire(
         ContentBlock::Reasoning {
             text, signature, ..
         } => WireContentBlock::Reasoning {
-            text: project_text(text, options.budget.as_deref_mut(), false),
+            text: project_text(text, options.budget.as_mut(), false),
             signature: options
                 .preserve_signatures
                 .then(|| signature.clone())
@@ -1156,7 +1156,7 @@ fn project_block_to_wire(
         },
 
         ContentBlock::RedactedReasoning { data, .. } => WireContentBlock::RedactedReasoning {
-            data: project_text(data, options.budget.as_deref_mut(), false),
+            data: project_text(data, options.budget.as_mut(), false),
         },
 
         ContentBlock::ToolCall {
@@ -1168,7 +1168,7 @@ fn project_block_to_wire(
         } => WireContentBlock::ToolCall {
             id: id.clone(),
             name: name.clone(),
-            arguments: project_json(arguments, options.budget.as_deref_mut()),
+            arguments: project_json(arguments, options.budget.as_mut()),
             thought_signature: options
                 .preserve_signatures
                 .then(|| thought_signature.clone())
@@ -1181,7 +1181,7 @@ fn project_block_to_wire(
             is_error,
         } => WireContentBlock::ToolResult {
             call_id: call_id.clone(),
-            content: project_text(content, options.budget.as_deref_mut(), true),
+            content: project_text(content, options.budget.as_mut(), true),
             is_error: *is_error,
         },
 
@@ -1190,7 +1190,7 @@ fn project_block_to_wire(
         } => WireContentBlock::ToolCall {
             id: id.clone(),
             name: name.clone(),
-            arguments: project_json(input, options.budget.as_deref_mut()),
+            arguments: project_json(input, options.budget.as_mut()),
             thought_signature: None,
         },
 
@@ -1203,7 +1203,7 @@ fn project_block_to_wire(
             let formatted = format_server_tool_result(content, *is_error);
             WireContentBlock::ToolResult {
                 call_id: tool_use_id.clone(),
-                content: project_text(&formatted, options.budget.as_deref_mut(), true),
+                content: project_text(&formatted, options.budget.as_mut(), true),
                 is_error: *is_error,
             }
         }

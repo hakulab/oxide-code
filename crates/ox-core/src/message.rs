@@ -274,24 +274,14 @@ fn format_result_item(item: &Value) -> Option<String> {
     }
 }
 
-fn format_citation_entry(citation: &Value) -> Option<String> {
-    let url = citation
-        .get("url")
-        .or_else(|| citation.get("uri"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let title = citation
-        .get("title")
-        .or_else(|| citation.get("document_title"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    match (title, url) {
-        (Some(title), Some(url)) => Some(format!("[{title}]({url})")),
-        (None, Some(url)) => Some(url.to_owned()),
-        (Some(title), None) => Some(title.to_owned()),
-        (None, None) => None,
+/// Renders assistant `text` followed by a deduplicated Markdown `Sources:` footer when
+/// `citations` contains displayable entries.
+#[must_use]
+pub fn render_text_with_citations(text: &str, citations: &[Value]) -> String {
+    match format_citations_footer(citations) {
+        Some(footer) if text.is_empty() => footer,
+        Some(footer) => format!("{text}\n\n{footer}"),
+        None => text.to_owned(),
     }
 }
 
@@ -318,14 +308,24 @@ pub fn format_citations_footer(citations: &[Value]) -> Option<String> {
     Some(format!("Sources:\n{body}"))
 }
 
-/// Renders assistant `text` followed by a deduplicated Markdown `Sources:` footer when
-/// `citations` contains displayable entries.
-#[must_use]
-pub fn render_text_with_citations(text: &str, citations: &[Value]) -> String {
-    match format_citations_footer(citations) {
-        Some(footer) if text.is_empty() => footer,
-        Some(footer) => format!("{text}\n\n{footer}"),
-        None => text.to_owned(),
+fn format_citation_entry(citation: &Value) -> Option<String> {
+    let url = citation
+        .get("url")
+        .or_else(|| citation.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = citation
+        .get("title")
+        .or_else(|| citation.get("document_title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (title, url) {
+        (Some(title), Some(url)) => Some(format!("[{title}]({url})")),
+        (None, Some(url)) => Some(url.to_owned()),
+        (Some(title), None) => Some(title.to_owned()),
+        (None, None) => None,
     }
 }
 
@@ -607,6 +607,7 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
 
     use super::*;
@@ -696,8 +697,12 @@ mod tests {
                     { "title": "Title Only" }
                 ]),
                 false,
-                "- Docs (https://example.com/docs)\n- https://example.com/raw\n- Title Only"
-                    .to_owned(),
+                indoc! {"
+                    - Docs (https://example.com/docs)
+                    - https://example.com/raw
+                    - Title Only"
+                }
+                .to_owned(),
             ),
             (
                 "array overflow suffix",
@@ -748,49 +753,18 @@ mod tests {
     }
 
     #[test]
-    fn format_citation_entry_cases() {
-        let cases = [
-            (
-                "title and url",
-                json!({ "title": "Spec", "url": "https://example.com/spec" }),
-                Some("[Spec](https://example.com/spec)"),
-            ),
-            (
-                "document_title and uri",
-                json!({ "document_title": "Handbook", "uri": "https://example.com/hb" }),
-                Some("[Handbook](https://example.com/hb)"),
-            ),
-            (
-                "url only",
-                json!({ "url": "https://example.com/only" }),
-                Some("https://example.com/only"),
-            ),
-            (
-                "title only",
-                json!({ "title": "Local Note" }),
-                Some("Local Note"),
-            ),
-            ("blank fields", json!({ "title": "   ", "url": "" }), None),
-        ];
-
-        for (label, citation, expected) in cases {
-            assert_eq!(
-                format_citation_entry(&citation).as_deref(),
-                expected,
-                "case `{label}`"
-            );
-        }
-    }
-
-    #[test]
-    fn format_citations_footer_and_render_text_cases() {
+    fn render_text_with_citations_and_footer_cases() {
         let dup_citations = vec![
             json!({ "title": "One", "url": "https://example.com/1" }),
             json!({ "title": "One", "url": "https://example.com/1" }),
             json!({ "title": "", "url": "" }),
             json!({ "url": "https://example.com/2" }),
         ];
-        let expected_footer = "Sources:\n- [One](https://example.com/1)\n- https://example.com/2";
+        let expected_footer = indoc! {"
+            Sources:
+            - [One](https://example.com/1)
+            - https://example.com/2"
+        };
 
         assert_eq!(format_citations_footer(&[]), None);
         assert_eq!(format_citations_footer(&[json!({ "title": "  " })]), None);
@@ -823,6 +797,41 @@ mod tests {
         for (label, text, citations, expected) in render_cases {
             assert_eq!(
                 render_text_with_citations(text, citations),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn format_citation_entry_cases() {
+        let cases = [
+            (
+                "title and url",
+                json!({ "title": "Spec", "url": "https://example.com/spec" }),
+                Some("[Spec](https://example.com/spec)"),
+            ),
+            (
+                "document_title and uri",
+                json!({ "document_title": "Handbook", "uri": "https://example.com/hb" }),
+                Some("[Handbook](https://example.com/hb)"),
+            ),
+            (
+                "url only",
+                json!({ "url": "https://example.com/only" }),
+                Some("https://example.com/only"),
+            ),
+            (
+                "title only",
+                json!({ "title": "Local Note" }),
+                Some("Local Note"),
+            ),
+            ("blank fields", json!({ "title": "   ", "url": "" }), None),
+        ];
+
+        for (label, citation, expected) in cases {
+            assert_eq!(
+                format_citation_entry(&citation).as_deref(),
                 expected,
                 "case `{label}`"
             );

@@ -733,33 +733,6 @@ async fn gate_tool_dispatch(
     plan_mode_blocked_output(ctx, &call.name, read_only)
 }
 
-async fn finalize_dispatched_tool(
-    ctx: &RunContext,
-    state: &mut ToolBatchState<'_>,
-    call: &PreparedToolCall,
-    arguments: &Value,
-    pre_context: Option<String>,
-    dispatched: &mut DispatchedTool,
-) {
-    drain_tool_context_tags(state, &mut dispatched.output);
-    let active_tags = state.sorted_active_context_tags();
-    let post_output = run_post_tool_hooks(
-        ctx,
-        PostToolHookRequest {
-            last_assistant_message: state.last_assistant_message,
-            name: &call.name,
-            arguments,
-            out: &dispatched.output,
-            read_only: call.read_only(),
-            duration_ms: dispatched.duration_ms,
-            active_context_tags: active_tags,
-        },
-    )
-    .await;
-
-    finalize_tool_output(state, &mut dispatched.output, pre_context, post_output);
-}
-
 async fn dispatch_allowed_tool(
     ctx: &RunContext,
     cancel: Option<&CancellationToken>,
@@ -815,6 +788,33 @@ async fn dispatch_allowed_tool(
         activated_deferred,
         duration_ms,
     }
+}
+
+async fn finalize_dispatched_tool(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    call: &PreparedToolCall,
+    arguments: &Value,
+    pre_context: Option<String>,
+    dispatched: &mut DispatchedTool,
+) {
+    drain_tool_context_tags(state, &mut dispatched.output);
+    let active_tags = state.sorted_active_context_tags();
+    let post_output = run_post_tool_hooks(
+        ctx,
+        PostToolHookRequest {
+            last_assistant_message: state.last_assistant_message,
+            name: &call.name,
+            arguments,
+            out: &dispatched.output,
+            read_only: call.read_only(),
+            duration_ms: dispatched.duration_ms,
+            active_context_tags: active_tags,
+        },
+    )
+    .await;
+
+    finalize_tool_output(state, &mut dispatched.output, pre_context, post_output);
 }
 
 fn activate_deferred_tools(ctx: &RunContext, names: Vec<String>) {

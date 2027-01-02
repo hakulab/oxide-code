@@ -46,7 +46,7 @@ pub enum SteeringOrigin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteeringMessage {
     /// Wire-neutral user message payload and host-tracked metadata.
-    pub message: Message,
+    message: Message,
     /// Source of this steering message.
     pub origin: SteeringOrigin,
 }
@@ -96,6 +96,18 @@ impl SteeringMessage {
     pub fn with_display(mut self, display: MessageDisplay) -> Self {
         self.message = self.message.with_display(display);
         self
+    }
+
+    /// Returns the underlying wire-neutral user [`Message`].
+    #[must_use]
+    pub const fn message(&self) -> &Message {
+        &self.message
+    }
+
+    /// Returns the ordered content blocks carried by this steering message.
+    #[must_use]
+    pub fn content(&self) -> &[ContentBlock] {
+        &self.message.content
     }
 
     /// Returns the host-tracked display metadata attached to this steering message, if any.

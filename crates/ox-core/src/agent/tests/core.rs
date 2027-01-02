@@ -23,7 +23,7 @@ use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     anthropic, openai,
 };
-use crate::config::{AttachmentPolicy, AttachmentsConfig};
+use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionHookStage};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role, ToolSpec};
 use crate::plugin::{
@@ -192,14 +192,14 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
         events_turn([
             ResponseEvent::RedactedReasoning {
                 data: "opaque-blob".into(),
-                wire: None,
+                wire: Some(ProviderWire::OpenAi),
             },
             ResponseEvent::ToolCall {
                 id: "call_sig".into(),
                 name: "write".into(),
                 arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
                 thought_signature: Some("sig-call-1".into()),
-                wire: None,
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),
@@ -237,14 +237,14 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
         vec![
             ContentBlock::RedactedReasoning {
                 data: "opaque-blob".into(),
-                wire: None,
+                wire: Some(ProviderWire::OpenAi),
             },
             ContentBlock::ToolCall {
                 id: "call_sig".into(),
                 name: "write".into(),
                 arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
                 thought_signature: Some("sig-call-1".into()),
-                wire: None,
+                wire: Some(ProviderWire::Google),
             },
         ]
     );
@@ -2545,7 +2545,7 @@ async fn consecutive_signed_reasoning_blocks_are_preserved_without_merging() {
         ResponseEvent::ReasoningDelta {
             text: "first ".into(),
             signature: None,
-            wire: None,
+            wire: Some(ProviderWire::Anthropic),
         },
         ResponseEvent::ReasoningDelta {
             text: "thought".into(),
@@ -2589,7 +2589,7 @@ async fn consecutive_signed_reasoning_blocks_are_preserved_without_merging() {
             ContentBlock::Reasoning {
                 text: "first thought".into(),
                 signature: Some("sig-1".into()),
-                wire: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ContentBlock::Reasoning {
                 text: "second thought".into(),

@@ -289,15 +289,14 @@ pub(super) fn build_stop_hook_recent_messages(messages: &[Message]) -> Vec<WireM
     let start = messages
         .len()
         .saturating_sub(STOP_HOOK_RECENT_MESSAGES_LIMIT);
-    let mut budget = WireProjectionBudget {
-        remaining_bytes: STOP_HOOK_RECENT_MESSAGES_MAX_BYTES,
-        tool_payload_max_bytes: STOP_HOOK_TOOL_OUTPUT_MAX_BYTES,
-        truncated_suffix: STOP_HOOK_TRUNCATED_SUFFIX,
-    };
     let mut options = WireProjectionOptions {
         attachment_policy: WireAttachmentPolicy::OmitAll,
         preserve_signatures: false,
-        budget: Some(&mut budget),
+        budget: Some(WireProjectionBudget {
+            remaining_bytes: STOP_HOOK_RECENT_MESSAGES_MAX_BYTES,
+            tool_payload_max_bytes: STOP_HOOK_TOOL_OUTPUT_MAX_BYTES,
+            truncated_suffix: STOP_HOOK_TRUNCATED_SUFFIX,
+        }),
     };
     let mut recent = Vec::with_capacity(messages.len() - start);
 

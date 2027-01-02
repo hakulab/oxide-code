@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::client::{
     ClientError, EventStream, HttpWire, ReasoningEffort, Request, ResponseEvent, SseParser,
-    StopReason, Usage, WireCodec, extract_base64_attachment, sse_event_stream_from_bytes,
-    wire_matches,
+    StopReason, Usage, WireCodec, extract_base64_attachment, serialize_with_extra_body,
+    sse_event_stream, sse_event_stream_from_bytes, wire_matches,
 };
 use crate::config::ProviderWire;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
@@ -25,22 +25,18 @@ pub(crate) struct OpenAiCodec;
 
 impl WireCodec for OpenAiCodec {
     const DEFAULT_BASE_URL: &'static str = DEFAULT_BASE_URL;
-    type WireRequest<'a> = ResponsesRequest<'a>;
-    type Parser = OpenAiSseParser;
 
     fn endpoint(base_url: &str, _req: &Request) -> Result<String, ClientError> {
         Ok(format!("{base_url}/responses"))
     }
 
-    fn build_wire_request(
-        req: &Request,
-        hints: ProviderWireHints,
-    ) -> Result<Self::WireRequest<'_>, ClientError> {
-        ResponsesRequest::from_request(req, hints)
+    fn encode_body(req: &Request, hints: ProviderWireHints) -> Result<Value, ClientError> {
+        let wire_req = ResponsesRequest::from_request(req, hints)?;
+        serialize_with_extra_body(wire_req, &req.extra_body)
     }
 
-    fn parser() -> Self::Parser {
-        OpenAiSseParser::default()
+    fn decode_stream(response: reqwest::Response, provider_name: Option<String>) -> EventStream {
+        sse_event_stream(response, OpenAiSseParser::default(), provider_name)
     }
 }
 
@@ -58,7 +54,7 @@ where
 }
 
 #[derive(Default)]
-pub(crate) struct OpenAiSseParser {
+struct OpenAiSseParser {
     saw_tool_call: bool,
     saw_streamed_annotations: bool,
     saw_terminal: bool,
@@ -427,7 +423,7 @@ impl OpenAiSseParser {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ResponsesRequest<'a> {
+struct ResponsesRequest<'a> {
     model: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<&'a str>,
@@ -724,7 +720,7 @@ impl<'a> ResponsesTool<'a> {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct ResponsesStreamEvent {
+struct ResponsesStreamEvent {
     #[serde(rename = "type")]
     kind: Option<String>,
     delta: Option<String>,
@@ -814,8 +810,7 @@ fn non_empty(value: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
-    let wire_req = ResponsesRequest::from_request(req, ProviderWireHints::default())?;
-    let body = crate::client::serialize_with_extra_body(wire_req, &req.extra_body)?;
+    let body = OpenAiCodec::encode_body(req, ProviderWireHints::default())?;
     serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

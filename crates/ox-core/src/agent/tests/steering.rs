@@ -848,12 +848,9 @@ fn steering_message_preserves_display_metadata_into_message() {
         });
 
     assert_eq!(steering.display_content(), raw.as_slice());
-    let cloned_msg = steering.clone().into_message();
-    assert_eq!(cloned_msg.display_content(), raw.as_slice());
-    assert_eq!(cloned_msg.context_tags, vec!["review"]);
-
     let consumed_msg = steering.clone().into_message();
-    assert_eq!(consumed_msg, cloned_msg);
+    assert_eq!(consumed_msg.display_content(), raw.as_slice());
+    assert_eq!(consumed_msg.context_tags, vec!["review"]);
     assert_eq!(steering.into_display_content(), raw);
 }
 
@@ -911,8 +908,7 @@ fn steering_message_blocks_preserves_interleaved_order_and_empty_checks() {
     );
 
     assert!(!interleaved.is_empty());
-    assert_eq!(interleaved.message.content, expected_message.content);
-    assert_eq!(interleaved.clone().into_message(), expected_message);
+    assert_eq!(interleaved.content(), expected_message.content.as_slice());
     assert_eq!(interleaved.into_message(), expected_message);
 
     assert!(SteeringMessage::blocks(Vec::new()).is_empty());

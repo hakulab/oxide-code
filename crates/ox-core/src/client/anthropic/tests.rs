@@ -13,15 +13,6 @@ use crate::message::AttachmentSource;
 use crate::test_support::{StubTool, TEST_MODEL, test_provider_config};
 use crate::tools::Tool as _;
 
-fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
-    ProviderConfig {
-        base_url: Some(base_url),
-        api_key: api_key.map(str::to_owned),
-        no_proxy: true,
-        ..test_provider_config(ProviderWire::Anthropic)
-    }
-}
-
 const FULL_STREAM_SSE_FIXTURE: &str = indoc! {r#"
     event: message_start
     data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","usage":{"input_tokens":25,"cache_read_input_tokens":12,"cache_creation_input_tokens":8,"output_tokens":1}}}
@@ -72,6 +63,15 @@ const FULL_STREAM_SSE_FIXTURE: &str = indoc! {r#"
     data: {"type":"message_stop"}
 
 "#};
+
+fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
+    ProviderConfig {
+        base_url: Some(base_url),
+        api_key: api_key.map(str::to_owned),
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Anthropic)
+    }
+}
 
 #[tokio::test]
 async fn streams_thinking_signature_text_tool_use_and_usage() {

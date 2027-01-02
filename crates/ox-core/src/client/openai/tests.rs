@@ -9,7 +9,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::client::Wire as _;
 use crate::config::{ProviderConfig, ProviderWire};
-use crate::test_support::{StubTool, test_provider_config};
+use crate::test_support::{StubTool, TEST_MODEL, test_provider_config};
 use crate::tools::Tool as _;
 
 fn test_config(base_url: String) -> ProviderConfig {
@@ -929,7 +929,7 @@ fn serializes_server_tools_extra_body_and_omits_stateless_server_tool_history() 
     // Under store: false stateless requests, server-tool items are omitted even when
     // server_tools is enabled so server-generated IDs never trigger HTTP 400.
     let enabled_req = Request {
-        model: crate::test_support::TEST_MODEL.into(),
+        model: TEST_MODEL.into(),
         system: None,
         messages: history,
         tools: Vec::new(),
@@ -978,19 +978,25 @@ async fn malformed_function_call_item_emits_stream_parse_error() {
     )
     .await;
 
+    assert_eq!(events.len(), 2, "unexpected events: {events:?}");
     assert!(
-        events.iter().any(|ev| matches!(
-            ev,
+        matches!(
+            &events[0],
             Err(ClientError::StreamParse(msg)) if msg.contains("failed to parse function_call item")
-        )),
-        "malformed function_call item must emit StreamParse error: {events:?}"
+        ),
+        "expected StreamParse error first, got {:?}",
+        events[0]
+    );
+    assert_eq!(
+        events[1].as_ref().unwrap(),
+        &ResponseEvent::Done(StopReason::EndTurn)
     );
 }
 
 #[test]
 fn cross_provider_replay_omits_foreign_redacted_reasoning_blobs() {
     let req = Request {
-        model: crate::test_support::TEST_MODEL.into(),
+        model: TEST_MODEL.into(),
         system: None,
         messages: vec![Message::new(
             Role::Assistant,

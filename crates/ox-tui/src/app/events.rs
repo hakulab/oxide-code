@@ -532,7 +532,7 @@ impl App {
         }
         let mut blocks = Vec::new();
         for msg in pending {
-            if msg.origin == SteeringOrigin::PeerMail || msg.message.content.is_empty() {
+            if msg.origin == SteeringOrigin::PeerMail || msg.content().is_empty() {
                 continue;
             }
             if !blocks.is_empty() {

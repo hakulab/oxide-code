@@ -484,16 +484,16 @@ fn busy_steering_supports_text_and_attachment_submissions() {
         panic!("expected queued Steer action with attachment");
     };
     assert_eq!(mode, SteeringMode::Queue);
-    assert_eq!(msg1.message.content.len(), 2);
+    assert_eq!(msg1.content().len(), 2);
     assert_eq!(
-        msg1.message.content[0],
+        msg1.content()[0],
         ContentBlock::Text {
             text: "check image ".into(),
             citations: Vec::new(),
         }
     );
     assert!(matches!(
-        msg1.message.content[1],
+        msg1.content()[1],
         ContentBlock::Attachment {
             ref media_type,
             ref filename,
@@ -512,9 +512,9 @@ fn busy_steering_supports_text_and_attachment_submissions() {
         panic!("expected interrupt Steer action for attachment-only");
     };
     assert_eq!(mode, SteeringMode::Interrupt);
-    assert_eq!(msg2.message.content.len(), 1);
+    assert_eq!(msg2.content().len(), 1);
     assert!(matches!(
-        msg2.message.content[0],
+        msg2.content()[0],
         ContentBlock::Attachment {
             ref media_type,
             ref filename,
@@ -919,9 +919,9 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
         panic!("expected attachment-only Steer action while busy");
     };
     assert_eq!(mode, SteeringMode::Queue);
-    assert_eq!(message.message.content.len(), 1);
+    assert_eq!(message.content().len(), 1);
     assert!(matches!(
-        message.message.content[0],
+        message.content()[0],
         ContentBlock::Attachment {
             ref media_type,
             ref filename,
@@ -2340,7 +2340,7 @@ fn steering_queue_recall_and_restore_preserve_interleaved_inline_attachments() {
         panic!("expected Steer action");
     };
     assert_eq!(mode, SteeringMode::Queue);
-    assert_eq!(message.message.content.len(), 4);
+    assert_eq!(message.content().len(), 4);
     tx.send(message.clone(), mode).expect("queue steering");
 
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
@@ -2355,7 +2355,7 @@ fn steering_queue_recall_and_restore_preserve_interleaved_inline_attachments() {
     else {
         panic!("expected Steer action after recall");
     };
-    assert_eq!(resubmitted.message.content, message.message.content);
+    assert_eq!(resubmitted.content(), message.content());
 
     tx.send(resubmitted, SteeringMode::Queue)
         .expect("requeue steering");

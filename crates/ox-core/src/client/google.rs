@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{
     ClientError, EventStream, HttpWire, ReasoningEffort, Request, ResponseEvent, SseParser,
-    StopReason, Usage, WireCodec, extract_base64_attachment, sse_event_stream_from_bytes,
-    wire_matches,
+    StopReason, Usage, WireCodec, extract_base64_attachment, serialize_with_extra_body,
+    sse_event_stream, sse_event_stream_from_bytes, wire_matches,
 };
 use crate::config::ProviderWire;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -26,8 +26,6 @@ pub(crate) struct GoogleCodec;
 
 impl WireCodec for GoogleCodec {
     const DEFAULT_BASE_URL: &'static str = DEFAULT_BASE_URL;
-    type WireRequest<'a> = GeminiRequest<'a>;
-    type Parser = GoogleSseParser;
 
     fn endpoint(base_url: &str, req: &Request) -> Result<String, ClientError> {
         let model = req.model.as_str();
@@ -44,15 +42,13 @@ impl WireCodec for GoogleCodec {
         ))
     }
 
-    fn build_wire_request(
-        req: &Request,
-        hints: ProviderWireHints,
-    ) -> Result<Self::WireRequest<'_>, ClientError> {
-        GeminiRequest::from_request(req, hints)
+    fn encode_body(req: &Request, hints: ProviderWireHints) -> Result<Value, ClientError> {
+        let wire_req = GeminiRequest::from_request(req, hints)?;
+        serialize_with_extra_body(wire_req, &req.extra_body)
     }
 
-    fn parser() -> Self::Parser {
-        GoogleSseParser::default()
+    fn decode_stream(response: reqwest::Response, provider_name: Option<String>) -> EventStream {
+        sse_event_stream(response, GoogleSseParser::default(), provider_name)
     }
 }
 
@@ -73,7 +69,7 @@ static SYNTHETIC_CALL_PREFIX: OnceLock<String> = OnceLock::new();
 static SYNTHETIC_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
-pub(crate) struct GoogleSseParser {
+struct GoogleSseParser {
     latest_usage: Option<Usage>,
     saw_tool_call: bool,
     saw_terminal: bool,
@@ -315,7 +311,7 @@ fn next_synthetic_call_id() -> String {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GeminiRequest<'a> {
+struct GeminiRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<GeminiContent<'a>>,
     contents: Vec<GeminiContent<'a>>,
@@ -630,7 +626,7 @@ struct GeminiThinkingConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GeminiChunk {
+struct GeminiChunk {
     candidates: Option<Vec<GeminiCandidate>>,
     usage_metadata: Option<GeminiUsageMetadata>,
     error: Option<GeminiError>,
@@ -694,8 +690,7 @@ struct GeminiUsageMetadata {
 
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
-    let wire_req = GeminiRequest::from_request(req, ProviderWireHints::default())?;
-    let body = crate::client::serialize_with_extra_body(wire_req, &req.extra_body)?;
+    let body = GoogleCodec::encode_body(req, ProviderWireHints::default())?;
     serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

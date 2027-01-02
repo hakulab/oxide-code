@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::client::{
     ClientError, EventStream, HttpWire, ReasoningEffort, Request, ResponseEvent, SseParser,
-    StopReason, Usage, WireCodec, extract_base64_attachment, sse_event_stream_from_bytes,
-    wire_matches,
+    StopReason, Usage, WireCodec, extract_base64_attachment, serialize_with_extra_body,
+    sse_event_stream, sse_event_stream_from_bytes, wire_matches,
 };
 use crate::config::ProviderWire;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -29,8 +29,6 @@ pub(crate) struct AnthropicCodec;
 
 impl WireCodec for AnthropicCodec {
     const DEFAULT_BASE_URL: &'static str = DEFAULT_BASE_URL;
-    type WireRequest<'a> = AnthropicRequest<'a>;
-    type Parser = AnthropicSseParser;
 
     fn endpoint(base_url: &str, _req: &Request) -> Result<String, ClientError> {
         if base_url.ends_with("/v1") {
@@ -40,15 +38,13 @@ impl WireCodec for AnthropicCodec {
         }
     }
 
-    fn build_wire_request(
-        req: &Request,
-        _hints: ProviderWireHints,
-    ) -> Result<Self::WireRequest<'_>, ClientError> {
-        AnthropicRequest::from_request(req)
+    fn encode_body(req: &Request, _hints: ProviderWireHints) -> Result<Value, ClientError> {
+        let wire_req = AnthropicRequest::from_request(req)?;
+        serialize_with_extra_body(wire_req, &req.extra_body)
     }
 
-    fn parser() -> Self::Parser {
-        AnthropicSseParser::default()
+    fn decode_stream(response: reqwest::Response, provider_name: Option<String>) -> EventStream {
+        sse_event_stream(response, AnthropicSseParser::default(), provider_name)
     }
 }
 
@@ -74,7 +70,7 @@ struct ActiveToolUse {
 }
 
 #[derive(Default)]
-pub(crate) struct AnthropicSseParser {
+struct AnthropicSseParser {
     input_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,
@@ -94,27 +90,27 @@ impl SseParser for AnthropicSseParser {
         event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
-        match event.0 {
-            AnthropicSseEventInner::MessageStart { message } => self.handle_message_start(message),
-            AnthropicSseEventInner::ContentBlockStart { content_block } => {
+        match event {
+            AnthropicSseEvent::MessageStart { message } => self.handle_message_start(message),
+            AnthropicSseEvent::ContentBlockStart { content_block } => {
                 self.handle_content_block_start(content_block, pending);
             }
-            AnthropicSseEventInner::ContentBlockDelta { delta } => {
+            AnthropicSseEvent::ContentBlockDelta { delta } => {
                 self.handle_content_block_delta(delta, pending);
             }
-            AnthropicSseEventInner::ContentBlockStop => self.handle_content_block_stop(pending),
-            AnthropicSseEventInner::MessageDelta { delta, usage } => {
+            AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(pending),
+            AnthropicSseEvent::MessageDelta { delta, usage } => {
                 self.handle_message_delta(delta, usage, pending);
             }
-            AnthropicSseEventInner::MessageStop => {
+            AnthropicSseEvent::MessageStop => {
                 self.saw_terminal = true;
                 self.handle_message_stop(pending);
             }
-            AnthropicSseEventInner::Error { error } => {
+            AnthropicSseEvent::Error { error } => {
                 self.saw_terminal = true;
                 Self::handle_error(&error, pending);
             }
-            AnthropicSseEventInner::Ping | AnthropicSseEventInner::Other => {}
+            AnthropicSseEvent::Ping | AnthropicSseEvent::Other => {}
         }
     }
 
@@ -450,7 +446,7 @@ impl AnthropicSseParser {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct AnthropicRequest<'a> {
+struct AnthropicRequest<'a> {
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -764,7 +760,7 @@ impl<'a> AnthropicContentBlock<'a> {
         extra: &Map<String, Value>,
         ctx: ServerToolReplayContext<'_>,
     ) -> Option<Self> {
-        let wire_ok = wire.is_none() || wire == Some(ProviderWire::Anthropic);
+        let wire_ok = wire_matches(wire, ProviderWire::Anthropic);
         let resolved_ok = ctx.allow_unfinished_server_use || ctx.resolved_server_ids.contains(id);
         if !ctx.allow_server_tools || !wire_ok || !resolved_ok {
             return None;
@@ -787,7 +783,7 @@ impl<'a> AnthropicContentBlock<'a> {
         extra: &Map<String, Value>,
         ctx: ServerToolReplayContext<'_>,
     ) -> Option<Self> {
-        let wire_ok = wire.is_none() || wire == Some(ProviderWire::Anthropic);
+        let wire_ok = wire_matches(wire, ProviderWire::Anthropic);
         if !ctx.allow_server_tools || !wire_ok || !ctx.resolved_server_ids.contains(tool_use_id) {
             return None;
         }
@@ -863,12 +859,8 @@ impl<'a> AnthropicTool<'a> {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct AnthropicSseEvent(AnthropicSseEventInner);
-
-#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum AnthropicSseEventInner {
+enum AnthropicSseEvent {
     MessageStart {
         message: Option<AnthropicMessageStart>,
     },
@@ -951,8 +943,7 @@ struct AnthropicStreamError {
 
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
-    let wire_req = AnthropicRequest::from_request(req)?;
-    let body = crate::client::serialize_with_extra_body(wire_req, &req.extra_body)?;
+    let body = AnthropicCodec::encode_body(req, ProviderWireHints::default())?;
     serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

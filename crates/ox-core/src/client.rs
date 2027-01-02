@@ -343,23 +343,12 @@ pub const PROTECTED_WIRE_KEYS: &[&str] = &[
     "tools",
 ];
 
-/// Outbound JSON body wrapper that avoids DOM allocation when `extra_body` is empty.
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub(crate) enum OutboundBody<T> {
-    Direct(T),
-    Merged(Value),
-}
-
-/// Serializes `wire_req` directly when `extra_body` is empty, or merges `extra_body` into a JSON
-/// object after rejecting any protected core wire keys.
+/// Serializes `wire_req` into a JSON value, merging `extra_body` after rejecting any protected
+/// core wire keys.
 pub(crate) fn serialize_with_extra_body<T: Serialize>(
     wire_req: T,
     extra_body: &BTreeMap<String, Value>,
-) -> Result<OutboundBody<T>, ClientError> {
-    if extra_body.is_empty() {
-        return Ok(OutboundBody::Direct(wire_req));
-    }
+) -> Result<Value, ClientError> {
     for key in extra_body.keys() {
         if PROTECTED_WIRE_KEYS.contains(&key.as_str()) {
             return Err(ClientError::InvalidExtraBodyKey(key.clone()));
@@ -367,7 +356,9 @@ pub(crate) fn serialize_with_extra_body<T: Serialize>(
     }
     let mut value =
         serde_json::to_value(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))?;
-    if let Some(obj) = value.as_object_mut() {
+    if !extra_body.is_empty()
+        && let Some(obj) = value.as_object_mut()
+    {
         for (key, extra_val) in extra_body {
             match obj.get_mut(key) {
                 Some(existing) => deep_merge_json_value(existing, extra_val),
@@ -377,7 +368,7 @@ pub(crate) fn serialize_with_extra_body<T: Serialize>(
             }
         }
     }
-    Ok(OutboundBody::Merged(value))
+    Ok(value)
 }
 
 /// Boxed stream of [`ResponseEvent`] items.
@@ -421,31 +412,22 @@ const MAX_RETRY_AFTER_DELAY: Duration = Duration::from_secs(120);
 /// Returns `true` when `origin` is absent (backward-compatible legacy block) or matches
 /// `expected`.
 pub(crate) fn wire_matches(origin: Option<ProviderWire>, expected: ProviderWire) -> bool {
-    origin.is_none() || origin == Some(expected)
+    origin.is_none_or(|w| w == expected)
 }
 
-/// Wire-specific request encoder and SSE parser plugged into [`HttpWire`].
+/// Wire-specific request encoder and SSE decoder plugged into [`HttpWire`].
 pub(crate) trait WireCodec: Send + Sync + 'static {
     /// Default API base URL used when neither provider config nor dynamic auth specifies one.
     const DEFAULT_BASE_URL: &'static str;
 
-    /// Provider-native request payload serialized as JSON.
-    type WireRequest<'a>: Serialize + Send + Sync;
-
-    /// Stateful SSE event parser for this wire.
-    type Parser: SseParser;
-
     /// Resolves the full streaming endpoint URL from a trimmed `base_url` and `req`.
     fn endpoint(base_url: &str, req: &Request) -> Result<String, ClientError>;
 
-    /// Converts a wire-neutral [`Request`] into the provider-native request payload.
-    fn build_wire_request(
-        req: &Request,
-        hints: ProviderWireHints,
-    ) -> Result<Self::WireRequest<'_>, ClientError>;
+    /// Encodes a wire-neutral [`Request`] (including `extra_body`) into the provider JSON body.
+    fn encode_body(req: &Request, hints: ProviderWireHints) -> Result<Value, ClientError>;
 
-    /// Creates a fresh SSE parser for a new stream.
-    fn parser() -> Self::Parser;
+    /// Wraps an HTTP SSE `response` into a stream of wire-neutral [`ResponseEvent`] items.
+    fn decode_stream(response: reqwest::Response, provider_name: Option<String>) -> EventStream;
 }
 
 /// Shared HTTP + credential + retry transport for all native streaming [`Wire`] implementations.
@@ -506,11 +488,10 @@ impl<C: WireCodec> Wire for HttpWire<C> {
                     .unwrap_or(C::DEFAULT_BASE_URL)
                     .trim_end_matches('/');
                 let url = C::endpoint(base, &req)?;
-                let wire_req = C::build_wire_request(&req, auth.wire_hints)?;
-                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+                let body = C::encode_body(&req, auth.wire_hints)?;
                 Ok((url, body))
             },
-            C::parser(),
+            C::decode_stream,
         )
         .await
     }
@@ -663,18 +644,18 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
 
 /// POSTs a JSON request built from resolved auth metadata (URL and body) with retry, refreshing
 /// dynamic credentials once on HTTP 401 and rebuilding the URL and body from the refreshed auth
-/// state, and returns an SSE event stream driven by `parser`.
-pub(crate) async fn post_sse<B, F, P>(
+/// state, and decodes the SSE response stream via `decode_stream`.
+async fn post_sse<B, F, D>(
     http: &reqwest::Client,
     config: &ProviderConfig,
     credentials: &CredentialCache,
     mut build_request: F,
-    parser: P,
+    decode_stream: D,
 ) -> Result<EventStream, ClientError>
 where
     B: Serialize + Sync,
     F: FnMut(&ResolvedRequestAuth) -> Result<(String, B), ClientError>,
-    P: SseParser,
+    D: FnOnce(reqwest::Response, Option<String>) -> EventStream,
 {
     let provider_name = credentials.provider_name();
     let auth = credentials.resolve(config).await?;
@@ -698,11 +679,7 @@ where
         }
         Err(err) => return Err(err.with_provider(provider_name)),
     };
-    Ok(sse_event_stream(
-        response,
-        parser,
-        provider_name.map(str::to_owned),
-    ))
+    Ok(decode_stream(response, provider_name.map(str::to_owned)))
 }
 
 async fn send_post_json<B>(
