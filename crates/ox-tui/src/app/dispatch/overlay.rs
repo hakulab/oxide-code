@@ -262,6 +262,7 @@ impl App {
 
             PaletteTarget::Prefill(text) => {
                 self.set_input(text);
+                self.focus_composer();
                 None
             }
 
@@ -273,6 +274,7 @@ impl App {
         match action {
             HelpAction::Prefill(text) => {
                 self.set_input(text);
+                self.focus_composer();
                 None
             }
             HelpAction::RunCommand(name) => self.dispatch_slash_command_by_name(&name),

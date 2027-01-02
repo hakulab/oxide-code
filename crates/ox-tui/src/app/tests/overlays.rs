@@ -20,7 +20,8 @@ use tempfile::TempDir;
 
 use super::super::overlay::format_permission_arguments;
 use super::super::{
-    App, AppAction, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, TranscriptEntry,
+    App, AppAction, FocusTarget, NormalFocus, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY,
+    TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, test_app, test_app_with_sessions, type_text};
 use crate::input::command::{CommandEffect, DaemonCommandSpec, LocalEffect, PluginCommandTarget};
@@ -1832,6 +1833,48 @@ fn question_mark_opens_help_from_task_strip_dock_panes_and_empty_side_chat() {
     assert_eq!(
         side_app.side_chat().expect("side chat").input.as_str(),
         "why?"
+    );
+}
+
+#[test]
+fn help_prefill_focuses_composer_when_opened_from_dock_panes() {
+    let mut agents_app = test_app();
+    agents_app.toggle_agents_pane();
+    assert!(agents_app.is_agents_pane_focused());
+    assert_eq!(agents_app.handle_key(key('?')), None);
+    type_text(&mut agents_app, "/btw");
+    assert_eq!(agents_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(agents_app.overlay().is_none());
+    assert_eq!(agents_app.input(), "/btw ");
+    assert_eq!(
+        agents_app.focus_target(),
+        FocusTarget::Normal(NormalFocus::Primary)
+    );
+
+    let mut diff_app = test_app();
+    _ = diff_app.open_diff_pane(true);
+    assert!(diff_app.is_diff_pane_focused());
+    assert_eq!(diff_app.handle_key(key('?')), None);
+    type_text(&mut diff_app, "/btw");
+    assert_eq!(diff_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(diff_app.overlay().is_none());
+    assert_eq!(diff_app.input(), "/btw ");
+    assert_eq!(
+        diff_app.focus_target(),
+        FocusTarget::Normal(NormalFocus::Primary)
+    );
+
+    let mut side_app = test_app();
+    side_app.open_side_chat(None, "Review".into(), Vec::new(), 0);
+    assert!(side_app.is_side_chat_focused());
+    assert_eq!(side_app.handle_key(key('?')), None);
+    type_text(&mut side_app, "/btw");
+    assert_eq!(side_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(side_app.overlay().is_none());
+    assert_eq!(side_app.input(), "/btw ");
+    assert_eq!(
+        side_app.focus_target(),
+        FocusTarget::Normal(NormalFocus::Primary)
     );
 }
 
