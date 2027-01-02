@@ -1,101 +1,12 @@
 //! Deterministic MCP tool-name permission evaluation for `[mcp]` (`<server>__<tool>`).
 
-use globset::{GlobBuilder, GlobMatcher};
-use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult, SessionMode};
+use globset::GlobMatcher;
+use ox_protocol::plugin::SessionMode;
 
-use crate::config::McpConfig;
+use crate::config::{McpConfig, PolicyDecision, compile_flat_glob, matches_session_mode};
 
 /// Deterministic decision returned by [`CompiledMcp::evaluate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpDecision {
-    /// Tool name matched a `deny` pattern and is hard-denied.
-    Deny {
-        /// Human-readable reason naming the matched deny pattern.
-        reason: String,
-    },
-    /// Tool name matched an `ask` pattern and requires explicit confirmation.
-    Ask {
-        /// Human-readable reason naming the matched ask pattern.
-        reason: String,
-    },
-    /// Tool name matched an `allow` pattern and no `deny` or `ask` pattern.
-    Allow {
-        /// Human-readable reason naming the matched allow pattern.
-        reason: String,
-    },
-}
-
-impl McpDecision {
-    /// Converts this decision into a [`PluginHookResult`] for `hook/invoke`.
-    #[must_use]
-    pub fn into_hook_result(self) -> PluginHookResult {
-        let (decision, reason) = match self {
-            Self::Deny { reason } => (PermissionDecision::Deny, reason),
-            Self::Ask { reason } => (PermissionDecision::Ask, reason),
-            Self::Allow { reason } => (PermissionDecision::Allow, reason),
-        };
-        PluginHookResult {
-            block: false,
-            reason: None,
-            system_message: None,
-            hook_specific_output: Some(HookSpecificOutput {
-                permission_decision: Some(decision),
-                permission_decision_reason: Some(reason),
-                ..HookSpecificOutput::default()
-            }),
-        }
-    }
-}
-
-/// Returns `true` when `tool_name` uses the qualified MCP `<server>__<tool>` format.
-#[must_use]
-pub(crate) fn is_mcp_tool_name(tool_name: &str) -> bool {
-    tool_name
-        .split_once("__")
-        .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty())
-}
-
-/// Normalizes `<server>:<tool>` shorthand into the runtime `<server>__<tool>` form when the
-/// pattern does not already contain `__`.
-#[must_use]
-pub(crate) fn normalize_mcp_pattern(pattern: &str) -> String {
-    let trimmed = pattern.trim();
-    if !trimmed.contains("__")
-        && let Some((server, tool)) = trimmed.split_once(':')
-    {
-        return format!("{server}__{tool}");
-    }
-    trimmed.to_owned()
-}
-
-#[derive(Debug, Clone)]
-struct CompiledMcpPattern {
-    raw: String,
-    matcher: GlobMatcher,
-}
-
-impl CompiledMcpPattern {
-    fn compile(pattern: &str) -> Option<Self> {
-        let trimmed = pattern.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let normalized = normalize_mcp_pattern(trimmed);
-        let glob = GlobBuilder::new(&normalized)
-            .literal_separator(false)
-            .backslash_escape(true)
-            .build()
-            .ok()?;
-        Some(Self {
-            raw: trimmed.to_owned(),
-            matcher: glob.compile_matcher(),
-        })
-    }
-
-    fn is_match(&self, tool_name: &str) -> bool {
-        self.matcher.is_match(tool_name)
-    }
-}
+pub type McpDecision = PolicyDecision;
 
 /// Validated, ready-to-evaluate `[mcp]` policy.
 #[derive(Debug, Clone)]
@@ -129,43 +40,63 @@ impl CompiledMcp {
         session_mode: Option<SessionMode>,
     ) -> Option<McpDecision> {
         let tool = tool_name?;
-        if !is_mcp_tool_name(tool) {
-            return None;
-        }
-        if !self.matches_session_mode(session_mode) {
+        if !is_mcp_tool_name(tool) || !matches_session_mode(&self.session_modes, session_mode) {
             return None;
         }
 
         for pattern in &self.deny {
             if pattern.is_match(tool) {
-                return Some(McpDecision::Deny {
-                    reason: format!("tool matches [mcp] deny pattern `{}`", pattern.raw),
+                let raw = &pattern.raw;
+                return Some(PolicyDecision::Deny {
+                    reason: format!("tool matches [mcp] deny pattern `{raw}`"),
                 });
             }
         }
 
         for pattern in &self.ask {
             if pattern.is_match(tool) {
-                return Some(McpDecision::Ask {
-                    reason: format!("tool matches [mcp] ask pattern `{}`", pattern.raw),
+                let raw = &pattern.raw;
+                return Some(PolicyDecision::Ask {
+                    reason: format!("tool matches [mcp] ask pattern `{raw}`"),
                 });
             }
         }
 
         for pattern in &self.allow {
             if pattern.is_match(tool) {
-                return Some(McpDecision::Allow {
-                    reason: format!("tool matches [mcp] allow pattern `{}`", pattern.raw),
+                let raw = &pattern.raw;
+                return Some(PolicyDecision::Allow {
+                    reason: format!("tool matches [mcp] allow pattern `{raw}`"),
                 });
             }
         }
 
         None
     }
+}
 
-    fn matches_session_mode(&self, session_mode: Option<SessionMode>) -> bool {
-        self.session_modes.is_empty()
-            || session_mode.is_some_and(|mode| self.session_modes.contains(&mode))
+#[derive(Debug, Clone)]
+struct CompiledMcpPattern {
+    raw: String,
+    matcher: GlobMatcher,
+}
+
+impl CompiledMcpPattern {
+    fn compile(pattern: &str) -> Option<Self> {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let normalized = normalize_mcp_pattern(trimmed);
+        let matcher = compile_flat_glob(&normalized).ok()?;
+        Some(Self {
+            raw: trimmed.to_owned(),
+            matcher,
+        })
+    }
+
+    fn is_match(&self, tool_name: &str) -> bool {
+        self.matcher.is_match(tool_name)
     }
 }
 
@@ -174,6 +105,25 @@ fn compile_patterns(patterns: &[String]) -> Vec<CompiledMcpPattern> {
         .iter()
         .filter_map(|pattern| CompiledMcpPattern::compile(pattern))
         .collect()
+}
+
+fn is_mcp_tool_name(tool_name: &str) -> bool {
+    tool_name
+        .split_once("__")
+        .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty())
+}
+
+/// Normalizes `<server>:<tool>` shorthand into the runtime `<server>__<tool>` form when the
+/// pattern does not already contain `__`.
+#[must_use]
+pub(crate) fn normalize_mcp_pattern(pattern: &str) -> String {
+    let trimmed = pattern.trim();
+    if !trimmed.contains("__")
+        && let Some((server, tool)) = trimmed.split_once(':')
+    {
+        return format!("{server}__{tool}");
+    }
+    trimmed.to_owned()
 }
 
 #[cfg(test)]
@@ -203,31 +153,64 @@ mod tests {
         })
         .expect("active policy");
 
-        let eval = |tool: &str| policy.evaluate(Some(tool), Some(SessionMode::Auto));
+        let cases = [
+            (
+                "github__list_issues",
+                Some(McpDecision::Allow {
+                    reason: "tool matches [mcp] allow pattern `github:*`".to_owned(),
+                }),
+            ),
+            (
+                "docs__search_pages",
+                Some(McpDecision::Allow {
+                    reason: "tool matches [mcp] allow pattern `docs__search*`".to_owned(),
+                }),
+            ),
+            (
+                "mcp__github__list_prs",
+                Some(McpDecision::Allow {
+                    reason: "tool matches [mcp] allow pattern `mcp__github__*`".to_owned(),
+                }),
+            ),
+            (
+                "github__create_issue",
+                Some(McpDecision::Ask {
+                    reason: "tool matches [mcp] ask pattern `github:create_*`".to_owned(),
+                }),
+            ),
+            (
+                "github__merge_pull_request",
+                Some(McpDecision::Ask {
+                    reason: "tool matches [mcp] ask pattern `github__merge_*`".to_owned(),
+                }),
+            ),
+            (
+                "github__create_repository",
+                Some(McpDecision::Deny {
+                    reason: "tool matches [mcp] deny pattern `github__create_repository`"
+                        .to_owned(),
+                }),
+            ),
+            (
+                "github__delete_branch",
+                Some(McpDecision::Deny {
+                    reason: "tool matches [mcp] deny pattern `github:delete_*`".to_owned(),
+                }),
+            ),
+            ("slack__post_message", None),
+        ];
 
-        assert!(matches!(
-            eval("github__list_issues"),
-            Some(McpDecision::Allow { .. })
-        ));
-        assert!(matches!(
-            eval("docs__search_pages"),
-            Some(McpDecision::Allow { .. })
-        ));
-        assert!(matches!(
-            eval("mcp__github__list_prs"),
-            Some(McpDecision::Allow { .. })
-        ));
-        assert!(matches!(
-            eval("github__create_issue"),
-            Some(McpDecision::Ask { .. })
-        ));
-        assert!(matches!(
-            eval("github__merge_pull_request"),
-            Some(McpDecision::Ask { .. })
-        ));
+        for (tool, expected) in cases {
+            assert_eq!(
+                policy.evaluate(Some(tool), Some(SessionMode::Auto)),
+                expected,
+                "tool `{tool}`"
+            );
+        }
 
-        let denied = eval("github__create_repository").expect("deny overrides ask and allow");
-        assert!(matches!(denied, McpDecision::Deny { .. }));
+        let denied = policy
+            .evaluate(Some("github__create_repository"), Some(SessionMode::Auto))
+            .expect("deny decision");
         assert_eq!(
             denied
                 .into_hook_result()
@@ -235,11 +218,6 @@ mod tests {
                 .and_then(|out| out.permission_decision),
             Some(PermissionDecision::Deny)
         );
-        assert!(matches!(
-            eval("github__delete_branch"),
-            Some(McpDecision::Deny { .. })
-        ));
-        assert_eq!(eval("slack__post_message"), None);
     }
 
     #[test]

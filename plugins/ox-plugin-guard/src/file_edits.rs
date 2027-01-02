@@ -3,55 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use globset::GlobBuilder;
-use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult, SessionMode};
+use ox_protocol::plugin::SessionMode;
 use ox_sys::fs::{canonicalize_best_effort, expand_tilde, path_starts_with_case_insensitive};
 use serde_json::Value;
 
-use crate::config::FileEditsConfig;
+use crate::config::{FileEditsConfig, PolicyDecision, matches_session_mode};
 
 const FILE_EDIT_TOOLS: &[&str] = &["edit", "write"];
 
 /// Deterministic decision returned by [`CompiledFileEdits::evaluate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileEditsDecision {
-    /// Target path matched a `deny_paths` entry and is hard-denied.
-    Deny {
-        /// Human-readable reason naming the matched deny pattern.
-        reason: String,
-    },
-    /// Target path matched an `ask_paths` entry and requires explicit confirmation.
-    Ask {
-        /// Human-readable reason naming the matched ask pattern.
-        reason: String,
-    },
-    /// Target path matched an `allow_paths` entry and no `deny_paths` or `ask_paths` entry.
-    Allow {
-        /// Human-readable reason naming the matched allow pattern.
-        reason: String,
-    },
-}
-
-impl FileEditsDecision {
-    /// Converts this decision into a [`PluginHookResult`] for `hook/invoke`.
-    #[must_use]
-    pub fn into_hook_result(self) -> PluginHookResult {
-        let (decision, reason) = match self {
-            Self::Deny { reason } => (PermissionDecision::Deny, reason),
-            Self::Ask { reason } => (PermissionDecision::Ask, reason),
-            Self::Allow { reason } => (PermissionDecision::Allow, reason),
-        };
-        PluginHookResult {
-            block: false,
-            reason: None,
-            system_message: None,
-            hook_specific_output: Some(HookSpecificOutput {
-                permission_decision: Some(decision),
-                permission_decision_reason: Some(reason),
-                ..HookSpecificOutput::default()
-            }),
-        }
-    }
-}
+pub type FileEditsDecision = PolicyDecision;
 
 /// Validated, ready-to-evaluate `[file_edits]` policy.
 #[derive(Debug, Clone)]
@@ -141,7 +102,7 @@ impl CompiledFileEdits {
         if !FILE_EDIT_TOOLS.contains(&tool) {
             return None;
         }
-        if !self.matches_session_mode(session_mode) {
+        if !matches_session_mode(&self.session_modes, session_mode) {
             return None;
         }
 
@@ -209,11 +170,6 @@ impl CompiledFileEdits {
         }
 
         None
-    }
-
-    fn matches_session_mode(&self, session_mode: Option<SessionMode>) -> bool {
-        self.session_modes.is_empty()
-            || session_mode.is_some_and(|mode| self.session_modes.contains(&mode))
     }
 }
 

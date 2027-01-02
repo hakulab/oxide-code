@@ -18,7 +18,7 @@ The session mode controls tool access and approval. Set the initial mode with `-
 | `Plan`   | Read-only tools and teammate messaging | Injects planning guidance and requires confirmation when the root agent calls `exit_plan_mode`                                       |
 | `YOLO`   | All registered tools                   | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice |
 
-An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard` with `[auto_classifier]` enabled by default or a global `PermissionRequest` rule covering `Auto`) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true`, or enabling `[file_edits]` alone without `[auto_classifier]`, does not unlock `Auto` mode.
+An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard` with `[auto_classifier]` enabled by default or a global `PermissionRequest` rule covering `Auto`) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true`, or enabling Stage 1 deterministic policies (`[file_edits]`, `[commands]`, `[mcp]`) alone without `[auto_classifier]`, does not unlock `Auto` mode.
 
 When `ox-plugin-guard` is installed with its built-in defaults, `ox` starts in `Auto` mode. Without a classifier (for example when `guard` is disabled or `[auto_classifier]` is disabled), `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
 
@@ -70,7 +70,7 @@ flowchart TD
 
    - `deny` blocks immediately.
    - `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate.
-   - `ask` skips the session cache and Stage 2 and jumps directly to an uncacheable interactive confirmation prompt (or fails closed in headless runs) so a broad session rule cannot bypass protected `ask_paths`.
+   - `ask` skips the session cache and Stage 2 and jumps directly to an uncacheable interactive confirmation prompt (or fails closed in headless runs) so a broad session rule cannot bypass protected Stage 1 `ask` rules (`[file_edits]`, `[commands]`, `[mcp]`).
 
 3. **Session permission cache**: When the fallback handler maintains an in-memory session cache (such as the interactive TUI or ACP host), a cached `allow` or `deny` from an earlier session choice short-circuits before invoking Stage 2 classifiers.
 
@@ -116,9 +116,9 @@ enabled = false
 
 Project overlays (`<workdir>/.ox/guard.toml`) always ignore `[auto_classifier]` so global classifier policy remains authoritative. `ox` forwards the latest user-authored prompt (capped at 2 KiB, captured before `UserPromptSubmit` hook injection and updated only on user turns or user steering) to `PermissionRequest` hooks in `prompt`, which `[auto_classifier]` renders inside `<user_intent>` ahead of `<tool_call>`.
 
-In `Auto` mode, `[auto_classifier]` evaluates mutating tool calls against `<user_intent>` and returns a decisive `allow` or `deny` verdict, passing denial reasons back to the agent without a blocking modal. Interactive `ask` confirmation is reserved for Stage 1 `[file_edits]` `ask_paths`, custom `PermissionRequest` rules, and classifier errors or timeouts (`on_error = "ask"`). Declarative `soft_deny` entries configure the `## Deny` policy bullets.
+In `Auto` mode, `[auto_classifier]` evaluates mutating tool calls against `<user_intent>` and returns a decisive `allow` or `deny` verdict, passing denial reasons back to the agent without a blocking modal. Interactive `ask` confirmation is reserved for Stage 1 deterministic `ask` rules (`[file_edits]`, `[commands]`, `[mcp]`), custom `PermissionRequest` rules, and classifier errors or timeouts (`on_error = "ask"`). Declarative `soft_deny` entries configure the `## Deny` policy bullets.
 
-Use a configured `[models.<key>]` alias for `model` so `ox` routes to that alias's provider even when the active session switches providers. An unrecognized `model` string is sent as a raw wire model ID to the active session's current provider. See [ox-plugin-guard] for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
+Use a configured `[models.<key>]` alias for `model` so `ox` routes to that alias's provider even when the active session switches providers. An unrecognized `model` string is sent as a raw wire model ID to the active session's current provider. See [ox-plugin-guard] for all `[file_edits]`, `[commands]`, `[mcp]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 
 ## Post-`PreToolUse` Ordering
 

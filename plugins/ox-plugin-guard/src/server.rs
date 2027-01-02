@@ -164,14 +164,7 @@ fn handle_initialize(
     let parsed: InitializeParams<GuardConfig> = parse_optional_params("initialize", params)?;
 
     let mut candidate_base = startup_base.clone();
-    if !parsed.config.rules.is_empty()
-        || parsed.config.file_edits.is_some()
-        || parsed.config.commands.is_some()
-        || parsed.config.mcp.is_some()
-        || parsed.config.auto_classifier.is_some()
-    {
-        candidate_base.merge_override(parsed.config);
-    }
+    candidate_base.merge_override(parsed.config);
     let compiled = compose_effective(&candidate_base, overlay_configs)
         .compile()
         .map_err(|err| RpcError::invalid_params(err.to_string()))?;
@@ -258,29 +251,31 @@ fn evaluate_policy(
     {
         return None;
     }
-    if let Some(decision) = config.file_edits().and_then(|policy| {
-        policy.evaluate(
-            meta.tool_name.as_deref(),
-            meta.session_mode,
-            meta.cwd.as_deref(),
-            meta.tool_input.as_ref(),
-        )
-    }) {
-        return Some(decision.into_hook_result());
-    }
-    if let Some(decision) = config.commands().and_then(|policy| {
-        policy.evaluate(
-            meta.tool_name.as_deref(),
-            meta.session_mode,
-            meta.tool_input.as_ref(),
-        )
-    }) {
-        return Some(decision.into_hook_result());
-    }
     config
-        .mcp()
-        .and_then(|policy| policy.evaluate(meta.tool_name.as_deref(), meta.session_mode))
-        .map(crate::mcp::McpDecision::into_hook_result)
+        .file_edits()
+        .and_then(|policy| {
+            policy.evaluate(
+                meta.tool_name.as_deref(),
+                meta.session_mode,
+                meta.cwd.as_deref(),
+                meta.tool_input.as_ref(),
+            )
+        })
+        .or_else(|| {
+            config.commands().and_then(|policy| {
+                policy.evaluate(
+                    meta.tool_name.as_deref(),
+                    meta.session_mode,
+                    meta.tool_input.as_ref(),
+                )
+            })
+        })
+        .or_else(|| {
+            config
+                .mcp()
+                .and_then(|policy| policy.evaluate(meta.tool_name.as_deref(), meta.session_mode))
+        })
+        .map(crate::config::PolicyDecision::into_hook_result)
 }
 
 #[derive(Default)]
