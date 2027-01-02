@@ -216,7 +216,7 @@ To customize the classifier policy declaratively without rewriting the full syst
 
 ```toml title="guard.toml"
 [auto_classifier]
-# Enabled by default; set enabled = false to disable Auto-mode classification.
+# Enabled by default. Set enabled = false to disable Auto-mode classification.
 # Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile).
 profile = "fast"
 # Optional declarative policy composition (mutually exclusive with `system`):

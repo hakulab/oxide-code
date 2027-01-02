@@ -43,14 +43,14 @@ Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_C
 | Name          | Binary                  | Host | Default timeout                            | Auto-enable policy                                                                        |
 | ------------- | ----------------------- | ---- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | `compaction`  | `ox-plugin-compaction`  | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
+| `goal`        | `ox-plugin-goal`        | Core | `timeout_ms = 0`                           | Always enabled when installed (layers optional `goal.toml` configs when present)          |
+| `guard`       | `ox-plugin-guard`       | Core | `timeout_ms = 0`                           | Always enabled when installed (layers optional `guard.toml` configs when present)         |
 | `memory`      | `ox-plugin-memory`      | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `schedule`    | `ox-plugin-schedule`    | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `skills`      | `ox-plugin-skills`      | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `stats`       | `ox-plugin-stats`       | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
 | `tools`       | `ox-plugin-tools`       | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
 | `auth-openai` | `ox-plugin-auth-openai` | Core | Host default (`30000`)                     | Enabled when any provider sets `auth_plugin = "auth-openai"` or `[[plugins]]` declares it |
-| `goal`        | `ox-plugin-goal`        | Core | `timeout_ms = 0`                           | Always enabled when installed (layers optional `goal.toml` configs when present)          |
-| `guard`       | `ox-plugin-guard`       | Core | `timeout_ms = 0`                           | Always enabled when installed (layers optional `guard.toml` configs when present)         |
 | `mcp`         | `ox-plugin-mcp`         | Core | `timeout_ms = 0`, `startup_timeout_ms = 0` | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present  |
 | `statusline`  | `ox-plugin-statusline`  | TUI  | N/A                                        | Launched by the TUI unless `[statusline].enabled = false` or `command` is set             |
 

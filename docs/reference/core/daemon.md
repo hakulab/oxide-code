@@ -95,7 +95,7 @@ When a live daemon session has zero interactive clients attached (for example af
 
 ## Plugin Hosting and Workspace Pooling
 
-The daemon splits out-of-process plugins into two hosting tiers:
+The daemon splits out-of-process plugins into these hosting tiers:
 
 ### Daemon-Global Singletons
 

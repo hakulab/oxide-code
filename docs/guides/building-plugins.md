@@ -85,6 +85,8 @@ While handling an in-flight request or asynchronously after `initialize`, a plug
 | `host/standing_state` | Report active standing hook count to keep daemons and workspaces alive                               |
 | `host/notice`         | Update or clear a keyed plugin status notice                                                         |
 | `host/enqueue_prompt` | Enqueue a prompt into a live or persisted session (waking idle, hydrating stopped, or steering busy) |
+| `host/select`         | Present an interactive single-choice picker overlay in TUI hosts                                     |
+| `host/list_commands`  | Query the live catalog of registered slash commands and keymap actions                               |
 
 ## Next Steps
 
