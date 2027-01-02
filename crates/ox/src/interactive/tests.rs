@@ -1827,7 +1827,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
     let model_resolver = ws
         .runtime
         .build_config_model_resolver(Arc::clone(&ws.wire), None);
-    model_resolver.set_default_target_with_key(target_b.clone(), None);
+    model_resolver.set_default_target(target_b.clone(), None);
     let shared_resolver: Arc<dyn ox_core::subagent::ModelResolver> = model_resolver;
     let host_callback = Arc::new(WorkspaceHostCallback::new(
         dir.path().to_path_buf(),
