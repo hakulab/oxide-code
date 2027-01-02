@@ -71,6 +71,7 @@ flowchart TB
     ox_protocol["crates/ox-protocol"] --> ox_jsonrpc["crates/ox-jsonrpc"]
     ox_sys["crates/ox-sys"] --> ox_protocol
     ox_oauth["crates/ox-oauth"] --> ox_sys
+    ox_frontmatter["crates/ox-frontmatter"]
     ox_tui_ansi["crates/ox-tui-ansi"]
   end
 

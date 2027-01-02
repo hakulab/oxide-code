@@ -2152,3 +2152,161 @@ impl Tool for HugeOutputTool {
         Ok(ToolOutput::ok("x".repeat(20_000)))
     }
 }
+
+struct TaggedTool {
+    name: &'static str,
+    tag: &'static str,
+    is_error: bool,
+}
+
+#[async_trait]
+impl Tool for TaggedTool {
+    fn spec(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.to_owned(),
+            description: "Returns a tool output with a context tag".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            parallel_safe: false,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _input: Value,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        let mut out = if self.is_error {
+            ToolOutput::error("boom")
+        } else {
+            ToolOutput::ok("ok")
+        };
+        out.context_tags.push(self.tag.to_owned());
+        Ok(out)
+    }
+}
+
+async fn context_tag_hook_plugin(
+    post_seen: Arc<Mutex<Vec<Vec<String>>>>,
+) -> Arc<crate::plugin::PluginClient> {
+    let mut manifest = test_manifest("context-tag-hooks");
+    manifest.hooks = vec![
+        PluginHookSubscription {
+            event: HookEvent::UserPromptSubmit,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+            stage: None,
+        },
+        PluginHookSubscription {
+            event: HookEvent::PostToolUse,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+            stage: None,
+        },
+    ];
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                match params["event"].as_str() {
+                    Some("UserPromptSubmit") => ScriptedReply::Result(json!({
+                        "systemMessage": "INLINE_SKILL_BODY",
+                        "hookSpecificOutput": { "contextTags": ["skill:prompt-tag"] }
+                    })),
+                    Some("PostToolUse") => {
+                        let tags: Vec<String> = params["active_context_tags"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        post_seen.lock().expect("lock post_seen").push(tags);
+                        ScriptedReply::Result(json!({}))
+                    }
+                    _ => ScriptedReply::Result(json!({})),
+                }
+            })
+            .connect()
+            .await
+            .expect("connect context-tag hook plugin"),
+    )
+}
+
+#[tokio::test]
+async fn user_prompt_submit_and_tool_context_tags_propagate_before_post_tool_use() {
+    let dir = tempdir().expect("create tempdir");
+    let post_seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let plugin = context_tag_hook_plugin(Arc::clone(&post_seen)).await;
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(TaggedTool {
+        name: "ok_tagged",
+        tag: "skill:from-tool",
+        is_error: false,
+    }));
+    tools.register(Arc::new(TaggedTool {
+        name: "err_tagged",
+        tag: "skill:should-ignore",
+        is_error: true,
+    }));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "t1".to_owned(),
+                name: "ok_tagged".to_owned(),
+                arguments: json!({}),
+                thought_signature: None,
+            },
+            ResponseEvent::ToolCall {
+                id: "t2".to_owned(),
+                name: "err_tagged".to_owned(),
+                arguments: json!({}),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn("done"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .build()
+        .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![plugin]));
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("hello $prompt-tag")],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    let final_messages = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Done { messages, .. } => Some(messages),
+            _ => None,
+        })
+        .expect("Done event");
+    assert_eq!(final_messages[0].context_tags, vec!["skill:prompt-tag"]);
+    assert_eq!(
+        final_messages[0].display_content(),
+        &[crate::message::ContentBlock::Text {
+            text: "hello $prompt-tag".to_owned(),
+        }]
+    );
+    assert_eq!(final_messages[2].context_tags, vec!["skill:from-tool"]);
+
+    let seen = post_seen.lock().expect("lock post_seen");
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], vec!["skill:from-tool", "skill:prompt-tag"]);
+    assert_eq!(seen[1], vec!["skill:from-tool", "skill:prompt-tag"]);
+}
