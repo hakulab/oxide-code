@@ -88,10 +88,12 @@ function transformNode(node: HastNode): void {
   }
 }
 
-function readRawKbdTriple(
-  children: readonly HastNode[],
-  start: number,
-): { text: string; end: number } | undefined {
+interface RawKbdTriple {
+  text: string;
+  end: number;
+}
+
+function readRawKbdTriple(children: readonly HastNode[], start: number): RawKbdTriple | undefined {
   let text = '';
   for (let i = start; i < children.length; i++) {
     const node = children[i];

@@ -5,7 +5,11 @@ import type { HastElement, HastNode, HastRaw, HastText } from './hast.ts';
 import { rehypeKbd } from './rehype-kbd.ts';
 
 await describe('rehypeKbd', async () => {
-  const cases: readonly { name: string; input: HastNode[]; expected: HastNode[] }[] = [
+  const cases: readonly {
+    name: string;
+    input: HastNode[];
+    expected: HastNode[];
+  }[] = [
     {
       name: 'raw-node triple chord nested in an element',
       input: [el('p', [raw('<kbd>'), text('Ctrl+Shift+P'), raw('</kbd>')])],
@@ -74,27 +78,6 @@ function run(children: HastNode[]): HastNode[] {
   return tree.children;
 }
 
-function el(tagName: string, children: HastNode[]): HastElement {
-  return {
-    type: 'element',
-    tagName,
-    properties: {},
-    children,
-  };
-}
-
-function raw(value: string): HastRaw {
-  return { type: 'raw', value };
-}
-
-function text(value: string): HastText {
-  return { type: 'text', value };
-}
-
-function kbd(value: string): HastElement {
-  return el('kbd', [text(value)]);
-}
-
 function chord(...keys: string[]): HastElement {
   const sep: HastElement = {
     type: 'element',
@@ -113,5 +96,32 @@ function chord(...keys: string[]): HastElement {
       className: ['kbd-chord'],
     },
     children: keys.flatMap((key, index) => (index > 0 ? [sep, kbd(key)] : [kbd(key)])),
+  };
+}
+
+function kbd(value: string): HastElement {
+  return el('kbd', [text(value)]);
+}
+
+function el(tagName: string, children: HastNode[]): HastElement {
+  return {
+    type: 'element',
+    tagName,
+    properties: {},
+    children,
+  };
+}
+
+function raw(value: string): HastRaw {
+  return {
+    type: 'raw',
+    value,
+  };
+}
+
+function text(value: string): HastText {
+  return {
+    type: 'text',
+    value,
   };
 }
