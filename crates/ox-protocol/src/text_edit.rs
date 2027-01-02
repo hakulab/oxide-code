@@ -137,7 +137,7 @@ pub fn apply_atomic_edits(
         Some(rest) => (true, rest),
         None => (false, raw_content),
     };
-    let eol = detect_line_ending(body);
+    let crlf = uses_crlf(body);
     let lf_body = body.replace("\r\n", "\n");
 
     let mut spans = Vec::with_capacity(edits.len());
@@ -159,7 +159,7 @@ pub fn apply_atomic_edits(
         updated_lf.replace_range(span.start..span.end, &span.new_text);
     }
 
-    let mut updated = if eol == "\r\n" {
+    let mut updated = if crlf {
         updated_lf.replace('\n', "\r\n")
     } else {
         updated_lf
@@ -170,11 +170,11 @@ pub fn apply_atomic_edits(
     Ok(updated)
 }
 
-fn detect_line_ending(body: &str) -> &'static str {
-    match body.find('\n') {
-        Some(idx) if idx > 0 && body.as_bytes()[idx - 1] == b'\r' => "\r\n",
-        _ => "\n",
-    }
+fn uses_crlf(body: &str) -> bool {
+    matches!(
+        body.find('\n'),
+        Some(idx) if idx > 0 && body.as_bytes()[idx - 1] == b'\r'
+    )
 }
 
 fn match_edit_op(
@@ -346,6 +346,7 @@ mod tests {
 
     #[test]
     fn apply_atomic_edits_handles_single_multi_replace_all_and_bom_crlf() {
+        // cspell:ignore ababa
         let single =
             apply_atomic_edits("alpha\nbeta\n", &[edit("beta", "BETA")], "f.txt").expect("single");
         assert_eq!(single, "alpha\nBETA\n");
@@ -358,9 +359,29 @@ mod tests {
         .expect("multi");
         assert_eq!(multi, "ALPHA\nbeta\nGAMMA\n");
 
+        let swapped = apply_atomic_edits(
+            "alpha beta\n",
+            &[edit("alpha", "beta"), edit("beta", "alpha")],
+            "f.txt",
+        )
+        .expect("atomic swap");
+        assert_eq!(swapped, "beta alpha\n");
+
+        let adjacent = apply_atomic_edits("abcd", &[edit("ab", "AB"), edit("cd", "CD")], "f.txt")
+            .expect("adjacent spans");
+        assert_eq!(adjacent, "ABCD");
+
         let replaced_all = apply_atomic_edits("foo bar foo", &[edit_all("foo", "baz")], "f.txt")
             .expect("replace_all");
         assert_eq!(replaced_all, "baz bar baz");
+
+        let overlap_replace_all = apply_atomic_edits("ababa", &[edit_all("aba", "X")], "f.txt")
+            .expect("overlapping replace_all");
+        assert_eq!(overlap_replace_all, "Xba");
+
+        let crlf_on_lf = apply_atomic_edits("a\nb\nc\n", &[edit("a\r\nb", "x\r\ny")], "lf.txt")
+            .expect("crlf edit on lf file");
+        assert_eq!(crlf_on_lf, "x\ny\nc\n");
 
         let bom_crlf = apply_atomic_edits(
             "\u{FEFF}alpha\r\nbeta\r\ngamma\r\n",
@@ -415,10 +436,6 @@ mod tests {
                 index: 0,
                 path: "f.txt".to_owned(),
             })
-        );
-        assert_eq!(
-            apply_atomic_edits("ababa", &[edit_all("aba", "X")], "f.txt").expect("replace_all"),
-            "Xba"
         );
         assert_eq!(
             apply_atomic_edits(

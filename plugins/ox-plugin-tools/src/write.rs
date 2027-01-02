@@ -122,12 +122,10 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"));
     match prior_file {
         PriorFile::New => {
-            let (diff_block, _, _) = build_diff_block(&args.path, None, &args.content);
-            display = display.with_block(diff_block);
+            display = display.with_block(build_diff_block(&args.path, None, &args.content));
         }
         PriorFile::Utf8(prior) => {
-            let (diff_block, _, _) = build_diff_block(&args.path, Some(&prior), &args.content);
-            display = display.with_block(diff_block);
+            display = display.with_block(build_diff_block(&args.path, Some(&prior), &args.content));
         }
         PriorFile::NonUtf8 => {}
     }

@@ -484,7 +484,7 @@ pub fn lang_from_path(path: &str) -> Option<String> {
 
 /// Builds a [`ToolDisplay`] for a file diff with structured text, counts, and clamped unified diff.
 pub fn build_diff_display(path: &str, old_text: Option<&str>, new_text: &str) -> ToolDisplay {
-    let (block, additions, deletions) = build_diff_block(path, old_text, new_text);
+    let (block, additions, deletions) = compute_diff_block(path, old_text, new_text);
     ToolDisplay::default()
         .with_summary(path.to_owned())
         .with_preview(format!("+{additions} -{deletions}"))
@@ -496,7 +496,11 @@ pub fn build_diff_display(path: &str, old_text: Option<&str>, new_text: &str) ->
 ///
 /// Omits both `old_text` and `new_text` when their combined byte length exceeds
 /// [`MAX_DIFF_TEXT_BYTES`], preserving the lossless contract without truncating file snapshots.
-pub fn build_diff_block(
+pub fn build_diff_block(path: &str, old_text: Option<&str>, new_text: &str) -> DisplayBlock {
+    compute_diff_block(path, old_text, new_text).0
+}
+
+fn compute_diff_block(
     path: &str,
     old_text: Option<&str>,
     new_text: &str,
@@ -513,12 +517,14 @@ pub fn build_diff_block(
             ChangeTag::Equal => {}
         }
     }
+
     let max_line = diff.new_len().max(1);
     let start_line = diff
         .ops()
         .iter()
         .find(|op| op.tag() != DiffTag::Equal)
         .map(|op| (op.new_range().start + 1).min(max_line));
+
     let raw_diff = diff
         .unified_diff()
         .context_radius(DIFF_CONTEXT_LINES)
@@ -528,12 +534,14 @@ pub fn build_diff_block(
         MAX_DISPLAY_LINES,
         MAX_DISPLAY_BYTES,
     );
+
     let total_text_bytes = old_text.map_or(0, str::len).saturating_add(new_text.len());
     let (stored_old, stored_new) = if total_text_bytes > MAX_DIFF_TEXT_BYTES {
         (None, None)
     } else {
         (old_text.map(str::to_owned), Some(new_text.to_owned()))
     };
+
     let block = DisplayBlock::Diff {
         path: Some(path.to_owned()),
         lang: lang_from_path(path),
@@ -973,12 +981,11 @@ mod tests {
 
     #[test]
     fn build_diff_block_populates_structured_fields_for_edit_create_and_delete() {
-        let (edit_block, add, del) = build_diff_block(
+        let edit_block = build_diff_block(
             "src/lib.rs",
             Some("line1\nold\nline3\n"),
             "line1\nnew\nline3\n",
         );
-        assert_eq!((add, del), (1, 1));
         assert!(matches!(
             edit_block,
             DisplayBlock::Diff {
@@ -996,50 +1003,67 @@ mod tests {
                 && new == "line1\nnew\nline3\n"
         ));
 
-        let (create_block, add, del) = build_diff_block("new.txt", None, "alpha\nbeta\n");
-        assert_eq!((add, del), (2, 0));
+        let create_block = build_diff_block("new.txt", None, "alpha\nbeta\n");
         assert!(matches!(
             create_block,
             DisplayBlock::Diff {
                 start_line: Some(1),
+                additions: Some(2),
+                deletions: Some(0),
                 old_text: None,
                 new_text: Some(ref new),
                 ..
             } if new == "alpha\nbeta\n"
         ));
 
-        let (delete_block, add, del) = build_diff_block("gone.txt", Some("a\nb\n"), "");
-        assert_eq!((add, del), (0, 2));
+        let delete_block = build_diff_block("gone.txt", Some("a\nb\n"), "");
         assert!(matches!(
             delete_block,
             DisplayBlock::Diff {
                 start_line: Some(1),
+                additions: Some(0),
+                deletions: Some(2),
                 old_text: Some(ref old),
                 new_text: Some(ref new),
                 ..
             } if old == "a\nb\n" && new.is_empty()
         ));
 
-        let (trailing_delete, add, del) = build_diff_block("trim.txt", Some("a\nb\nc\n"), "a\nb\n");
-        assert_eq!((add, del), (0, 1));
+        let trailing_delete = build_diff_block("trim.txt", Some("a\nb\nc\n"), "a\nb\n");
         assert!(matches!(
             trailing_delete,
             DisplayBlock::Diff {
                 start_line: Some(2),
+                additions: Some(0),
+                deletions: Some(1),
                 ..
             }
         ));
 
-        let (bom_crlf, add, del) = build_diff_block(
+        let noop_block = build_diff_block("same.txt", Some("a\nb\n"), "a\nb\n");
+        assert!(matches!(
+            noop_block,
+            DisplayBlock::Diff {
+                start_line: None,
+                additions: Some(0),
+                deletions: Some(0),
+                ref content,
+                ..
+            } if content.is_empty()
+        ));
+    }
+
+    #[test]
+    fn build_diff_block_normalizes_bom_crlf_caps_snapshots_and_builds_display() {
+        let bom_crlf = build_diff_block(
             "win.txt",
             Some("\u{FEFF}hello\r\nworld\r\n"),
-            "\u{FEFF}hello\r\noxide\r\n",
+            "\u{FEFF}hi\r\nworld\r\n",
         );
-        assert_eq!((add, del), (1, 1));
         assert!(matches!(
             bom_crlf,
             DisplayBlock::Diff {
-                start_line: Some(2),
+                start_line: Some(1),
                 additions: Some(1),
                 deletions: Some(1),
                 old_text: Some(ref old),
@@ -1047,16 +1071,30 @@ mod tests {
                 ref content,
                 ..
             } if old == "\u{FEFF}hello\r\nworld\r\n"
-                && new == "\u{FEFF}hello\r\noxide\r\n"
-                && content.contains("-world")
-                && content.contains("+oxide")
+                && new == "\u{FEFF}hi\r\nworld\r\n"
+                && content.contains("-hello")
+                && content.contains("+hi")
+                && !content.contains('\u{FEFF}')
                 && !content.contains('\r')
         ));
 
         let huge = "x".repeat(MAX_DIFF_TEXT_BYTES + 1);
-        let (capped_block, _, _) = build_diff_block("huge.txt", None, &huge);
+        let capped_block = build_diff_block("huge.txt", None, &huge);
         assert!(matches!(
             capped_block,
+            DisplayBlock::Diff {
+                start_line: Some(1),
+                old_text: None,
+                new_text: None,
+                ..
+            }
+        ));
+
+        let half_over = "a".repeat(MAX_DIFF_TEXT_BYTES / 2 + 1);
+        let half_over_new = "b".repeat(MAX_DIFF_TEXT_BYTES / 2 + 1);
+        let split_capped = build_diff_block("split.txt", Some(&half_over), &half_over_new);
+        assert!(matches!(
+            split_capped,
             DisplayBlock::Diff {
                 start_line: Some(1),
                 old_text: None,

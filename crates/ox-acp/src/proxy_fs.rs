@@ -313,7 +313,11 @@ impl Tool for AcpWriteTool {
         let display = ToolDisplay::default()
             .with_summary(args.path.clone())
             .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"))
-            .with_block(build_diff_block(&args.path, prior_text.as_deref(), &args.content).0);
+            .with_block(build_diff_block(
+                &args.path,
+                prior_text.as_deref(),
+                &args.content,
+            ));
 
         let output = ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path));
         Ok(attach_display(output, &display))
@@ -820,6 +824,62 @@ mod tests {
             })
             .contains(DynamicToolsMask::WRITE),
             "DynamicToolsMask::WRITE must require both read_text_file and write_text_file"
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_edit_maps_invalid_args_without_rpc_and_precondition_failures_without_write() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc = ClientRpcHandle::new("session-fs".to_owned(), writer, Arc::clone(&registry));
+        let tracker = Arc::new(ProxiedFileTracker::new());
+
+        let router = test_fs_router(rpc, true, true);
+        let edit_tool = AcpEditTool::new(router, Arc::clone(&tracker));
+        let ctx = ToolContext::new("/workspace");
+
+        let invalid_err = edit_tool
+            .execute(&ctx, json!({ "path": "a.txt", "edits": [] }))
+            .await
+            .expect_err("empty edits must fail as InvalidArgs");
+        assert!(matches!(invalid_err, ToolError::InvalidArgs(_)));
+        assert!(
+            out_rx.try_recv().is_err(),
+            "invalid edits must fail before issuing any client RPC"
+        );
+
+        tracker.record_full(PathBuf::from("/workspace/a.txt"), "hello\n");
+        let missing_task = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                edit_tool
+                    .execute(
+                        &ctx,
+                        json!({
+                            "path": "a.txt",
+                            "edits": [{ "old_text": "missing", "new_text": "x" }]
+                        }),
+                    )
+                    .await
+            }
+        });
+        let read_req =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("read req")).expect("json");
+        assert_eq!(read_req["method"], "fs/read_text_file");
+        assert!(registry.resolve(RpcResponse::ok(
+            read_req["id"].clone(),
+            json!({ "content": "hello\n" }),
+        )));
+        let missing_err = missing_task
+            .await
+            .expect("join")
+            .expect_err("unmatched old_text must fail");
+        assert!(
+            matches!(missing_err, ToolError::PreconditionFailed(msg) if msg.contains("not found"))
+        );
+        assert!(
+            out_rx.try_recv().is_err(),
+            "failed edit must not issue fs/write_text_file"
         );
     }
 
