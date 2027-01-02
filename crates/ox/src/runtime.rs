@@ -789,8 +789,10 @@ pub(crate) fn catalog_sources(
 
 pub(crate) fn format_catalog_error(err: &CatalogError, sources: &CatalogSources) -> String {
     let mut message = err.to_string();
-    if matches!(err, CatalogError::UnknownBaseModel { .. })
-        && sources.cache_path.as_deref().is_some_and(|p| !p.is_file())
+    if matches!(
+        err,
+        CatalogError::UnknownBaseModel { .. } | CatalogError::IncompleteModel { .. }
+    ) && sources.cache_path.as_deref().is_some_and(|p| !p.is_file())
     {
         message.push_str(
             ". Synced model catalog cache not found. Run `ox models sync` to populate it",
@@ -842,7 +844,7 @@ mod tests {
     use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
-    use ox_core::catalog::ModelCatalog;
+    use ox_core::catalog::{CatalogError, CatalogSources, ModelCatalog};
     use ox_core::client::ReasoningEffort::{self, High, Low, Medium, Xhigh};
     use ox_core::client::build_wire;
     use ox_core::config::{ProviderConfig, ProviderWire};
@@ -850,8 +852,8 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, resolve_provider,
-        resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, format_catalog_error,
+        resolve_provider, resolve_workdir,
     };
 
     #[test]
@@ -2176,6 +2178,46 @@ mod tests {
         .await
         .expect("--model @mini resolves via base model_roles");
         assert_eq!(from_cli_role.model.wire_model, TEST_MODEL_ALT);
+    }
+
+    #[test]
+    fn format_catalog_error_hints_sync_when_cache_missing_for_partial_overlay() {
+        let dir = TempDir::new().expect("tempdir");
+        let cache_path = dir.path().join("models.toml");
+        let missing_sources = CatalogSources {
+            cache_path: Some(cache_path.clone()),
+            user_path: None,
+            project_path: None,
+        };
+        let incomplete = CatalogError::IncompleteModel {
+            path: None,
+            id: "synced-only-model".to_owned(),
+            missing: vec!["provider_wire", "context_window", "max_output_tokens"],
+        };
+
+        let missing_msg = format_catalog_error(&incomplete, &missing_sources);
+        assert_eq!(
+            missing_msg,
+            format!(
+                "{incomplete}. Synced model catalog cache not found. Run `ox models sync` to populate it"
+            )
+        );
+
+        let no_cache_sources = CatalogSources::default();
+        assert_eq!(
+            format_catalog_error(&incomplete, &no_cache_sources),
+            incomplete.to_string()
+        );
+
+        let toml_err = ModelCatalog::from_toml("not = [valid").unwrap_err();
+        assert_eq!(
+            format_catalog_error(&toml_err, &missing_sources),
+            toml_err.to_string()
+        );
+
+        std::fs::write(&cache_path, "").expect("write empty cache");
+        let present_msg = format_catalog_error(&incomplete, &missing_sources);
+        assert_eq!(present_msg, incomplete.to_string());
     }
 
     fn isolated_lookup<'a>() -> ProviderLookup<'a> {

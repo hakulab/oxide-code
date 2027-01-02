@@ -52,12 +52,13 @@ input_modalities = ["text", "image"]
 
 Catalog lookups check exact IDs first. When no exact match exists and the identifier contains `/`, `ox` strips leading `segment/` prefixes left-to-right and returns the longest matching suffix, so gateway-prefixed identifiers inherit catalog capabilities automatically.
 
-Override entries can omit unchanged fields when `id` matches an existing entry (exact or slash-suffix) or when `extends` references an existing base model:
+Override entries in higher layers can omit unchanged fields when `id` matches an existing model from a lower layer or earlier in the same file (exact or slash-suffix), or when `extends` references an existing base model. The required base fields in [Catalog Schema] apply only to brand-new standalone model IDs that do not match an existing model and omit `extends`:
 
 ```toml title="models.toml"
-# Patch pricing on a built-in model without repeating its capabilities
+# Patch pricing and attachment limit on a built-in or synced-cache model
 [[models]]
 id = "gemini-4-neon"
+max_attachment_bytes = 20971520
 pricing = { input = 1.25, output = 5.0 }
 
 # Derive a custom deployment ID from a built-in model
@@ -67,7 +68,7 @@ extends = "gemini-4-neon"
 context_window = 500000
 ```
 
-Missing layer files are skipped. When an `extends` reference fails and the synced cache file is missing, `ox` suggests running `ox models sync`. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]).
+Missing layer files are skipped. When an `extends` reference or partial overlay fails to resolve and the synced cache file is missing, `ox` suggests running `ox models sync`. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]).
 
 ## Syncing and Inspecting the Catalog
 
@@ -133,6 +134,7 @@ mini = "gemini-helium"
 
 CLI `--profile <name>` and [`invoke_subagent`][Subagents] look up profiles by key and fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical profile field table and standalone `profiles/` file schema.
 
+[Catalog Schema]: #catalog-schema
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
 [models-overrides]: ../../../crates/ox-core/catalog/overrides.toml
 [profiles-config]: configuration.md#profiles
