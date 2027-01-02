@@ -207,10 +207,10 @@ fn peer_registry_socket_path_guards_sun_path_limit() {
 
     let long_id = "s".repeat(120);
     let hashed = registry.socket_path(&long_id);
+    let hashed_display = hashed.display();
     assert!(
         hashed.as_os_str().as_encoded_bytes().len() <= 104,
-        "hashed socket path should fit within macOS sun_path limit: {}",
-        hashed.display()
+        "hashed socket path should fit within macOS sun_path limit: {hashed_display}"
     );
     let file_name = hashed
         .file_name()
@@ -297,16 +297,10 @@ async fn cross_process_ipc_sets_private_modes_discovers_and_cleans_up() {
     assert!(listed.content.contains("teammate"));
     assert!(listed.content.contains("session:session-b"));
     assert!(listed.content.contains("repo: repo-b"));
-    assert!(
-        listed
-            .content
-            .contains(&format!("cwd: {}", repo_b.display()))
-    );
-    assert!(
-        listed
-            .content
-            .contains(&format!("pid: {}", handle_b.record().pid))
-    );
+    let repo_b_display = repo_b.display();
+    let pid_b = handle_b.record().pid;
+    assert!(listed.content.contains(&format!("cwd: {repo_b_display}")));
+    assert!(listed.content.contains(&format!("pid: {pid_b}")));
     assert!(listed.content.contains("title: Backend"));
 
     let record_b_path = registry.record_path("session-b");
@@ -1255,5 +1249,6 @@ fn assert_unix_mode(path: &std::path::Path, expected: u32) {
         .permissions()
         .mode()
         & 0o777;
-    assert_eq!(mode, expected, "unexpected mode for {}", path.display());
+    let path_display = path.display();
+    assert_eq!(mode, expected, "unexpected mode for {path_display}");
 }

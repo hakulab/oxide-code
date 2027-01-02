@@ -103,7 +103,7 @@ pub(in crate::runner) fn switch_agent_model(
         ModelResolution::ConfiguredKey { key, .. } => Some(key.clone()),
         _ => None,
     };
-    resolver.set_default_target_with_key(switched.clone(), active_model_key.clone());
+    resolver.set_default_target(switched.clone(), active_model_key.clone());
     agent.apply_model_target(&switched);
     Ok(ModelSwitchOutcome {
         target: switched,

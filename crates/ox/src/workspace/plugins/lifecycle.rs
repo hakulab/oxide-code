@@ -212,8 +212,7 @@ async fn spawn_single_plugin_cancellable(
     }
     let scoped = Arc::new(ScopedHostCallback::new(plugin_cfg.name.clone(), callback));
     let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
-    let mut client =
-        PluginClient::spawn_in_dir_cancellable(plugin_cfg, workdir, host_callback, cancel).await?;
+    let mut client = PluginClient::spawn(plugin_cfg, workdir, host_callback, cancel).await?;
     if let Some(tx) = lifecycle_tx {
         client = client.with_lifecycle_sender(tx.clone());
     }

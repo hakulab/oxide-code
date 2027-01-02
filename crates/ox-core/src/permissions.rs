@@ -164,6 +164,12 @@ pub async fn evaluate_pre_tool_use(
     arguments: &mut Value,
     read_only: Option<bool>,
 ) -> PreToolUseDecision {
+    if ctx.cancel.is_some_and(CancellationToken::is_cancelled) {
+        return PreToolUseDecision::Block {
+            message: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+        };
+    }
+
     if !ctx.hooks.has_hooks_for(HookEvent::PreToolUse) {
         return PreToolUseDecision::Allow {
             system_message: None,
@@ -176,7 +182,14 @@ pub async fn evaluate_pre_tool_use(
         .with_session_mode(ctx.session_mode)
         .with_tool_read_only(read_only);
 
-    match ctx.hooks.run_cancellable(&pre_input, ctx.cancel).await {
+    let outcome = ctx.hooks.run_cancellable(&pre_input, ctx.cancel).await;
+    if ctx.cancel.is_some_and(CancellationToken::is_cancelled) {
+        return PreToolUseDecision::Block {
+            message: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+        };
+    }
+
+    match outcome {
         HookOutcome::Block { reason } => PreToolUseDecision::Block {
             message: format!("Blocked by hook: {reason}"),
         },
@@ -509,8 +522,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
-        evaluate_tool_permission,
+        PermissionGateContext, PermissionRequest, PreToolUseDecision, SessionMode,
+        evaluate_permission_request, evaluate_pre_tool_use, evaluate_tool_permission,
     };
     use crate::agent::PermissionHandler;
     use crate::hooks::{
@@ -915,6 +928,134 @@ mod tests {
         }
 
         _ = plugin.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn evaluate_pre_tool_use_fails_closed_on_cancel_without_mutating_arguments() {
+        let dir = TempDir::new().expect("create temp dir");
+        let cancel_mid_hook = CancellationToken::new();
+        let cancel_in_plugin = cancel_mid_hook.clone();
+        let plugin = std::sync::Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                    stage: None,
+                }],
+                ..PluginManifest::new("pre-tool-cancel", "0.1.0")
+            })
+            .on_request("hook/invoke", move |_params| {
+                cancel_in_plugin.cancel();
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "updatedInput": { "command": "rewritten" }
+                    }
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect pre-tool-cancel plugin"),
+        );
+        let hooks = HookRunner::default().with_plugins(vec![std::sync::Arc::clone(&plugin)]);
+
+        let pre_cancelled = CancellationToken::new();
+        pre_cancelled.cancel();
+        let mut pre_args = json!({ "command": "original" });
+        let mut pre_ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, None);
+        pre_ctx.cancel = Some(&pre_cancelled);
+
+        let pre_decision = evaluate_pre_tool_use(&pre_ctx, "bash", &mut pre_args, None).await;
+        assert_eq!(
+            pre_decision,
+            PreToolUseDecision::Block {
+                message: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+            }
+        );
+        assert_eq!(pre_args, json!({ "command": "original" }));
+
+        let mut mid_args = json!({ "command": "original" });
+        let mut mid_ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, None);
+        mid_ctx.cancel = Some(&cancel_mid_hook);
+
+        let mid_decision = evaluate_pre_tool_use(&mid_ctx, "bash", &mut mid_args, None).await;
+        assert_eq!(
+            mid_decision,
+            PreToolUseDecision::Block {
+                message: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+            }
+        );
+        assert_eq!(mid_args, json!({ "command": "original" }));
+
+        _ = plugin.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn evaluate_tool_permission_delegates_readonly_when_handler_handles_unspecified() {
+        let dir = TempDir::new().expect("create temp dir");
+        let hooks = HookRunner::default();
+        let handler = CountingHandler {
+            decision: PermissionDecision::Deny,
+            handles_unspecified: true,
+            calls: AtomicUsize::new(0),
+        };
+        let args = json!({ "path": "README.md" });
+        let req = PermissionRequest::new("read", &args).with_read_only(Some(true));
+        let ctx = gate_ctx(dir.path(), SessionMode::Manual, &hooks, Some(&handler));
+
+        let outcome = evaluate_tool_permission(&ctx, &req).await;
+
+        assert_eq!(outcome.decision, PermissionDecision::Deny);
+        assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn evaluate_tool_permission_stage2_classifier_deny_blocks_immediately() {
+        let dir = TempDir::new().expect("create temp dir");
+        let classifier_plugin = std::sync::Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                capabilities: PluginCapabilities {
+                    permission_classifier: true,
+                    ..PluginCapabilities::default()
+                },
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                    stage: Some(PermissionHookStage::Classifier),
+                }],
+                ..PluginManifest::new("classifier-deny", "0.1.0")
+            })
+            .on_request("hook/invoke", |_params| {
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "blocked by classifier",
+                    }
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect classifier-deny plugin"),
+        );
+        let hooks =
+            HookRunner::default().with_plugins(vec![std::sync::Arc::clone(&classifier_plugin)]);
+        let handler = CountingHandler {
+            decision: PermissionDecision::Allow,
+            handles_unspecified: false,
+            calls: AtomicUsize::new(0),
+        };
+        let args = json!({ "command": "rm -rf /tmp/demo" });
+        let req = PermissionRequest::new("bash", &args);
+        let ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, Some(&handler));
+
+        let outcome = evaluate_tool_permission(&ctx, &req).await;
+
+        assert_eq!(outcome.decision, PermissionDecision::Deny);
+        assert_eq!(outcome.reason.as_deref(), Some("blocked by classifier"));
+        assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
+
+        _ = classifier_plugin.shutdown().await;
     }
 
     async fn connect_two_stage_plugins() -> (

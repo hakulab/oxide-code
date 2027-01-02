@@ -217,12 +217,15 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         })
         .await;
         lookup.set_available(true);
-        resolver.set_default_target(test_target(
-            &next_wire,
-            TEST_MODEL_ALT,
-            "anthropic",
-            ModelResolution::Inherited,
-        ));
+        resolver.set_default_target(
+            test_target(
+                &next_wire,
+                TEST_MODEL_ALT,
+                "anthropic",
+                ModelResolution::Inherited,
+            ),
+            None,
+        );
         team.mailbox()
             .send("coordinator", "worker", "follow up")
             .unwrap();
@@ -1852,15 +1855,13 @@ async fn promote_to_background_rolls_back_orphan_session_when_subagent_finishes_
     });
     locked_rx.recv().expect("store mutex locked");
 
-    let promote_task = tokio::spawn(async move {
-        let mut handle = handle;
-        let outcome = handle.promote_to_background(None).await;
-        (handle, outcome)
-    });
-
-    // Yield so promote_to_background passes prepare_promotion_session while unfinished and parks
-    // on the held store mutex inside resolve_session_id_guarded.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut handle = handle;
+    let mut promote_fut = Box::pin(handle.promote_to_background(None));
+    let mut noop_cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        promote_fut.as_mut().poll(&mut noop_cx).is_pending(),
+        "promote_to_background must pass prepare_promotion_session and park on the held store mutex"
+    );
 
     gate.notify_one();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -1877,7 +1878,24 @@ async fn promote_to_background_rolls_back_orphan_session_when_subagent_finishes_
     release_tx.send(()).expect("release store mutex");
     blocker.join().expect("join blocker thread");
 
-    let (mut handle, outcome) = promote_task.await.expect("join promote task");
+    // Confirm the background session creation task actually inserted the orphan child session
+    // before promote_to_background resumes and rolls it back.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let count = lock_unpoisoned(&store)
+                .list_sessions(SessionArchiveFilter::All)
+                .expect("list sessions")
+                .len();
+            if count == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("orphan child session must be created before rollback deletes it");
+
+    let outcome = promote_fut.await;
     assert_eq!(outcome, PromoteOutcome::AlreadyFinished);
 
     let result = handle.wait().await.expect("wait for completed result");

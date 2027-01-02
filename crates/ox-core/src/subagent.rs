@@ -3,7 +3,7 @@
 mod progress;
 mod resolver;
 mod spec;
-pub mod team;
+mod team;
 mod tool;
 
 use std::collections::{BTreeMap, HashSet};
@@ -317,24 +317,10 @@ impl AgentSpawner {
         self
     }
 
-    /// Spawns an [`Agent`] configured by `spec`, runs it to completion, and collects its output.
-    pub async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnResult, SpawnError> {
-        self.spawn_with_options(spec, RunOptions::default()).await
-    }
-
-    /// Spawns an [`Agent`] configured by `spec` and `options`, runs it to completion, persists
-    /// newly produced messages when configured, and collects its output.
-    pub async fn spawn_with_options(
-        &self,
-        spec: SpawnSpec,
-        options: RunOptions,
-    ) -> Result<SpawnResult, SpawnError> {
-        self.spawn_with_progress(spec, options, None).await
-    }
-
-    /// Spawns an [`Agent`] configured by `spec` and `options`, forwarding throttled live
-    /// progress updates to `progress` while running to completion.
-    pub async fn spawn_with_progress(
+    /// Spawns an [`Agent`] configured by `spec` and `options`, persists newly produced messages
+    /// when configured, forwards throttled live progress updates to `progress` if supplied, and
+    /// collects its output.
+    pub async fn spawn(
         &self,
         mut spec: SpawnSpec,
         options: RunOptions,
@@ -523,18 +509,13 @@ impl AgentSpawner {
         spec: &mut SpawnSpec,
         options: RunOptions,
     ) -> Result<(Agent, SpawnRun), SpawnError> {
-        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
-        let persisted_session_id = self.resolve_session_id_sync(
-            &spec.persistence,
-            &spec.prompt,
-            &target.model,
-            &spec.cwd,
-        )?;
-        let mut agent =
-            self.build_spawn_agent(spec, &target, config, persisted_session_id.as_deref());
-        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
-            agent = agent.with_session(Arc::clone(store), id.clone());
+        if !matches!(spec.persistence, SpawnPersistence::Ephemeral) {
+            return Err(SpawnError::SessionError(
+                "synchronous spawn_stream only supports ephemeral runs; use spawn_stream_async for persisted sessions".to_owned(),
+            ));
         }
+        let (target, config) = self.prepare_spawn_target_and_config(spec)?;
+        let agent = self.build_spawn_agent(spec, &target, config, None);
         let messages = std::mem::take(&mut spec.context).into_history();
         let prompt = std::mem::take(&mut spec.prompt);
         let run = SpawnRun::start(&agent, target, messages, prompt, options);
@@ -610,7 +591,8 @@ impl AgentSpawner {
             agent = agent.with_plugins(Arc::clone(plugins));
         }
         if persisted_session_id.is_none() {
-            agent = agent.with_telemetry_session_id(format!("subagent-{}", generate_session_id()));
+            let telemetry_id = generate_session_id();
+            agent = agent.with_telemetry_session_id(format!("subagent-{telemetry_id}"));
             agent.enable_late_session_binding();
         }
         let parent_cost_session_id = match &spec.persistence {
@@ -634,23 +616,6 @@ impl AgentSpawner {
         agent.without_steering_persistence()
     }
 
-    /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
-    /// session record and its hydrated active messages.
-    pub fn fork_session(
-        &self,
-        source_id: &str,
-        at: ForkPoint,
-        title: Option<&str>,
-    ) -> Result<ForkedSession, SpawnError> {
-        let Some(store) = &self.session_store else {
-            return Err(SpawnError::SessionError(
-                "no session store attached to spawner".to_owned(),
-            ));
-        };
-        let guard = lock_unpoisoned(store);
-        fork_session_in_store(&guard, source_id, at, title)
-    }
-
     /// Forks persisted session `source_id` at `at` with an optional `title` without blocking an
     /// async worker thread.
     pub async fn fork_session_async(
@@ -672,29 +637,12 @@ impl AgentSpawner {
         .await
     }
 
-    /// Persists new messages from a completed spawn run into `session_id`.
+    /// Persists new messages from a completed spawn run into `session_id` without blocking an
+    /// async worker thread.
     ///
     /// When `compacted` is `true`, skips the currently active persisted prefix (such as the
     /// recorded compaction summary and any retained prior messages) instead of `prefix_len`
     /// so post-compaction messages are neither dropped nor duplicated.
-    pub fn persist_spawn_messages_with_compaction(
-        &self,
-        session_id: Option<&str>,
-        messages: &[Message],
-        prefix_len: usize,
-        compacted: bool,
-    ) -> Result<(), SpawnError> {
-        let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
-            return Ok(());
-        };
-        let store = lock_unpoisoned(store);
-        store
-            .append_turn_messages(session_id, messages, prefix_len, compacted)
-            .map_err(|err| SpawnError::SessionError(err.to_string()))
-    }
-
-    /// Persists new messages from a completed spawn run into `session_id` without blocking an
-    /// async worker thread.
     pub async fn persist_spawn_messages_with_compaction_async(
         &self,
         session_id: Option<&str>,
@@ -911,25 +859,6 @@ impl AgentSpawner {
             Ok(resolved)
         })
         .await
-    }
-
-    fn resolve_session_id_sync(
-        &self,
-        persistence: &SpawnPersistence,
-        prompt: &str,
-        model: &str,
-        cwd: &Path,
-    ) -> Result<Option<String>, SpawnError> {
-        if matches!(persistence, SpawnPersistence::Ephemeral) {
-            return Ok(None);
-        }
-        let Some(store) = &self.session_store else {
-            return Err(SpawnError::SessionError(
-                "no session store attached to spawner".to_owned(),
-            ));
-        };
-        let guard = lock_unpoisoned(store);
-        resolve_persisted_session_in_store(&guard, persistence, prompt, model, cwd)
     }
 
     fn build_agent_config(&self, spec: &SpawnSpec, target: &ResolvedModelTarget) -> AgentConfig {

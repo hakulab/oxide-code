@@ -1,6 +1,6 @@
 //! Built-in `invoke_subagent` tool implementation and argument schema.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -206,7 +206,7 @@ impl InvokeSubagentTool {
         let options = RunOptions::default().with_cancel(ctx.cancel.clone());
         let result = self
             .spawner
-            .spawn_with_progress(spec, options, ctx.progress.clone())
+            .spawn(spec, options, ctx.progress.clone())
             .await;
         foreground_output(result, summary, profile.as_deref())
     }
@@ -425,8 +425,8 @@ impl Tool for InvokeSubagentTool {
                 match self.spawner.profiles.get(name) {
                     Some(found) => (Some(name.to_owned()), Some(found)),
                     None => {
-                        return Ok(ToolOutput::error(format_unknown_profile_error(
-                            name,
+                        return Ok(ToolOutput::error(crate::config::format_missing_profile(
+                            &format!("unknown profile `{name}`"),
                             &self.spawner.profiles,
                         )));
                     }
@@ -708,16 +708,6 @@ fn derive_notify_peer(agent_id: Option<&str>) -> String {
         .to_owned()
 }
 
-fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
-    if profiles.is_empty() {
-        format!("unknown profile `{name}` (no profiles configured)")
-    } else {
-        let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
-        let available = available.join(", ");
-        format!("unknown profile `{name}` (available profiles: {available})")
-    }
-}
-
 fn intersect_allowed_tools(
     profile_tools: Option<&[String]>,
     call_tools: Option<Vec<String>>,
@@ -808,7 +798,7 @@ mod tests {
                 provider_alias: "secondary".to_owned(),
             },
         );
-        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+        resolver.set_default_target(switched_target, Some("alt".to_owned()));
 
         let switched_desc = tool.spec().description;
         assert!(

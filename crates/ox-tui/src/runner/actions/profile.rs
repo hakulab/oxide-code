@@ -119,7 +119,7 @@ pub(in crate::runner) async fn switch_agent_profile(
             .map(|profile| profile.model_roles.clone())
             .unwrap_or_default(),
     );
-    resolver.set_default_target_with_key(target.clone(), active_model_key.clone());
+    resolver.set_default_target(target.clone(), active_model_key.clone());
     agent.apply_model_target(&target);
 
     let canonical_name = selected.as_ref().map(|(name, _)| name.clone());

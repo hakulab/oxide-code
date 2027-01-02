@@ -179,7 +179,7 @@ mod tests {
         let make_loaded = |toml_body: String| -> LoadedConfig {
             let cfg_path = dir.path().join("config.toml");
             std::fs::write(&cfg_path, toml_body).expect("write config");
-            Config::load_from_file(&cfg_path).expect("load config")
+            Config::load_from_file(&cfg_path, &[]).expect("load config")
         };
 
         let valid_file_str = valid_proxy_file.display();

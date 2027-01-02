@@ -537,7 +537,8 @@ impl fmt::Debug for ProviderConfig {
             .keys()
             .map(|k| (k.as_str(), "[REDACTED]"))
             .collect();
-        let redacted_server_tools = format!("[{} item(s)]", self.server_tools.len());
+        let server_tools_len = self.server_tools.len();
+        let redacted_server_tools = format!("[{server_tools_len} item(s)]");
 
         f.debug_struct("ProviderConfig")
             .field("wire", &self.wire)
@@ -732,14 +733,14 @@ mod tests {
             ),
             (
                 "oversized stdout",
-                vec![
-                    "sh".into(),
-                    "-c".into(),
-                    format!(
-                        "head -c {} /dev/zero | tr '\\0' 'a'",
-                        MAX_AUTH_COMMAND_OUTPUT_BYTES + 1
-                    ),
-                ],
+                {
+                    let oversized_bytes = MAX_AUTH_COMMAND_OUTPUT_BYTES + 1;
+                    vec![
+                        "sh".into(),
+                        "-c".into(),
+                        format!(r"head -c {oversized_bytes} /dev/zero | tr '\0' 'a'"),
+                    ]
+                },
                 None,
                 |err| {
                     matches!(

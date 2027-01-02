@@ -2495,7 +2495,7 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
         catalog_model: None,
         resolution: ox_core::subagent::ModelResolution::Inherited,
     };
-    config_resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+    config_resolver.set_default_target(switched_target, Some("alt".to_owned()));
 
     let res = assembled
         .host_callback

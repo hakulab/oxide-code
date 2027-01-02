@@ -39,7 +39,10 @@ async fn spawn_fresh_oneshot_collects_text_and_usage() {
     let spawner = AgentSpawner::new(wire.clone(), tools, TEST_MODEL);
 
     let spec = SpawnSpec::new("summarize repo", dir.path());
-    let result = spawner.spawn(spec).await.unwrap();
+    let result = spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
 
     assert_eq!(result.text, "done!");
     assert_eq!(result.turns, 1);
@@ -78,7 +81,10 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
     spec.allowed_tools = Some(vec!["read".to_owned()]);
     spec.max_turns = Some(2);
 
-    let result = spawner.spawn(spec).await.unwrap();
+    let result = spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
 
     assert_eq!(result.text, "continued");
     assert_eq!(result.messages.len(), 3);
@@ -124,7 +130,11 @@ async fn ephemeral_subagent_isolates_turn_telemetry_but_preserves_parent_tool_an
     spawner.session_id = Some("parent-session-42".to_owned());
 
     let result = spawner
-        .spawn(SpawnSpec::new("say hi", dir.path()))
+        .spawn(
+            SpawnSpec::new("say hi", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.text, "done");
@@ -153,7 +163,11 @@ async fn spawn_enforces_max_depth() {
         .with_depth(2);
 
     let err = spawner
-        .spawn(SpawnSpec::new("recurse", dir.path()))
+        .spawn(
+            SpawnSpec::new("recurse", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -175,7 +189,11 @@ async fn spawn_propagates_wire_error() {
     let spawner = AgentSpawner::new(wire, tools, TEST_MODEL);
 
     let err = spawner
-        .spawn(SpawnSpec::new("fail", dir.path()))
+        .spawn(
+            SpawnSpec::new("fail", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, SpawnError::AgentError(msg) if msg.contains("boom")));
@@ -507,7 +525,10 @@ async fn spawn_checks_depth_before_profile_resolution_and_rejects_profile_withou
     let mut spec = SpawnSpec::new("go", dir.path());
     spec.profile = Some("unknown".to_owned());
     assert_eq!(
-        depth_spawner.spawn(spec).await.unwrap_err(),
+        depth_spawner
+            .spawn(spec, RunOptions::default(), None)
+            .await
+            .unwrap_err(),
         SpawnError::MaxDepthExceeded {
             depth: 1,
             max_depth: 1,
@@ -518,7 +539,10 @@ async fn spawn_checks_depth_before_profile_resolution_and_rejects_profile_withou
     let mut spec = SpawnSpec::new("go", dir.path());
     spec.profile = Some("fast".to_owned());
     assert_eq!(
-        no_resolver.spawn(spec).await.unwrap_err(),
+        no_resolver
+            .spawn(spec, RunOptions::default(), None)
+            .await
+            .unwrap_err(),
         SpawnError::UnknownProfile("fast".to_owned())
     );
 }
@@ -555,7 +579,10 @@ async fn read_only_subagent_keeps_only_read_only_tools_and_fails_closed() {
     let mut spec = SpawnSpec::new("read-only child", dir.path());
     spec.read_only = true;
 
-    let result = root_spawner.spawn(spec).await.unwrap();
+    let result = root_spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     assert_eq!(result.text, "read-only done");
 
     let requests = wire.recorded_requests();
@@ -602,7 +629,10 @@ async fn nested_grandchild_from_restricted_subagent_cannot_regain_mutating_tools
     let mut spec = SpawnSpec::new("restricted child", dir.path());
     spec.allowed_tools = Some(vec!["read".into(), INVOKE_SUBAGENT_TOOL_NAME.into()]);
 
-    let result = root_spawner.spawn(spec).await.unwrap();
+    let result = root_spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     assert_eq!(result.text, "child done");
 
     let requests = wire.recorded_requests();
@@ -719,7 +749,7 @@ async fn persistent_spawn_auto_compaction_persists_boundary_and_post_compaction_
     spec.persistence = SpawnPersistence::AttachSession("side-1".to_owned());
 
     let result = AgentSpawner::from_agent(&parent)
-        .spawn(spec)
+        .spawn(spec, RunOptions::default(), None)
         .await
         .expect("persistent spawn with auto-compaction should succeed");
     assert_eq!(result.text, "post-compaction reply");
@@ -797,7 +827,10 @@ async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_wr
     let spawner = AgentSpawner::from_agent(&parent_agent);
     let spec = SpawnSpec::ephemeral_fork("quick side question", dir.path(), parent_history.clone());
 
-    let result = spawner.spawn(spec).await.unwrap();
+    let result = spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     assert_eq!(result.text, "side answer");
     assert_eq!(result.session_id, None);
     assert_eq!(result.messages, Vec::<Message>::new());
@@ -882,7 +915,10 @@ async fn fresh_subagent_receives_filtered_deferred_catalog_and_can_load_schemas(
         "docs__mutate".to_owned(),
     ]);
 
-    spawner.spawn(spec).await.unwrap();
+    spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 3);
@@ -921,7 +957,10 @@ async fn fresh_subagent_without_deferred_tools_and_forked_subagent_omit_deferred
     let fresh_spawner = AgentSpawner::new(wire_fresh.clone(), eager_tools, TEST_MODEL);
     let mut fresh_spec = SpawnSpec::new("simple task", dir.path());
     fresh_spec.system_prompt = Some("Only eager tools.".to_owned());
-    fresh_spawner.spawn(fresh_spec).await.unwrap();
+    fresh_spawner
+        .spawn(fresh_spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     assert_eq!(
         wire_fresh.recorded_requests()[0].system.as_deref(),
         Some("Only eager tools.")
@@ -945,7 +984,10 @@ async fn fresh_subagent_without_deferred_tools_and_forked_subagent_omit_deferred
     let mut fork_spec = SpawnSpec::new("follow up", dir.path());
     fork_spec.context = SpawnContext::Fork(vec![Message::user("prior")]);
     fork_spec.lifecycle = SpawnLifecycle::Persistent;
-    fork_spawner.spawn(fork_spec).await.unwrap();
+    fork_spawner
+        .spawn(fork_spec, RunOptions::default(), None)
+        .await
+        .unwrap();
 
     let fork_requests = wire_fork.recorded_requests();
     let fork_system = fork_requests[0]
@@ -982,7 +1024,10 @@ async fn read_only_fork_notice_lists_only_removed_parent_visible_tools() {
     spec.lifecycle = SpawnLifecycle::Persistent;
     spec.read_only = true;
 
-    spawner.spawn(spec).await.unwrap();
+    spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
 
     let requests = wire.recorded_requests();
     let system = requests[0]
@@ -1114,7 +1159,10 @@ async fn spawn_persist_new_creates_linked_child_session_and_persists_messages() 
         title: Some("Child Worker".to_owned()),
     };
 
-    let result = spawner.spawn(spec).await.unwrap();
+    let result = spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     let child_id = result.session_id.expect("persisted child session id");
     assert_eq!(result.text, "child response");
     assert_eq!(recorded_hook(&turn)["session_id"], child_id);
@@ -1159,7 +1207,7 @@ async fn spawn_attach_session_errors_when_session_is_missing() {
     spec.persistence = SpawnPersistence::AttachSession("missing-session".to_owned());
 
     let err = spawner
-        .spawn(spec)
+        .spawn(spec, RunOptions::default(), None)
         .await
         .expect_err("missing session must fail");
     assert!(matches!(err, SpawnError::SessionError(msg) if msg.contains("missing-session")));
@@ -1199,7 +1247,10 @@ async fn spawn_attach_session_appends_only_new_messages_after_fork_prefix() {
     spec.context = SpawnContext::Fork(prior_history);
     spec.persistence = SpawnPersistence::AttachSession("existing-1".to_owned());
 
-    let result = spawner.spawn(spec).await.unwrap();
+    let result = spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     assert_eq!(result.session_id.as_deref(), Some("existing-1"));
     assert_eq!(result.text, "follow-up reply");
 
@@ -1242,7 +1293,10 @@ async fn spawn_persist_new_creates_root_session_with_derived_title() {
         title: None,
     };
 
-    let result = spawner.spawn(spec).await.unwrap();
+    let result = spawner
+        .spawn(spec, RunOptions::default(), None)
+        .await
+        .unwrap();
     let session_id = result.session_id.expect("persisted root session id");
 
     let record = store
@@ -1267,7 +1321,7 @@ async fn spawn_persistence_errors_when_no_session_store_attached() {
         title: None,
     };
     let persist_err = spawner
-        .spawn(persist_spec)
+        .spawn(persist_spec, RunOptions::default(), None)
         .await
         .expect_err("PersistNew without store must fail");
     assert!(matches!(persist_err, SpawnError::SessionError(msg) if msg.contains("session store")));
@@ -1275,7 +1329,7 @@ async fn spawn_persistence_errors_when_no_session_store_attached() {
     let mut attach_spec = SpawnSpec::new("attach session", dir.path());
     attach_spec.persistence = SpawnPersistence::AttachSession("session-1".to_owned());
     let attach_err = spawner
-        .spawn(attach_spec)
+        .spawn(attach_spec, RunOptions::default(), None)
         .await
         .expect_err("AttachSession without store must fail");
     assert!(matches!(attach_err, SpawnError::SessionError(msg) if msg.contains("session store")));
@@ -1306,7 +1360,7 @@ async fn spawn_with_options_persists_steering_in_chronological_order() {
     };
 
     let result = spawner
-        .spawn_with_options(spec, RunOptions::default().with_steering(steering_rx))
+        .spawn(spec, RunOptions::default().with_steering(steering_rx), None)
         .await
         .unwrap();
     let session_id = result.session_id.expect("persisted session id");
@@ -1322,8 +1376,8 @@ async fn spawn_with_options_persists_steering_in_chronological_order() {
     assert_eq!(stored[4].message, Message::assistant("steered reply"));
 }
 
-#[test]
-fn fork_session_supports_head_turn_compaction_and_custom_title() {
+#[tokio::test]
+async fn fork_session_supports_head_turn_compaction_and_custom_title() {
     let wire = Arc::new(ScriptedWire::from_turns([]));
     let tools = Arc::new(ToolRegistry::new());
     let store = SessionSeed::new("s-src")
@@ -1344,7 +1398,8 @@ fn fork_session_supports_head_turn_compaction_and_custom_title() {
     let spawner = AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
 
     let head = spawner
-        .fork_session("s-src", ForkPoint::Head, None)
+        .fork_session_async("s-src", ForkPoint::Head, None)
+        .await
         .expect("fork at head");
     assert_eq!(head.record.parent_session_id.as_deref(), Some("s-src"));
     assert_eq!(
@@ -1357,14 +1412,16 @@ fn fork_session_supports_head_turn_compaction_and_custom_title() {
     );
 
     let turn = spawner
-        .fork_session("s-src", ForkPoint::UserTurn(0), Some("Branch 0"))
+        .fork_session_async("s-src", ForkPoint::UserTurn(0), Some("Branch 0"))
+        .await
         .expect("fork at user turn");
     assert_eq!(turn.record.title, "Branch 0");
     assert_eq!(turn.record.parent_session_id.as_deref(), Some("s-src"));
     assert_eq!(turn.messages, vec![Message::user("u0")]);
 
     let pre_compact = spawner
-        .fork_session("s-src", ForkPoint::BeforeCompaction(1), Some("Pre-compact"))
+        .fork_session_async("s-src", ForkPoint::BeforeCompaction(1), Some("Pre-compact"))
+        .await
         .expect("fork before compaction");
     assert_eq!(pre_compact.record.title, "Pre-compact");
     assert_eq!(pre_compact.record.forked_from_seq, Some(1));
@@ -1374,14 +1431,15 @@ fn fork_session_supports_head_turn_compaction_and_custom_title() {
     );
 }
 
-#[test]
-fn fork_session_errors_without_session_store() {
+#[tokio::test]
+async fn fork_session_errors_without_session_store() {
     let wire = Arc::new(ScriptedWire::from_turns([]));
     let tools = Arc::new(ToolRegistry::new());
     let spawner = AgentSpawner::new(wire, tools, TEST_MODEL);
 
     let err = spawner
-        .fork_session("s-src", ForkPoint::Head, None)
+        .fork_session_async("s-src", ForkPoint::Head, None)
+        .await
         .expect_err("fork without store should fail");
     assert_eq!(
         err,
@@ -1389,8 +1447,8 @@ fn fork_session_errors_without_session_store() {
     );
 }
 
-#[test]
-fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
+#[tokio::test]
+async fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
     let wire = Arc::new(ScriptedWire::from_turns([]));
     let tools = Arc::new(ToolRegistry::new());
     let messages = vec![
@@ -1401,7 +1459,8 @@ fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
 
     let detached = AgentSpawner::new(wire.clone(), tools.clone(), TEST_MODEL);
     detached
-        .persist_spawn_messages_with_compaction(Some("s-1"), &messages, 1, false)
+        .persist_spawn_messages_with_compaction_async(Some("s-1"), &messages, 1, false)
+        .await
         .expect("detached spawner is a no-op");
 
     let store = SessionSeed::new("s-1")
@@ -1411,10 +1470,12 @@ fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
         AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
 
     attached
-        .persist_spawn_messages_with_compaction(None, &messages, 1, false)
+        .persist_spawn_messages_with_compaction_async(None, &messages, 1, false)
+        .await
         .expect("None session id is a no-op");
     attached
-        .persist_spawn_messages_with_compaction(Some("s-1"), &messages, 1, false)
+        .persist_spawn_messages_with_compaction_async(Some("s-1"), &messages, 1, false)
+        .await
         .expect("persist suffix");
 
     let stored = store
@@ -1646,7 +1707,11 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
 
     let spawner = AgentSpawner::from_agent(&parent_agent);
     let deny_res = spawner
-        .spawn(SpawnSpec::new("run probe", dir.path()))
+        .spawn(
+            SpawnSpec::new("run probe", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .expect("subagent deny run");
     assert_eq!(deny_res.text, "denied");
@@ -1669,7 +1734,11 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
         }));
 
     let allow_res = allow_spawner
-        .spawn(SpawnSpec::new("run probe", dir.path()))
+        .spawn(
+            SpawnSpec::new("run probe", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .expect("subagent allow run");
     assert_eq!(allow_res.text, "allowed");
@@ -2162,7 +2231,11 @@ async fn spawned_subagent_inherits_live_session_mode_and_cannot_exit_plan_mode()
     }));
 
     let outcome = spawner
-        .spawn(SpawnSpec::new("inspect", dir.path()))
+        .spawn(
+            SpawnSpec::new("inspect", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .expect("spawn completes");
     assert_eq!(outcome.text, "done");
@@ -2195,7 +2268,11 @@ async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_o
         TEST_MODEL,
     );
     let fg_outcome = fg_spawner
-        .spawn(SpawnSpec::new("fg task", dir.path()))
+        .spawn(
+            SpawnSpec::new("fg task", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .expect("foreground spawn");
     assert_eq!(fg_outcome.text, "fg-done");
@@ -2275,7 +2352,7 @@ async fn forked_subagent_refreshes_attachment_resolver_when_overriding_model() {
     text_only_spec.context = SpawnContext::Fork(forked_history.clone());
     text_only_spec.model = Some("text-only-child".to_owned());
     let err = spawner
-        .spawn(text_only_spec)
+        .spawn(text_only_spec, RunOptions::default(), None)
         .await
         .expect_err("text-only child override must reject forked image attachment");
     assert!(
@@ -2288,7 +2365,7 @@ async fn forked_subagent_refreshes_attachment_resolver_when_overriding_model() {
     let mut inherited_spec = SpawnSpec::new("describe", dir.path());
     inherited_spec.context = SpawnContext::Fork(forked_history.clone());
     let inherited = spawner
-        .spawn(inherited_spec)
+        .spawn(inherited_spec, RunOptions::default(), None)
         .await
         .expect("inherited vision model should accept forked image");
     assert_eq!(inherited.text, "inherited-vision-ok");
@@ -2298,7 +2375,7 @@ async fn forked_subagent_refreshes_attachment_resolver_when_overriding_model() {
     uncataloged_spec.context = SpawnContext::Fork(forked_history);
     uncataloged_spec.model = Some("custom-uncataloged".to_owned());
     let uncataloged = spawner
-        .spawn(uncataloged_spec)
+        .spawn(uncataloged_spec, RunOptions::default(), None)
         .await
         .expect("uncataloged override should clear attachment resolver");
     assert_eq!(uncataloged.text, "uncataloged-ok");
@@ -2323,7 +2400,7 @@ async fn forked_subagent_enforces_error_attachment_policy_on_uncataloged_overrid
     uncataloged_spec.context = SpawnContext::Fork(forked_image_history());
     uncataloged_spec.model = Some("custom-uncataloged".to_owned());
     let err = spawner
-        .spawn(uncataloged_spec)
+        .spawn(uncataloged_spec, RunOptions::default(), None)
         .await
         .expect_err("uncataloged override must still reject image under policy = error");
     let message = err.to_string();
@@ -2346,24 +2423,27 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
 
     // Switching the inherited default target to a text-only model must refresh AttachmentResolver
     // even when the subagent does not explicitly set `model` or `profile`.
-    config_resolver.set_default_target(ResolvedModelTarget {
-        wire: Arc::clone(&wire) as Arc<dyn Wire>,
-        model: "text-only-child".to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: Some(64_000),
-        max_output_tokens: Some(4_096),
-        reasoning_effort: None,
-        server_tools: Vec::new(),
-        extra_body: BTreeMap::new(),
-        catalog_model: Some(text_only_model),
-        resolution: ModelResolution::Inherited,
-    });
+    config_resolver.set_default_target(
+        ResolvedModelTarget {
+            wire: Arc::clone(&wire) as Arc<dyn Wire>,
+            model: "text-only-child".to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(64_000),
+            max_output_tokens: Some(4_096),
+            reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
+            catalog_model: Some(text_only_model),
+            resolution: ModelResolution::Inherited,
+        },
+        None,
+    );
     let mut switched_text_spec = SpawnSpec::new("describe", dir.path());
     switched_text_spec.context = SpawnContext::Fork(forked_history.clone());
     let switched_err = spawner
-        .spawn(switched_text_spec)
+        .spawn(switched_text_spec, RunOptions::default(), None)
         .await
         .expect_err("inherited spawn after switching to text-only model must reject image");
     assert!(
@@ -2373,24 +2453,27 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
     assert_eq!(wire.recorded_requests().len(), 0);
 
     // Switching the inherited default target to an uncataloged model clears AttachmentResolver.
-    config_resolver.set_default_target(ResolvedModelTarget {
-        wire: Arc::clone(&wire) as Arc<dyn Wire>,
-        model: "switched-uncataloged".to_owned(),
-        provider: Some("openai".to_owned()),
-        pricing: None,
-        display_name: None,
-        context_window: None,
-        max_output_tokens: None,
-        reasoning_effort: None,
-        server_tools: Vec::new(),
-        extra_body: BTreeMap::new(),
-        catalog_model: None,
-        resolution: ModelResolution::Inherited,
-    });
+    config_resolver.set_default_target(
+        ResolvedModelTarget {
+            wire: Arc::clone(&wire) as Arc<dyn Wire>,
+            model: "switched-uncataloged".to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            server_tools: Vec::new(),
+            extra_body: BTreeMap::new(),
+            catalog_model: None,
+            resolution: ModelResolution::Inherited,
+        },
+        None,
+    );
     let mut switched_uncataloged_spec = SpawnSpec::new("describe", dir.path());
     switched_uncataloged_spec.context = SpawnContext::Fork(forked_history);
     let switched_uncataloged = spawner
-        .spawn(switched_uncataloged_spec)
+        .spawn(switched_uncataloged_spec, RunOptions::default(), None)
         .await
         .expect("inherited spawn after switching to uncataloged model should pass through");
     assert_eq!(switched_uncataloged.text, "switched-uncataloged-ok");
@@ -3032,7 +3115,7 @@ async fn raw_fallback_first_turn_error_appends_redacted_diagnostic_and_hint() {
     let mut spec = SpawnSpec::new("diagnose raw fallback", dir.path());
     spec.model = Some(TEST_MODEL_ALT.to_owned());
     let msg = spawner
-        .spawn(spec)
+        .spawn(spec, RunOptions::default(), None)
         .await
         .expect_err("first-turn error on raw fallback should fail")
         .to_string();
@@ -3100,7 +3183,7 @@ async fn raw_fallback_first_turn_error_truncates_available_keys_and_omits_note_f
     let mut raw_spec = SpawnSpec::new("raw error", dir.path());
     raw_spec.model = Some("unlisted-raw-model".to_owned());
     let raw_msg = spawner
-        .spawn(raw_spec)
+        .spawn(raw_spec, RunOptions::default(), None)
         .await
         .expect_err("raw fallback error")
         .to_string();
@@ -3120,7 +3203,11 @@ async fn raw_fallback_first_turn_error_truncates_available_keys_and_omits_note_f
     assert!(raw_msg.contains("... (2 more)"), "got: {raw_msg}");
 
     let inherited_msg = spawner
-        .spawn(SpawnSpec::new("inherited error", dir.path()))
+        .spawn(
+            SpawnSpec::new("inherited error", dir.path()),
+            RunOptions::default(),
+            None,
+        )
         .await
         .expect_err("inherited first-turn error")
         .to_string();
@@ -3136,7 +3223,7 @@ async fn raw_fallback_first_turn_error_truncates_available_keys_and_omits_note_f
     let mut configured_spec = SpawnSpec::new("configured error", dir.path());
     configured_spec.model = Some("key-00".to_owned());
     let configured_msg = spawner
-        .spawn(configured_spec)
+        .spawn(configured_spec, RunOptions::default(), None)
         .await
         .expect_err("configured first-turn error")
         .to_string();
@@ -3246,7 +3333,7 @@ async fn raw_fallback_succeeding_on_parent_wire_and_team_foreground_diagnostics(
     let mut ok_spec = SpawnSpec::new("succeed on parent wire", dir.path());
     ok_spec.model = Some("raw-valid-on-parent".to_owned());
     let result = spawner
-        .spawn(ok_spec)
+        .spawn(ok_spec, RunOptions::default(), None)
         .await
         .expect("raw model supported by parent wire should succeed");
     assert_eq!(result.text, "raw ok");
@@ -3425,7 +3512,7 @@ async fn subagent_turn_end_reports_is_subagent_and_does_not_inherit_parent_profi
         spec.agent_id = agent_id.map(str::to_owned);
         spec.profile = spec_profile.map(str::to_owned);
         _ = spawner
-            .spawn(spec)
+            .spawn(spec, RunOptions::default(), None)
             .await
             .unwrap_or_else(|err| panic!("case `{label}` spawn should succeed: {err}"));
 

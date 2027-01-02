@@ -12,10 +12,7 @@ use serde_json::Value;
 
 #[cfg(doc)]
 use super::PluginManifest;
-use super::{
-    PluginClient, PluginError, PromptSectionsParams, TaskCancelResult, ToolCallOptions,
-    ToolDefinition,
-};
+use super::{PluginClient, PluginError, PromptSectionsParams, ToolCallOptions, ToolDefinition};
 use crate::message::ToolSpec;
 use crate::prompt::PromptSection;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
@@ -136,23 +133,6 @@ impl PluginManager {
         self.plugins.iter().find(|p| p.manifest().name == name)
     }
 
-    /// Returns the number of registered plugins currently marked unavailable.
-    #[must_use]
-    pub fn unavailable_count(&self) -> usize {
-        self.plugins.iter().filter(|p| p.is_unavailable()).count()
-    }
-
-    /// Returns the manifest names of registered plugins currently marked unavailable, in
-    /// registration order.
-    #[must_use]
-    pub fn unavailable_plugins(&self) -> Vec<String> {
-        self.plugins
-            .iter()
-            .filter(|p| p.is_unavailable())
-            .map(|p| p.manifest().name.clone())
-            .collect()
-    }
-
     /// Returns the first registered plugin advertising `compaction = true` in its manifest.
     pub fn find_compactor(&self) -> Option<&Arc<PluginClient>> {
         self.plugins.iter().find(|p| p.manifest().compaction)
@@ -194,21 +174,6 @@ impl PluginManager {
         }
 
         (sections, context_tags)
-    }
-
-    /// Requests cancellation of `task_id` on the registered plugin named `plugin_name`.
-    ///
-    /// Returns `Ok(TaskCancelResult { cancelled: false })` if no plugin with `plugin_name` is
-    /// registered.
-    pub async fn cancel_task(
-        &self,
-        plugin_name: &str,
-        task_id: &str,
-    ) -> Result<TaskCancelResult, PluginError> {
-        let Some(client) = self.get(plugin_name) else {
-            return Ok(TaskCancelResult { cancelled: false });
-        };
-        client.cancel_task(task_id).await
     }
 
     /// Finds the best converter plugin for `media_type`.

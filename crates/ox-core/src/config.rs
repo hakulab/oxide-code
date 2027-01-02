@@ -26,9 +26,10 @@ pub use self::loader::{
     LoadedConfig, PACKAGE_MANIFEST_FILENAME, PackageManifest, PackageOrigin, PackageRoot,
     VersionCompatibility, default_bundled_package_dirs, discover_bundled_package_dirs,
 };
+pub(crate) use self::profile::format_missing_profile;
 pub use self::profile::{
     AgentProfile, ModelRoleError, ProfileError, discover_profiles_in_dir, lookup_profile,
-    parse_profile_content, parse_profile_file, resolve_model_role,
+    resolve_model_role,
 };
 pub use self::provider::{
     ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential, merge_extra_body,
@@ -329,16 +330,12 @@ impl Config {
         Ok(())
     }
 
-    /// Loads a config file, `config.d/*.toml`, per-kind directories, and declared `package_roots`.
+    /// Loads a config file, `config.d/*.toml`, per-kind directories, and declared `package_roots`,
+    /// layered on top of `bundled_packages` (mounted at lowest precedence).
     ///
     /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
     /// Manager read-only symlinks work without wrappers.
-    pub fn load_from_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
-        loader::load_from_file(path, &[])
-    }
-
-    /// Loads a config file layered on top of `bundled_packages` (mounted at lowest precedence).
-    pub fn load_from_file_with_bundled(
+    pub fn load_from_file(
         path: &Path,
         bundled_packages: &[PathBuf],
     ) -> Result<LoadedConfig, ConfigError> {
@@ -346,16 +343,11 @@ impl Config {
     }
 
     /// Loads a configuration root directory (for example `$XDG_CONFIG_HOME/ox/`), reading optional
-    /// `config.toml`, `config.d/*.toml`, per-kind directories, and any declared `package_roots`.
+    /// `config.toml`, `config.d/*.toml`, per-kind directories, and any declared `package_roots`,
+    /// layered on top of `bundled_packages` (mounted at lowest precedence).
     ///
     /// Strictly read-only: never creates or mutates files in the config directory.
-    pub fn load_from_dir(root: &Path) -> Result<LoadedConfig, ConfigError> {
-        loader::load_from_dir(root, &[])
-    }
-
-    /// Loads a configuration root directory layered on top of `bundled_packages` (mounted at
-    /// lowest precedence).
-    pub fn load_from_dir_with_bundled(
+    pub fn load_from_dir(
         root: &Path,
         bundled_packages: &[PathBuf],
     ) -> Result<LoadedConfig, ConfigError> {
@@ -670,7 +662,7 @@ mod tests {
 
         assert!(
             display.contains("line 3, column ")
-                && display.contains("string \"<redacted>\"")
+                && display.contains(r#"string "<redacted>""#)
                 && display.contains("expected a sequence"),
             "expected redacted schema error with location and type info: {display}"
         );

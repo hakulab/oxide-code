@@ -262,7 +262,7 @@ pub struct SpawnRun {
     pub resolution: ModelResolution,
 }
 
-/// Persisted session fork returned by [`AgentSpawner::fork_session`].
+/// Persisted session fork returned by [`AgentSpawner::fork_session_async`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkedSession {
     /// Metadata record for the newly created child session.

@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ox_sys::fs as ox_fs;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::compaction::estimate_text_tokens;
@@ -36,19 +35,6 @@ pub enum PromptError {
         /// Underlying I/O error.
         source: std::io::Error,
     },
-}
-
-/// Declarative mutation applied to an existing named [`PromptSection`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SectionOverride {
-    /// Replace the section body with new content.
-    Replace(String),
-    /// Prepend content before the existing section body.
-    Prepend(String),
-    /// Append content after the existing section body.
-    Append(String),
-    /// Remove the section from the rendered prompt.
-    Remove,
 }
 
 /// Result of applying declarative `<section-name>.md` prompt overrides with per-file fault
@@ -118,43 +104,11 @@ impl SystemPromptBuilder {
         self.sections.iter().find(|s| s.name == name)
     }
 
-    /// Applies `section_override` to the section matching `name`.
-    ///
-    /// Returns `true` when a matching section was found and updated, or `false` when no section
-    /// with that name exists.
-    pub fn apply_override(&mut self, name: &str, section_override: SectionOverride) -> bool {
+    fn remove_section(&mut self, name: &str) -> bool {
         let Some(index) = self.sections.iter().position(|s| s.name == name) else {
             return false;
         };
-
-        match section_override {
-            SectionOverride::Replace(content) => {
-                self.sections[index].content = content;
-            }
-
-            SectionOverride::Prepend(prefix) => {
-                let existing = &mut self.sections[index].content;
-                if existing.trim().is_empty() {
-                    *existing = prefix;
-                } else if !prefix.trim().is_empty() {
-                    *existing = format!("{}\n\n{}", prefix.trim_end(), existing.trim_start());
-                }
-            }
-
-            SectionOverride::Append(addition) => {
-                let existing = &mut self.sections[index].content;
-                if existing.trim().is_empty() {
-                    *existing = addition;
-                } else if !addition.trim().is_empty() {
-                    *existing = format!("{}\n\n{}", existing.trim_end(), addition.trim_start());
-                }
-            }
-
-            SectionOverride::Remove => {
-                self.sections.remove(index);
-            }
-        }
-
+        self.sections.remove(index);
         true
     }
 
@@ -212,7 +166,7 @@ impl SystemPromptBuilder {
 
     fn apply_override_file(&mut self, name: &str, content: &str, vars: &[(&str, &str)]) -> bool {
         if content.trim().is_empty() {
-            self.apply_override(name, SectionOverride::Remove)
+            self.remove_section(name)
         } else {
             let existing_content = self.get_section(name).map_or("", |s| s.content.as_str());
             let mut render_vars = Vec::with_capacity(vars.len() + 1);

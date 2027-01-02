@@ -52,56 +52,6 @@ fn with_section_preserves_order_and_replaces_duplicates_in_place() {
 }
 
 #[test]
-fn apply_override_supports_replace_append_prepend_and_remove() {
-    let mut builder = SystemPromptBuilder::new()
-        .with_section("identity", "Base identity.")
-        .with_section("tools", "Tool list.")
-        .with_section("skills", "")
-        .with_section("instructions", "Follow conventions.");
-
-    assert!(builder.apply_override(
-        "identity",
-        SectionOverride::Replace("Custom identity.".into()),
-    ));
-    assert!(builder.apply_override("tools", SectionOverride::Append("Extra tool.".into())));
-    assert!(builder.apply_override("skills", SectionOverride::Append("Added skill.".into())));
-    assert!(builder.apply_override(
-        "instructions",
-        SectionOverride::Prepend("Priority rule.".into()),
-    ));
-    assert!(builder.apply_override("skills", SectionOverride::Remove));
-    assert!(!builder.apply_override("unknown", SectionOverride::Remove));
-
-    let expected = indoc! {"
-        Custom identity.
-
-        Tool list.
-
-        Extra tool.
-
-        Priority rule.
-
-        Follow conventions."
-    };
-
-    assert_eq!(builder.render(), expected);
-}
-
-#[test]
-fn apply_override_prepend_on_empty_and_blank_additions() {
-    let mut builder = SystemPromptBuilder::new()
-        .with_section("empty", "   ")
-        .with_section("keep", "Original.");
-
-    assert!(builder.apply_override("empty", SectionOverride::Prepend("Filled.".into())));
-    assert!(builder.apply_override("keep", SectionOverride::Append("   ".into())));
-    assert!(builder.apply_override("keep", SectionOverride::Prepend("\n".into())));
-
-    assert_eq!(builder.get_section("empty").unwrap().content, "Filled.");
-    assert_eq!(builder.get_section("keep").unwrap().content, "Original.");
-}
-
-#[test]
 fn add_section_and_extend_sections_compose_with_dir_overrides() {
     let dir = TempDir::new().unwrap();
     fs::write(

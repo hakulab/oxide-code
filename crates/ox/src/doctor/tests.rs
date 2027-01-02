@@ -810,8 +810,7 @@ fn check_packages_reports_metadata_and_min_ox_version_warnings() {
     assert_eq!(ok_check.summary, "1 package(s) discovered");
     assert!(ok_check.details[0].contains("bundled: default v"));
 
-    let warn_loaded =
-        Config::load_from_dir_with_bundled(&user_root, &[bundled]).expect("load with future pkg");
+    let warn_loaded = Config::load_from_dir(&user_root, &[bundled]).expect("load with future pkg");
     let warn_check = check_packages(Some(&warn_loaded), None);
     assert_eq!(warn_check.status, CheckStatus::Warn);
     assert_eq!(
@@ -849,7 +848,7 @@ fn check_models_catalog_fails_on_unknown_extends_target() {
         "#},
     )
     .expect("write config");
-    let loaded = Config::load_from_file(&config_path).expect("load config");
+    let loaded = Config::load_from_file(&config_path, &[]).expect("load config");
     let sources = CatalogSources {
         cache_path: Some(dir.path().join("missing-cache.toml")),
         user_path: Some(dir.path().join("models.toml")),
@@ -1815,7 +1814,7 @@ fn check_tls_proxy_with_env_reports_ca_certs_key_files_and_proxy_redaction() {
     let make_loaded = |toml_body: String| -> LoadedConfig {
         let cfg_path = dir.path().join("config.toml");
         std::fs::write(&cfg_path, toml_body).expect("write config");
-        Config::load_from_file(&cfg_path).expect("load config")
+        Config::load_from_file(&cfg_path, &[]).expect("load config")
     };
 
     let ca_path_str = ca_bundle.display();
@@ -1977,7 +1976,7 @@ async fn check_daemon_with_reports_stopped_listening_env_and_invalid_config() {
         "#},
     )
     .expect("write invalid cfg");
-    let invalid_loaded = Config::load_from_file(&invalid_path).expect("load raw table");
+    let invalid_loaded = Config::load_from_file(&invalid_path, &[]).expect("load raw table");
     let failed = check_daemon_with(
         Some(&invalid_loaded),
         Some(sock.as_os_str()),

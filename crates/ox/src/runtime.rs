@@ -742,8 +742,8 @@ impl ConfigSource {
         bundled_packages: &[PathBuf],
     ) -> Result<LoadedConfig, ConfigError> {
         match self {
-            Self::File(file) => Config::load_from_file_with_bundled(file, bundled_packages),
-            Self::Dir(dir) => Config::load_from_dir_with_bundled(dir, bundled_packages),
+            Self::File(file) => Config::load_from_file(file, bundled_packages),
+            Self::Dir(dir) => Config::load_from_dir(dir, bundled_packages),
         }
     }
 }

@@ -594,7 +594,8 @@ async fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     assert_eq!(rewind_agent_session(&mut detached, 0).await, Ok(()));
     assert!(
         AgentSpawner::from_agent(&detached)
-            .fork_session("s-missing", ForkPoint::Head, None)
+            .fork_session_async("s-missing", ForkPoint::Head, None)
+            .await
             .is_err()
     );
     assert!(
@@ -640,7 +641,8 @@ async fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     );
 
     let head_fork = AgentSpawner::from_agent(&agent)
-        .fork_session("s1", ForkPoint::Head, None)
+        .fork_session_async("s1", ForkPoint::Head, None)
+        .await
         .expect("fork at head");
     assert_ne!(head_fork.record.id, "s1");
     assert_eq!(
@@ -657,7 +659,8 @@ async fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     );
 
     let turn_fork = AgentSpawner::from_agent(&agent)
-        .fork_session(&head_fork.record.id, ForkPoint::UserTurn(0), None)
+        .fork_session_async(&head_fork.record.id, ForkPoint::UserTurn(0), None)
+        .await
         .expect("fork at turn 0");
     assert_ne!(turn_fork.record.id, head_fork.record.id);
     assert_eq!(turn_fork.messages, vec![Message::user("u0")]);

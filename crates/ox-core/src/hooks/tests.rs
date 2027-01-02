@@ -2,8 +2,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indoc::indoc;
-use serde_json::json;
+use ox_jsonrpc::CANCEL_REQUEST_METHOD;
+use serde_json::{Value, json};
 use tempfile::tempdir;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::Level;
 
@@ -11,7 +13,9 @@ use super::{
     HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision,
     PromptWaitKind,
 };
-use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
+use crate::plugin::{
+    NoopHostCallback, PluginClient, PluginHookSubscription, PluginManifest, RpcError,
+};
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, assert_process_exits, command_hook,
     ensure_global_tracing_enabled, grandchild_script, hook_response, mock_hook_command,
@@ -206,7 +210,6 @@ async fn runner_allows_and_delivers_json_stdin() {
         mock_hook_command(&["capture", &capture.to_string_lossy()]),
     )]);
 
-    assert!(!runner.is_empty());
     let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }));
     let outcome = runner.run(&input).await;
     assert_eq!(
@@ -500,22 +503,6 @@ async fn runner_hook_timeout_kills_grandchild() {
 }
 
 #[tokio::test]
-async fn runner_is_empty_when_only_silent_plugins_registered() {
-    let silent_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest("silent", Vec::new()))
-            .connect()
-            .await
-            .expect("connect silent plugin"),
-    );
-
-    assert!(
-        HookRunner::new(Vec::new())
-            .with_plugins(vec![silent_plugin])
-            .is_empty()
-    );
-}
-
-#[tokio::test]
 async fn has_hooks_for_checks_command_and_plugin_hooks() {
     let empty = HookRunner::default();
     assert!(!empty.has_hooks_for(HookEvent::PromptWait));
@@ -588,7 +575,6 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
         ),
     );
     let runner = HookRunner::new(vec![shell_hook]).with_plugins(vec![chaining_plugin]);
-    assert!(!runner.is_empty());
 
     let matched = HookInput::pre_tool_use(dir.path(), "mcp__github__list", json!({ "step": 0 }));
     let outcome = runner.run(&matched).await;
@@ -1436,6 +1422,103 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
     assert!(
         !events.iter().any(|ev| ev.level == Level::WARN),
         "cancelled command hook must not log a warning: {:?}",
+        events.iter().map(|e| &e.fields).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn cancelling_plugin_hook_sends_cancel_request_and_logs_debug_without_blocking() {
+    let dir = tempdir().expect("create tempdir");
+    let hook_started = Arc::new(Notify::new());
+    let hook_started_peer = Arc::clone(&hook_started);
+    let cancel_seen = Arc::new(Notify::new());
+    let cancel_seen_peer = Arc::clone(&cancel_seen);
+
+    let manifest = hook_plugin_manifest(
+        "cancel-hook-plugin",
+        vec![PluginHookSubscription {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["bash".into()],
+            on_error: HookErrorPolicy::Block,
+            stage: None,
+        }],
+    );
+
+    let plugin = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            Some(Duration::from_secs(10)),
+            Arc::new(NoopHostCallback),
+            move |mut peer| async move {
+                let init = peer.read_message().await.expect("initialize request");
+                peer.respond_ok(&init["id"], serde_json::to_value(&manifest).unwrap())
+                    .await;
+
+                let invoke = peer.read_message().await.expect("hook/invoke request");
+                assert_eq!(invoke["method"], "hook/invoke");
+                let invoke_id = invoke["id"].clone();
+                hook_started_peer.notify_one();
+
+                let cancel = peer.read_message().await.expect("$/cancelRequest");
+                assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
+                assert_eq!(cancel["params"]["id"], invoke_id);
+                cancel_seen_peer.notify_one();
+            },
+        )
+        .await
+        .expect("connect cancel-hook plugin"),
+    );
+
+    let (subscriber, captured) = CaptureSubscriber::new();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let runner = HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]);
+    let input = HookInput::pre_tool_use(dir.path(), "bash", json!({}));
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        hook_started.notified().await;
+        trigger.cancel();
+    });
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        runner.run_cancellable(&input, Some(&cancel)),
+    )
+    .await
+    .expect("cancelled plugin hook must return promptly");
+
+    tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
+        .await
+        .expect("plugin should receive $/cancelRequest");
+
+    assert_eq!(
+        outcome,
+        HookOutcome::Allow {
+            system_message: None,
+            updated_input: None,
+            context_tags: Vec::new(),
+            preserved_context: None,
+            preserved_context_tags: Vec::new(),
+        }
+    );
+
+    let events = captured.lock().expect("lock captured");
+    let cancelled_event = events
+        .iter()
+        .find(|ev| ev.fields.get("message").map(String::as_str) == Some("hook cancelled"))
+        .expect("expected debug hook cancelled event");
+    assert_eq!(cancelled_event.level, Level::DEBUG);
+    assert_eq!(
+        cancelled_event
+            .fields
+            .get("source_kind")
+            .map(String::as_str),
+        Some("plugin")
+    );
+    assert!(
+        !events.iter().any(|ev| ev.level == Level::WARN),
+        "cancelled plugin hook must not log a warning: {:?}",
         events.iter().map(|e| &e.fields).collect::<Vec<_>>()
     );
 }

@@ -100,7 +100,7 @@ fn load_live_cli_target() -> LiveCliTarget {
 }
 
 fn write_sanitized_live_config(source_path: &Path, dest_dir: &Path) -> PathBuf {
-    let loaded = Config::load_from_file(source_path).expect("load OX_LIVE_CONFIG");
+    let loaded = Config::load_from_file(source_path, &[]).expect("load OX_LIVE_CONFIG");
     let sanitized = Config {
         default_model: loaded.config.default_model,
         providers: loaded.config.providers,

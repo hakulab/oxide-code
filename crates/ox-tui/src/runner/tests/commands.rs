@@ -1547,7 +1547,7 @@ async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
         .fail_spawns(2, 2)
         .build();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn"),
     );

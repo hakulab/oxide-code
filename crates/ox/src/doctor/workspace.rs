@@ -272,7 +272,7 @@ async fn probe_plugin(
         "command: {}",
         format_plugin_command_for_diagnostics(&cfg.command)
     );
-    match PluginClient::spawn_in_dir(cfg, Some(workdir), callback).await {
+    match PluginClient::spawn(cfg, Some(workdir), callback, None).await {
         Ok(client) => {
             let manifest = client.manifest();
             let tool_count = manifest.tools.len();

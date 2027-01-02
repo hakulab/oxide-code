@@ -6,7 +6,6 @@ use std::sync::{Mutex as StdMutex, OnceLock};
 use futures_util::StreamExt as _;
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ox_sys::process::{is_pid_alive, wait_for_pid_file};
-use ox_sys::sync::lock_unpoisoned;
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -169,7 +168,7 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
     let call_started = Arc::new(Notify::new());
     let call_started_peer = Arc::clone(&call_started);
@@ -188,10 +187,10 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
             )
             .await;
 
-            // Slow tool call with unbounded per-RPC timeout completes without timing out.
+            // Slow tool call sleeping past DEFAULT_PLUGIN_TIMEOUT_MS completes without timing out.
             let slow = peer.read_message().await.unwrap();
             assert_eq!(slow["method"], "tool/call");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS + 1_000)).await;
             peer.respond_ok(&slow["id"], json!({ "content": "slow-done" }))
                 .await;
 
@@ -1256,7 +1255,7 @@ async fn spawn_rejects_invalid_command() {
             env: BTreeMap::new(),
             config: Value::Null,
         };
-        let err = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        let err = PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect_err(label);
         assert!(predicate(&err), "case `{label}` got unexpected {err:?}");
@@ -1823,7 +1822,7 @@ async fn reload_refreshes_negotiated_protocol_capabilities() {
         .change_capabilities()
         .build();
 
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn");
     let initial = client.negotiated_protocol();
@@ -1913,7 +1912,7 @@ async fn idle_dead_plugin_restarts_before_sending_next_request() {
         disconnected: Arc::clone(&disconnected),
     });
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let client = PluginClient::spawn(&cfg, callback)
+    let client = PluginClient::spawn(&cfg, None, callback, None)
         .await
         .expect("initial spawn")
         .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -1964,7 +1963,7 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
         .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
         .with_restart_backoffs([
@@ -2015,7 +2014,7 @@ async fn consecutive_restart_counter_escalates_within_window_and_resets_after_he
         .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -2122,15 +2121,13 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS])
             .with_lifecycle_sender(lifecycle_tx),
     );
-    let manager = PluginManager::from_clients(vec![Arc::clone(&client)]);
-    assert_eq!(manager.unavailable_count(), 0);
-    assert_eq!(manager.unavailable_plugins(), Vec::<String>::new());
+    assert!(!client.is_unavailable());
 
     let err = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -2153,8 +2150,6 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert!(err.to_string().contains("/plugin reload"));
     assert!(client.is_unavailable());
     assert!(client.unavailable_reason().is_some());
-    assert_eq!(manager.unavailable_count(), 1);
-    assert_eq!(manager.unavailable_plugins(), vec!["flaky".to_owned()]);
     assert_eq!(
         read_spawn_count(&count_file),
         MAX_PLUGIN_RESTART_ATTEMPTS + 1
@@ -2180,7 +2175,6 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
         .expect_err("failing manual reload should return error");
     assert!(client.is_unavailable());
     assert!(client.unavailable_reason().is_some());
-    assert_eq!(manager.unavailable_count(), 1);
     assert_eq!(
         read_spawn_count(&count_file),
         MAX_PLUGIN_RESTART_ATTEMPTS + 2
@@ -2193,8 +2187,6 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     client.reload().await.expect("manual reload should recover");
     assert!(!client.is_unavailable());
     assert_eq!(client.unavailable_reason(), None);
-    assert_eq!(manager.unavailable_count(), 0);
-    assert_eq!(manager.unavailable_plugins(), Vec::<String>::new());
     assert_eq!(
         read_spawn_count(&count_file),
         MAX_PLUGIN_RESTART_ATTEMPTS + 3
@@ -2227,10 +2219,11 @@ async fn crash_recovery_replays_read_only_tool_but_not_mutating_tool() {
         .with_ping_tool()
         .build();
 
-    let readonly_client = PluginClient::spawn(&readonly_cfg, Arc::new(NoopHostCallback))
-        .await
-        .expect("spawn read-only fixture")
-        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+    let readonly_client =
+        PluginClient::spawn(&readonly_cfg, None, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("spawn read-only fixture")
+            .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
 
     let readonly_out = readonly_client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -2253,10 +2246,11 @@ async fn crash_recovery_replays_read_only_tool_but_not_mutating_tool() {
         .with_write_tool()
         .build();
 
-    let mutating_client = PluginClient::spawn(&mutating_cfg, Arc::new(NoopHostCallback))
-        .await
-        .expect("spawn mutating fixture")
-        .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
+    let mutating_client =
+        PluginClient::spawn(&mutating_cfg, None, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("spawn mutating fixture")
+            .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
 
     let err = mutating_client
         .call_tool("write", json!({}), ToolCallOptions::default())
@@ -2295,7 +2289,7 @@ async fn crash_recovery_skips_replay_when_restarted_manifest_withdraws_read_only
         .downgrade_ping_after_first()
         .build();
 
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn downgrade fixture")
         .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
@@ -2334,7 +2328,7 @@ async fn plan_mode_rejects_plugin_tool_after_restart_downgrades_read_only() {
         .build();
 
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("spawn plan-downgrade fixture"),
     );
@@ -2409,18 +2403,18 @@ async fn pre_send_restart_rejects_downgraded_read_only_tool() {
         .downgrade_ping_after_first()
         .build();
 
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+    let disconnected = Arc::new(Notify::new());
+    let callback = Arc::new(DisconnectCallback {
+        disconnected: Arc::clone(&disconnected),
+    });
+    let client = PluginClient::spawn(&cfg, None, callback, None)
         .await
         .expect("spawn presend-downgrade fixture")
         .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS]);
 
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !lock_unpoisoned(&client.state).transport.is_closed() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("first plugin process should exit after initialize");
+    tokio::time::timeout(Duration::from_secs(2), disconnected.notified())
+        .await
+        .expect("first plugin process should exit after initialize");
 
     let err = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -2448,7 +2442,7 @@ async fn read_only_filtered_registry_hides_downgraded_plugin_tool_after_restart(
         .build();
 
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("spawn ro-filter fixture"),
     );
@@ -2469,7 +2463,7 @@ async fn read_only_filtered_registry_hides_downgraded_plugin_tool_after_restart(
         .expect_err("read-only registry must reject downgraded tool after restart");
     assert!(
         matches!(err, ToolError::NotFound(ref name) if name == "ping"),
-        "expected ToolError::NotFound(\"ping\"), got: {err:?}"
+        r#"expected ToolError::NotFound("ping"), got: {err:?}"#
     );
 
     client.shutdown().await.expect("shutdown");
@@ -2485,7 +2479,7 @@ async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
         .build();
 
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("spawn remove-tool fixture"),
     );
@@ -2518,7 +2512,7 @@ async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
         .expect_err("removed tool must fail cleanly");
     assert!(
         matches!(err, ToolError::NotFound(ref name) if name == "ping"),
-        "expected ToolError::NotFound(\"ping\"), got: {err:?}"
+        r#"expected ToolError::NotFound("ping"), got: {err:?}"#
     );
 
     client.shutdown().await.expect("shutdown");
@@ -2534,7 +2528,7 @@ async fn concurrent_callers_share_single_restart_attempt() {
         .build();
 
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_millis(20); MAX_PLUGIN_RESTART_ATTEMPTS]),
@@ -2561,7 +2555,7 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -2654,7 +2648,7 @@ async fn cancelled_restart_init_aborts_without_marking_unavailable() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -2746,8 +2740,9 @@ async fn spawn_cancellable_cancels_mid_handshake_and_reaps_child() {
         command: Vec::new(),
         ..cfg.clone()
     };
-    let pre_err = PluginClient::spawn_cancellable(
+    let pre_err = PluginClient::spawn(
         &empty_cmd_cfg,
+        None,
         Arc::new(NoopHostCallback),
         Some(&pre_cancelled),
     )
@@ -2759,8 +2754,13 @@ async fn spawn_cancellable_cancels_mid_handshake_and_reaps_child() {
     let spawn_cancel = cancel.clone();
     let spawn_cfg = cfg.clone();
     let spawn_task = tokio::spawn(async move {
-        PluginClient::spawn_cancellable(&spawn_cfg, Arc::new(NoopHostCallback), Some(&spawn_cancel))
-            .await
+        PluginClient::spawn(
+            &spawn_cfg,
+            None,
+            Arc::new(NoopHostCallback),
+            Some(&spawn_cancel),
+        )
+        .await
     });
 
     let pid = wait_for_pid_file(&pid_file).await;
@@ -2790,7 +2790,7 @@ async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -2882,7 +2882,7 @@ async fn shutdown_prevents_subsequent_restart() {
         .crash_first_tool()
         .build();
 
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);
@@ -2947,24 +2947,12 @@ async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconn
         .await
         .expect("connect client"),
     );
-    let manager = PluginManager::from_clients(vec![Arc::clone(&client)]);
-
     assert_eq!(
         client.cancel_task("task-1").await.expect("cancel task-1"),
         TaskCancelResult { cancelled: true }
     );
     assert_eq!(
-        manager
-            .cancel_task("tools", "unknown")
-            .await
-            .expect("cancel unknown"),
-        TaskCancelResult { cancelled: false }
-    );
-    assert_eq!(
-        manager
-            .cancel_task("missing-plugin", "task-1")
-            .await
-            .expect("cancel missing plugin"),
+        client.cancel_task("unknown").await.expect("cancel unknown"),
         TaskCancelResult { cancelled: false }
     );
 
@@ -3443,7 +3431,7 @@ async fn auth_resolve_crash_recovery_replays_normal_but_forbids_force_refresh() 
         .call_count_file(&normal_calls)
         .content_prefix("tok")
         .build();
-    let normal_client = PluginClient::spawn(&normal_cfg, Arc::new(NoopHostCallback))
+    let normal_client = PluginClient::spawn(&normal_cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn normal")
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);
@@ -3469,7 +3457,7 @@ async fn auth_resolve_crash_recovery_replays_normal_but_forbids_force_refresh() 
         .call_count_file(&refresh_calls)
         .content_prefix("tok")
         .build();
-    let refresh_client = PluginClient::spawn(&refresh_cfg, Arc::new(NoopHostCallback))
+    let refresh_client = PluginClient::spawn(&refresh_cfg, None, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn refresh")
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);
@@ -3492,7 +3480,7 @@ async fn auth_resolve_crash_recovery_replays_normal_but_forbids_force_refresh() 
     refresh_client.shutdown().await.expect("shutdown refresh");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn auth_login_status_and_logout_round_trip_and_support_cancellation() {
     let hang_login_seen = Arc::new(Notify::new());
     let client = connect_auth_rpc_peer(Arc::clone(&hang_login_seen)).await;
@@ -3653,4 +3641,71 @@ async fn connect_auth_rpc_peer(hang_login_seen: Arc<Notify>) -> PluginClient {
     )
     .await
     .expect("connect peer")
+}
+
+#[tokio::test]
+async fn plugin_manager_collect_prompt_sections_combines_static_dynamic_and_error_fallback() {
+    let mut static_manifest = test_manifest("static-plugin");
+    static_manifest.prompt_sections = vec![PromptSection::new("static_sec", "from manifest")];
+    let static_client = Arc::new(
+        ScriptedPlugin::new(static_manifest)
+            .connect()
+            .await
+            .expect("connect static plugin"),
+    );
+
+    let mut dynamic_ok_manifest = test_manifest("dynamic-ok");
+    dynamic_ok_manifest.capabilities.dynamic_prompt_sections = true;
+    dynamic_ok_manifest.prompt_sections =
+        vec![PromptSection::new("unused_fallback", "should not appear")];
+    let dynamic_ok_client = Arc::new(
+        ScriptedPlugin::new(dynamic_ok_manifest)
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Result(json!({
+                    "sections": [{ "name": "dyn_sec", "content": "from dynamic" }],
+                    "context_tags": ["tag-a"],
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect dynamic-ok plugin"),
+    );
+
+    let mut dynamic_err_manifest = test_manifest("dynamic-err");
+    dynamic_err_manifest.capabilities.dynamic_prompt_sections = true;
+    dynamic_err_manifest.prompt_sections =
+        vec![PromptSection::new("fallback_sec", "from fallback")];
+    let dynamic_err_client = Arc::new(
+        ScriptedPlugin::new(dynamic_err_manifest)
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Error(RpcError::internal_error("dynamic failure"))
+            })
+            .connect()
+            .await
+            .expect("connect dynamic-err plugin"),
+    );
+
+    let manager = PluginManager::from_clients(vec![
+        Arc::clone(&static_client),
+        Arc::clone(&dynamic_ok_client),
+        Arc::clone(&dynamic_err_client),
+    ]);
+
+    let (sections, context_tags) = manager
+        .collect_prompt_sections(&PromptSectionsParams::default())
+        .await;
+
+    assert_eq!(
+        sections,
+        vec![
+            PromptSection::new("static_sec", "from manifest"),
+            PromptSection::new("dyn_sec", "from dynamic"),
+            PromptSection::new("fallback_sec", "from fallback"),
+        ]
+    );
+    assert_eq!(context_tags, vec!["tag-a".to_owned()]);
+
+    _ = static_client.shutdown().await;
+    _ = dynamic_ok_client.shutdown().await;
+    _ = dynamic_err_client.shutdown().await;
 }

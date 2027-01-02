@@ -9,8 +9,8 @@ use serde::de::{self, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
-use super::format_toml_parse_error;
-use super::loader::list_regular_files_with_extensions;
+use super::ConfigError;
+use super::loader::{list_regular_files_with_extensions, read_toml_file};
 use crate::client::ReasoningEffort;
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 
@@ -203,16 +203,26 @@ pub fn lookup_profile<'a>(
     if let Some(found) = profiles.get(name) {
         return Ok((name, found));
     }
-    if profiles.is_empty() {
-        return Err(format!(
-            "{source_label} `{name}` not found (no profiles configured)"
-        ));
-    }
-    let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
-    Err(format!(
-        "{source_label} `{name}` not found (available profiles: {})",
-        available.join(", ")
+    Err(format_missing_profile(
+        &format!("{source_label} `{name}` not found"),
+        profiles,
     ))
+}
+
+pub(crate) fn format_missing_profile(
+    prefix: &str,
+    profiles: &BTreeMap<String, AgentProfile>,
+) -> String {
+    if profiles.is_empty() {
+        format!("{prefix} (no profiles configured)")
+    } else {
+        let available = profiles
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{prefix} (available profiles: {available})")
+    }
 }
 
 /// Resolves a `@<role>` model alias across ordered `role_layers` (highest precedence first).
@@ -297,19 +307,10 @@ pub enum ProfileError {
         /// Description of the parse or validation failure.
         reason: String,
     },
-
-    /// TOML profile file failed to parse or validate.
-    #[error("failed to parse TOML profile file {path}: {message}")]
-    Toml {
-        /// Path to the malformed TOML file.
-        path: PathBuf,
-        /// Redacted TOML parse error summary without raw source excerpts.
-        message: String,
-    },
 }
 
 /// Reads and parses a Markdown [`AgentProfile`] from `path`, returning `(name, profile)`.
-pub fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), ProfileError> {
+fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), ProfileError> {
     let content = crate::read_regular_to_string(path).map_err(|source| ProfileError::Io {
         path: path.to_path_buf(),
         source,
@@ -321,7 +322,7 @@ pub fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), Profile
 ///
 /// Uses the trimmed frontmatter `name` as the profile key, or `path.file_stem()` when absent.
 /// Unknown frontmatter keys are ignored and logged at debug level.
-pub fn parse_profile_content(
+fn parse_profile_content(
     path: &Path,
     content: &str,
 ) -> Result<(String, AgentProfile), ProfileError> {
@@ -456,12 +457,14 @@ fn parse_frontmatter_max_turns(
                 .ok()
                 .and_then(|v| usize::try_from(v).ok())
                 .filter(|&v| v >= 1)
-                .ok_or_else(|| ProfileError::MalformedFrontmatter {
-                    path: path.to_path_buf(),
-                    reason: format!(
-                        "invalid max_turns `{raw}`: expected an integer in 1..={}",
-                        i64::MAX
-                    ),
+                .ok_or_else(|| {
+                    let max_turns_limit = i64::MAX;
+                    ProfileError::MalformedFrontmatter {
+                        path: path.to_path_buf(),
+                        reason: format!(
+                            "invalid max_turns `{raw}`: expected an integer in 1..={max_turns_limit}"
+                        ),
+                    }
                 })
         })
         .transpose()
@@ -474,9 +477,8 @@ fn parse_frontmatter_max_turns(
 /// followed, and missing directories or malformed files are skipped with warnings.
 #[must_use]
 pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
-    let Ok(files) = list_regular_files_with_extensions::<std::convert::Infallible>(
+    let Ok(entries) = load_profiles_in_dir::<std::convert::Infallible>(
         dir,
-        &["toml", "md"],
         |dir, err| {
             tracing::warn!(
                 dir = %dir.display(),
@@ -493,14 +495,46 @@ pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
             );
             Ok(())
         },
+        |path, err| {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "skipping invalid TOML profile file"
+            );
+            Ok(())
+        },
+        |path, err| {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "skipping invalid Markdown profile file"
+            );
+            Ok(())
+        },
     );
+
+    let mut profiles = BTreeMap::new();
+    for (name, profile, _path) in entries {
+        profiles.insert(name, profile);
+    }
+    profiles
+}
+
+pub(super) fn load_profiles_in_dir<E>(
+    dir: &Path,
+    on_dir_err: impl FnMut(&Path, std::io::Error) -> Result<(), E>,
+    on_file_err: impl FnMut(&Path, std::io::Error) -> Result<(), E>,
+    mut on_toml_err: impl FnMut(&Path, ConfigError) -> Result<(), E>,
+    mut on_md_err: impl FnMut(&Path, ProfileError) -> Result<(), E>,
+) -> Result<Vec<(String, AgentProfile, PathBuf)>, E> {
+    let files = list_regular_files_with_extensions(dir, &["toml", "md"], on_dir_err, on_file_err)?;
 
     let (toml_files, md_files): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
         path.extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
     });
 
-    let mut profiles = BTreeMap::new();
+    let mut loaded = Vec::with_capacity(toml_files.len() + md_files.len());
 
     for path in toml_files {
         let Some(stem) = path
@@ -511,47 +545,20 @@ pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
         else {
             continue;
         };
-        match parse_toml_profile_file(&path) {
-            Ok(profile) => {
-                profiles.insert(stem.to_owned(), profile);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "skipping invalid TOML profile file"
-                );
-            }
+        match read_toml_file::<AgentProfile>(&path) {
+            Ok(profile) => loaded.push((stem.to_owned(), profile, path)),
+            Err(err) => on_toml_err(&path, err)?,
         }
     }
 
     for path in md_files {
         match parse_profile_file(&path) {
-            Ok((name, profile)) => {
-                profiles.insert(name, profile);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "skipping invalid Markdown profile file"
-                );
-            }
+            Ok((name, profile)) => loaded.push((name, profile, path)),
+            Err(err) => on_md_err(&path, err)?,
         }
     }
 
-    profiles
-}
-
-fn parse_toml_profile_file(path: &Path) -> Result<AgentProfile, ProfileError> {
-    let raw = crate::read_regular_to_string(path).map_err(|source| ProfileError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    toml::from_str(&raw).map_err(|err| ProfileError::Toml {
-        path: path.to_path_buf(),
-        message: format_toml_parse_error(Some(&raw), &err),
-    })
+    Ok(loaded)
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
@@ -728,12 +735,13 @@ mod tests {
         )
         .unwrap();
 
-        let err = parse_toml_profile_file(&bad_profile).expect_err("wrong tools type must fail");
+        let err =
+            read_toml_file::<AgentProfile>(&bad_profile).expect_err("wrong tools type must fail");
         let display = err.to_string();
-        assert!(matches!(err, ProfileError::Toml { .. }));
+        assert!(matches!(err, ConfigError::ParseFile { .. }));
         assert!(
             display.contains("line 2, column ")
-                && display.contains("string \"<redacted>\"")
+                && display.contains(r#"string "<redacted>""#)
                 && display.contains("expected a sequence"),
             "expected redacted TOML profile error: {display}"
         );
