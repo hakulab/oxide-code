@@ -124,7 +124,7 @@ impl App {
                 OverlayOutcome::Selected { index, .. },
             ) => {
                 if let Some(raw) = raw_entries.get(*index) {
-                    self.set_input(raw.clone());
+                    self.prefill_composer(raw.clone());
                 }
                 None
             }
@@ -261,7 +261,7 @@ impl App {
             PaletteTarget::SlashCommand(name) => self.dispatch_slash_command_by_name(&name),
 
             PaletteTarget::Prefill(text) => {
-                self.set_input(text);
+                self.prefill_composer(text);
                 None
             }
 
@@ -272,11 +272,16 @@ impl App {
     fn execute_help_action(&mut self, action: HelpAction) -> Option<AppAction> {
         match action {
             HelpAction::Prefill(text) => {
-                self.set_input(text);
+                self.prefill_composer(text);
                 None
             }
             HelpAction::RunCommand(name) => self.dispatch_slash_command_by_name(&name),
         }
+    }
+
+    fn prefill_composer(&mut self, text: String) {
+        self.set_input(text);
+        self.focus_composer();
     }
 
     pub(super) fn dispatch_slash_command_by_name(&mut self, name: &str) -> Option<AppAction> {

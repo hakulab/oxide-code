@@ -502,13 +502,14 @@ impl App {
             } else {
                 Some(HelpAction::RunCommand(spec.name.clone()))
             };
+            let shortcut = (spec.name == "help").then(|| "?".to_owned());
             entries.push(HelpEntry {
                 name: format!("{prefix}{}", spec.name),
                 source,
                 description: spec.description.clone(),
                 usage: spec.usage.clone(),
                 aliases,
-                shortcut: None,
+                shortcut,
                 meta: Vec::new(),
                 action,
             });
@@ -529,6 +530,17 @@ impl App {
                 action: None,
             });
         }
+
+        entries.push(HelpEntry {
+            name: "help".to_owned(),
+            source: HelpSource::Keybinding,
+            description: "Open help overlay (when input is empty or on non-text panes)".to_owned(),
+            usage: None,
+            aliases: Vec::new(),
+            shortcut: Some("?".to_owned()),
+            meta: Vec::new(),
+            action: None,
+        });
 
         self.open_overlay(Overlay::help("Help", entries, initial_query, prefix));
     }

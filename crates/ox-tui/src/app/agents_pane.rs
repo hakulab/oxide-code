@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::dispatch::is_help_shortcut;
 use super::dock::{DockSlot, PaneKind};
 use super::{
     App, AppAction, BackgroundTaskRecord, FinishedTaskCounts, FocusTarget, NormalFocus,
@@ -414,6 +415,10 @@ impl App {
                 }
                 let new_rows = self.agents_pane_rows();
                 self.agents_pane.clamp_selection(new_rows.len());
+                None
+            }
+            _ if is_help_shortcut(key) => {
+                self.open_help_overlay(None);
                 None
             }
             _ => None,

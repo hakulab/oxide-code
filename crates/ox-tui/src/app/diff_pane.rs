@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::dispatch::is_help_shortcut;
 use super::dock::PaneKind;
 use super::{App, AppAction, FocusTarget, NormalFocus, TopScrollState};
 use crate::diff::{DiffFile, DiffScope, DiffSnapshot};
@@ -337,6 +338,10 @@ impl App {
                 Some(self.toggle_diff_scope())
             }
             (KeyCode::Char('r'), KeyModifiers::NONE) => Some(self.request_diff_refresh(true)),
+            _ if is_help_shortcut(key) => {
+                self.open_help_overlay(None);
+                None
+            }
             _ => {
                 _ = self.diff_pane.scroll.handle_scroll_key(key);
                 None

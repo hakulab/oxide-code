@@ -20,7 +20,8 @@ use tempfile::TempDir;
 
 use super::super::overlay::format_permission_arguments;
 use super::super::{
-    App, AppAction, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, TranscriptEntry,
+    App, AppAction, FocusTarget, NormalFocus, OverlayKind, PERMISSION_GUARD_WINDOW,
+    PERMISSION_TYPING_RECENCY, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, test_app, test_app_with_sessions, type_text};
 use crate::input::command::{CommandEffect, DaemonCommandSpec, LocalEffect, PluginCommandTarget};
@@ -1742,6 +1743,181 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
     app.open_help_overlay(Some("open-editor"));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+}
+
+#[test]
+fn question_mark_opens_help_on_empty_composer_and_inserts_when_non_empty_or_pasted() {
+    for event in [key('?'), shift('?')] {
+        let mut app = test_app();
+        assert_eq!(app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(app.overlay(), Some(Overlay::Help { .. })),
+            "{event:?}"
+        );
+        assert!(app.input().is_empty(), "{event:?}");
+        assert!(matches!(
+            app.overlay(),
+            Some(Overlay::Help { list, .. })
+                if list.items.iter().any(|entry| {
+                    entry.source == HelpSource::Keybinding
+                        && entry.shortcut.as_deref() == Some("?")
+                })
+        ));
+    }
+
+    let mut app = test_app();
+    type_text(&mut app, "why");
+    assert_eq!(app.handle_key(key('?')), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "why?");
+
+    let mut pasted = test_app();
+    pasted.handle_paste("?".into());
+    assert!(pasted.overlay().is_none());
+    assert_eq!(pasted.input(), "?");
+}
+
+#[test]
+fn question_mark_opens_help_from_task_strip_dock_panes_and_empty_side_chat() {
+    for event in [key('?'), shift('?')] {
+        let mut task_app = test_app();
+        task_app.apply_team_event(spawn_subagent_event(
+            "worker",
+            "task",
+            TeammateState::Running,
+        ));
+        assert!(task_app.focus_task_strip());
+        assert_eq!(task_app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(task_app.overlay(), Some(Overlay::Help { .. })),
+            "TaskStrip {event:?}"
+        );
+
+        let mut agents_app = test_app();
+        agents_app.toggle_agents_pane();
+        assert!(agents_app.is_agents_pane_focused());
+        assert_eq!(agents_app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(agents_app.overlay(), Some(Overlay::Help { .. })),
+            "AgentsPane {event:?}"
+        );
+        assert_eq!(agents_app.handle_key(key(KeyCode::Esc)), None, "{event:?}");
+        assert!(agents_app.overlay().is_none(), "AgentsPane {event:?}");
+        assert!(agents_app.is_agents_pane_focused(), "AgentsPane {event:?}");
+
+        let mut diff_app = test_app();
+        _ = diff_app.open_diff_pane(true);
+        assert!(diff_app.is_diff_pane_focused());
+        assert_eq!(diff_app.handle_key(event), None, "{event:?}");
+        assert!(
+            matches!(diff_app.overlay(), Some(Overlay::Help { .. })),
+            "DiffPane {event:?}"
+        );
+        assert_eq!(diff_app.handle_key(key(KeyCode::Esc)), None, "{event:?}");
+        assert!(diff_app.overlay().is_none(), "DiffPane {event:?}");
+        assert!(diff_app.is_diff_pane_focused(), "DiffPane {event:?}");
+    }
+
+    let mut side_app = test_app();
+    side_app.open_side_chat(None, "Review".into(), Vec::new(), 0);
+    assert!(side_app.is_side_chat_focused());
+    assert_eq!(side_app.handle_key(key('?')), None);
+    assert!(matches!(side_app.overlay(), Some(Overlay::Help { .. })));
+    assert_eq!(side_app.handle_key(key(KeyCode::Esc)), None);
+    assert!(side_app.overlay().is_none());
+    assert!(side_app.is_side_chat_focused());
+
+    type_text(&mut side_app, "why");
+    assert_eq!(side_app.handle_key(key('?')), None);
+    assert!(side_app.overlay().is_none());
+    assert_eq!(
+        side_app.side_chat().expect("side chat").input.as_str(),
+        "why?"
+    );
+}
+
+#[test]
+fn overlay_prefill_focuses_composer_when_opened_from_dock_panes() {
+    type FocusPane = fn(&mut App);
+
+    let panes: [(&str, FocusPane); 3] = [
+        ("Agents", App::toggle_agents_pane),
+        ("Diff", |app| {
+            _ = app.open_diff_pane(true);
+        }),
+        ("SideChat", |app| {
+            app.open_side_chat(None, "Review".into(), Vec::new(), 0);
+        }),
+    ];
+
+    for (name, focus_pane) in panes {
+        let mut help_app = test_app();
+        focus_pane(&mut help_app);
+        assert!(
+            matches!(
+                help_app.focus_target(),
+                FocusTarget::Normal(NormalFocus::Dock(_))
+            ),
+            "{name} help setup"
+        );
+        assert_eq!(help_app.handle_key(key('?')), None, "{name} help");
+        type_text(&mut help_app, "/btw");
+        assert_eq!(
+            help_app.handle_key(key(KeyCode::Enter)),
+            None,
+            "{name} help"
+        );
+        assert!(help_app.overlay().is_none(), "{name} help");
+        assert_eq!(help_app.input(), "/btw ", "{name} help");
+        assert_eq!(
+            help_app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Primary),
+            "{name} help"
+        );
+
+        let mut palette_app = test_app();
+        focus_pane(&mut palette_app);
+        palette_app.open_palette();
+        type_text(&mut palette_app, "/btw");
+        assert_eq!(
+            palette_app.handle_key(key(KeyCode::Enter)),
+            None,
+            "{name} palette"
+        );
+        assert!(palette_app.overlay().is_none(), "{name} palette");
+        assert_eq!(palette_app.input(), "/btw ", "{name} palette");
+        assert_eq!(
+            palette_app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Primary),
+            "{name} palette"
+        );
+
+        let mut reverse_app = test_app();
+        focus_pane(&mut reverse_app);
+        reverse_app.open_overlay_with_kind(
+            Overlay::select("Reverse search", ["previous prompt"]),
+            OverlayKind::ReverseSearch {
+                raw_entries: vec!["previous prompt".into()],
+                all_projects: false,
+            },
+        );
+        assert_eq!(
+            reverse_app.handle_key(key(KeyCode::Enter)),
+            None,
+            "{name} reverse_search"
+        );
+        assert!(reverse_app.overlay().is_none(), "{name} reverse_search");
+        assert_eq!(
+            reverse_app.input(),
+            "previous prompt",
+            "{name} reverse_search"
+        );
+        assert_eq!(
+            reverse_app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Primary),
+            "{name} reverse_search"
+        );
+    }
 }
 
 #[test]

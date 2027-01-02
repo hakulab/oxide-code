@@ -9,19 +9,20 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Essential Shortcuts
 
-| Key                                             | Action                                                     |
-| ----------------------------------------------- | ---------------------------------------------------------- |
-| <kbd>Ctrl+Shift+P</kbd>, <kbd>Cmd+Shift+P</kbd> | Open the searchable command palette                        |
-| <kbd>Alt+M</kbd>                                | Open the filterable model picker                           |
-| <kbd>Alt+T</kbd>                                | Cycle reasoning effort for the active model                |
-| <kbd>Shift+Tab</kbd>                            | Cycle the active [session mode][Permissions]               |
-| <kbd>Shift+Enter</kbd>, <kbd>Ctrl+J</kbd>       | Insert a newline in the composer                           |
-| <kbd>Ctrl+Enter</kbd>, <kbd>Alt+Enter</kbd>     | Interrupt the active turn and inject [steering][Steering]  |
-| <kbd>Ctrl+O</kbd>                               | Expand or collapse all thinking blocks and tool output     |
-| <kbd>Alt+S</kbd>                                | Toggle the concurrent side-chat pane                       |
-| <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd>             | Toggle the right-hand Git diff side pane                   |
-| <kbd>Esc</kbd> <kbd>Esc</kbd>                   | Open fullscreen transcript rewind mode                     |
-| <kbd>Ctrl+C</kbd>                               | Dismiss overlay, clear input, or interrupt the active turn |
+| Key                                             | Action                                                                      |
+| ----------------------------------------------- | --------------------------------------------------------------------------- |
+| <kbd>Ctrl+Shift+P</kbd>, <kbd>Cmd+Shift+P</kbd> | Open the searchable command palette                                         |
+| <kbd>?</kbd>                                    | Open the searchable help overlay (when input is empty or on non-text panes) |
+| <kbd>Alt+M</kbd>                                | Open the filterable model picker                                            |
+| <kbd>Alt+T</kbd>                                | Cycle reasoning effort for the active model                                 |
+| <kbd>Shift+Tab</kbd>                            | Cycle the active [session mode][Permissions]                                |
+| <kbd>Shift+Enter</kbd>, <kbd>Ctrl+J</kbd>       | Insert a newline in the composer                                            |
+| <kbd>Ctrl+Enter</kbd>, <kbd>Alt+Enter</kbd>     | Interrupt the active turn and inject [steering][Steering]                   |
+| <kbd>Ctrl+O</kbd>                               | Expand or collapse all thinking blocks and tool output                      |
+| <kbd>Alt+S</kbd>                                | Toggle the concurrent side-chat pane                                        |
+| <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd>             | Toggle the right-hand Git diff side pane                                    |
+| <kbd>Esc</kbd> <kbd>Esc</kbd>                   | Open fullscreen transcript rewind mode                                      |
+| <kbd>Ctrl+C</kbd>                               | Dismiss overlay, clear input, or interrupt the active turn                  |
 
 ## Global and Session
 
@@ -32,6 +33,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | <kbd>PageUp</kbd>                                      | `page-up`              | Scroll transcript up by one page                                                                                                                                                                                               |
 | <kbd>PageDown</kbd>                                    | `page-down`            | Scroll transcript down by one page                                                                                                                                                                                             |
 | <kbd>Ctrl+Shift+P</kbd>, <kbd>Cmd+Shift+P</kbd>        | `open-palette`         | Open searchable command palette                                                                                                                                                                                                |
+| <kbd>?</kbd>                                           | _(contextual)_         | Open the searchable inline help overlay when the composer or side-chat input is empty, or when the task strip, agents pane, or diff pane is focused                                                                            |
 | <kbd>Ctrl+G</kbd>, <kbd>Ctrl+X</kbd> <kbd>Ctrl+E</kbd> | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                                                                          |
 | <kbd>Esc</kbd> <kbd>Esc</kbd>                          | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                                                                         |
 | <kbd>Ctrl+L</kbd>                                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                                                                              |
@@ -127,7 +129,7 @@ Overflowing completion lists scroll with a top-border position indicator.
 
 ### Help Overlay (`/help`)
 
-Opened with `/help [query]`. Lists slash commands, skills (including non-user-invocable skills with activation metadata), and keybindings with a wrapped detail pane for the highlighted entry and bottom-border hints and position counter.
+Opened with `/help [query]`, or by pressing <kbd>?</kbd> on an empty composer or side-chat input, or while the task strip, agents pane, or diff pane is focused. Lists slash commands, skills (including non-user-invocable skills with activation metadata), and keybindings with a wrapped detail pane for the highlighted entry and bottom-border hints and position counter.
 
 | Key                                | Description                                                                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -202,6 +204,7 @@ When background subagents, teammates, or plugin tasks are active, a task strip r
 | <kbd>Enter</kbd>             | Focus a subagent in place, open the fullscreen live preview for a plugin task, or toggle the finished-tasks summary row |
 | <kbd>k</kbd>                 | Cancel the selected active background task                                                                              |
 | <kbd>x</kbd>                 | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row               |
+| <kbd>?</kbd>                 | Open the searchable help overlay                                                                                        |
 | <kbd>Esc</kbd>, <kbd>q</kbd> | Return keyboard focus to the composer                                                                                   |
 
 ## Diff Side Pane
@@ -223,6 +226,7 @@ Opened with `/diff` or <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd> (or automatically on 
 | <kbd>End</kbd>, <kbd>G</kbd>                         | Jump to the bottom of the selected file's diff                                   |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd>                 | Toggle between working-tree changes and `Branch vs main`                         |
 | <kbd>r</kbd>                                         | Trigger an asynchronous Git diff refresh immediately                             |
+| <kbd>?</kbd>                                         | Open the searchable help overlay                                                 |
 | <kbd>Esc</kbd>                                       | Return focus to the main composer (hiding the fullscreen view on narrow screens) |
 | <kbd>q</kbd>, <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd>    | Close the diff side pane                                                         |
 | <kbd>Alt+S</kbd>                                     | Switch to the Side Chat pane                                                     |

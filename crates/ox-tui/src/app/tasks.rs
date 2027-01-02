@@ -497,6 +497,10 @@ impl App {
                     .is_active()
                     .then(|| AppAction::CancelTask(record.id.clone()))
             }),
+            KeyCode::Char('?') => {
+                self.open_help_overlay(None);
+                None
+            }
             _ => None,
         }
     }
