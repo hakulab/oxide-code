@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    ConcurrentAction, PeerHandle, Response, RpcError, parse_optional_params, parse_params,
-    serve_ndjson_bidirectional,
+    ConcurrentAction, IncomingRequest, PeerHandle, Response, RpcError, parse_optional_params,
+    parse_params, serve_ndjson_bidirectional,
 };
 use ox_protocol::plugin::{
     CommandInvokeParams, CommandListResult, InitializeParams, PluginCapabilities,
@@ -81,12 +81,9 @@ where
         SHUTDOWN_DRAIN_TIMEOUT,
         "schedule",
         move |req, _cancel, peer| {
-            let id = req
-                .id
-                .expect("serve_ndjson_bidirectional filters notifications");
-            let params = req.params.unwrap_or(Value::Null);
+            let IncomingRequest { id, method, params } = req;
 
-            match req.method.as_str() {
+            match method.as_str() {
                 "initialize" => {
                     let workspace = workspace.clone();
                     let runtime = Arc::clone(&runtime_dispatch);

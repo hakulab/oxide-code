@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    ConcurrentAction, NotificationSender, Request, Response, RpcError, parse_optional_params,
-    parse_params, serve_ndjson_concurrent,
+    ConcurrentAction, IncomingRequest, NotificationSender, Response, RpcError,
+    parse_optional_params, parse_params, serve_ndjson_concurrent,
 };
 use ox_protocol::plugin::{
     InitializeParams, METHOD_TASK_CANCEL, METHOD_TASK_DETACH, PluginCapabilities, PluginManifest,
@@ -75,17 +75,14 @@ where
 }
 
 fn dispatch_request(
-    req: Request,
+    req: IncomingRequest,
     cancel: CancellationToken,
     notifications: &NotificationSender,
     state: &ServerState,
 ) -> ConcurrentAction {
-    let id = req
-        .id
-        .expect("serve_ndjson_concurrent filters notifications");
-    let params = req.params.unwrap_or(Value::Null);
+    let IncomingRequest { id, method, params } = req;
 
-    match req.method.as_str() {
+    match method.as_str() {
         "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
             Ok(init) => match ToolsPluginConfig::from_config_value(init.config) {
                 Ok(cfg) => {

@@ -4,10 +4,10 @@ use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Response, read_line, write_message};
 use ox_protocol::plugin::SessionMode;
 use ox_protocol::tui::TranscriptViewMode;
+use ox_sys::socket::connect_verified;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::json;

@@ -13,7 +13,7 @@ use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
     parse_optional_params, parse_required_params,
 };
-use ox_jsonrpc::unix::{SocketGuard, accept_verified, bind_private_unix_listener};
+use ox_sys::socket::{SocketGuard, accept_verified, bind_private_unix_listener};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::sync::Notify;

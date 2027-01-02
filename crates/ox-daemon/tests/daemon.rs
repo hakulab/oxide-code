@@ -33,7 +33,7 @@ use ox_daemon::{
     SessionCloseResult, SessionForkParams, SessionInjectContextResult,
     SessionInvokePluginCommandParams, SessionRewindParams,
 };
-use ox_jsonrpc::unix::bind_private_unix_listener;
+use ox_sys::socket::bind_private_unix_listener;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::UnixListener;

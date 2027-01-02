@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket};
-use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, parse_params, serve_ndjson};
-use serde_json::{Value, json};
+use ox_jsonrpc::{DispatchAction, IncomingRequest, Response, RpcError, parse_params, serve_ndjson};
+use ox_sys::socket::{bind_private_unix_listener, serve_unix_socket};
+use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 
@@ -83,7 +83,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    serve_ndjson(reader, writer, async move |_writer, req| {
+    serve_ndjson(reader, writer, async move |req| {
         dispatch_request(&engine, req, allow_shutdown).await
     })
     .await
@@ -91,15 +91,14 @@ where
 
 async fn dispatch_request(
     engine: &StatuslineEngine,
-    req: Request,
+    req: IncomingRequest,
     allow_shutdown: bool,
 ) -> DispatchAction {
-    let id = req.id.expect("serve_ndjson filters notifications");
+    let IncomingRequest { id, method, params } = req;
 
-    match req.method.as_str() {
+    match method.as_str() {
         "render" => {
-            let raw_params = req.params.unwrap_or(Value::Null);
-            let input: StatusLineInput = match parse_params("render", raw_params) {
+            let input: StatusLineInput = match parse_params("render", params) {
                 Ok(parsed) => parsed,
                 Err(err) => return DispatchAction::Reply(Response::err(id, err)),
             };
@@ -113,7 +112,10 @@ async fn dispatch_request(
             if allow_shutdown {
                 DispatchAction::Shutdown(Response::ok(id, json!({})))
             } else {
-                DispatchAction::Reply(reject_socket_shutdown(id))
+                DispatchAction::Reply(Response::err(
+                    id,
+                    RpcError::invalid_request("shutdown is not permitted over Unix socket"),
+                ))
             }
         }
 

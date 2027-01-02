@@ -454,8 +454,7 @@ async fn mock_stats_summary_plugin(
     ));
 
     tokio::spawn(async move {
-        _ = serve_ndjson(server_read, server_write, async move |_writer, req| {
-            let id = req.id.expect("request id");
+        _ = serve_ndjson(server_read, server_write, async move |req| {
             match req.method.as_str() {
                 "initialize" => {
                     let manifest = PluginManifest {
@@ -465,10 +464,10 @@ async fn mock_stats_summary_plugin(
                         },
                         ..PluginManifest::new(plugin_name.clone(), "0.1.0")
                     };
-                    ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &manifest))
+                    ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(req.id, &manifest))
                 }
                 METHOD_STATS_SUMMARY => {
-                    assert_eq!(req.params, Some(json!({ "window": "today" })));
+                    assert_eq!(req.params, json!({ "window": "today" }));
                     calls.fetch_add(1, Ordering::SeqCst);
                     if let Some(gate) = &gate {
                         gate.notified().await;
@@ -480,14 +479,14 @@ async fn mock_stats_summary_plugin(
                         .unwrap_or_else(|| Ok(today_summary("2026-04-12", Some(0.0), None)));
                     match next {
                         Ok(res) => {
-                            ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &res))
+                            ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(req.id, &res))
                         }
-                        Err(err) => ox_jsonrpc::DispatchAction::Reply(Response::err(id, err)),
+                        Err(err) => ox_jsonrpc::DispatchAction::Reply(Response::err(req.id, err)),
                     }
                 }
-                "shutdown" => ox_jsonrpc::DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                "shutdown" => ox_jsonrpc::DispatchAction::Shutdown(Response::ok(req.id, json!({}))),
                 other => ox_jsonrpc::DispatchAction::Reply(Response::err(
-                    id,
+                    req.id,
                     RpcError::method_not_found(other),
                 )),
             }

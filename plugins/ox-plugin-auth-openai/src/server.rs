@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    ConcurrentAction, Response, RpcError, parse_optional_params, parse_params,
+    ConcurrentAction, IncomingRequest, Response, RpcError, parse_optional_params, parse_params,
     serve_ndjson_concurrent,
 };
 use ox_protocol::plugin::{
@@ -45,12 +45,9 @@ where
         writer,
         SHUTDOWN_DRAIN_TIMEOUT,
         move |req, cancel, notifications| {
-            let id = req
-                .id
-                .expect("serve_ndjson_concurrent filters notifications");
-            let params = req.params.unwrap_or(Value::Null);
+            let IncomingRequest { id, method, params } = req;
 
-            match req.method.as_str() {
+            match method.as_str() {
                 "initialize" => match handle_initialize(params, &state_dispatch) {
                     Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
                     Err(err) => ConcurrentAction::Reply(Response::err(id, err)),

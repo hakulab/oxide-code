@@ -29,8 +29,8 @@ use ox_core::test_support::{
 };
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
-    ConcurrentAction, INVALID_PARAMS, INVALID_REQUEST, Response, RpcError, parse_params,
-    serve_ndjson_bidirectional,
+    ConcurrentAction, INVALID_PARAMS, INVALID_REQUEST, IncomingRequest, Response, RpcError,
+    parse_params, serve_ndjson_bidirectional,
 };
 use ox_protocol::plugin::{
     EnqueueDelivery, HOST_METHOD_ENQUEUE_PROMPT, HookErrorPolicy, HookEvent, HookInput,
@@ -1145,9 +1145,8 @@ async fn spawn_stop_enqueue_plugin(
             Duration::from_secs(2),
             "test-goal",
             move |req, cancel, peer| {
-                let id = req.id.expect("request id");
-                let params = req.params.unwrap_or(Value::Null);
-                match req.method.as_str() {
+                let IncomingRequest { id, method, params } = req;
+                match method.as_str() {
                     "initialize" => {
                         let manifest = PluginManifest {
                             hooks: vec![PluginHookSubscription {

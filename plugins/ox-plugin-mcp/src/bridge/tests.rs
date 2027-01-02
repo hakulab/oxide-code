@@ -6,6 +6,7 @@ mod transport;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ox_jsonrpc::IncomingRequest;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
 use tokio::sync::Mutex;
@@ -36,9 +37,9 @@ impl TestBridge {
     }
 
     async fn handle_request(&self, req: RpcRequest) -> RpcResponse {
-        McpBridge::dispatch_request(&self.0, req, CancellationToken::new())
+        self.handle_request_with_cancel(req, CancellationToken::new())
             .await
-            .response
+            .0
     }
 
     async fn handle_request_with_cancel(
@@ -46,7 +47,12 @@ impl TestBridge {
         req: RpcRequest,
         cancel: CancellationToken,
     ) -> (RpcResponse, Vec<HostLogParams>) {
-        let result = McpBridge::dispatch_request(&self.0, req, cancel).await;
+        let incoming = IncomingRequest {
+            id: req.id.expect("test request should have id"),
+            method: req.method,
+            params: req.params.unwrap_or(Value::Null),
+        };
+        let result = McpBridge::dispatch_request(&self.0, incoming, cancel).await;
         (result.response, result.logs)
     }
 

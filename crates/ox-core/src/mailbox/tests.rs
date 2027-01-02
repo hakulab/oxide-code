@@ -667,7 +667,7 @@ async fn peer_registry_prune_stale_cleans_orphaned_locks_without_touching_live_l
         None,
     )
     .expect("start live handle");
-    let live_lock = ox_jsonrpc::unix::lock_path_for(&live_handle.record().socket_path);
+    let live_lock = ox_sys::fs::lock_path_for(&live_handle.record().socket_path);
     assert!(live_lock.exists());
 
     let gone_handle = PeerSessionHandle::start(
@@ -679,7 +679,7 @@ async fn peer_registry_prune_stale_cleans_orphaned_locks_without_touching_live_l
         None,
     )
     .expect("start gone handle");
-    let gone_lock = ox_jsonrpc::unix::lock_path_for(&gone_handle.record().socket_path);
+    let gone_lock = ox_sys::fs::lock_path_for(&gone_handle.record().socket_path);
     gone_handle.shutdown().await;
     assert!(gone_lock.exists(), "SocketGuard leaves unlocked .lock file");
 

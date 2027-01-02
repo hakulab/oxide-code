@@ -8,7 +8,7 @@ mod server;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ox_jsonrpc::parse_params;
+use ox_jsonrpc::{IncomingRequest, parse_params};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -26,7 +26,7 @@ use crate::config::McpConfig;
 use crate::mcp::{McpClient, McpError, format_stderr_suffix, is_transient_mcp_error};
 use crate::protocol::{
     HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART, PluginCommand, PluginServiceState,
-    PromptSection, RpcError, RpcRequest, RpcResponse, ServiceRestartParams, ServiceRestartResult,
+    PromptSection, RpcError, RpcResponse, ServiceRestartParams, ServiceRestartResult,
     ToolCallParams, ToolCallResult, ToolDefinition, split_tool_name,
 };
 
@@ -114,57 +114,23 @@ impl McpBridge {
     /// Handles one incoming JSON-RPC request without holding the mutex across upstream I/O.
     async fn dispatch_request(
         bridge: &Mutex<Self>,
-        req: RpcRequest,
+        req: IncomingRequest,
         cancel: CancellationToken,
     ) -> DispatchResult {
-        let id = req
-            .id
-            .expect("serve_ndjson_concurrent filters notifications");
+        let IncomingRequest { id, method, params } = req;
 
         let mut logs = Vec::new();
-        let response = match req.method.as_str() {
-            "initialize" => {
-                Self::handle_initialize(
-                    bridge,
-                    id,
-                    req.params.unwrap_or(Value::Null),
-                    &mut logs,
-                    &cancel,
-                )
-                .await
-            }
+        let response = match method.as_str() {
+            "initialize" => Self::handle_initialize(bridge, id, params, &mut logs, &cancel).await,
             "tools/list" => Self::handle_tools_list(bridge, id, &mut logs, &cancel).await,
-            "tool/call" => {
-                Self::handle_tool_call(
-                    bridge,
-                    id,
-                    req.params.unwrap_or(Value::Null),
-                    &mut logs,
-                    &cancel,
-                )
-                .await
-            }
+            "tool/call" => Self::handle_tool_call(bridge, id, params, &mut logs, &cancel).await,
             "command/list" => Self::handle_command_list(bridge, id, &mut logs, &cancel).await,
             "command/invoke" => {
-                Self::handle_command_invoke(
-                    bridge,
-                    id,
-                    req.params.unwrap_or(Value::Null),
-                    &mut logs,
-                    &cancel,
-                )
-                .await
+                Self::handle_command_invoke(bridge, id, params, &mut logs, &cancel).await
             }
             "prompt/sections" => Self::handle_prompt_sections(bridge, id, &mut logs, &cancel).await,
             METHOD_SERVICE_RESTART => {
-                Self::handle_service_restart(
-                    bridge,
-                    id,
-                    req.params.unwrap_or(Value::Null),
-                    &mut logs,
-                    &cancel,
-                )
-                .await
+                Self::handle_service_restart(bridge, id, params, &mut logs, &cancel).await
             }
             other => RpcResponse::err(id, RpcError::method_not_found(other)),
         };

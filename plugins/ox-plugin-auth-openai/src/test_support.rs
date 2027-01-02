@@ -72,8 +72,7 @@ pub(crate) async fn recording_emitter() -> (
             if let Some(tx) = tx_slot.take() {
                 _ = tx.send(ChallengeEmitter::new(notifications.clone(), true));
             }
-            let id = req.id.expect("id");
-            ConcurrentAction::Reply(Response::ok(id, json!({})))
+            ConcurrentAction::Reply(Response::ok(req.id, json!({})))
         },
     ));
     _ = tokio::spawn(async move {

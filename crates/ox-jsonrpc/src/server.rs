@@ -17,36 +17,23 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, LineReader, Notification, Request,
-    Response, RpcError, is_response_value, parse_json_value, parse_request_value, write_message,
+    CANCEL_REQUEST_METHOD, CancelRequestParams, FrameParseResult, JSONRPC_VERSION, LineReader,
+    Notification, ParsedFrame, Request, Response, RpcError, parse_frame_detailed, write_message,
 };
+
+/// JSON-RPC 2.0 request dispatched to a `serve_ndjson*` handler (notifications already filtered).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingRequest {
+    /// Request identifier (guaranteed present).
+    pub id: Value,
+    /// Method name.
+    pub method: String,
+    /// Request parameters (defaults to `Value::Null` when omitted on the wire).
+    pub params: Value,
+}
 
 fn lock_unpoisoned<T: ?Sized>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-enum IncomingFrame {
-    Request(Request),
-    Response(Response),
-    Ignore,
-    Error(Box<Response>),
-}
-
-fn parse_incoming_frame(line: &str) -> IncomingFrame {
-    let value = match parse_json_value(line) {
-        Ok(value) => value,
-        Err(err_resp) => return IncomingFrame::Error(err_resp),
-    };
-    if is_response_value(&value) {
-        return match serde_json::from_value::<Response>(value) {
-            Ok(resp) => IncomingFrame::Response(resp),
-            Err(_) => IncomingFrame::Ignore,
-        };
-    }
-    match parse_request_value(value) {
-        Ok(req) => IncomingFrame::Request(req),
-        Err(err_resp) => IncomingFrame::Error(err_resp),
-    }
 }
 
 /// Action returned by a [`serve_ndjson`] request handler.
@@ -70,25 +57,31 @@ pub async fn serve_ndjson<R, W, F>(reader: R, mut writer: W, mut handler: F) -> 
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: AsyncFnMut(&mut W, Request) -> DispatchAction,
+    F: AsyncFnMut(IncomingRequest) -> DispatchAction,
 {
     let mut lines = LineReader::new(reader);
 
     while let Some(line) = lines.read_line().await? {
-        let req = match parse_incoming_frame(&line) {
-            IncomingFrame::Request(req) => req,
-            IncomingFrame::Response(_) | IncomingFrame::Ignore => continue,
-            IncomingFrame::Error(err_resp) => {
+        let req = match parse_frame_detailed(&line) {
+            FrameParseResult::Frame(ParsedFrame::Request(req)) => req,
+            FrameParseResult::Frame(ParsedFrame::Response(_))
+            | FrameParseResult::InvalidResponse(_) => continue,
+            FrameParseResult::InvalidFrame(err_resp) => {
                 write_message(&mut writer, &err_resp).await?;
                 continue;
             }
         };
 
-        if req.id.is_none() {
+        let Some(id) = req.id else {
             continue;
-        }
+        };
+        let incoming = IncomingRequest {
+            id,
+            method: req.method,
+            params: req.params.unwrap_or(Value::Null),
+        };
 
-        match handler(&mut writer, req).await {
+        match handler(incoming).await {
             DispatchAction::Reply(resp) => {
                 write_message(&mut writer, &resp).await?;
             }
@@ -457,7 +450,7 @@ pub async fn serve_ndjson_concurrent<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
-    F: FnMut(Request, CancellationToken, &NotificationSender) -> ConcurrentAction,
+    F: FnMut(IncomingRequest, CancellationToken, &NotificationSender) -> ConcurrentAction,
 {
     serve_ndjson_loop(
         reader,
@@ -488,7 +481,7 @@ pub async fn serve_ndjson_bidirectional<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
-    F: FnMut(Request, CancellationToken, &PeerHandle) -> ConcurrentAction,
+    F: FnMut(IncomingRequest, CancellationToken, &PeerHandle) -> ConcurrentAction,
 {
     serve_ndjson_loop(
         reader,
@@ -524,7 +517,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
     F: FnMut(
-        Request,
+        IncomingRequest,
         CancellationToken,
         &NotificationSender,
         Option<&PeerHandle>,
@@ -568,22 +561,22 @@ where
             }
         };
 
-        let req = match parse_incoming_frame(&line) {
-            IncomingFrame::Request(req) => req,
-            IncomingFrame::Response(resp) => {
+        let req = match parse_frame_detailed(&line) {
+            FrameParseResult::Frame(ParsedFrame::Request(req)) => req,
+            FrameParseResult::Frame(ParsedFrame::Response(resp)) => {
                 if let Some(pending) = &state.pending_callbacks {
                     route_callback_response(pending, resp);
                 }
                 continue;
             }
-            IncomingFrame::Ignore => continue,
-            IncomingFrame::Error(err_resp) => {
+            FrameParseResult::InvalidResponse(_) => continue,
+            FrameParseResult::InvalidFrame(err_resp) => {
                 _ = state.writer_tx.send(OutboundFrame::Response(*err_resp));
                 continue;
             }
         };
 
-        let Some(id) = req.id.clone() else {
+        let Some(id) = req.id else {
             if req.method == CANCEL_REQUEST_METHOD {
                 _ = state
                     .in_flight
@@ -592,9 +585,20 @@ where
             continue;
         };
 
+        let track_id = id.clone();
+        let incoming = IncomingRequest {
+            id,
+            method: req.method,
+            params: req.params.unwrap_or(Value::Null),
+        };
         let cancel = state.shutdown_token.child_token();
 
-        match handler(req, cancel.clone(), &notifications, peer_handle.as_ref()) {
+        match handler(
+            incoming,
+            cancel.clone(),
+            &notifications,
+            peer_handle.as_ref(),
+        ) {
             ConcurrentAction::Reply(resp) => {
                 _ = state.writer_tx.send(OutboundFrame::Response(resp));
             }
@@ -610,7 +614,7 @@ where
             }
 
             ConcurrentAction::Spawn(fut) => {
-                let guard = state.in_flight.track(&id, cancel);
+                let guard = state.in_flight.track(&track_id, cancel);
                 let task_writer = state.writer_tx.clone();
                 _ = state.tasks.spawn(async move {
                     let response = fut.await;
@@ -748,9 +752,9 @@ mod tests {
         "#};
         let mut output = Vec::new();
 
-        serve_ndjson(input.as_bytes(), &mut output, async |_writer, req| {
-            let id = req.id.expect("request should have id");
-            DispatchAction::Reply(Response::ok(id, json!({ "pong": true })))
+        serve_ndjson(input.as_bytes(), &mut output, async |req| {
+            assert_eq!(req.params, Value::Null);
+            DispatchAction::Reply(Response::ok(req.id, json!({ "pong": true })))
         })
         .await
         .expect("serve_ndjson should exit cleanly on EOF");
@@ -767,6 +771,7 @@ mod tests {
             not valid json
             {"jsonrpc":"2.0","id":"late-cb","result":{"ignored":true}}
             {"jsonrpc":"2.0","id":"late-err","error":{"code":-32603,"message":"late"}}
+            {"jsonrpc":"2.0","result":{"missing_id":true}}
             {"jsonrpc":"2.0","method":"notify","params":{}}
             {"jsonrpc":"2.0","id":1,"method":"ignore","params":{}}
             {"jsonrpc":"2.0","id":2,"method":"echo","params":{"x":42}}
@@ -776,15 +781,12 @@ mod tests {
         let mut output = Vec::new();
         let mut seen_methods = Vec::new();
 
-        serve_ndjson(input.as_bytes(), &mut output, async |_writer, req| {
+        serve_ndjson(input.as_bytes(), &mut output, async |req| {
             seen_methods.push(req.method.clone());
-            let id = req.id.expect("serve_ndjson filters notifications");
             match req.method.as_str() {
                 "ignore" => DispatchAction::Ignore,
-                "echo" => {
-                    DispatchAction::Reply(Response::ok(id, req.params.unwrap_or(Value::Null)))
-                }
-                "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                "echo" => DispatchAction::Reply(Response::ok(req.id, req.params)),
+                "shutdown" => DispatchAction::Shutdown(Response::ok(req.id, json!({}))),
                 other => panic!("unexpected method: {other}"),
             }
         })
@@ -821,21 +823,21 @@ mod tests {
             server_read,
             server_write,
             Duration::from_secs(1),
-            |req, cancel, _notifications| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "slow" => ConcurrentAction::Spawn(Box::pin(async move {
-                        cancel.cancelled().await;
-                        Response::err(id, RpcError::request_cancelled("cancelled"))
-                    })),
-                    "fast" => ConcurrentAction::Reply(Response::ok(id, json!({ "fast": true }))),
-                    "ignore" => ConcurrentAction::Ignore,
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+            |req, cancel, _notifications| match req.method.as_str() {
+                "slow" => ConcurrentAction::Spawn(Box::pin(async move {
+                    cancel.cancelled().await;
+                    Response::err(req.id, RpcError::request_cancelled("cancelled"))
+                })),
+                "fast" => {
+                    assert_eq!(req.params, Value::Null);
+                    ConcurrentAction::Reply(Response::ok(req.id, json!({ "fast": true })))
                 }
+                "ignore" => ConcurrentAction::Ignore,
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -852,6 +854,12 @@ mod tests {
         )
         .await
         .expect("write stray response");
+        write_message(
+            &mut client_write,
+            &json!({ "jsonrpc": "2.0", "result": { "missing_id": true } }),
+        )
+        .await
+        .expect("write malformed response");
 
         write_message(
             &mut client_write,
@@ -859,9 +867,12 @@ mod tests {
         )
         .await
         .expect("write slow");
-        write_message(&mut client_write, &Request::new(2, "fast", json!({})))
-            .await
-            .expect("write fast");
+        write_message(
+            &mut client_write,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "fast" }),
+        )
+        .await
+        .expect("write fast without params");
 
         let fast_resp = read_response(&mut client_lines).await;
         assert_eq!(fast_resp.id, json!(2));
@@ -916,31 +927,28 @@ mod tests {
             server_read,
             server_write,
             Duration::from_secs(1),
-            move |req, _cancel, notifications| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "start" => {
-                        if let Some(tx) = sender_tx.take() {
-                            _ = tx.send(notifications.clone());
-                        }
-                        let task_notifications = notifications.clone();
-                        ConcurrentAction::Spawn(Box::pin(async move {
-                            task_notifications
-                                .send("task/started", Some(json!({ "task_id": "t1" })))
-                                .expect("send started");
-                            task_notifications
-                                .send("task/ping", None)
-                                .expect("send ping without params");
-                            Response::ok(id, json!({ "started": true }))
-                        }))
+            move |req, _cancel, notifications| match req.method.as_str() {
+                "start" => {
+                    if let Some(tx) = sender_tx.take() {
+                        _ = tx.send(notifications.clone());
                     }
-                    "echo" => ConcurrentAction::Reply(Response::ok(id, json!({ "ok": true }))),
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+                    let task_notifications = notifications.clone();
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        task_notifications
+                            .send("task/started", Some(json!({ "task_id": "t1" })))
+                            .expect("send started");
+                        task_notifications
+                            .send("task/ping", None)
+                            .expect("send ping without params");
+                        Response::ok(req.id, json!({ "started": true }))
+                    }))
                 }
+                "echo" => ConcurrentAction::Reply(Response::ok(req.id, json!({ "ok": true }))),
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -1021,11 +1029,10 @@ mod tests {
             server_write,
             Duration::from_secs(1),
             move |req, _cancel, notifications| {
-                let id = req.id.expect("request should have id");
                 if let Some(tx) = sender_tx.take() {
                     _ = tx.send(notifications.clone());
                 }
-                ConcurrentAction::Reply(Response::ok(id, json!({ "ok": true })))
+                ConcurrentAction::Reply(Response::ok(req.id, json!({ "ok": true })))
             },
         ));
 
@@ -1071,30 +1078,27 @@ mod tests {
             server_read,
             server_write,
             Duration::from_secs(1),
-            move |req, cancel, _notifications| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "first" => {
-                        let rx = release_first_rx.take().expect("first called once");
-                        ConcurrentAction::Spawn(Box::pin(async move {
-                            _ = rx.await;
-                            Response::ok(id, json!({ "which": "first" }))
-                        }))
-                    }
-                    "second" => {
-                        let started = second_started_tx.take().expect("second called once");
-                        ConcurrentAction::Spawn(Box::pin(async move {
-                            _ = started.send(());
-                            cancel.cancelled().await;
-                            Response::err(id, RpcError::request_cancelled("second cancelled"))
-                        }))
-                    }
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+            move |req, cancel, _notifications| match req.method.as_str() {
+                "first" => {
+                    let rx = release_first_rx.take().expect("first called once");
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        _ = rx.await;
+                        Response::ok(req.id, json!({ "which": "first" }))
+                    }))
                 }
+                "second" => {
+                    let started = second_started_tx.take().expect("second called once");
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        _ = started.send(());
+                        cancel.cancelled().await;
+                        Response::err(req.id, RpcError::request_cancelled("second cancelled"))
+                    }))
+                }
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -1145,27 +1149,24 @@ mod tests {
             server_read,
             server_write,
             Duration::from_secs(1),
-            |req, cancel, notifications| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "slow" => ConcurrentAction::Spawn(Box::pin(async move {
-                        cancel.cancelled().await;
-                        Response::err(id, RpcError::request_cancelled("drained"))
-                    })),
-                    "shutdown" => {
-                        let notes = notifications.clone();
-                        ConcurrentAction::ShutdownAsync(Box::pin(async move {
-                            notes
-                                .send("server/closing", Some(json!({ "clean": true })))
-                                .expect("writer remains open during ShutdownAsync");
-                            Response::ok(id, json!({ "shutdown": "async" }))
-                        }))
-                    }
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+            |req, cancel, notifications| match req.method.as_str() {
+                "slow" => ConcurrentAction::Spawn(Box::pin(async move {
+                    cancel.cancelled().await;
+                    Response::err(req.id, RpcError::request_cancelled("drained"))
+                })),
+                "shutdown" => {
+                    let notes = notifications.clone();
+                    ConcurrentAction::ShutdownAsync(Box::pin(async move {
+                        notes
+                            .send("server/closing", Some(json!({ "clean": true })))
+                            .expect("writer remains open during ShutdownAsync");
+                        Response::ok(req.id, json!({ "shutdown": "async" }))
+                    }))
                 }
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -1212,22 +1213,19 @@ mod tests {
             server_read,
             server_write,
             Duration::from_millis(30),
-            move |req, _cancel, _notifications| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "hung" => {
-                        let started = started_tx.take().expect("hung called once");
-                        ConcurrentAction::Spawn(Box::pin(async move {
-                            _ = started.send(());
-                            std::future::pending::<Response>().await
-                        }))
-                    }
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+            move |req, _cancel, _notifications| match req.method.as_str() {
+                "hung" => {
+                    let started = started_tx.take().expect("hung called once");
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        _ = started.send(());
+                        std::future::pending::<Response>().await
+                    }))
                 }
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -1265,25 +1263,22 @@ mod tests {
             server_read,
             server_write,
             Duration::from_secs(5),
-            move |req, cancel, _notifications| {
-                let id = req.id.expect("request should have id");
-                match req.method.as_str() {
-                    "slow" => {
-                        let started = started_tx.clone();
-                        let count = Arc::clone(&server_cancelled);
-                        ConcurrentAction::Spawn(Box::pin(async move {
-                            _ = started.send(());
-                            cancel.cancelled().await;
-                            count.fetch_add(1, Ordering::AcqRel);
-                            Response::err(id, RpcError::request_cancelled("shutdown"))
-                        }))
-                    }
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+            move |req, cancel, _notifications| match req.method.as_str() {
+                "slow" => {
+                    let started = started_tx.clone();
+                    let count = Arc::clone(&server_cancelled);
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        _ = started.send(());
+                        cancel.cancelled().await;
+                        count.fetch_add(1, Ordering::AcqRel);
+                        Response::err(req.id, RpcError::request_cancelled("shutdown"))
+                    }))
                 }
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -1347,8 +1342,7 @@ mod tests {
             Duration::from_secs(1),
             move |req, _cancel, _notifications| {
                 server_handled.fetch_add(1, Ordering::AcqRel);
-                let id = req.id.expect("request should have id");
-                ConcurrentAction::Reply(Response::ok(id, json!({ "ok": true })))
+                ConcurrentAction::Reply(Response::ok(req.id, json!({ "ok": true })))
             },
         ));
 
@@ -1458,7 +1452,6 @@ mod tests {
             Duration::from_secs(2),
             "cb",
             |req, _cancel, peer| {
-                let id = req.id.expect("request should have id");
                 let peer = peer.clone();
                 // Call without a cancellation token so EOF must wake the caller via
                 // pending_callbacks.clear() rather than shutdown_token cancellation.
@@ -1467,8 +1460,8 @@ mod tests {
                         .call::<_, Value>("host/complete", &json!({ "tag": "eof" }), None)
                         .await
                     {
-                        Ok(reply) => Response::ok(id, reply),
-                        Err(err) => Response::err(id, err),
+                        Ok(reply) => Response::ok(req.id, reply),
+                        Err(err) => Response::err(req.id, err),
                     }
                 }))
             },
@@ -1510,27 +1503,24 @@ mod tests {
             server_write,
             Duration::from_secs(1),
             "cb",
-            |req, _cancel, peer| {
-                let id = req.id.expect("request id");
-                match req.method.as_str() {
-                    "emit" => {
-                        peer.send_notification_serialize("note/peer", &json!({ "ok": true }))
-                            .expect("peer send_notification_serialize");
-                        peer.notifications()
-                            .send_serialize("note/sender", &json!({ "n": 2 }))
-                            .expect("sender send_serialize");
-                        let err = peer
-                            .send_notification_serialize("note/fail", &FailingSerialize)
-                            .expect_err("failing serialize must error");
-                        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-                        ConcurrentAction::Reply(Response::ok(id, json!({ "done": true })))
-                    }
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
-                    other => ConcurrentAction::Reply(Response::err(
-                        id,
-                        RpcError::method_not_found(other),
-                    )),
+            |req, _cancel, peer| match req.method.as_str() {
+                "emit" => {
+                    peer.send_notification_serialize("note/peer", &json!({ "ok": true }))
+                        .expect("peer send_notification_serialize");
+                    peer.notifications()
+                        .send_serialize("note/sender", &json!({ "n": 2 }))
+                        .expect("sender send_serialize");
+                    let err = peer
+                        .send_notification_serialize("note/fail", &FailingSerialize)
+                        .expect_err("failing serialize must error");
+                    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+                    ConcurrentAction::Reply(Response::ok(req.id, json!({ "done": true })))
                 }
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
+                other => ConcurrentAction::Reply(Response::err(
+                    req.id,
+                    RpcError::method_not_found(other),
+                )),
             },
         ));
 
@@ -1572,14 +1562,12 @@ mod tests {
             Duration::from_secs(2),
             "cb",
             |req, cancel, peer| {
-                let id = req.id.expect("request should have id");
                 let peer = peer.clone();
                 match req.method.as_str() {
                     "invoke" => ConcurrentAction::Spawn(Box::pin(async move {
                         let tag = req
                             .params
-                            .as_ref()
-                            .and_then(|p| p.get("tag"))
+                            .get("tag")
                             .and_then(Value::as_str)
                             .unwrap_or("default")
                             .to_owned();
@@ -1591,13 +1579,13 @@ mod tests {
                             )
                             .await
                         {
-                            Ok(reply) => Response::ok(id, reply),
-                            Err(err) => Response::err(id, err),
+                            Ok(reply) => Response::ok(req.id, reply),
+                            Err(err) => Response::err(req.id, err),
                         }
                     })),
-                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(req.id, json!({}))),
                     other => ConcurrentAction::Reply(Response::err(
-                        id,
+                        req.id,
                         RpcError::method_not_found(other),
                     )),
                 }

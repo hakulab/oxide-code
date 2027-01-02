@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    DispatchAction, Response, RpcError, parse_optional_params, parse_params, serve_ndjson,
+    DispatchAction, IncomingRequest, Response, RpcError, parse_optional_params, parse_params,
+    serve_ndjson,
 };
 use ox_protocol::plugin::{
     CommandInvokeParams, CommandListResult, HookErrorPolicy, HookEvent, HookInput,
@@ -82,11 +83,10 @@ where
     let mut config = PluginConfig::default();
     let mut store: Option<StatsStore> = None;
 
-    serve_ndjson(reader, writer, async move |_writer, req| {
-        let id = req.id.expect("serve_ndjson filters notifications");
-        let params = req.params.unwrap_or(Value::Null);
+    serve_ndjson(reader, writer, async move |req| {
+        let IncomingRequest { id, method, params } = req;
 
-        match req.method.as_str() {
+        match method.as_str() {
             "initialize" => match handle_initialize(params, &mut config, &mut store) {
                 Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
