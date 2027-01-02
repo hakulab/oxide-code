@@ -2584,7 +2584,10 @@ fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() 
     {
         let mut hits = app.hit_map().borrow_mut();
         hits.clear();
-        hits.push(Rect::new(0, 0, 10, 1), HitTarget::SideChatPane);
+        hits.push(
+            Rect::new(0, 0, 10, 1),
+            HitTarget::DockPane(crate::app::DockSlot::Right),
+        );
         hits.push(
             Rect::new(0, 0, 10, 1),
             HitTarget::TranscriptToggleEntry(side_oob),

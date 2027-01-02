@@ -5,6 +5,26 @@ show_welcome = true
 [layout]
 slots = ["transcript", "input", "statusline"]
 diff_pane = false
+min_side_cols = 100
+side_breakpoint = 100
+min_primary_cols = 52
+
+[layout.docks.left]
+open = false
+ratio = 0.24
+
+[layout.docks.right]
+open = false
+ratio = 0.36
+
+[layout.docks.bottom]
+open = false
+ratio = 0.28
+
+[layout.panes]
+agents = "left"
+side_chat = "right"
+diff = "right"
 
 [input]
 border = "top_bottom"

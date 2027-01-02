@@ -76,7 +76,7 @@ impl App {
     pub fn unfocus_task_strip(&mut self) {
         _ = self.tasks.set_finished_expanded(false);
         if matches!(self.normal_focus, NormalFocus::TaskStrip) {
-            self.normal_focus = NormalFocus::Composer;
+            self.normal_focus = NormalFocus::Primary;
         }
     }
 
@@ -231,7 +231,11 @@ impl App {
         self.finish_task_list_mutation(replaced.as_ref(), evicted);
     }
 
-    fn finish_task_list_mutation(&mut self, replaced: Option<&TaskId>, evicted: Vec<TaskId>) {
+    pub(super) fn finish_task_list_mutation(
+        &mut self,
+        replaced: Option<&TaskId>,
+        evicted: Vec<TaskId>,
+    ) {
         if self.tasks.records().is_empty() {
             self.unfocus_task_strip();
         }
@@ -310,7 +314,7 @@ impl App {
 
         self.hydrate_subagent_session_if_needed(name, &target);
         self.unfocus_task_strip();
-        self.normal_focus = NormalFocus::Composer;
+        self.normal_focus = NormalFocus::Primary;
         self.focus_session(target)
     }
 

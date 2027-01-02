@@ -37,6 +37,7 @@ use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::statusline::{RenderedStatusline, StatusLineConfig};
 use crate::runner::PluginReloader;
 use crate::style::theme::Theme;
+use crate::ui_state::UiStateStore;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ModeSelection {
@@ -53,6 +54,7 @@ pub(super) struct AppEnvironment {
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) hint_store: Option<HintStore>,
     pub(super) history_store: Option<HistoryStore>,
+    pub(super) ui_state_store: Option<UiStateStore>,
     pub(super) plugins: Vec<Arc<PluginClient>>,
     pub(super) recent_sessions: Vec<SessionRecord>,
     pub(super) app_version: Cow<'static, str>,
@@ -70,6 +72,7 @@ impl Default for AppEnvironment {
             session_store: None,
             hint_store: None,
             history_store: None,
+            ui_state_store: None,
             plugins: Vec::new(),
             recent_sessions: Vec::new(),
             app_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),

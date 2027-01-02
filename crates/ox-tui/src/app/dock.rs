@@ -1,0 +1,638 @@
+//! Unified dock slot state and pane placement invariants for [`super::App`].
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::style::config::DockSlot;
+use crate::style::config::{TuiDockSlotConfig, TuiLayoutConfig};
+use crate::ui_state::{
+    PersistedDockSlot, PersistedDocks, PersistedUiState, UI_STATE_SCHEMA_VERSION,
+};
+
+pub(crate) const DOCK_RESIZE_STEP: f32 = 0.04;
+
+/// Content pane that can be hosted inside a [`DockSlot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneKind {
+    Agents,
+    SideChat,
+    Diff,
+}
+
+impl PaneKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+            Self::SideChat => "side_chat",
+            Self::Diff => "diff",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Agents => "Agents",
+            Self::SideChat => "Chat",
+            Self::Diff => "Diff",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "agents" => Some(Self::Agents),
+            "side_chat" | "side-chat" | "chat" | "side" => Some(Self::SideChat),
+            "diff" => Some(Self::Diff),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn default_slot(self, cfg: &TuiLayoutConfig) -> DockSlot {
+        match self {
+            Self::Agents => cfg.panes.agents,
+            Self::SideChat => cfg.panes.side_chat,
+            Self::Diff => cfg.panes.diff,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DockSlotState {
+    pub open: bool,
+    pub ratio: f32,
+    pub tabs: Vec<PaneKind>,
+    pub active: Option<PaneKind>,
+}
+
+impl DockSlotState {
+    #[must_use]
+    pub fn new(slot: DockSlot, cfg: TuiDockSlotConfig) -> Self {
+        Self {
+            open: cfg.open,
+            ratio: slot.clamp_ratio(cfg.ratio),
+            tabs: Vec::new(),
+            active: None,
+        }
+    }
+
+    /// True when this slot is open and has an active pane to render.
+    #[must_use]
+    pub const fn is_renderable(&self) -> bool {
+        self.open && self.active.is_some()
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "ratio is clamped to 0.15..=0.55 so rounded percent is in 15..=55"
+    )]
+    pub fn ratio_percent(&self) -> u8 {
+        (self.ratio * 100.0).round() as u8
+    }
+
+    fn normalize(&mut self, slot: DockSlot) {
+        self.ratio = slot.clamp_ratio(self.ratio);
+        if self.tabs.is_empty() {
+            self.active = None;
+            self.open = false;
+        } else if !self.active.is_some_and(|pane| self.tabs.contains(&pane)) {
+            self.active = self.tabs.first().copied();
+        }
+    }
+
+    fn to_persisted(&self) -> PersistedDockSlot {
+        PersistedDockSlot {
+            open: self.open,
+            ratio: Some(self.ratio),
+            tabs: self.tabs.iter().map(|p| p.as_str().to_owned()).collect(),
+            active: self.active.map(|p| p.as_str().to_owned()),
+        }
+    }
+}
+
+/// Manages left, right, and bottom dock slots while enforcing that each [`PaneKind`] lives in at
+/// most one slot at a time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DockState {
+    pub left: DockSlotState,
+    pub right: DockSlotState,
+    pub bottom: DockSlotState,
+    pub dirty: bool,
+    has_persisted_override: bool,
+}
+
+impl Default for DockState {
+    fn default() -> Self {
+        Self::from_layout_config(&TuiLayoutConfig::default())
+    }
+}
+
+impl DockState {
+    #[must_use]
+    pub fn from_layout_config(cfg: &TuiLayoutConfig) -> Self {
+        let mut state = Self {
+            left: DockSlotState::new(DockSlot::Left, cfg.docks.left),
+            right: DockSlotState::new(DockSlot::Right, cfg.docks.right),
+            bottom: DockSlotState::new(DockSlot::Bottom, cfg.docks.bottom),
+            dirty: false,
+            has_persisted_override: false,
+        };
+        for slot in DockSlot::ALL {
+            if state.slot(slot).open {
+                for pane in [PaneKind::Agents, PaneKind::Diff] {
+                    if pane.default_slot(cfg) == slot {
+                        state.slot_mut(slot).tabs.push(pane);
+                    }
+                }
+            }
+            state.slot_mut(slot).normalize(slot);
+        }
+        state
+    }
+
+    /// Overlays persisted `ui-state.toml` onto declarative `cfg` defaults, clamping ratios,
+    /// dropping unknown panes, and deduplicating any [`PaneKind`] across slots.
+    #[must_use]
+    pub fn from_config_and_persisted(cfg: &TuiLayoutConfig, persisted: &PersistedUiState) -> Self {
+        let mut state = Self::from_layout_config(cfg);
+        let mut seen = HashSet::new();
+
+        for (slot, persisted_slot) in [
+            (DockSlot::Left, persisted.docks.left.as_ref()),
+            (DockSlot::Right, persisted.docks.right.as_ref()),
+            (DockSlot::Bottom, persisted.docks.bottom.as_ref()),
+        ] {
+            let target = state.slot_mut(slot);
+            if let Some(saved) = persisted_slot {
+                target.open = saved.open;
+                if let Some(ratio) = saved.ratio {
+                    target.ratio = slot.clamp_ratio(ratio);
+                }
+                target.tabs.clear();
+                for raw in &saved.tabs {
+                    if let Some(pane) = PaneKind::parse(raw)
+                        && seen.insert(pane)
+                    {
+                        target.tabs.push(pane);
+                    }
+                }
+                target.active = saved
+                    .active
+                    .as_deref()
+                    .and_then(PaneKind::parse)
+                    .filter(|pane| target.tabs.contains(pane));
+            } else {
+                target.tabs.retain(|pane| seen.insert(*pane));
+            }
+            target.normalize(slot);
+        }
+
+        state.dirty = false;
+        state.has_persisted_override = true;
+        state
+    }
+
+    #[must_use]
+    pub fn to_persisted(&self) -> PersistedUiState {
+        PersistedUiState {
+            schema_version: UI_STATE_SCHEMA_VERSION,
+            docks: PersistedDocks {
+                left: Some(self.left.to_persisted()),
+                right: Some(self.right.to_persisted()),
+                bottom: Some(self.bottom.to_persisted()),
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn has_persisted_override(&self) -> bool {
+        self.has_persisted_override
+    }
+
+    #[must_use]
+    pub fn has_any_tabs(&self) -> bool {
+        DockSlot::ALL
+            .into_iter()
+            .any(|slot| !self.slot(slot).tabs.is_empty())
+    }
+
+    #[must_use]
+    pub const fn slot(&self, slot: DockSlot) -> &DockSlotState {
+        match slot {
+            DockSlot::Left => &self.left,
+            DockSlot::Right => &self.right,
+            DockSlot::Bottom => &self.bottom,
+        }
+    }
+
+    #[must_use]
+    pub const fn slot_mut(&mut self, slot: DockSlot) -> &mut DockSlotState {
+        match slot {
+            DockSlot::Left => &mut self.left,
+            DockSlot::Right => &mut self.right,
+            DockSlot::Bottom => &mut self.bottom,
+        }
+    }
+
+    #[must_use]
+    pub fn slot_of(&self, pane: PaneKind) -> Option<DockSlot> {
+        DockSlot::ALL
+            .into_iter()
+            .find(|&slot| self.slot(slot).tabs.contains(&pane))
+    }
+
+    /// True when `pane` is the active tab of an open dock slot.
+    #[must_use]
+    pub fn is_pane_active(&self, pane: PaneKind) -> bool {
+        self.slot_of(pane).is_some_and(|slot| {
+            let s = self.slot(slot);
+            s.open && s.active == Some(pane)
+        })
+    }
+
+    /// Opens `pane` in its current slot if already docked, or in `default_slot` otherwise.
+    pub fn open_pane(&mut self, pane: PaneKind, default_slot: DockSlot) -> DockSlot {
+        let target = self.slot_of(pane).unwrap_or(default_slot);
+        self.move_pane(pane, target);
+        target
+    }
+
+    /// Moves `pane` into `target` (removing it from any other slot), activates it, and opens
+    /// `target`.
+    pub fn move_pane(&mut self, pane: PaneKind, target: DockSlot) {
+        for slot in DockSlot::ALL {
+            if slot != target {
+                let s = self.slot_mut(slot);
+                let before = s.tabs.len();
+                s.tabs.retain(|&p| p != pane);
+                if s.tabs.len() != before {
+                    s.normalize(slot);
+                }
+            }
+        }
+        let dst = self.slot_mut(target);
+        if !dst.tabs.contains(&pane) {
+            dst.tabs.push(pane);
+        }
+        dst.active = Some(pane);
+        dst.open = true;
+        dst.normalize(target);
+        self.dirty = true;
+    }
+
+    /// Removes `pane` from whichever slot holds it, closing that slot if it becomes empty.
+    pub fn close_pane(&mut self, pane: PaneKind) -> Option<DockSlot> {
+        let slot = self.slot_of(pane)?;
+        let s = self.slot_mut(slot);
+        s.tabs.retain(|&p| p != pane);
+        if s.active == Some(pane) {
+            s.active = s.tabs.first().copied();
+        }
+        s.normalize(slot);
+        self.dirty = true;
+        Some(slot)
+    }
+
+    /// Hides `pane` without removing its tab if it is the active tab of an open slot.
+    pub fn hide_pane_slot(&mut self, pane: PaneKind) -> Option<DockSlot> {
+        let slot = self.slot_of(pane)?;
+        let s = self.slot_mut(slot);
+        if s.open && s.active == Some(pane) {
+            s.open = false;
+            self.dirty = true;
+            return Some(slot);
+        }
+        None
+    }
+
+    pub fn activate_tab(&mut self, slot: DockSlot, pane: PaneKind) -> bool {
+        let s = self.slot_mut(slot);
+        if !s.tabs.contains(&pane) {
+            return false;
+        }
+        let changed = !s.open || s.active != Some(pane);
+        s.active = Some(pane);
+        s.open = true;
+        if changed {
+            self.dirty = true;
+        }
+        true
+    }
+
+    pub fn close_slot(&mut self, slot: DockSlot) -> bool {
+        let s = self.slot_mut(slot);
+        if !s.open {
+            return false;
+        }
+        s.open = false;
+        self.dirty = true;
+        true
+    }
+
+    /// Toggles `slot` open or closed, populating `fallback_pane` if opening an empty slot.
+    pub fn toggle_slot(&mut self, slot: DockSlot, fallback_pane: Option<PaneKind>) -> bool {
+        let s = self.slot_mut(slot);
+        if s.open {
+            s.open = false;
+            self.dirty = true;
+            return false;
+        }
+        if s.tabs.is_empty() {
+            if let Some(pane) = fallback_pane {
+                self.move_pane(pane, slot);
+                return true;
+            }
+            return false;
+        }
+        s.open = true;
+        s.normalize(slot);
+        self.dirty = true;
+        true
+    }
+
+    pub fn set_ratio(&mut self, slot: DockSlot, ratio: f32) -> bool {
+        let clamped = slot.clamp_ratio(ratio);
+        let s = self.slot_mut(slot);
+        if (s.ratio - clamped).abs() <= 1e-4 {
+            return false;
+        }
+        s.ratio = clamped;
+        self.dirty = true;
+        true
+    }
+
+    pub fn adjust_ratio(&mut self, slot: DockSlot, delta: f32) -> bool {
+        let next = self.slot(slot).ratio + delta;
+        self.set_ratio(slot, next)
+    }
+
+    pub fn reset_ratio(&mut self, slot: DockSlot, cfg: &TuiLayoutConfig) -> bool {
+        let default = cfg.docks.slot(slot).ratio;
+        self.set_ratio(slot, default)
+    }
+
+    pub fn reset_to_config(&mut self, cfg: &TuiLayoutConfig) {
+        let mut fresh = Self::from_layout_config(cfg);
+        fresh.dirty = true;
+        *self = fresh;
+    }
+
+    /// Picks the default resize target when no dock slot is focused.
+    #[must_use]
+    pub fn preferred_resize_slot(&self) -> Option<DockSlot> {
+        let open: Vec<DockSlot> = DockSlot::ALL
+            .into_iter()
+            .filter(|&slot| self.slot(slot).is_renderable())
+            .collect();
+        match open.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            _ => [DockSlot::Right, DockSlot::Left, DockSlot::Bottom]
+                .into_iter()
+                .find(|&slot| self.slot(slot).is_renderable()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::{DockSlot, DockState, PaneKind};
+    use crate::app::{FocusTarget, NormalFocus, TranscriptEntry};
+    use crate::notices::NoticeSeverity;
+    use crate::render::ui::render;
+    use crate::style::config::{
+        BOTTOM_DOCK_MAX_RATIO, SIDE_DOCK_MAX_RATIO, SIDE_DOCK_MIN_RATIO, TuiLayoutConfig,
+    };
+    use crate::test_support::{key, test_app, type_text};
+    use crate::ui_state::{
+        PersistedDockSlot, PersistedDocks, PersistedUiState, UI_STATE_SCHEMA_VERSION, UiStateStore,
+    };
+
+    #[test]
+    fn from_config_and_persisted_clamps_deduplicates_and_drops_unknown_panes() {
+        let cfg = TuiLayoutConfig::default();
+        let persisted = PersistedUiState {
+            schema_version: UI_STATE_SCHEMA_VERSION,
+            docks: PersistedDocks {
+                left: Some(PersistedDockSlot {
+                    open: true,
+                    ratio: Some(0.95),
+                    tabs: vec!["agents".into(), "unknown_future".into(), "diff".into()],
+                    active: Some("unknown_future".into()),
+                }),
+                right: Some(PersistedDockSlot {
+                    open: true,
+                    ratio: Some(0.02),
+                    tabs: vec!["diff".into(), "side_chat".into()],
+                    active: Some("diff".into()),
+                }),
+                bottom: Some(PersistedDockSlot {
+                    open: true,
+                    ratio: Some(0.99),
+                    tabs: vec!["nonexistent".into()],
+                    active: None,
+                }),
+            },
+        };
+
+        let state = DockState::from_config_and_persisted(&cfg, &persisted);
+
+        assert!(state.left.open);
+        assert!((state.left.ratio - SIDE_DOCK_MAX_RATIO).abs() < 1e-5);
+        assert_eq!(state.left.tabs, vec![PaneKind::Agents, PaneKind::Diff]);
+        assert_eq!(state.left.active, Some(PaneKind::Agents));
+
+        assert!(state.right.open);
+        assert!((state.right.ratio - SIDE_DOCK_MIN_RATIO).abs() < 1e-5);
+        assert_eq!(state.right.tabs, vec![PaneKind::SideChat]);
+        assert_eq!(state.right.active, Some(PaneKind::SideChat));
+
+        assert!(!state.bottom.open);
+        assert!((state.bottom.ratio - BOTTOM_DOCK_MAX_RATIO).abs() < 1e-5);
+        assert_eq!(state.bottom.tabs, []);
+        assert_eq!(state.bottom.active, None);
+        assert!(state.has_persisted_override());
+        assert!(!state.dirty);
+    }
+
+    #[test]
+    fn move_pane_enforces_single_slot_invariant_and_closes_emptied_slot() {
+        let mut state = DockState::default();
+        state.open_pane(PaneKind::Agents, DockSlot::Left);
+        assert_eq!(state.slot_of(PaneKind::Agents), Some(DockSlot::Left));
+        assert!(state.left.open);
+
+        state.move_pane(PaneKind::Agents, DockSlot::Right);
+        assert_eq!(state.slot_of(PaneKind::Agents), Some(DockSlot::Right));
+        assert!(!state.left.open);
+        assert_eq!(state.left.tabs, []);
+        assert!(state.right.open);
+        assert_eq!(state.right.active, Some(PaneKind::Agents));
+    }
+
+    #[test]
+    fn corrupt_ui_state_emits_warn_toast_without_overwriting_until_mutation() {
+        let store = UiStateStore::in_memory_with_raw("schema_version = 99\n");
+        let mut app = test_app().with_ui_state_store(store);
+
+        assert!(
+            app.notices()
+                .iter()
+                .any(|n| n.severity == NoticeSeverity::Warn && n.message.contains("ui-state.toml")),
+            "corrupt/unsupported ui-state.toml must emit a Warn toast"
+        );
+        assert_eq!(
+            app.env
+                .ui_state_store
+                .as_ref()
+                .and_then(UiStateStore::raw_in_memory),
+            Some("schema_version = 99\n"),
+            "fallback must not overwrite persisted file before user mutation"
+        );
+
+        type_text(&mut app, "/layout reset");
+        _ = app.handle_key(key(KeyCode::Enter));
+        let persisted = app
+            .env
+            .ui_state_store
+            .as_ref()
+            .and_then(UiStateStore::raw_in_memory)
+            .expect("reset must flush ui-state");
+        assert!(persisted.contains("schema_version = 1"));
+    }
+
+    #[test]
+    fn divider_drag_updates_ratio_without_selection_and_double_click_resets() {
+        let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
+        app.toggle_agents_pane();
+        let initial_ratio = app.dock().left.ratio;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+        terminal.draw(|frame| render(&app, frame)).expect("render");
+        let div = app
+            .last_dock_layout
+            .get()
+            .expect("layout")
+            .left_divider
+            .expect("left divider");
+
+        let t0 = Instant::now();
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: div.x,
+            row: div.y + 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(app.handle_mouse_at(down, t0), None);
+        assert!(app.is_dragging_divider(DockSlot::Left));
+        assert!(!app.is_selecting_text());
+
+        let drag = MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: div.x + 12,
+            row: div.y + 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            app.handle_mouse_at(drag, t0 + Duration::from_millis(20)),
+            None
+        );
+        assert!(app.dock().left.ratio > initial_ratio);
+        assert!(app.dock().dirty, "drag must not flush until mouse-up");
+        assert!(!app.is_selecting_text());
+
+        let up = MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: div.x + 12,
+            row: div.y + 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            app.handle_mouse_at(up, t0 + Duration::from_millis(40)),
+            None
+        );
+        assert!(!app.is_dragging_divider(DockSlot::Left));
+        assert!(!app.dock().dirty, "mouse-up must flush ui-state");
+
+        terminal
+            .draw(|frame| render(&app, frame))
+            .expect("re-render after drag");
+        let new_div = app
+            .last_dock_layout
+            .get()
+            .expect("layout")
+            .left_divider
+            .expect("left divider");
+
+        let click1_down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: new_div.x,
+            row: new_div.y + 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        let click1_up = MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: new_div.x,
+            row: new_div.y + 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        let t1 = t0 + Duration::from_secs(1);
+        _ = app.handle_mouse_at(click1_down, t1);
+        _ = app.handle_mouse_at(click1_up, t1 + Duration::from_millis(10));
+        _ = app.handle_mouse_at(click1_down, t1 + Duration::from_millis(100));
+        _ = app.handle_mouse_at(click1_up, t1 + Duration::from_millis(110));
+
+        assert!(
+            (app.dock().left.ratio - app.tui_config().layout.docks.left.ratio).abs() < 1e-4,
+            "double-click on divider must reset ratio to config default"
+        );
+    }
+
+    #[test]
+    fn layout_slash_commands_dock_toggle_size_show_and_reset() {
+        let mut app = test_app().with_ui_state_store(UiStateStore::in_memory());
+
+        type_text(&mut app, "/layout dock agents bottom");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.dock().slot_of(PaneKind::Agents), Some(DockSlot::Bottom));
+        assert!(app.dock().bottom.open);
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::Dock(DockSlot::Bottom))
+        );
+
+        app.focus_composer();
+        type_text(&mut app, "/layout size bottom 40");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!((app.dock().bottom.ratio - 0.40).abs() < 1e-4);
+
+        type_text(&mut app, "/layout toggle bottom");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.dock().bottom.open);
+
+        type_text(&mut app, "/layout");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(app.entries().iter().any(|entry| matches!(
+            entry,
+            TranscriptEntry::System(msg) if msg.starts_with("Layout:") && msg.contains("bottom: closed (40%")
+        )));
+
+        type_text(&mut app, "/layout reset");
+        _ = app.handle_key(key(KeyCode::Enter));
+        assert!(!app.dock().bottom.open);
+        assert!(
+            (app.dock().bottom.ratio - app.tui_config().layout.docks.bottom.ratio).abs() < 1e-4
+        );
+    }
+}

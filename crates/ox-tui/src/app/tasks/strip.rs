@@ -70,7 +70,7 @@ impl BackgroundTaskStripState {
         self.records.iter().filter(|r| r.is_active()).count()
     }
 
-    fn finished_counts(&self) -> FinishedTaskCounts {
+    pub(in crate::app) fn finished_counts(&self) -> FinishedTaskCounts {
         let mut counts = FinishedTaskCounts::default();
         for record in &self.records {
             match record.state {
@@ -222,7 +222,21 @@ impl BackgroundTaskStripState {
         }
     }
 
-    fn dismiss_all_finished(&mut self) -> Vec<TaskId> {
+    pub(in crate::app) fn dismiss_record(&mut self, idx: usize) -> Option<TaskId> {
+        if !self
+            .records
+            .get(idx)
+            .is_some_and(BackgroundTaskRecord::is_finished)
+        {
+            return None;
+        }
+        let removed = self.records.remove(idx).id;
+        self.normalize_finished_expanded();
+        self.clamp_selection();
+        Some(removed)
+    }
+
+    pub(in crate::app) fn dismiss_all_finished(&mut self) -> Vec<TaskId> {
         let mut removed = Vec::new();
         self.records.retain(|record| {
             if record.is_active() {

@@ -80,11 +80,23 @@ impl App {
 
     pub fn apply_agent_event_for(&mut self, target: &SessionTarget, event: AgentEvent) {
         let is_focused = self.sessions.focused() == target;
+        let marks_unread = !is_focused
+            && matches!(
+                event,
+                AgentEvent::TextDelta(_)
+                    | AgentEvent::ToolResult { .. }
+                    | AgentEvent::ServerToolResult { .. }
+                    | AgentEvent::Done { .. }
+                    | AgentEvent::Error(_)
+            );
         let now = self.task_clock_now();
         let (prev_len, prev_rev, stream_update) = {
             let Some(session) = self.sessions.get_mut(target) else {
                 return;
             };
+            if marks_unread {
+                session.mark_unread();
+            }
             let prev_len = session.transcript.entries.len();
             let prev_rev = session.transcript.entries.collection_rev();
             let stream_update = apply_stream_event_to_entries(

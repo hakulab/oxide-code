@@ -2,7 +2,7 @@
 
 use ratatui::layout::{Position, Rect};
 
-use crate::app::{CodeBlockId, SessionTarget};
+use crate::app::{CodeBlockId, DockSlot, PaneKind, SessionTarget};
 use crate::input::overlay::PermissionChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,9 +138,12 @@ pub(crate) enum HitTarget {
     JumpToBottom,
     WelcomeSession(usize),
     WelcomeAction(WelcomeAction),
-    SideChatPane,
+    DockPane(DockSlot),
+    DockTab { slot: DockSlot, pane: PaneKind },
+    DockClose(DockSlot),
+    DockDivider(DockSlot),
+    AgentRow(usize),
     SideChatJumpToBottom,
-    DiffPane,
     DiffFileRow(usize),
     DiffScopeToggle,
     TranscriptToggleEntry(usize),

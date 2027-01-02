@@ -1,9 +1,11 @@
 //! Pure Ratatui rendering for [`App`].
 
+mod agents_pane;
 mod chrome;
 mod completion;
 mod diff_pane;
 mod disclosure;
+mod dock;
 mod entry_viewer;
 mod hint_bar;
 mod input;
@@ -12,7 +14,6 @@ mod plugin_view;
 mod primitives;
 mod resume;
 mod side_chat;
-mod side_pane;
 mod task_preview;
 mod task_strip;
 pub(crate) mod tool_call;
@@ -31,12 +32,13 @@ use self::chrome::{
     render_hints, render_session_breadcrumb,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
+pub(crate) use self::dock::MIN_PRIMARY_ROWS;
+pub use self::dock::{DockLayout, compute_dock_layout, statusline_slot_width};
 use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
+#[cfg(test)]
+pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::{CHROME_LEFT_RAIL, inset_left, render_fullscreen_notice_footer};
-pub(crate) use self::primitives::{
-    WIDE_SPLIT_MIN_WIDTH, inset_x, split_fullscreen_content, split_fullscreen_frame,
-};
-pub use self::side_pane::statusline_slot_width;
+pub(crate) use self::primitives::{inset_x, split_fullscreen_content, split_fullscreen_frame};
 use self::task_strip::{TaskStripPlan, plan_task_strip, render_background_task_strip};
 pub(crate) use self::transcript::is_focus_collapsible;
 use crate::app::{App, FullscreenMode, RewindState, SessionTarget};
@@ -109,9 +111,8 @@ pub fn render(app: &App, frame: &mut Frame) {
     let config = app.tui_config();
     if let Some(mode) = app.fullscreen() {
         render_fullscreen(app, mode, ctx, config, frame, &mut hits);
-    } else if !side_pane::render_side_pane_layout(app, ctx, config, frame, frame_area, &mut hits) {
-        let show_side_badge = app.side_chat().is_some() || app.is_diff_pane_open();
-        render_main_layout(app, config, show_side_badge, frame, frame_area, &mut hits);
+    } else {
+        dock::render_docked_workspace(app, ctx, config, frame, frame_area, &mut hits);
     }
 
     if app.mouse_capture() {
@@ -280,6 +281,7 @@ fn render_main_layout(
     app: &App,
     config: &TuiConfig,
     show_side_badge: bool,
+    suppress_task_strip: bool,
     frame: &mut Frame,
     root_area: Rect,
     hits: &mut HitMap,
@@ -313,6 +315,7 @@ fn render_main_layout(
         activity_parts.as_ref(),
         status_message.as_ref(),
         pending_steering.len(),
+        suppress_task_strip,
     );
     let areas = Layout::vertical(constraints).split(root_area);
     let (slots_out, show_jump_pill) = render_main_slots(
@@ -359,6 +362,10 @@ fn render_main_layout(
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "layout planner receives prepared slot heights and task-strip suppression flag"
+)]
 fn plan_main_layout<'a>(
     app: &App,
     config: &TuiConfig,
@@ -367,6 +374,7 @@ fn plan_main_layout<'a>(
     activity: Option<&'a ActivityParts<'a>>,
     status_message: Option<&'a StatusMessageParts<'a>>,
     pending_steering_len: usize,
+    suppress_task_strip: bool,
 ) -> (
     Vec<ResolvedSlot>,
     Vec<Constraint>,
@@ -403,7 +411,11 @@ fn plan_main_layout<'a>(
     let task_strip_budget = root_area
         .height
         .saturating_sub(layout_inputs.reserved_rows());
-    let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
+    let task_strip_plan = if suppress_task_strip {
+        None
+    } else {
+        plan_task_strip(app, config, task_strip_budget)
+    };
     layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
     layout_inputs.above_input_gap = config.chrome.density == Density::Normal
         && config.layout.slots.contains(&LayoutSlot::Transcript)

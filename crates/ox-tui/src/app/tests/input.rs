@@ -1012,7 +1012,10 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
 
     assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
     assert_eq!(
-        app.handle_key_at(ctrl('a'), t0 + std::time::Duration::from_millis(50)),
+        app.handle_key_at(
+            key(KeyCode::Home),
+            t0 + std::time::Duration::from_millis(50)
+        ),
         None
     );
     assert_eq!(app.cursor(), 0);

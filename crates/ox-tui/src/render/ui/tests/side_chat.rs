@@ -26,7 +26,7 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
     );
     app.apply_side_chat_event(AgentEvent::TextDelta("side answer".into()));
 
-    let (buf, cursor) = render_frame(&app, 120, 24);
+    let (buf, cursor) = render_frame(&app, 130, 24);
     let rendered = crate::test_support::buffer_text(&buf);
     assert!(rendered.contains("main hello"));
     assert!(rendered.contains("Side: Cache audit"));
@@ -34,12 +34,12 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
     assert!(rendered.contains("Forked from main (2 messages)"));
     assert!(rendered.contains("side answer"));
 
-    let split_x = (0..120)
+    let split_x = (0..130)
         .find(|&x| buf[(x, 0)].symbol() == "╭")
         .expect("side pane top-left border");
     assert!(
-        (68..=72).contains(&split_x),
-        "expected 58/42 split around column 70, got {split_x}"
+        (81..=85).contains(&split_x),
+        "expected default 36% right dock around column 83, got {split_x}"
     );
 
     let cursor_x = cursor.x;
@@ -55,7 +55,7 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
     );
 
     app.unfocus_side_chat();
-    let (unfocused_buf, unfocused_cursor) = render_frame(&app, 120, 24);
+    let (unfocused_buf, unfocused_cursor) = render_frame(&app, 130, 24);
     let unfocused_x = unfocused_cursor.x;
     assert!(
         unfocused_x < split_x,
@@ -152,21 +152,27 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
     assert!(short.contains("Side: Quick check"));
     assert!(
         !short.contains("main msg"),
-        "short narrow terminal (< 20 rows) should give full body above statusline to side pane"
+        "short narrow terminal should give full body above statusline to side pane"
     );
 
     app.unfocus_side_chat();
-    let unfocused = render_buffer(&app, 80, 24);
-    let header = row_text(&unfocused, 0);
+    let unfocused_tall = render_buffer(&app, 80, 24);
+    let header = row_text(&unfocused_tall, 0);
     assert!(
         header.contains("• Side"),
         "unfocused narrow header must show side badge, got: {header:?}"
     );
 
-    let full_text = crate::test_support::buffer_text(&unfocused);
+    let full_text = crate::test_support::buffer_text(&unfocused_tall);
     assert!(
-        !full_text.contains("Side: Quick check"),
-        "unfocused narrow terminal must hide the side drawer"
+        full_text.contains("Side: Quick check"),
+        "tall narrow terminal responsively demotes side chat to bottom dock"
+    );
+
+    let unfocused_short = render_to_string(&app, 80, 14);
+    assert!(
+        !unfocused_short.contains("Side: Quick check"),
+        "short unfocused narrow terminal must hide the side drawer"
     );
 }
 
@@ -540,7 +546,10 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
 
     _ = render_buffer(&app, 120, 24);
     let side_hit = app.hit_map().borrow().hit_test(90, 10);
-    assert_eq!(side_hit, Some(HitTarget::SideChatPane));
+    assert_eq!(
+        side_hit,
+        Some(HitTarget::DockPane(crate::app::DockSlot::Right))
+    );
 
     app.handle_mouse(mouse_event(MouseEventKind::ScrollUp, 90, 10));
     assert!(
@@ -582,7 +591,7 @@ fn side_chat_header_normalizes_default_and_prefixed_titles() {
     ] {
         let mut app = test_app().with_messages(vec![Message::user("main hello")]);
         app.open_side_chat(None, raw_title.into(), app.messages().to_vec(), 1);
-        let rendered = render_to_string(&app, 120, 24);
+        let rendered = render_to_string(&app, 140, 24);
         assert!(
             !rendered.chars().any(|c| c.is_control() && c != '\n'),
             "raw title {raw_title:?} must not emit control chars:\n{rendered}"

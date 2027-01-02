@@ -1,14 +1,13 @@
 //! Right-hand `/diff` side pane state, navigation, and key handling for [`App`].
 
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::dispatch::ChordStep;
+use super::dock::PaneKind;
 use super::{App, AppAction, FocusTarget, NormalFocus, TopScrollState};
 use crate::diff::{DiffFile, DiffScope, DiffSnapshot};
-use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 
 const DIFF_PANE_NOTICE_KEY: &str = "diff.pane";
@@ -161,8 +160,8 @@ impl DiffPaneState {
 
 impl App {
     #[must_use]
-    pub const fn diff_pane(&self) -> Option<&DiffPaneState> {
-        if self.diff_pane.visible {
+    pub fn diff_pane(&self) -> Option<&DiffPaneState> {
+        if self.is_diff_pane_open() {
             Some(&self.diff_pane)
         } else {
             None
@@ -170,58 +169,74 @@ impl App {
     }
 
     #[must_use]
-    pub const fn is_diff_pane_open(&self) -> bool {
-        self.diff_pane.visible
+    pub fn is_diff_pane_open(&self) -> bool {
+        self.dock.is_pane_active(PaneKind::Diff)
     }
 
     #[must_use]
     pub fn is_diff_pane_focused(&self) -> bool {
-        self.focus_target() == FocusTarget::Normal(NormalFocus::DiffPane)
+        matches!(
+            self.focus_target(),
+            FocusTarget::Normal(NormalFocus::Dock(slot))
+                if self.dock.slot(slot).active == Some(PaneKind::Diff)
+        )
     }
 
     pub(crate) fn show_diff_pane(&mut self, focus: bool) {
-        if let Some(side) = self.side_chat.as_mut() {
-            side.visible = false;
-        }
+        let default_slot = self.tui_config.layout.panes.diff;
+        let slot = self.dock.open_pane(PaneKind::Diff, default_slot);
         self.diff_pane.visible = true;
+        if let Some(side) = self.side_chat.as_mut() {
+            side.visible = self.dock.is_pane_active(PaneKind::SideChat);
+        }
         if focus {
-            self.set_normal_focus(NormalFocus::DiffPane);
-        } else if matches!(self.normal_focus, NormalFocus::SideChat) {
-            self.set_normal_focus(NormalFocus::Composer);
+            self.set_normal_focus(NormalFocus::Dock(slot));
+        } else if matches!(self.normal_focus, NormalFocus::Dock(focused_slot) if focused_slot == slot)
+        {
+            self.set_normal_focus(NormalFocus::Primary);
         }
     }
 
     pub fn open_diff_pane(&mut self, focus: bool) -> AppAction {
         self.show_diff_pane(focus);
+        self.flush_ui_state();
         self.request_diff_refresh(false)
     }
 
     pub fn focus_diff_pane(&mut self) -> bool {
-        if !self.diff_pane.visible {
+        let Some(slot) = self.dock.slot_of(PaneKind::Diff) else {
+            return false;
+        };
+        if !self.dock.slot(slot).open || self.dock.slot(slot).active != Some(PaneKind::Diff) {
             return false;
         }
-        self.set_normal_focus(NormalFocus::DiffPane);
+        self.set_normal_focus(NormalFocus::Dock(slot));
         true
     }
 
-    pub const fn unfocus_diff_pane(&mut self) {
-        if matches!(self.normal_focus, NormalFocus::DiffPane) {
-            self.normal_focus = NormalFocus::Composer;
+    pub fn unfocus_diff_pane(&mut self) {
+        if self.is_diff_pane_focused() {
+            self.normal_focus = NormalFocus::Primary;
         }
     }
 
-    pub const fn close_diff_pane(&mut self) {
+    pub fn close_diff_pane(&mut self) {
+        let was_focused = self.is_diff_pane_focused();
+        _ = self.dock.close_pane(PaneKind::Diff);
         self.diff_pane.visible = false;
         self.diff_pane.loading = false;
-        self.unfocus_diff_pane();
+        if was_focused {
+            self.normal_focus = NormalFocus::Primary;
+        }
+        self.flush_ui_state();
     }
 
     /// On narrow terminals where the pane was unfocused via `Esc`, the first toggle refocuses and
     /// refreshes it before a subsequent toggle closes it.
     pub fn toggle_diff_pane(&mut self) -> Option<AppAction> {
-        if self.diff_pane.visible {
+        if self.is_diff_pane_open() {
             if !self.diff_pane.last_render_wide.get() && !self.is_diff_pane_focused() {
-                self.set_normal_focus(NormalFocus::DiffPane);
+                _ = self.focus_diff_pane();
                 return Some(self.request_diff_refresh(false));
             }
             self.close_diff_pane();
@@ -298,32 +313,7 @@ impl App {
         None
     }
 
-    pub(super) fn handle_diff_pane_key(
-        &mut self,
-        key: KeyEvent,
-        now: Instant,
-    ) -> Option<AppAction> {
-        match self.resolve_chord_step(key, now) {
-            ChordStep::Exact(CommandId::ToggleDiffPane) => {
-                self.close_diff_pane();
-                return None;
-            }
-            ChordStep::Exact(CommandId::ToggleSideChat) => {
-                return self.toggle_side_chat();
-            }
-            ChordStep::Exact(CommandId::DetachTask) => {
-                return self
-                    .can_detach_running_task()
-                    .then_some(AppAction::DetachRunningTask);
-            }
-            ChordStep::Prefix | ChordStep::Cancelled => return None,
-            ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
-        }
-
-        self.handle_diff_pane_single_key(key)
-    }
-
-    fn handle_diff_pane_single_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    pub(super) fn handle_diff_pane_single_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => {
                 self.unfocus_diff_pane();

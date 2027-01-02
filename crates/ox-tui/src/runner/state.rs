@@ -28,7 +28,6 @@ use crate::app::{App, PendingPluginUiRequest, PluginLoadKind, SessionTarget};
 use crate::diff::DiffSnapshot;
 use crate::permissions::PermissionRequestReceiver;
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::render::ui::WIDE_SPLIT_MIN_WIDTH;
 
 pub(super) enum LoopControl {
     Continue,
@@ -487,11 +486,14 @@ impl LoopState {
         let (background_tx, background_rx) = mpsc::unbounded_channel();
         let mut active_plugin_load = ActivePluginLoad::default();
 
-        if app.tui_config().layout.diff_pane
-            && initial_size.0 >= WIDE_SPLIT_MIN_WIDTH
-            && app.active_side_pane().is_none()
+        if !app.dock().has_persisted_override()
+            && app.tui_config().layout.diff_pane
+            && initial_size.0 >= app.tui_config().layout.min_side_cols
+            && !app.is_diff_pane_open()
         {
             app.show_diff_pane(false);
+        }
+        if app.is_diff_pane_open() {
             spawn_diff_refresh_if_open(app, false, &background_tx);
         }
 
