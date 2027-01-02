@@ -589,7 +589,7 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
 }
 
 #[tokio::test]
-async fn run_with_cleanup_invokes_cleanup_on_socket_bind_failure() {
+async fn bind_logs_and_returns_error_on_socket_bind_failure() {
     let (subscriber, events) = RecordingSubscriber::new();
     let _subscriber = tracing::subscriber::set_default(subscriber);
 
@@ -1043,13 +1043,13 @@ async fn shutdown_unlinks_socket_before_session_drain_finishes() {
 
     tokio::time::timeout(Duration::from_secs(2), shutdown_entered.notified())
         .await
-        .expect("session on_shutdown hook entered during shutdown_all_with_force");
+        .expect("session on_shutdown hook entered during shutdown_all");
 
-    // While `shutdown_all_with_force` is still running, the socket must already be unlinked and
-    // reject new connections while keeping the companion lock held.
+    // While `shutdown_all` is still running, the socket must already be unlinked and reject new
+    // connections while keeping the companion lock held.
     assert!(
         !socket_path.exists(),
-        "socket must be unlinked before shutdown_all_with_force finishes"
+        "socket must be unlinked before shutdown_all finishes"
     );
     assert!(
         DaemonClient::connect(&socket_path).await.is_err(),

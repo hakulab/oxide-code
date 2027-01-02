@@ -264,6 +264,7 @@ pub(crate) enum SessionCommand {
     RefreshPluginManifest {
         plugin_name: String,
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
+        ack: Option<oneshot::Sender<()>>,
     },
     PluginUnavailable {
         plugin_name: String,
@@ -364,7 +365,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         cmd_tx: cmd_tx.downgrade(),
         cmd_rx,
         session_cancel: CancellationToken::new(),
-        in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
+        in_flight_commands: Arc::new(InFlightCommandRegistry::new(cmd_tx.downgrade())),
         event_bus: init.event_bus,
         client_router: init.client_router,
         output_closed: init.output_closed,
@@ -778,9 +779,15 @@ impl SessionWorker {
             SessionCommand::RefreshPluginManifest {
                 plugin_name,
                 refreshed_prompt_sections,
+                ack,
             } => {
-                self.apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
-                    .await
+                let status = self
+                    .apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
+                    .await;
+                if let Some(ack) = ack {
+                    _ = ack.send(());
+                }
+                status
             }
 
             SessionCommand::PluginUnavailable {

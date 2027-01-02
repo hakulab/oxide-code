@@ -130,7 +130,7 @@ pub(super) enum SessionStoreBootstrap {
     },
     AttachExisting {
         store: Arc<Mutex<SessionStore>>,
-        delete_on_lease_err: bool,
+        delete_on_err: bool,
         update_workdir_from: Option<String>,
     },
 }
@@ -172,7 +172,6 @@ pub(super) struct BootstrappedSession {
 }
 
 pub(super) enum BootstrapError {
-    FactoryFailed(RpcError),
     Rpc(RpcError),
     ClientClosed,
     ShuttingDown,
@@ -210,6 +209,32 @@ impl SessionHost {
         initial_client: Option<InitialClientAttach<'_>>,
         hydration_guard: Option<&mut HydrationGuard<'_>>,
     ) -> std::result::Result<BootstrappedSession, BootstrapError> {
+        let rollback_store = match &params.store {
+            SessionStoreBootstrap::AttachExisting {
+                store,
+                delete_on_err: true,
+                ..
+            } => Some(Arc::clone(store)),
+            _ => None,
+        };
+        let session_id = params.session_id.clone();
+        let outcome = self
+            .bootstrap_session_body(params, initial_client, hydration_guard)
+            .await;
+        if outcome.is_err()
+            && let Some(store) = rollback_store
+        {
+            rollback_session(&store, &session_id).await;
+        }
+        outcome
+    }
+
+    async fn bootstrap_session_body(
+        self: &Arc<Self>,
+        params: SessionBootstrapParams,
+        initial_client: Option<InitialClientAttach<'_>>,
+        hydration_guard: Option<&mut HydrationGuard<'_>>,
+    ) -> std::result::Result<BootstrappedSession, BootstrapError> {
         let SessionBootstrapParams {
             session_id,
             cwd,
@@ -242,7 +267,7 @@ impl SessionHost {
             .create_session(built.req)
             .await
             .map_err(|err| {
-                BootstrapError::FactoryFailed(crate::internal_error(format!(
+                BootstrapError::Rpc(crate::internal_error(format!(
                     "failed to create agent: {err:#}"
                 )))
             })?;
@@ -296,7 +321,7 @@ impl SessionHost {
             available_commands_update: available_commands_update.clone(),
         };
         let registered = self
-            .register_session_inner(
+            .register_session(
                 reg,
                 command_catalog,
                 ui_snapshot,
@@ -349,7 +374,7 @@ impl SessionHost {
             }
             SessionStoreBootstrap::AttachExisting {
                 store,
-                delete_on_lease_err,
+                delete_on_err,
                 update_workdir_from,
             } => {
                 if let Some(prev_workdir) = update_workdir_from {
@@ -362,7 +387,7 @@ impl SessionHost {
                     .await;
                 }
                 let lease =
-                    acquire_session_lease(session, &store, session_id, delete_on_lease_err).await?;
+                    acquire_session_lease(session, &store, session_id, delete_on_err).await?;
                 session
                     .agent_mut()
                     .set_session_async(store, session_id)
@@ -404,7 +429,7 @@ impl SessionHost {
             auto_close: SessionAutoClosePolicy::AutoCloseWhenIdleDetached,
             store: SessionStoreBootstrap::AttachExisting {
                 store: Arc::clone(store),
-                delete_on_lease_err: false,
+                delete_on_err: false,
                 update_workdir_from: None,
             },
             replay_history: SessionHistoryReplay::Skip,
@@ -414,7 +439,7 @@ impl SessionHost {
             .await
         {
             Ok(bootstrapped) => Some(bootstrapped.cmd_tx),
-            Err(BootstrapError::FactoryFailed(err) | BootstrapError::Rpc(err)) => {
+            Err(BootstrapError::Rpc(err)) => {
                 tracing::warn!(
                     session_id,
                     error = %err.message,
@@ -531,7 +556,7 @@ impl SessionHost {
         }
     }
 
-    async fn register_session_inner(
+    async fn register_session(
         self: &Arc<Self>,
         reg: SessionRegistration,
         command_catalog: HeadlessCommandCatalog,
@@ -725,54 +750,23 @@ impl SessionHost {
     }
 }
 
-async fn load_hydratable_session(
-    store: &Arc<Mutex<SessionStore>>,
-    session_id: &str,
-) -> Option<(SessionRecord, Vec<Message>, PathBuf)> {
-    let sid = session_id.to_owned();
-    let lookup = with_session_store(store, move |guard| {
-        let Some(record) = guard.get_session(&sid)? else {
-            return Ok(HydrationLookup::NotFound);
-        };
-        if record.archived_at.is_some() || guard.archived_ancestor_id(&sid)?.is_some() {
-            return Ok(HydrationLookup::Archived);
-        }
-        let messages = guard.load_hydrated_active_messages(&sid)?;
-        Ok::<_, SessionError>(HydrationLookup::Ready(Box::new(record), messages))
-    })
-    .await;
-
-    let (record, messages) = match lookup {
-        Ok(HydrationLookup::Ready(record, messages)) => (*record, messages),
-        Ok(HydrationLookup::NotFound) => return None,
-        Ok(HydrationLookup::Archived) => {
-            tracing::info!(
-                session_id,
-                "refusing to hydrate archived persisted session for plugin prompt"
-            );
-            return None;
-        }
-        Err(err) => {
-            tracing::warn!(
-                session_id,
-                error = %err,
-                "failed to load persisted session for plugin prompt hydration"
-            );
-            return None;
-        }
-    };
-
-    let workdir = PathBuf::from(&record.working_dir);
-    if !workdir.is_dir() {
+async fn rollback_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
+    let rollback_id = session_id.to_owned();
+    if let Err(del_err) =
+        with_session_store(store, move |guard| guard.delete_session(&rollback_id)).await
+    {
         tracing::warn!(
-            session_id,
-            working_dir = %record.working_dir,
-            "refusing to hydrate persisted session with missing working directory"
+            session_id = %session_id,
+            error = %del_err,
+            "failed to roll back ACP session after bootstrap error"
         );
-        return None;
     }
+}
 
-    Some((record, messages, workdir))
+fn attach_terminal_shutdown(session: &mut AcpSession, capability_router: Arc<CapabilityRouter>) {
+    session.push_on_shutdown(move || async move {
+        capability_router.release_all_terminals().await;
+    });
 }
 
 async fn replay_initial_history(
@@ -790,6 +784,12 @@ async fn replay_initial_history(
         return Err(BootstrapError::ClientClosed);
     }
     Ok(())
+}
+
+fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
+    let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
+    let config_options_json = serde_json::to_value(build_config_options(session))?;
+    Ok((modes_json, config_options_json))
 }
 
 async fn acquire_session_lease(
@@ -841,16 +841,54 @@ async fn update_session_working_dir(
     }
 }
 
-fn attach_terminal_shutdown(session: &mut AcpSession, capability_router: Arc<CapabilityRouter>) {
-    session.push_on_shutdown(move || async move {
-        capability_router.release_all_terminals().await;
-    });
-}
+async fn load_hydratable_session(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> Option<(SessionRecord, Vec<Message>, PathBuf)> {
+    let sid = session_id.to_owned();
+    let lookup = with_session_store(store, move |guard| {
+        let Some(record) = guard.get_session(&sid)? else {
+            return Ok(HydrationLookup::NotFound);
+        };
+        if record.archived_at.is_some() || guard.archived_ancestor_id(&sid)?.is_some() {
+            return Ok(HydrationLookup::Archived);
+        }
+        let messages = guard.load_hydrated_active_messages(&sid)?;
+        Ok::<_, SessionError>(HydrationLookup::Ready(Box::new(record), messages))
+    })
+    .await;
 
-fn serialize_session_ui_state(session: &AcpSession) -> Result<(Value, Value)> {
-    let modes_json = serde_json::to_value(build_mode_state(session.agent()))?;
-    let config_options_json = serde_json::to_value(build_config_options(session))?;
-    Ok((modes_json, config_options_json))
+    let (record, messages) = match lookup {
+        Ok(HydrationLookup::Ready(record, messages)) => (*record, messages),
+        Ok(HydrationLookup::NotFound) => return None,
+        Ok(HydrationLookup::Archived) => {
+            tracing::info!(
+                session_id,
+                "refusing to hydrate archived persisted session for plugin prompt"
+            );
+            return None;
+        }
+        Err(err) => {
+            tracing::warn!(
+                session_id,
+                error = %err,
+                "failed to load persisted session for plugin prompt hydration"
+            );
+            return None;
+        }
+    };
+
+    let workdir = PathBuf::from(&record.working_dir);
+    if !workdir.is_dir() {
+        tracing::warn!(
+            session_id,
+            working_dir = %record.working_dir,
+            "refusing to hydrate persisted session with missing working directory"
+        );
+        return None;
+    }
+
+    Some((record, messages, workdir))
 }
 
 struct RuntimeMetaInit {

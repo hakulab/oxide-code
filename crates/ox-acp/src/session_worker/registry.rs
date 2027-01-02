@@ -9,7 +9,9 @@ use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
+use super::SessionCommand;
 use crate::event_bus::ClientId;
 
 /// Static descriptor for one ACP permission prompt option.
@@ -82,13 +84,21 @@ struct InFlightTaskEntry {
     cancel: CancellationToken,
 }
 
-#[derive(Default)]
 pub(super) struct InFlightCommandRegistry {
     next_id: AtomicU64,
     tasks: Mutex<HashMap<u64, InFlightTaskEntry>>,
+    cmd_tx: mpsc::WeakUnboundedSender<SessionCommand>,
 }
 
 impl InFlightCommandRegistry {
+    pub(super) fn new(cmd_tx: mpsc::WeakUnboundedSender<SessionCommand>) -> Self {
+        Self {
+            next_id: AtomicU64::new(0),
+            tasks: Mutex::new(HashMap::new()),
+            cmd_tx,
+        }
+    }
+
     pub(super) fn register(
         self: &Arc<Self>,
         client_id: ClientId,
@@ -148,7 +158,13 @@ pub(super) struct InFlightCommandGuard {
 
 impl Drop for InFlightCommandGuard {
     fn drop(&mut self) {
-        lock_unpoisoned(&self.registry.tasks).remove(&self.task_id);
+        let became_empty = {
+            let mut tasks = lock_unpoisoned(&self.registry.tasks);
+            tasks.remove(&self.task_id).is_some() && tasks.is_empty()
+        };
+        if became_empty && let Some(tx) = self.registry.cmd_tx.upgrade() {
+            _ = tx.send(SessionCommand::CheckAutoClose);
+        }
     }
 }
 

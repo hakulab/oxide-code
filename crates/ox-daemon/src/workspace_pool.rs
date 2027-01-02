@@ -109,6 +109,15 @@ impl WorkspaceStandingHooks {
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
+
+    /// Reads `(active, generation)` in `load()`-before-`generation()` order to match mutators
+    /// that update `active` before bumping `generation`, preventing a 0 -> 1 -> 0 cycle from
+    /// slipping through unseen.
+    fn snapshot(&self) -> (usize, u64) {
+        let active = self.load();
+        let generation = self.generation();
+        (active, generation)
+    }
 }
 
 struct PoolEntry<V> {
@@ -237,10 +246,7 @@ impl<V> WorkspacePool<V> {
         let mut entries = lock_unpoisoned(&self.entries);
         let mut expired_keys = Vec::new();
         for (key, entry) in entries.iter_mut() {
-            // Read `load()` before `generation()` to match mutators that update `active` before
-            // bumping `generation`, preventing a 0 -> 1 -> 0 cycle from slipping through unseen.
-            let active = entry.standing_hooks.load();
-            let generation = entry.standing_hooks.generation();
+            let (active, generation) = entry.standing_hooks.snapshot();
             if active > 0 {
                 entry.last_seen_generation = generation;
                 entry.idle_since = None;
@@ -317,8 +323,8 @@ impl<V> Drop for WorkspaceLease<V> {
             && Arc::ptr_eq(&entry.value, &self.value)
         {
             entry.ref_count = entry.ref_count.saturating_sub(1);
-            let active = entry.standing_hooks.load();
-            entry.last_seen_generation = entry.standing_hooks.generation();
+            let (active, generation) = entry.standing_hooks.snapshot();
+            entry.last_seen_generation = generation;
             if entry.ref_count == 0 && active == 0 {
                 entry.idle_since = Some(Instant::now());
             }

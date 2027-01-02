@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use futures_util::stream;
 use ox_core::agent::{
@@ -66,7 +67,7 @@ fn make_worker(
     compaction_cap: bool,
 ) -> WorkerTestHarness {
     let (outbound, out_rx, _closed) = OutboundWriter::channel();
-    let (perm_handler, permission_rx) = permission_channel(std::sync::Weak::new(), true);
+    let (perm_handler, permission_rx) = permission_channel(Weak::new(), true);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let event_bus = Arc::new(SessionEventBus::new(false, true));
     event_bus.subscribe_live(1, outbound.clone(), false);
@@ -128,7 +129,7 @@ fn make_worker(
         cmd_tx: cmd_tx.downgrade(),
         cmd_rx,
         session_cancel: CancellationToken::new(),
-        in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
+        in_flight_commands: Arc::new(InFlightCommandRegistry::new(cmd_tx.downgrade())),
         event_bus,
         client_router: Arc::clone(&client_router),
         output_closed: Some(outbound.closed_token()),
@@ -591,7 +592,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
         let (mut worker, _cmd_tx, mut out_rx, (_, router), perm_handler) =
             make_worker(dir.path(), "s-1", Vec::new(), None, false);
 
-        let (other_handler, mut other_rx) = permission_channel(std::sync::Weak::new(), true);
+        let (other_handler, mut other_rx) = permission_channel(Weak::new(), true);
         let other_check = tokio::spawn(async move {
             other_handler
                 .check(&PermissionRequest {
@@ -1776,20 +1777,24 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
     let req_id = perm_msg["id"].as_str().expect("perm req id").to_owned();
 
     doctor_release.notify_one();
+    loop {
+        let msg = recv_json(&mut out_rx, "doctor completion should arrive first").await;
+        if msg["id"] == json!(1) {
+            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
+            break;
+        }
+    }
+
     allow_permission(&router, &req_id).await;
 
-    let mut saw_doctor_done = false;
     let mut saw_allow = false;
     let mut saw_plugin_done = false;
-    while !(saw_doctor_done && saw_allow && saw_plugin_done) {
-        let msg = recv_json(&mut out_rx, "doctor and plugin replies should arrive").await;
+    while !(saw_allow && saw_plugin_done) {
+        let msg = recv_json(&mut out_rx, "plugin reply should arrive after approval").await;
         if msg["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk")
             && msg["params"]["update"]["content"]["text"] == json!("decision=allow")
         {
             saw_allow = true;
-        } else if msg["id"] == json!(1) {
-            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
-            saw_doctor_done = true;
         } else if msg["id"] == json!(10) {
             assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
             saw_plugin_done = true;
@@ -1797,7 +1802,7 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
     }
 
     _ = cmd_tx.send(SessionCommand::Shutdown);
-    tokio::time::timeout(std::time::Duration::from_secs(2), worker_task)
+    tokio::time::timeout(Duration::from_secs(2), worker_task)
         .await
         .expect("worker_task should finish")
         .expect("join worker_task");
@@ -1805,87 +1810,10 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
 }
 
 #[tokio::test]
-async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command_update() {
-    let dir = TempDir::new().expect("tempdir");
-    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _perm_handler) =
-        make_worker(dir.path(), "s-idle-manifest", Vec::new(), None, false);
-
-    let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
-    let refreshed_events = Arc::new(Mutex::new(Vec::<(
-        String,
-        Option<Vec<ox_core::prompt::PromptSection>>,
-    )>::new()));
-    let refreshed_hook = Arc::clone(&refreshed_events);
-
-    let mut agent = AgentTestBuilder::new(dir.path()).build();
-    agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
-        Arc::clone(&client),
-    ]))));
-    worker.session =
-        AcpSession::new(agent).with_on_plugin_manifest_refresh(move |_agent, plugin, sections| {
-            refreshed_hook
-                .lock()
-                .expect("lock refreshed")
-                .push((plugin.to_owned(), sections));
-        });
-    worker.command_catalog =
-        HeadlessCommandCatalog::build(false, &[("mcp".to_owned(), initial_manifest.commands)]);
-
-    let status = worker
-        .handle_prompt_submission(QueuedPrompt {
-            client_id: 1,
-            id: Some(json!(20)),
-            reply_to: writer,
-            user_message: Message::user("/mcp reconnect"),
-        })
-        .await;
-    assert_ne!(status, WriteStatus::Closed);
-
-    let next_cmd = tokio::time::timeout(std::time::Duration::from_secs(2), worker.cmd_rx.recv())
-        .await
-        .expect("RefreshPluginManifest should be dispatched")
-        .expect("channel open");
-    assert!(!worker.handle_idle_command(next_cmd).await);
-
-    let mut saw_commands_update = false;
-    let mut saw_done = false;
-    while !(saw_commands_update && saw_done) {
-        let msg = recv_json(&mut out_rx, "idle manifest refresh frames").await;
-        if msg["params"]["update"]["sessionUpdate"] == json!("available_commands_update") {
-            let names: Vec<&str> = msg["params"]["update"]["availableCommands"]
-                .as_array()
-                .expect("availableCommands")
-                .iter()
-                .filter_map(|cmd| cmd["name"].as_str())
-                .collect();
-            assert!(names.contains(&"remote:review"), "names: {names:?}");
-            saw_commands_update = true;
-        } else if msg["id"] == json!(20) {
-            assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
-            saw_done = true;
-        }
-    }
-
-    {
-        let recorded = refreshed_events.lock().expect("lock refreshed");
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].0, "mcp");
-        assert_eq!(
-            recorded[0].1.as_ref().map(Vec::len),
-            Some(1),
-            "refreshed prompt sections should be forwarded"
-        );
-    }
-
-    drop(worker);
-    _ = client.shutdown().await;
-}
-
-#[tokio::test]
-async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loop() {
+async fn plugin_command_with_manifest_refreshes_before_replying() {
     let dir = TempDir::new().expect("tempdir");
     let (mut worker, cmd_tx, mut out_rx, (writer, _), _perm_handler) =
-        make_worker(dir.path(), "s-inflight-manifest", Vec::new(), None, false);
+        make_worker(dir.path(), "s-manifest-order", Vec::new(), None, false);
 
     let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
     let refreshed_events = Arc::new(Mutex::new(Vec::<(
@@ -1918,7 +1846,7 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
         .await;
     assert_ne!(status, WriteStatus::Closed);
 
-    let next_cmd = tokio::time::timeout(std::time::Duration::from_secs(2), worker.cmd_rx.recv())
+    let next_cmd = tokio::time::timeout(Duration::from_secs(2), worker.cmd_rx.recv())
         .await
         .expect("RefreshPluginManifest should be dispatched")
         .expect("channel open");
@@ -1933,9 +1861,8 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
     );
 
     let mut saw_commands_update = false;
-    let mut saw_done = false;
-    while !(saw_commands_update && saw_done) {
-        let msg = recv_json(&mut out_rx, "in-flight manifest refresh frames").await;
+    loop {
+        let msg = recv_json(&mut out_rx, "manifest refresh frames").await;
         if msg["params"]["update"]["sessionUpdate"] == json!("available_commands_update") {
             let names: Vec<&str> = msg["params"]["update"]["availableCommands"]
                 .as_array()
@@ -1946,8 +1873,12 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
             assert!(names.contains(&"remote:review"), "names: {names:?}");
             saw_commands_update = true;
         } else if msg["id"] == json!(21) {
+            assert!(
+                saw_commands_update,
+                "available_commands_update must arrive before RPC response"
+            );
             assert_eq!(msg["result"]["stopReason"], json!("end_turn"));
-            saw_done = true;
+            break;
         }
     }
 
@@ -1955,7 +1886,11 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
         let recorded = refreshed_events.lock().expect("lock refreshed");
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, "mcp");
-        assert_eq!(recorded[0].1.as_ref().map(Vec::len), Some(1));
+        assert_eq!(
+            recorded[0].1.as_ref().map(Vec::len),
+            Some(1),
+            "refreshed prompt sections should be forwarded"
+        );
     }
 
     drop(cmd_tx);
@@ -1964,7 +1899,7 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
 }
 
 #[tokio::test]
-async fn headless_acp_handles_command_action_and_none_output_modes_inline_and_in_flight() {
+async fn headless_acp_handles_command_action_and_none_output_modes() {
     let cases = [
         ("command", "/compact", Some("`command`")),
         ("action", "toggle-expand", Some("`action`")),
@@ -2077,6 +2012,7 @@ async fn idle_queued_manifest_refresh_updates_commands_and_invokes_callback() {
         .handle_idle_command(SessionCommand::RefreshPluginManifest {
             plugin_name: "mcp".to_owned(),
             refreshed_prompt_sections: None,
+            ack: None,
         })
         .await;
     assert!(!should_exit);
@@ -3704,11 +3640,11 @@ async fn check_auto_close_drained_during_drain_ready_commands_still_closes_idle_
     let (mut worker, cmd_tx, _out_rx, _, _) =
         make_worker(dir.path(), "s-drain-auto-close", Vec::new(), None, false);
     worker.client_router.detach(1);
-    let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let claimed = Arc::new(AtomicBool::new(false));
     let claimed_clone = Arc::clone(&claimed);
     worker.auto_close = Some(super::AutoCloseState {
         try_claim: Box::new(move || {
-            claimed_clone.store(true, std::sync::atomic::Ordering::Release);
+            claimed_clone.store(true, Ordering::Release);
             Some(Box::new(|| {}))
         }),
         check_pending: false,
@@ -3721,9 +3657,61 @@ async fn check_auto_close_drained_during_drain_ready_commands_still_closes_idle_
         .expect("send CheckAutoClose");
 
     let run = tokio::spawn(worker.run());
-    tokio::time::timeout(std::time::Duration::from_secs(2), run)
+    tokio::time::timeout(Duration::from_secs(2), run)
         .await
         .expect("worker must auto-close after CheckAutoClose is drained")
         .expect("worker join");
-    assert!(claimed.load(std::sync::atomic::Ordering::Acquire));
+    assert!(claimed.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn in_flight_command_defers_auto_close_and_guard_drop_triggers_close() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, _out_rx, _, _) =
+        make_worker(dir.path(), "s-inflight-auto-close", Vec::new(), None, false);
+    worker.client_router.detach(1);
+    let claimed = Arc::new(AtomicBool::new(false));
+    let claimed_clone = Arc::clone(&claimed);
+    worker.auto_close = Some(super::AutoCloseState {
+        try_claim: Box::new(move || {
+            claimed_clone.store(true, Ordering::Release);
+            Some(Box::new(|| {}))
+        }),
+        check_pending: false,
+    });
+
+    let guard = worker
+        .in_flight_commands
+        .register(1, Some(json!(50)), CancellationToken::new());
+
+    // While an in-flight command is registered, `maybe_auto_close_idle_detached` must defer, and
+    // `handle_in_flight_command(CheckAutoClose)` must record `check_pending`.
+    let before = worker.session.agent().session_close_hook_count();
+    assert!(!worker.maybe_auto_close_idle_detached(before).await);
+    assert!(!claimed.load(Ordering::Acquire));
+
+    assert!(
+        worker
+            .handle_in_flight_command(SessionCommand::CheckAutoClose, None, None, None)
+            .await
+            .is_none()
+    );
+    assert!(
+        worker
+            .auto_close
+            .as_ref()
+            .is_some_and(|state| state.check_pending)
+    );
+
+    let run = tokio::spawn(worker.run());
+    tokio::task::yield_now().await;
+    assert!(!claimed.load(Ordering::Acquire));
+
+    // Dropping the last in-flight command guard must send `CheckAutoClose` and close the worker.
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("worker must auto-close once last in-flight command guard drops")
+        .expect("worker join");
+    assert!(claimed.load(Ordering::Acquire));
 }

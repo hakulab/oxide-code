@@ -1349,10 +1349,10 @@ async fn enqueue_prompt_hydrated_session_promotes_to_persistent_when_client_atta
         Duration::from_secs(5),
         "timed out waiting for promoted hydrated session to settle idle",
         || {
-            let live = host.list_live_sessions(None);
-            live.len() == 1
-                && live[0].session_id == session_id
-                && live[0].state == crate::client_router::SessionActivityState::Idle
+            let sessions = host.list_live_sessions(None);
+            sessions.len() == 1
+                && sessions[0].session_id == session_id
+                && sessions[0].state == crate::client_router::SessionActivityState::Idle
         },
     )
     .await;
@@ -1475,10 +1475,10 @@ async fn hydrated_turn_completing_during_suspended_attach_stays_pinned_then_auto
         Duration::from_secs(5),
         "hydrated session must stay pinned and settle Idle while attach is in flight",
         || {
-            let live = host.list_live_sessions(None);
-            live.len() == 1
-                && live[0].session_id == session_id
-                && live[0].state == crate::client_router::SessionActivityState::Idle
+            let sessions = host.list_live_sessions(None);
+            sessions.len() == 1
+                && sessions[0].session_id == session_id
+                && sessions[0].state == crate::client_router::SessionActivityState::Idle
         },
     )
     .await;
@@ -1509,11 +1509,13 @@ async fn failed_session_load_on_live_hydrated_session_preserves_auto_close() {
     let (_dir, _store, host, first_release) =
         setup_hydrated_session_host(session_id, "Failed session/load").await;
 
-    // Build a `ClientConnection` whose outbound channel receiver is already dropped so
-    // `lookup_live_session_for_open` pins the live hydrated session and
-    // `attach_existing_live_session` fails during replay.
+    // Pre-fill a capacity-1 outbound channel so `session/load` acquires `AttachPin` in
+    // `lookup_live_session_for_open` and suspends mid-replay in `attach_existing_live_session`.
     let (outbound, out_rx, output_closed) = OutboundWriter::channel_with_capacity(1);
-    drop(out_rx);
+    assert_eq!(
+        outbound.send_raw_line("{}".to_owned()).await,
+        crate::WriteStatus::Written
+    );
     let (mut client_w, server_r) = tokio::io::duplex(4096);
     let conn = super::connection::ClientConnection::new(
         103,
@@ -1539,17 +1541,47 @@ async fn failed_session_load_on_live_hydrated_session_preserves_auto_close() {
         .expect("write load req");
     drop(client_w);
 
+    // Wait until `lookup_live_session_for_open` and `attach_client` hold `attach_pin`.
+    wait_until_host(
+        Duration::from_secs(2),
+        "session/load should acquire attach_pin before suspending on replay",
+        || {
+            lock_unpoisoned(&host.state)
+                .sessions
+                .get(session_id)
+                .is_some_and(|hosted| Arc::strong_count(&hosted.attach_pin) > 1)
+        },
+    )
+    .await;
+
+    // Complete the hydrated turn while `session/load` is suspended. The worker must settle Idle
+    // without auto-closing while pinned.
+    first_release.notify_one();
+    wait_until_host(
+        Duration::from_secs(5),
+        "hydrated session must stay pinned and settle Idle while session/load is in flight",
+        || {
+            let sessions = host.list_live_sessions(None);
+            sessions.len() == 1
+                && sessions[0].session_id == session_id
+                && sessions[0].state == crate::client_router::SessionActivityState::Idle
+        },
+    )
+    .await;
+    assert_eq!(host.live_session_count(), 1);
+
+    // Dropping `out_rx` fails replay inside `attach_existing_live_session`. Dropping `AttachPin`
+    // must wake the idle worker via `CheckAutoClose` so the session auto-closes cleanly.
+    drop(out_rx);
     tokio::time::timeout(Duration::from_secs(5), conn_task)
         .await
-        .expect("connection should exit after session/load")
+        .expect("connection should exit after failed session/load")
         .expect("conn join")
         .expect("conn ok");
 
-    first_release.notify_one();
-
     wait_until_host(
         Duration::from_secs(5),
-        "hydrated session must auto-close when session/load attach fails",
+        "hydrated session must auto-close once failed session/load drops its pin",
         || host.live_session_count() == 0,
     )
     .await;
@@ -2746,15 +2778,34 @@ async fn invoke_plugin_command_handles_validation_errors_manifest_refresh_and_ob
 
     assert_invoke_plugin_validation_and_error(&mut c1_w, &mut c1_r, &session_id).await;
 
-    // Manifest refresh triggers RefreshPluginManifest and broadcasts available_commands_update.
-    let refresh =
-        invoke_stats_rpc(&mut c1_w, &mut c1_r, &session_id, "refresh", &Value::Null).await;
-    assert!(refresh.manifest_refreshed);
+    // Manifest refresh triggers RefreshPluginManifest and broadcasts available_commands_update
+    // before the RPC response is sent.
+    write_test_rpc(
+        &mut c1_w,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": SESSION_INVOKE_PLUGIN_COMMAND_METHOD,
+            "params": {
+                "sessionId": session_id,
+                "plugin": "ox-plugin-stats",
+                "command": "stats",
+                "args": "refresh",
+                "render": Value::Null,
+            }
+        }),
+    )
+    .await;
     let update = read_test_frame(&mut c1_r).await;
     assert_eq!(
         update["params"]["update"]["sessionUpdate"],
         "available_commands_update"
     );
+    let refresh_resp = read_test_frame(&mut c1_r).await;
+    assert_eq!(refresh_resp["id"], 2);
+    let refresh: SessionInvokePluginCommandResult =
+        serde_json::from_value(refresh_resp["result"].clone()).expect("decode refresh result");
+    assert!(refresh.manifest_refreshed);
     assert_eq!(refreshed_count.load(Ordering::Acquire), 1);
 
     // Observer `$/cancel_request` cancels its own in-flight plugin command.

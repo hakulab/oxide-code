@@ -242,20 +242,20 @@ impl SessionDetachHandles {
     }
 }
 
-pub(super) struct AttachPin {
+struct AttachPin {
     pin: Option<Arc<()>>,
     cmd_tx: Option<mpsc::UnboundedSender<SessionCommand>>,
 }
 
 impl AttachPin {
-    pub(super) fn new(pin: Arc<()>, cmd_tx: mpsc::UnboundedSender<SessionCommand>) -> Self {
+    fn new(pin: Arc<()>, cmd_tx: mpsc::UnboundedSender<SessionCommand>) -> Self {
         Self {
             pin: Some(pin),
             cmd_tx: Some(cmd_tx),
         }
     }
 
-    pub(super) fn defuse(&mut self) {
+    fn defuse(&mut self) {
         self.cmd_tx = None;
     }
 }
@@ -547,6 +547,7 @@ impl SessionHost {
                 .send(SessionCommand::RefreshPluginManifest {
                     plugin_name: plugin_name.to_owned(),
                     refreshed_prompt_sections: None,
+                    ack: None,
                 });
         }
     }

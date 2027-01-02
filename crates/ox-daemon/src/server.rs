@@ -105,10 +105,11 @@ impl DaemonServer {
     /// Acquires the private Unix domain socket and companion `.lock` file before starting
     /// long-lived daemon resources or serving connections.
     pub fn bind(self) -> Result<BoundDaemonServer> {
-        let socket_display = self.config.socket_path.display();
         let (listener, socket_guard) = match bind_private_unix_listener(&self.config.socket_path)
-            .with_context(|| format!("failed to bind daemon Unix socket at {socket_display}"))
-        {
+            .with_context(|| {
+                let socket_path = self.config.socket_path.display();
+                format!("failed to bind daemon Unix socket at {socket_path}")
+            }) {
             Ok(bound) => bound,
             Err(err) => {
                 tracing::error!(

@@ -34,7 +34,7 @@ use ox_protocol::session::{
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::wire::{PermissionSendStatus, UpdateSink, publish_text_chunk, send_result_with_writer};
 use super::{
@@ -189,7 +189,7 @@ impl SessionWorker {
         client_id: ClientId,
         request_id: Option<&Value>,
         reply_to: &OutboundWriter,
-        cancel: Option<&CancellationToken>,
+        cancel: &CancellationToken,
         cancelled_result: Value,
         future: F,
     ) -> IdleFutureOutcome<T>
@@ -251,9 +251,7 @@ impl SessionWorker {
             }
         };
 
-        if let Some(cancel) = cancel {
-            cancel.cancel();
-        }
+        cancel.cancel();
         if matches!(control, WorkerControl::OutputClosed) {
             self.session_cancel.cancel();
             return IdleFutureOutcome::Interrupted { should_exit: true };
@@ -522,7 +520,7 @@ impl SessionWorker {
                 client_id,
                 id.as_ref(),
                 &reply_to,
-                Some(&cancel),
+                &cancel,
                 mode.cancelled_result(),
                 compact_fut,
             )
@@ -1122,10 +1120,22 @@ async fn run_spawned_plugin_command(
                     .refresh_dynamic_prompt_sections(&prompt_params)
                     .await;
                 if let Some(tx) = cmd_tx.upgrade() {
-                    _ = tx.send(SessionCommand::RefreshPluginManifest {
-                        plugin_name: plugin.to_owned(),
-                        refreshed_prompt_sections,
-                    });
+                    let (ack_tx, ack_rx) = oneshot::channel();
+                    if tx
+                        .send(SessionCommand::RefreshPluginManifest {
+                            plugin_name: plugin.to_owned(),
+                            refreshed_prompt_sections,
+                            ack: Some(ack_tx),
+                        })
+                        .is_ok()
+                    {
+                        tokio::select! {
+                            biased;
+
+                            () = task_cancel.cancelled() => return SpawnedPluginOutcome::Cancelled,
+                            _ = ack_rx => {}
+                        }
+                    }
                 }
             }
             SpawnedPluginOutcome::Ok(Box::new(output))

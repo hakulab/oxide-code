@@ -421,7 +421,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             store,
             replay_history: SessionHistoryReplay::Skip,
         };
-        self.finish_bootstrap_session(id, params, true, None).await
+        self.finish_bootstrap_session(id, params, true).await
     }
 
     async fn handle_session_list(
@@ -571,7 +571,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         });
         let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         let title = (!forked.title.is_empty()).then_some(forked.title);
-        let rollback_store = Arc::clone(&store);
         let params = SessionBootstrapParams {
             session_id: forked.id,
             cwd,
@@ -586,13 +585,12 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             auto_close: SessionAutoClosePolicy::Persistent,
             store: SessionStoreBootstrap::AttachExisting {
                 store,
-                delete_on_lease_err: true,
+                delete_on_err: true,
                 update_workdir_from: cwd_override.then_some(forked.working_dir),
             },
             replay_history: SessionHistoryReplay::Skip,
         };
-        self.finish_bootstrap_session(id, params, true, Some(rollback_store))
-            .await
+        self.finish_bootstrap_session(id, params, true).await
     }
 
     async fn handle_session_close(
@@ -1091,7 +1089,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         id: Option<Value>,
         params: SessionBootstrapParams,
         include_session_id: bool,
-        rollback_store_on_factory_err: Option<Arc<Mutex<SessionStore>>>,
     ) -> Result<()> {
         let session_id = params.session_id.clone();
         let initial_client = InitialClientAttach {
@@ -1106,13 +1103,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             .await
         {
             Ok(bootstrapped) => bootstrapped,
-            Err(BootstrapError::FactoryFailed(err)) => {
-                if let Some(store) = rollback_store_on_factory_err {
-                    rollback_forked_session(&store, &session_id).await;
-                }
-                _ = self.writer.send_error(id, err).await?;
-                return Ok(());
-            }
             Err(BootstrapError::Rpc(err)) => {
                 _ = self.writer.send_error(id, err).await?;
                 return Ok(());
@@ -1268,7 +1258,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             auto_close: SessionAutoClosePolicy::Persistent,
             store: SessionStoreBootstrap::AttachExisting {
                 store: Arc::clone(store),
-                delete_on_lease_err: false,
+                delete_on_err: false,
                 update_workdir_from: None,
             },
             replay_history: if replay_history {
@@ -1277,7 +1267,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 SessionHistoryReplay::Skip
             },
         };
-        self.finish_bootstrap_session(id, params, false, None).await
+        self.finish_bootstrap_session(id, params, false).await
     }
 
     fn lookup_live_session_for_open(
@@ -1481,19 +1471,6 @@ async fn fork_persisted_session(
         Ok((forked, messages))
     })
     .await
-}
-
-async fn rollback_forked_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
-    let rollback_id = session_id.to_owned();
-    if let Err(del_err) =
-        with_session_store(store, move |guard| guard.delete_session(&rollback_id)).await
-    {
-        tracing::warn!(
-            session_id = %session_id,
-            error = %del_err,
-            "failed to roll back forked ACP session after factory error"
-        );
-    }
 }
 
 fn check_session_mutation_access(
