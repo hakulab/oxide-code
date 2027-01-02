@@ -2,15 +2,29 @@
   --ox-scroll-shadow: rgba(76, 79, 105, 0.18);
   --ox-text-muted: var(--sl-color-gray-1);
   --ox-toc-width: 14.5rem;
+  --ox-kbd-bg: #ffffff;
+  --ox-kbd-border: var(--sl-color-gray-4);
+  --ox-kbd-bevel: #acb0be;
+  --ox-kbd-sep: var(--sl-color-gray-3);
+  --ox-table-header-bg: rgba(76, 79, 105, 0.045);
+  --ox-table-row-hover: rgba(30, 102, 245, 0.045);
 }
 
 :root[data-theme='dark'] {
   --ox-scroll-shadow: rgba(0, 0, 0, 0.34);
   --ox-text-muted: var(--sl-color-gray-2);
+  --ox-kbd-bg: var(--sl-color-gray-5);
+  --ox-kbd-bevel: #585b70;
+  --ox-table-header-bg: rgba(205, 214, 244, 0.04);
+  --ox-table-row-hover: rgba(137, 180, 250, 0.06);
 }
 
 :root[data-has-sidebar] {
   --sl-content-width: 50rem;
+  --sl-text-h1: 1.875rem;
+  --sl-text-h2: 1.4375rem;
+  --sl-text-h3: 1.1875rem;
+  --sl-text-h4: 1.0625rem;
 }
 
 .site-title {
@@ -63,6 +77,41 @@
   margin-bottom: 0;
 }
 
+.sl-markdown-content kbd {
+  display: inline-block;
+  margin-top: 0;
+  padding: 0.12em 0.42em;
+  border: 1px solid var(--ox-kbd-border);
+  border-bottom-color: var(--ox-kbd-bevel);
+  border-radius: 0.3rem;
+  background-color: var(--ox-kbd-bg);
+  box-shadow: inset 0 -1px 0 var(--ox-kbd-bevel);
+  color: var(--sl-color-white);
+  font-family: var(--sl-font-mono);
+  font-size: 0.8em;
+  font-weight: 500;
+  line-height: 1.25;
+  vertical-align: 0.04em;
+  white-space: nowrap;
+}
+
+.sl-markdown-content .kbd-chord {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.12em;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.sl-markdown-content .kbd-sep {
+  color: var(--ox-kbd-sep);
+  font-family: var(--sl-font-mono);
+  font-size: 0.75em;
+  font-weight: 500;
+  line-height: 1;
+  user-select: none;
+}
+
 .sl-markdown-content .table-scroll {
   overflow-x: auto;
   max-width: 100%;
@@ -94,6 +143,36 @@
 .sl-markdown-content .table-scroll table {
   display: table;
   width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.sl-markdown-content .table-scroll th {
+  padding: 0.55rem 0.75rem;
+  background-color: var(--ox-table-header-bg);
+  border-bottom: 1px solid var(--sl-color-gray-4);
+  font-weight: 600;
+  text-align: left;
+}
+
+.sl-markdown-content .table-scroll td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+  vertical-align: top;
+}
+
+.sl-markdown-content .table-scroll tbody tr {
+  transition: background-color 120ms ease;
+}
+
+.sl-markdown-content .table-scroll tbody tr:hover {
+  background-color: var(--ox-table-row-hover);
+}
+
+.sl-markdown-content .table-scroll th[align='right'],
+.sl-markdown-content .table-scroll td[align='right'] {
+  text-align: right;
 }
 
 .sl-markdown-content th[align='right'],

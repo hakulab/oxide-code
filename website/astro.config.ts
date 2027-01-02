@@ -6,16 +6,23 @@ import catppuccin from '@catppuccin/starlight';
 import mermaid from 'astro-mermaid';
 import { defineConfig } from 'astro/config';
 
+import { rehypeKbd } from './src/lib/rehype-kbd';
 import { rehypeTableScroll } from './src/lib/rehype-table-scroll';
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
+import {
+  buildStarlightSidebar,
+  DOCS_DIR,
+  SITE_DESCRIPTION,
+  SITE_TITLE,
+  SITE_URL,
+} from './src/lib/site';
 
 const REPO_URL = 'https://github.com/hakulab/oxide-code';
-const DOCS_DIR = '../docs';
 const REPO_DIR = path.resolve(import.meta.dirname, '..');
 const DOCS_ROOT = path.resolve(import.meta.dirname, DOCS_DIR);
 
 export default defineConfig({
-  site: 'https://ox.hakula.xyz',
+  site: SITE_URL,
 
   integrations: [
     mermaid({
@@ -24,8 +31,8 @@ export default defineConfig({
     }),
 
     starlight({
-      title: 'oxide-code',
-      description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
+      title: SITE_TITLE,
+      description: SITE_DESCRIPTION,
       favicon: '/assets/icon.svg',
 
       logo: {
@@ -66,44 +73,7 @@ export default defineConfig({
 
       // Starlight resolves `autogenerate.directory` against `entry.filePath`, which
       // `glob({ base: '../docs' })` records under `../docs/`.
-      sidebar: [
-        {
-          label: 'Guides',
-          items: [
-            { slug: 'guides/getting-started' },
-            { slug: 'guides/building-plugins' },
-            { slug: 'guides/nix' },
-            {
-              label: 'Comparison & Migration',
-              items: [{ autogenerate: { directory: `${DOCS_DIR}/guides/migrating` } }],
-            },
-          ],
-        },
-        {
-          label: 'Core Reference',
-          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/core` } }],
-        },
-        {
-          label: 'TUI Reference',
-          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/tui` } }],
-        },
-        {
-          label: 'Extensions',
-          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } }],
-        },
-        {
-          label: 'Plugins',
-          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/plugins` } }],
-        },
-        {
-          label: 'Architecture',
-          items: [{ autogenerate: { directory: `${DOCS_DIR}/architecture` } }],
-        },
-        {
-          label: 'Contributing',
-          items: [{ slug: 'conventions' }, { slug: 'testing' }],
-        },
-      ],
+      sidebar: buildStarlightSidebar(DOCS_DIR),
     }),
   ],
 
@@ -120,7 +90,7 @@ export default defineConfig({
           },
         ],
       ],
-      rehypePlugins: [rehypeTableScroll],
+      rehypePlugins: [rehypeKbd, rehypeTableScroll],
     }),
   },
 

@@ -7,302 +7,318 @@ sidebar:
 
 Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen modes, and `[keybindings]` overrides in `config.toml`. See [Commands] for slash commands and input triggers.
 
+## Essential Shortcuts
+
+| Key                                             | Action                                                     |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| <kbd>Ctrl+Shift+P</kbd>, <kbd>Cmd+Shift+P</kbd> | Open the searchable command palette                        |
+| <kbd>Alt+M</kbd>                                | Open the filterable model picker                           |
+| <kbd>Alt+T</kbd>                                | Cycle reasoning effort for the active model                |
+| <kbd>Shift+Tab</kbd>                            | Cycle the active [session mode][Permissions]               |
+| <kbd>Shift+Enter</kbd>, <kbd>Ctrl+J</kbd>       | Insert a newline in the composer                           |
+| <kbd>Ctrl+Enter</kbd>, <kbd>Alt+Enter</kbd>     | Interrupt the active turn and inject [steering][Steering]  |
+| <kbd>Ctrl+O</kbd>                               | Expand or collapse all thinking blocks and tool output     |
+| <kbd>Alt+S</kbd>                                | Toggle the concurrent side-chat pane                       |
+| <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd>             | Toggle the right-hand Git diff side pane                   |
+| <kbd>Esc</kbd> <kbd>Esc</kbd>                   | Open fullscreen transcript rewind mode                     |
+| <kbd>Ctrl+C</kbd>                               | Dismiss overlay, clear input, or interrupt the active turn |
+
 ## Global and Session
 
-| Key                           | Action Name            | Description                                                                                                                                                                                                                    |
-| ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Shift+Up`                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                                                                                                 |
-| `Shift+Down`                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                                                                                               |
-| `PageUp`                      | `page-up`              | Scroll transcript up by one page                                                                                                                                                                                               |
-| `PageDown`                    | `page-down`            | Scroll transcript down by one page                                                                                                                                                                                             |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`         | Open searchable command palette                                                                                                                                                                                                |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                                                                          |
-| `Esc Esc`                     | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                                                                         |
-| `Ctrl+L`                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                                                                              |
-| `Ctrl+O`                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool details, shell output, and compaction cards, resetting per-entry click overrides                                                                                                  |
-| `Ctrl+Shift+O`, `Alt+O`       | `toggle-focus`         | Toggle focus transcript view, collapsing contiguous completed tool calls and thinking blocks into clickable summary rows                                                                                                       |
-| `Alt+S`                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                                                                                                         |
-| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                                                                                                       |
-| _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also via `/mouse`, palette, or `[keybindings]`)                                                                                                                       |
-| `Alt+M`                       | `select-model`         | Open the filterable model picker for the current session                                                                                                                                                                       |
-| `Alt+T`                       | `cycle-effort`         | Cycle the active model's supported reasoning effort levels for the current session                                                                                                                                             |
-| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                                                                                      |
-| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                                                                                   |
-| `Esc`                         | `dismiss-overlay`      | Dismiss overlay, popup, inline ghost text, or hint, return empty focused subagent composer to `Root`, promote queued steering when busy and empty, or return focus to main (hiding narrow drawer without cancelling side chat) |
-| `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                                                                                  |
-| `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, cancel focused subagent (empty composer), hide pane, or interrupt main turn / double-press exit                                                        |
-| `Ctrl+D`                      | `delete-or-eof`        | Delete character or inline token at cursor, or double-press within 2s when idle and empty to exit (warns on unfinished work)                                                                                                   |
-| _(unbound)_                   | `quit`                 | Exit the TUI, prompting when unfinished work is active (also via `/quit`, palette, or `[keybindings]`)                                                                                                                         |
+| Key                                                    | Action Name            | Description                                                                                                                                                                                                                    |
+| ------------------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| <kbd>Shift+Up</kbd>                                    | `scroll-up`            | Scroll transcript up by 1 line                                                                                                                                                                                                 |
+| <kbd>Shift+Down</kbd>                                  | `scroll-down`          | Scroll transcript down by 1 line                                                                                                                                                                                               |
+| <kbd>PageUp</kbd>                                      | `page-up`              | Scroll transcript up by one page                                                                                                                                                                                               |
+| <kbd>PageDown</kbd>                                    | `page-down`            | Scroll transcript down by one page                                                                                                                                                                                             |
+| <kbd>Ctrl+Shift+P</kbd>, <kbd>Cmd+Shift+P</kbd>        | `open-palette`         | Open searchable command palette                                                                                                                                                                                                |
+| <kbd>Ctrl+G</kbd>, <kbd>Ctrl+X</kbd> <kbd>Ctrl+E</kbd> | `open-editor`          | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                                                                                                                                          |
+| <kbd>Esc</kbd> <kbd>Esc</kbd>                          | `open-rewind`          | Open fullscreen transcript rewind mode                                                                                                                                                                                         |
+| <kbd>Ctrl+L</kbd>                                      | `clear-screen`         | Redraw the terminal and hide earlier turns while keeping recent turns and history                                                                                                                                              |
+| <kbd>Ctrl+O</kbd>                                      | `toggle-expand`        | Expand or collapse all thinking blocks, tool details, shell output, and compaction cards, resetting per-entry click overrides                                                                                                  |
+| <kbd>Ctrl+Shift+O</kbd>, <kbd>Alt+O</kbd>              | `toggle-focus`         | Toggle focus transcript view, collapsing contiguous completed tool calls and thinking blocks into clickable summary rows                                                                                                       |
+| <kbd>Alt+S</kbd>                                       | `toggle-side-chat`     | Open the concurrent side-chat pane or switch focus between it and main                                                                                                                                                         |
+| <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd>                    | `toggle-diff-pane`     | Toggle the right-hand Git diff side pane                                                                                                                                                                                       |
+| _(unbound)_                                            | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also via `/mouse`, palette, or `[keybindings]`)                                                                                                                       |
+| <kbd>Alt+M</kbd>                                       | `select-model`         | Open the filterable model picker for the current session                                                                                                                                                                       |
+| <kbd>Alt+T</kbd>                                       | `cycle-effort`         | Cycle the active model's supported reasoning effort levels for the current session                                                                                                                                             |
+| <kbd>Shift+Tab</kbd>                                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                                                                                      |
+| <kbd>Ctrl+B</kbd> <kbd>Ctrl+B</kbd>                    | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                                                                                   |
+| <kbd>Esc</kbd>                                         | `dismiss-overlay`      | Dismiss overlay, popup, inline ghost text, or hint, return empty focused subagent composer to `Root`, promote queued steering when busy and empty, or return focus to main (hiding narrow drawer without cancelling side chat) |
+| <kbd>Ctrl+Z</kbd>                                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                                                                                  |
+| <kbd>Ctrl+C</kbd>                                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, cancel focused subagent (empty composer), hide pane, or interrupt main turn / double-press exit                                                        |
+| <kbd>Ctrl+D</kbd>                                      | `delete-or-eof`        | Delete character or inline token at cursor, or double-press within 2s when idle and empty to exit (warns on unfinished work)                                                                                                   |
+| _(unbound)_                                            | `quit`                 | Exit the TUI, prompting when unfinished work is active (also via `/quit`, palette, or `[keybindings]`)                                                                                                                         |
 
 ## Composer
 
-Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens, including large pasted text attachments, as atomic units. See [Inline Attachments and Large Pastes][tui-inline-tokens].
+Cursor movement, word navigation, word kills, <kbd>Backspace</kbd>, and <kbd>Delete</kbd> treat inline attachment tokens, including large pasted text attachments, as atomic units. See [Inline Attachments and Large Pastes][tui-inline-tokens].
 
 ### Cursor Movement
 
-| Key                          | Action Name         | Description                                  |
-| ---------------------------- | ------------------- | -------------------------------------------- |
-| `Left`                       | `move-cursor-left`  | Move cursor left by one character            |
-| `Right`                      | `move-cursor-right` | Move cursor right by one character           |
-| `Ctrl+Left`, `Alt+Left`      | `move-word-left`    | Move cursor left by one word                 |
-| `Ctrl+Right`, `Alt+Right`    | `move-word-right`   | Move cursor right by one word                |
-| `Home`, `Ctrl+A`, `Cmd+Left` | `move-line-start`   | Move cursor to the start of the current line |
-| `End`, `Ctrl+E`, `Cmd+Right` | `move-line-end`     | Move cursor to the end of the current line   |
-| `Ctrl+Home`, `Cmd+Up`        | `move-cursor-home`  | Move cursor to the start of the input buffer |
-| `Ctrl+End`, `Cmd+Down`       | `move-cursor-end`   | Move cursor to the end of the input buffer   |
+| Key                                                     | Action Name         | Description                                  |
+| ------------------------------------------------------- | ------------------- | -------------------------------------------- |
+| <kbd>Left</kbd>                                         | `move-cursor-left`  | Move cursor left by one character            |
+| <kbd>Right</kbd>                                        | `move-cursor-right` | Move cursor right by one character           |
+| <kbd>Ctrl+Left</kbd>, <kbd>Alt+Left</kbd>               | `move-word-left`    | Move cursor left by one word                 |
+| <kbd>Ctrl+Right</kbd>, <kbd>Alt+Right</kbd>             | `move-word-right`   | Move cursor right by one word                |
+| <kbd>Home</kbd>, <kbd>Ctrl+A</kbd>, <kbd>Cmd+Left</kbd> | `move-line-start`   | Move cursor to the start of the current line |
+| <kbd>End</kbd>, <kbd>Ctrl+E</kbd>, <kbd>Cmd+Right</kbd> | `move-line-end`     | Move cursor to the end of the current line   |
+| <kbd>Ctrl+Home</kbd>, <kbd>Cmd+Up</kbd>                 | `move-cursor-home`  | Move cursor to the start of the input buffer |
+| <kbd>Ctrl+End</kbd>, <kbd>Cmd+Down</kbd>                | `move-cursor-end`   | Move cursor to the end of the input buffer   |
 
 ### Editing, Undo, and Clipboard
 
-| Key                                         | Action Name          | Description                                        |
-| ------------------------------------------- | -------------------- | -------------------------------------------------- |
-| `Backspace`                                 | `backspace`          | Delete character before the cursor                 |
-| `Delete`                                    | `delete`             | Delete character at the cursor                     |
-| `Ctrl+Backspace`, `Ctrl+W`, `Alt+Backspace` | `kill-word-left`     | Kill the word before the cursor                    |
-| `Ctrl+Delete`, `Alt+Delete`                 | `kill-word-right`    | Kill the word after the cursor                     |
-| `Ctrl+U`, `Cmd+Backspace`                   | `kill-to-line-start` | Kill text to the start of the current line         |
-| `Ctrl+K`                                    | `kill-to-line-end`   | Kill text to the end of the current line           |
-| `Alt+U`                                     | `clear-input`        | Clear the entire input buffer                      |
-| `Ctrl+Y`                                    | `yank`               | Yank the most recently killed text at the cursor   |
-| `Ctrl+_`, `Ctrl+Shift+-`, `Alt+Z`, `Cmd+Z`  | `undo`               | Undo last input edit                               |
-| `Alt+Shift+Z`, `Cmd+Shift+Z`                | `redo`               | Redo last undone input edit                        |
-| `Shift+Insert`, `Ctrl+V`, `Alt+V`           | `paste-clipboard`    | Paste an image or text from the local OS clipboard |
+| Key                                                                            | Action Name          | Description                                        |
+| ------------------------------------------------------------------------------ | -------------------- | -------------------------------------------------- |
+| <kbd>Backspace</kbd>                                                           | `backspace`          | Delete character before the cursor                 |
+| <kbd>Delete</kbd>                                                              | `delete`             | Delete character at the cursor                     |
+| <kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+W</kbd>, <kbd>Alt+Backspace</kbd>         | `kill-word-left`     | Kill the word before the cursor                    |
+| <kbd>Ctrl+Delete</kbd>, <kbd>Alt+Delete</kbd>                                  | `kill-word-right`    | Kill the word after the cursor                     |
+| <kbd>Ctrl+U</kbd>, <kbd>Cmd+Backspace</kbd>                                    | `kill-to-line-start` | Kill text to the start of the current line         |
+| <kbd>Ctrl+K</kbd>                                                              | `kill-to-line-end`   | Kill text to the end of the current line           |
+| <kbd>Alt+U</kbd>                                                               | `clear-input`        | Clear the entire input buffer                      |
+| <kbd>Ctrl+Y</kbd>                                                              | `yank`               | Yank the most recently killed text at the cursor   |
+| <kbd>Ctrl+_</kbd>, <kbd>Ctrl+Shift+-</kbd>, <kbd>Alt+Z</kbd>, <kbd>Cmd+Z</kbd> | `undo`               | Undo last input edit                               |
+| <kbd>Alt+Shift+Z</kbd>, <kbd>Cmd+Shift+Z</kbd>                                 | `redo`               | Redo last undone input edit                        |
+| <kbd>Shift+Insert</kbd>, <kbd>Ctrl+V</kbd>, <kbd>Alt+V</kbd>                   | `paste-clipboard`    | Paste an image or text from the local OS clipboard |
 
 ### History and Submission
 
-| Key                       | Action Name       | Description                                                                                                                                                          |
-| ------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`            | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in persistent history   |
-| `Down`, `Ctrl+N`          | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
-| `Ctrl+R`                  | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
-| `Tab`, `Right`            | _(contextual)_    | Accept the highlighted completion popup candidate (`Tab`) when a popup is open, or accept inline ghost text when at the end of input with no popup open              |
-| `Enter`                   | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
-| `Ctrl+Enter`, `Alt+Enter` | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
-| `Shift+Enter`, `Ctrl+J`   | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |
+| Key                                         | Action Name       | Description                                                                                                                                                          |
+| ------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Up</kbd>, <kbd>Ctrl+P</kbd>            | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in persistent history   |
+| <kbd>Down</kbd>, <kbd>Ctrl+N</kbd>          | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
+| <kbd>Ctrl+R</kbd>                           | `reverse-search`  | Open interactive reverse search over persistent prompt history (<kbd>Tab</kbd> toggles current project / all projects)                                               |
+| <kbd>Tab</kbd>, <kbd>Right</kbd>            | _(contextual)_    | Accept the highlighted completion popup candidate (<kbd>Tab</kbd>) when a popup is open, or accept inline ghost text when at the end of input with no popup open     |
+| <kbd>Enter</kbd>                            | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
+| <kbd>Ctrl+Enter</kbd>, <kbd>Alt+Enter</kbd> | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
+| <kbd>Shift+Enter</kbd>, <kbd>Ctrl+J</kbd>   | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |
 
 ## Overlays and Completion
 
-Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc` (or `q` in read-only and non-filterable overlays). The command palette, help overlay, selection list, and text input overlays also support standard readline editing chords:
+Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on <kbd>Esc</kbd> (or <kbd>q</kbd> in read-only and non-filterable overlays). The command palette, help overlay, selection list, and text input overlays also support standard readline editing chords:
 
-- **Cursor movement**: `Ctrl+A`, `Ctrl+E`, `Ctrl+B`, `Ctrl+F`, `Alt+B`, `Alt+F`, `Ctrl+Left`, `Ctrl+Right`.
-- **Character and word deletion**: `Ctrl+H`, `Ctrl+D`, `Ctrl+W`, `Alt+Backspace`, `Ctrl+Backspace`, `Alt+D`, `Ctrl+Delete`.
-- **Line kill**: `Ctrl+U`, `Ctrl+K`.
+- **Cursor movement**: <kbd>Ctrl+A</kbd>, <kbd>Ctrl+E</kbd>, <kbd>Ctrl+B</kbd>, <kbd>Ctrl+F</kbd>, <kbd>Alt+B</kbd>, <kbd>Alt+F</kbd>, <kbd>Ctrl+Left</kbd>, <kbd>Ctrl+Right</kbd>.
+- **Character and word deletion**: <kbd>Ctrl+H</kbd>, <kbd>Ctrl+D</kbd>, <kbd>Ctrl+W</kbd>, <kbd>Alt+Backspace</kbd>, <kbd>Ctrl+Backspace</kbd>, <kbd>Alt+D</kbd>, <kbd>Ctrl+Delete</kbd>.
+- **Line kill**: <kbd>Ctrl+U</kbd>, <kbd>Ctrl+K</kbd>.
 
 ### Completion Popup
 
 Overflowing completion lists scroll with a top-border position indicator.
 
-| Key     | Description                                                                |
-| ------- | -------------------------------------------------------------------------- |
-| `Up`    | Select the previous candidate                                              |
-| `Down`  | Select the next candidate                                                  |
-| `Tab`   | Insert the highlighted candidate into the composer                         |
-| `Enter` | Insert the highlighted candidate, or execute the highlighted slash command |
-| `Esc`   | Dismiss the completion popup                                               |
+| Key              | Description                                                                |
+| ---------------- | -------------------------------------------------------------------------- |
+| <kbd>Up</kbd>    | Select the previous candidate                                              |
+| <kbd>Down</kbd>  | Select the next candidate                                                  |
+| <kbd>Tab</kbd>   | Insert the highlighted candidate into the composer                         |
+| <kbd>Enter</kbd> | Insert the highlighted candidate, or execute the highlighted slash command |
+| <kbd>Esc</kbd>   | Dismiss the completion popup                                               |
 
 ### Command Palette
 
-| Key              | Description                                                                               |
-| ---------------- | ----------------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`   | Move to the previous entry                                                                |
-| `Down`, `Ctrl+N` | Move to the next entry                                                                    |
-| `Enter`          | Execute the selected command, or prefill the composer for commands that require arguments |
-| _(typing)_       | Filter entries by name, description, or shortcut                                          |
-| `Esc`            | Dismiss the command palette                                                               |
+| Key                                | Description                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------------- |
+| <kbd>Up</kbd>, <kbd>Ctrl+P</kbd>   | Move to the previous entry                                                                |
+| <kbd>Down</kbd>, <kbd>Ctrl+N</kbd> | Move to the next entry                                                                    |
+| <kbd>Enter</kbd>                   | Execute the selected command, or prefill the composer for commands that require arguments |
+| _(typing)_                         | Filter entries by name, description, or shortcut                                          |
+| <kbd>Esc</kbd>                     | Dismiss the command palette                                                               |
 
 ### Help Overlay (`/help`)
 
 Opened with `/help [query]`. Lists slash commands, skills (including non-user-invocable skills with activation metadata), and keybindings with a wrapped detail pane for the highlighted entry and bottom-border hints and position counter.
 
-| Key              | Description                                                                                                                    |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `Up`, `Ctrl+P`   | Move to the previous matching entry                                                                                            |
-| `Down`, `Ctrl+N` | Move to the next matching entry                                                                                                |
-| `Enter`          | Run immediate no-arg commands, or prefill the composer for commands with arguments, queued commands, and user-invocable skills |
-| _(typing)_       | Filter entries by name, alias, source or kind keyword (`skill`, `plugin`, `keybinding`), shortcut, usage, or description       |
-| `Esc`            | Dismiss the help overlay                                                                                                       |
+| Key                                | Description                                                                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| <kbd>Up</kbd>, <kbd>Ctrl+P</kbd>   | Move to the previous matching entry                                                                                            |
+| <kbd>Down</kbd>, <kbd>Ctrl+N</kbd> | Move to the next matching entry                                                                                                |
+| <kbd>Enter</kbd>                   | Run immediate no-arg commands, or prefill the composer for commands with arguments, queued commands, and user-invocable skills |
+| _(typing)_                         | Filter entries by name, alias, source or kind keyword (`skill`, `plugin`, `keybinding`), shortcut, usage, or description       |
+| <kbd>Esc</kbd>                     | Dismiss the help overlay                                                                                                       |
 
 ### Selection List
 
-| Key                                    | Description                                                                        |
-| -------------------------------------- | ---------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`, `k` (non-filterable)   | Move to the previous match                                                         |
-| `Down`, `Ctrl+N`, `j` (non-filterable) | Move to the next match                                                             |
-| `Ctrl+R`                               | Cycle through matches                                                              |
-| `Tab`                                  | Toggle current project vs all projects in reverse prompt history search            |
-| `Enter`                                | Confirm the highlighted selection                                                  |
-| _(typing)_                             | Filter items by substring (filterable selection lists)                             |
-| `Esc`, `q` (non-filterable)            | Dismiss the selection list (`q` applies to non-filterable pickers such as `/mode`) |
+| Key                                                               | Description                                                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| <kbd>Up</kbd>, <kbd>Ctrl+P</kbd>, <kbd>k</kbd> (non-filterable)   | Move to the previous match                                                                  |
+| <kbd>Down</kbd>, <kbd>Ctrl+N</kbd>, <kbd>j</kbd> (non-filterable) | Move to the next match                                                                      |
+| <kbd>Ctrl+R</kbd>                                                 | Cycle through matches                                                                       |
+| <kbd>Tab</kbd>                                                    | Toggle current project vs all projects in reverse prompt history search                     |
+| <kbd>Enter</kbd>                                                  | Confirm the highlighted selection                                                           |
+| _(typing)_                                                        | Filter items by substring (filterable selection lists)                                      |
+| <kbd>Esc</kbd>, <kbd>q</kbd> (non-filterable)                     | Dismiss the selection list (<kbd>q</kbd> applies to non-filterable pickers such as `/mode`) |
 
 ### Confirmation
 
-| Key                                 | Description                                                               |
-| ----------------------------------- | ------------------------------------------------------------------------- |
-| `Left`, `Right`, `Tab`, `Shift+Tab` | Move between decision buttons                                             |
-| `Up`, `Down`                        | Scroll the message when it overflows, or move between buttons if it fits  |
-| `PageUp`, `PageDown`                | Scroll the message by one page when it overflows                          |
-| `y`                                 | Answer Yes or Allow once immediately                                      |
-| `a`                                 | Allow in this session immediately on permission prompts with session rule |
-| `n`                                 | Answer No or Deny immediately                                             |
-| `d`                                 | Deny in this session immediately on permission prompts with session rule  |
-| `Enter`                             | Confirm the highlighted choice                                            |
-| `Esc`                               | Dismiss the confirmation (defaults to No or Deny)                         |
+| Key                                                                     | Description                                                               |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| <kbd>Left</kbd>, <kbd>Right</kbd>, <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Move between decision buttons                                             |
+| <kbd>Up</kbd>, <kbd>Down</kbd>                                          | Scroll the message when it overflows, or move between buttons if it fits  |
+| <kbd>PageUp</kbd>, <kbd>PageDown</kbd>                                  | Scroll the message by one page when it overflows                          |
+| <kbd>y</kbd>                                                            | Answer Yes or Allow once immediately                                      |
+| <kbd>a</kbd>                                                            | Allow in this session immediately on permission prompts with session rule |
+| <kbd>n</kbd>                                                            | Answer No or Deny immediately                                             |
+| <kbd>d</kbd>                                                            | Deny in this session immediately on permission prompts with session rule  |
+| <kbd>Enter</kbd>                                                        | Confirm the highlighted choice                                            |
+| <kbd>Esc</kbd>                                                          | Dismiss the confirmation (defaults to No or Deny)                         |
 
-When a permission prompt opens while you are actively typing in the composer, side chat, or fullscreen text inputs, overlay keys are briefly guarded (`keys guarded` in the title) until typing pauses for 500ms. `Ctrl+C` and mouse interactions remain immediate.
+When a permission prompt opens while you are actively typing in the composer, side chat, or fullscreen text inputs, overlay keys are briefly guarded (`keys guarded` in the title) until typing pauses for 500ms. <kbd>Ctrl+C</kbd> and mouse interactions remain immediate.
 
 ### Text Input
 
-| Key        | Description            |
-| ---------- | ---------------------- |
-| _(typing)_ | Edit single-line text  |
-| `Enter`    | Submit the input       |
-| `Esc`      | Dismiss the text input |
+| Key              | Description            |
+| ---------------- | ---------------------- |
+| _(typing)_       | Edit single-line text  |
+| <kbd>Enter</kbd> | Submit the input       |
+| <kbd>Esc</kbd>   | Dismiss the text input |
 
 ### Inspector Overlay (`/plugin` and `/doctor`)
 
-| Key              | Description                                                                                    |
-| ---------------- | ---------------------------------------------------------------------------------------------- |
-| `Up`, `k`        | Move selection up by 1 row                                                                     |
-| `Down`, `j`      | Move selection down by 1 row                                                                   |
-| `PageUp`         | Scroll up by one page                                                                          |
-| `PageDown`       | Scroll down by one page                                                                        |
-| `Enter`, `Space` | Toggle expand or collapse on the selected row                                                  |
-| `Right`, `l`     | Expand the selected row                                                                        |
-| `Left`, `h`      | Collapse the selected row, or jump to its parent                                               |
-| `r`              | Restart the selected plugin or service when idle (`/plugin`)                                   |
-| `R`              | Reload all configured plugins when idle (`/plugin`) or rerun all diagnostic checks (`/doctor`) |
-| `c`, `y`         | Copy the selected item's details to the clipboard                                              |
-| `Esc`, `q`       | Close the inspector overlay                                                                    |
+| Key                                | Description                                                                                    |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------- |
+| <kbd>Up</kbd>, <kbd>k</kbd>        | Move selection up by 1 row                                                                     |
+| <kbd>Down</kbd>, <kbd>j</kbd>      | Move selection down by 1 row                                                                   |
+| <kbd>PageUp</kbd>                  | Scroll up by one page                                                                          |
+| <kbd>PageDown</kbd>                | Scroll down by one page                                                                        |
+| <kbd>Enter</kbd>, <kbd>Space</kbd> | Toggle expand or collapse on the selected row                                                  |
+| <kbd>Right</kbd>, <kbd>l</kbd>     | Expand the selected row                                                                        |
+| <kbd>Left</kbd>, <kbd>h</kbd>      | Collapse the selected row, or jump to its parent                                               |
+| <kbd>r</kbd>                       | Restart the selected plugin or service when idle (`/plugin`)                                   |
+| <kbd>R</kbd>                       | Reload all configured plugins when idle (`/plugin`) or rerun all diagnostic checks (`/doctor`) |
+| <kbd>c</kbd>, <kbd>y</kbd>         | Copy the selected item's details to the clipboard                                              |
+| <kbd>Esc</kbd>, <kbd>q</kbd>       | Close the inspector overlay                                                                    |
 
 ## Background Task Strip
 
-When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
+When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press <kbd>Down</kbd> from the bottom line of the composer to focus the first row.
 
-| Key        | Description                                                                                                             |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `Up`       | Move to the previous background task row (or return to composer on the first row)                                       |
-| `Down`     | Move to the next background task row                                                                                    |
-| `Right`    | Expand the selected collapsed finished-tasks summary row                                                                |
-| `Left`     | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)                    |
-| `Enter`    | Focus a subagent in place, open the fullscreen live preview for a plugin task, or toggle the finished-tasks summary row |
-| `k`        | Cancel the selected active background task                                                                              |
-| `x`        | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row               |
-| `Esc`, `q` | Return keyboard focus to the composer                                                                                   |
+| Key                          | Description                                                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Up</kbd>                | Move to the previous background task row (or return to composer on the first row)                                       |
+| <kbd>Down</kbd>              | Move to the next background task row                                                                                    |
+| <kbd>Right</kbd>             | Expand the selected collapsed finished-tasks summary row                                                                |
+| <kbd>Left</kbd>              | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)                    |
+| <kbd>Enter</kbd>             | Focus a subagent in place, open the fullscreen live preview for a plugin task, or toggle the finished-tasks summary row |
+| <kbd>k</kbd>                 | Cancel the selected active background task                                                                              |
+| <kbd>x</kbd>                 | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row               |
+| <kbd>Esc</kbd>, <kbd>q</kbd> | Return keyboard focus to the composer                                                                                   |
 
 ## Diff Side Pane
 
-Opened with `/diff` or `Ctrl+X Ctrl+D` (or automatically on wide terminals when `[tui.layout] diff_pane = true`).
+Opened with `/diff` or <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd> (or automatically on wide terminals when `[tui.layout] diff_pane = true`).
 
-| Key                       | Description                                                                      |
-| ------------------------- | -------------------------------------------------------------------------------- |
-| `[`                       | Select the previous changed file                                                 |
-| `]`                       | Select the next changed file                                                     |
-| `Left`, `h`               | Scroll the unified diff body left                                                |
-| `Right`, `l`              | Scroll the unified diff body right                                               |
-| `0`                       | Reset horizontal scroll to the left edge                                         |
-| `Up`, `Shift+Up`, `k`     | Scroll the unified diff body up by 1 line                                        |
-| `Down`, `Shift+Down`, `j` | Scroll the unified diff body down by 1 line                                      |
-| `PageUp`                  | Scroll the unified diff body up by one page                                      |
-| `PageDown`                | Scroll the unified diff body down by one page                                    |
-| `Home`, `g`               | Jump to the top of the selected file's diff                                      |
-| `End`, `G`                | Jump to the bottom of the selected file's diff                                   |
-| `Tab`, `Shift+Tab`        | Toggle between working-tree changes and `Branch vs main`                         |
-| `r`                       | Trigger an asynchronous Git diff refresh immediately                             |
-| `Esc`                     | Return focus to the main composer (hiding the fullscreen view on narrow screens) |
-| `q`, `Ctrl+X Ctrl+D`      | Close the diff side pane                                                         |
-| `Alt+S`                   | Switch to the Side Chat pane                                                     |
+| Key                                                  | Description                                                                      |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------- |
+| <kbd>[</kbd>                                         | Select the previous changed file                                                 |
+| <kbd>]</kbd>                                         | Select the next changed file                                                     |
+| <kbd>Left</kbd>, <kbd>h</kbd>                        | Scroll the unified diff body left                                                |
+| <kbd>Right</kbd>, <kbd>l</kbd>                       | Scroll the unified diff body right                                               |
+| <kbd>0</kbd>                                         | Reset horizontal scroll to the left edge                                         |
+| <kbd>Up</kbd>, <kbd>Shift+Up</kbd>, <kbd>k</kbd>     | Scroll the unified diff body up by 1 line                                        |
+| <kbd>Down</kbd>, <kbd>Shift+Down</kbd>, <kbd>j</kbd> | Scroll the unified diff body down by 1 line                                      |
+| <kbd>PageUp</kbd>                                    | Scroll the unified diff body up by one page                                      |
+| <kbd>PageDown</kbd>                                  | Scroll the unified diff body down by one page                                    |
+| <kbd>Home</kbd>, <kbd>g</kbd>                        | Jump to the top of the selected file's diff                                      |
+| <kbd>End</kbd>, <kbd>G</kbd>                         | Jump to the bottom of the selected file's diff                                   |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd>                 | Toggle between working-tree changes and `Branch vs main`                         |
+| <kbd>r</kbd>                                         | Trigger an asynchronous Git diff refresh immediately                             |
+| <kbd>Esc</kbd>                                       | Return focus to the main composer (hiding the fullscreen view on narrow screens) |
+| <kbd>q</kbd>, <kbd>Ctrl+X</kbd> <kbd>Ctrl+D</kbd>    | Close the diff side pane                                                         |
+| <kbd>Alt+S</kbd>                                     | Switch to the Side Chat pane                                                     |
 
 ## Fullscreen Modes
 
 ### Rewind Mode
 
-Opened with `/rewind [--no-prefill]` or `Esc Esc`. Both rewind and fork prefill the composer unless `--no-prefill` is passed. Transcript scrolling and expand toggling follow your configured single-chord global bindings.
+Opened with `/rewind [--no-prefill]` or <kbd>Esc</kbd> <kbd>Esc</kbd>. Both rewind and fork prefill the composer unless `--no-prefill` is passed. Transcript scrolling and expand toggling follow your configured single-chord global bindings.
 
-| Key                    | Description                   |
-| ---------------------- | ----------------------------- |
-| `Up`, `k`, `Shift+Tab` | Select the previous user turn |
-| `Down`, `j`, `Tab`     | Select the next user turn     |
-| `Enter`                | Rewind to the selected turn   |
-| `f`                    | Fork from the selected turn   |
-| `Esc`, `q`             | Exit rewind mode              |
+| Key                                               | Description                   |
+| ------------------------------------------------- | ----------------------------- |
+| <kbd>Up</kbd>, <kbd>k</kbd>, <kbd>Shift+Tab</kbd> | Select the previous user turn |
+| <kbd>Down</kbd>, <kbd>j</kbd>, <kbd>Tab</kbd>     | Select the next user turn     |
+| <kbd>Enter</kbd>                                  | Rewind to the selected turn   |
+| <kbd>f</kbd>                                      | Fork from the selected turn   |
+| <kbd>Esc</kbd>, <kbd>q</kbd>                      | Exit rewind mode              |
 
 ### Session Picker
 
 Opened with `/resume`.
 
-| Key                     | Description                                                                                                |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `Up`                    | Move selection up by 1 row                                                                                 |
-| `Down`                  | Move selection down by 1 row                                                                               |
-| `Right`                 | Expand a collapsed session with branches or compacted epochs, or move to its first child                   |
-| `Left`                  | Collapse an expanded session, or jump selection to its parent session                                      |
-| `PageUp`                | Jump up by one page                                                                                        |
-| `PageDown`              | Jump down by one page                                                                                      |
-| `Tab`                   | Toggle between the current working directory and all projects                                              |
-| `Shift+Tab`             | Cycle archive filter (`Active`, `Archived`, `All`)                                                         |
-| `Ctrl+E`                | Toggle the conversation preview pane                                                                       |
-| `Enter`                 | Switch to the highlighted session, or fork and open a new active session from a highlighted archived epoch |
-| `Ctrl+F`                | Fork the highlighted session or archived epoch into a new active session                                   |
-| `Ctrl+R`                | Rename the highlighted session inline (`Enter` to save, `Esc` to cancel)                                   |
-| `Ctrl+A`                | Archive the highlighted non-active session, or unarchive an archived session in place                      |
-| `Ctrl+D`, `Delete`      | Delete the highlighted non-active session after confirmation (`y` to delete, `n` or `Esc` to cancel)       |
-| _(typing)_, `Backspace` | Filter sessions by title, ID, model, or working directory                                                  |
-| `Esc`                   | Clear the active search query, or close the picker when the query is empty                                 |
+| Key                                  | Description                                                                                                                     |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| <kbd>Up</kbd>                        | Move selection up by 1 row                                                                                                      |
+| <kbd>Down</kbd>                      | Move selection down by 1 row                                                                                                    |
+| <kbd>Right</kbd>                     | Expand a collapsed session with branches or compacted epochs, or move to its first child                                        |
+| <kbd>Left</kbd>                      | Collapse an expanded session, or jump selection to its parent session                                                           |
+| <kbd>PageUp</kbd>                    | Jump up by one page                                                                                                             |
+| <kbd>PageDown</kbd>                  | Jump down by one page                                                                                                           |
+| <kbd>Tab</kbd>                       | Toggle between the current working directory and all projects                                                                   |
+| <kbd>Shift+Tab</kbd>                 | Cycle archive filter (`Active`, `Archived`, `All`)                                                                              |
+| <kbd>Ctrl+E</kbd>                    | Toggle the conversation preview pane                                                                                            |
+| <kbd>Enter</kbd>                     | Switch to the highlighted session, or fork and open a new active session from a highlighted archived epoch                      |
+| <kbd>Ctrl+F</kbd>                    | Fork the highlighted session or archived epoch into a new active session                                                        |
+| <kbd>Ctrl+R</kbd>                    | Rename the highlighted session inline (<kbd>Enter</kbd> to save, <kbd>Esc</kbd> to cancel)                                      |
+| <kbd>Ctrl+A</kbd>                    | Archive the highlighted non-active session, or unarchive an archived session in place                                           |
+| <kbd>Ctrl+D</kbd>, <kbd>Delete</kbd> | Delete the highlighted non-active session after confirmation (<kbd>y</kbd> to delete, <kbd>n</kbd> or <kbd>Esc</kbd> to cancel) |
+| _(typing)_, <kbd>Backspace</kbd>     | Filter sessions by title, ID, model, or working directory                                                                       |
+| <kbd>Esc</kbd>                       | Clear the active search query, or close the picker when the query is empty                                                      |
 
 ### Task Preview
 
-Open this overlay by clicking a background plugin task row or pressing `Enter` on a focused plugin task row to inspect live streamed output alongside task state, elapsed duration, and metadata. Background subagents and teammates focus in place inside the main transcript and composer, with a breadcrumb bar above the transcript (`Esc` on an empty composer returns to Root).
+Open this overlay by clicking a background plugin task row or pressing <kbd>Enter</kbd> on a focused plugin task row to inspect live streamed output alongside task state, elapsed duration, and metadata. Background subagents and teammates focus in place inside the main transcript and composer, with a breadcrumb bar above the transcript (<kbd>Esc</kbd> on an empty composer returns to Root).
 
 Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
-| Key        | Description                                                                                                      |
-| ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| `Left`     | Switch to the previous plugin task                                                                               |
-| `Right`    | Switch to the next plugin task                                                                                   |
-| `Up`       | Scroll the preview output up by 1 line                                                                           |
-| `Down`     | Scroll the preview output down by 1 line                                                                         |
-| `PageUp`   | Scroll the preview output up by one page                                                                         |
-| `PageDown` | Scroll the preview output down by one page                                                                       |
-| `Home`     | Jump to the top of the preview output                                                                            |
-| `End`      | Jump to the bottom (live tail) of the preview output                                                             |
-| `Ctrl+O`   | Expand or collapse all thinking blocks, tool call details, and shell output, and reset per-entry click overrides |
-| `k`        | Cancel the viewed active plugin task                                                                             |
-| `Esc`, `q` | Close the fullscreen preview                                                                                     |
+| Key                          | Description                                                                                                      |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| <kbd>Left</kbd>              | Switch to the previous plugin task                                                                               |
+| <kbd>Right</kbd>             | Switch to the next plugin task                                                                                   |
+| <kbd>Up</kbd>                | Scroll the preview output up by 1 line                                                                           |
+| <kbd>Down</kbd>              | Scroll the preview output down by 1 line                                                                         |
+| <kbd>PageUp</kbd>            | Scroll the preview output up by one page                                                                         |
+| <kbd>PageDown</kbd>          | Scroll the preview output down by one page                                                                       |
+| <kbd>Home</kbd>              | Jump to the top of the preview output                                                                            |
+| <kbd>End</kbd>               | Jump to the bottom (live tail) of the preview output                                                             |
+| <kbd>Ctrl+O</kbd>            | Expand or collapse all thinking blocks, tool call details, and shell output, and reset per-entry click overrides |
+| <kbd>k</kbd>                 | Cancel the viewed active plugin task                                                                             |
+| <kbd>Esc</kbd>, <kbd>q</kbd> | Close the fullscreen preview                                                                                     |
 
 ### Plugin View
 
 Opened by plugin slash commands that return a [fullscreen view][Plugin UI] (such as `/stats`). Copying while a fullscreen view is active displays transient confirmation or error feedback directly in the view footer without modifying the inline transcript.
 
-| Key                      | Description                                                          |
-| ------------------------ | -------------------------------------------------------------------- |
-| `Tab`, `Right`, `l`      | Switch to the next tab                                               |
-| `Shift+Tab`, `Left`, `h` | Switch to the previous tab                                           |
-| `1`–`9`                  | Jump directly to a tab by number                                     |
-| `t`, `f`, `]`            | Cycle to the next filter preset on filterable tabs                   |
-| `[`                      | Cycle to the previous filter preset on filterable tabs               |
-| `Up`, `k`                | Scroll the view body up by 1 line                                    |
-| `Down`, `j`              | Scroll the view body down by 1 line                                  |
-| `PageUp`                 | Scroll the view body up by one page                                  |
-| `PageDown`               | Scroll the view body down by one page                                |
-| `Home`                   | Jump to the top of the view body                                     |
-| `End`                    | Jump to the bottom of the view body                                  |
-| `c`, `y`                 | Copy the active tab's plain-text / Markdown content to the clipboard |
-| `r`                      | Refresh the plugin view                                              |
-| `Esc`, `q`               | Close the plugin view                                                |
+| Key                                                 | Description                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| <kbd>Tab</kbd>, <kbd>Right</kbd>, <kbd>l</kbd>      | Switch to the next tab                                               |
+| <kbd>Shift+Tab</kbd>, <kbd>Left</kbd>, <kbd>h</kbd> | Switch to the previous tab                                           |
+| <kbd>1</kbd>–<kbd>9</kbd>                           | Jump directly to a tab by number                                     |
+| <kbd>t</kbd>, <kbd>f</kbd>, <kbd>]</kbd>            | Cycle to the next filter preset on filterable tabs                   |
+| <kbd>[</kbd>                                        | Cycle to the previous filter preset on filterable tabs               |
+| <kbd>Up</kbd>, <kbd>k</kbd>                         | Scroll the view body up by 1 line                                    |
+| <kbd>Down</kbd>, <kbd>j</kbd>                       | Scroll the view body down by 1 line                                  |
+| <kbd>PageUp</kbd>                                   | Scroll the view body up by one page                                  |
+| <kbd>PageDown</kbd>                                 | Scroll the view body down by one page                                |
+| <kbd>Home</kbd>                                     | Jump to the top of the view body                                     |
+| <kbd>End</kbd>                                      | Jump to the bottom of the view body                                  |
+| <kbd>c</kbd>, <kbd>y</kbd>                          | Copy the active tab's plain-text / Markdown content to the clipboard |
+| <kbd>r</kbd>                                        | Refresh the plugin view                                              |
+| <kbd>Esc</kbd>, <kbd>q</kbd>                        | Close the plugin view                                                |
 
 ### Entry Viewer
 
 Opened by clicking `[Show all N lines]` on a large expanded tool call, shell output, thinking block, or compaction summary in the transcript, Side Chat, `/rewind`, or Task preview. Closing the viewer returns to the previous fullscreen mode when opened from `/rewind` or Task preview.
 
-| Key         | Description                                                                   |
-| ----------- | ----------------------------------------------------------------------------- |
-| `Up`, `k`   | Scroll up by 1 line                                                           |
-| `Down`, `j` | Scroll down by 1 line                                                         |
-| `PageUp`    | Scroll up by one page                                                         |
-| `PageDown`  | Scroll down by one page                                                       |
-| `Home`, `g` | Jump to the top of the entry                                                  |
-| `End`, `G`  | Jump to the bottom of the entry                                               |
-| `c`, `y`    | Copy the entry's full raw content to the clipboard                            |
-| `Esc`, `q`  | Close the entry viewer and return to the transcript or previous fullscreen UI |
+| Key                           | Description                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| <kbd>Up</kbd>, <kbd>k</kbd>   | Scroll up by 1 line                                                           |
+| <kbd>Down</kbd>, <kbd>j</kbd> | Scroll down by 1 line                                                         |
+| <kbd>PageUp</kbd>             | Scroll up by one page                                                         |
+| <kbd>PageDown</kbd>           | Scroll down by one page                                                       |
+| <kbd>Home</kbd>, <kbd>g</kbd> | Jump to the top of the entry                                                  |
+| <kbd>End</kbd>, <kbd>G</kbd>  | Jump to the bottom of the entry                                               |
+| <kbd>c</kbd>, <kbd>y</kbd>    | Copy the entry's full raw content to the clipboard                            |
+| <kbd>Esc</kbd>, <kbd>q</kbd>  | Close the entry viewer and return to the transcript or previous fullscreen UI |
 
 ## Mouse
 
@@ -311,14 +327,14 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | Surface                                        | Action                                                                   | Behavior                                                                                                                                                                                         |
 | ---------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Any content pane, overlay, input, or popup     | Left-button drag and release                                             | Highlight cells in the originating pane, pause auto-follow, and copy on release                                                                                                                  |
-| Any active drag selection                      | `Esc`, right-click, scroll, resize, or focus loss                        | Cancel the active selection without copying (`Esc` leaves open overlays and fullscreen modes open)                                                                                               |
+| Any active drag selection                      | <kbd>Esc</kbd>, right-click, scroll, resize, or focus loss               | Cancel the active selection without copying (<kbd>Esc</kbd> leaves open overlays and fullscreen modes open)                                                                                      |
 | Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand or collapse on the clicked entry                                                                                                                                                   |
 | Transcript                                     | Click a focus group summary row                                          | Expand or collapse that contiguous group of completed tool calls and thinking blocks                                                                                                             |
-| Transcript                                     | Click a session recap card                                               | Toggle the recap body (`Ctrl+O` resets the card to expanded)                                                                                                                                     |
+| Transcript                                     | Click a session recap card                                               | Toggle the recap body (<kbd>Ctrl+O</kbd> resets the card to expanded)                                                                                                                            |
 | Transcript, Side Chat, `/rewind`, Task preview | Click `[Show all N lines]` action                                        | Open the fullscreen entry viewer for that entry                                                                                                                                                  |
 | Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                                                                                                           |
 | Transcript, Side Chat                          | Click jump-to-bottom pill                                                | Scroll to the bottom of the pane and clear unread indicators when scrolled up                                                                                                                    |
-| Input border or header                         | Click session mode badge                                                 | Cycle the active [session mode][Permissions] (equivalent to `Shift+Tab`)                                                                                                                         |
+| Input border or header                         | Click session mode badge                                                 | Cycle the active [session mode][Permissions] (equivalent to <kbd>Shift+Tab</kbd>)                                                                                                                |
 | Welcome screen                                 | Click summary item, entry point, or recent session                       | Open `/model`, `/effort`, `/doctor`, `/plugin`, `/help skill`, `/help`, or `/resume`, cycle mode, prefill `!` when empty, or resume the recent session                                           |
 | `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)                                                                                                |
 | `/resume`                                      | Click fold chevron                                                       | Expand or collapse a session's child branches and archived epochs                                                                                                                                |
@@ -336,7 +352,7 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 
 Mouse capture overrides and native selection:
 
-- **One-off native selection**: Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) while capture is enabled.
+- **One-off native selection**: Hold <kbd>Shift</kbd> while clicking or dragging (or <kbd>Option</kbd> in macOS Terminal.app) while capture is enabled.
 - **Session toggle**: Run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Bare `/mouse` toggles capture, while `/mouse on` and `/mouse off` set capture and resynchronize terminal state even when it already matches.
 - **Startup default**: Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to start sessions with mouse capture disabled (allowing native terminal text selection while ignoring TUI mouse clicks and scrolling).
 - **Binding scope**: Single-chord `toggle-mouse-capture` bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
@@ -353,7 +369,7 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-To invert `Enter` for multiline drafting and submit with `Ctrl+Enter` or `Alt+Enter` (rebind `steer-interrupt` as well to keep interrupt steering on another shortcut):
+To invert <kbd>Enter</kbd> for multiline drafting and submit with <kbd>Ctrl+Enter</kbd> or <kbd>Alt+Enter</kbd> (rebind `steer-interrupt` as well to keep interrupt steering on another shortcut):
 
 ```toml title="config.toml"
 [keybindings]

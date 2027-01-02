@@ -1,28 +1,7 @@
-interface HastText {
-  type: 'text';
-  value: string;
-}
+import { hasChildren, hasClass, isElement, isText } from './hast.ts';
+import type { HastElement, HastNode } from './hast.ts';
 
 type ColumnKind = 'compact' | 'prose';
-
-interface HastElement {
-  type: 'element';
-  tagName: string;
-  properties?: {
-    'className'?: string | string[];
-    'colSpan'?: number | string;
-    'data-col'?: ColumnKind;
-    'tabIndex'?: number;
-  };
-  children?: HastNode[];
-}
-
-interface HastParent {
-  type: string;
-  children?: HastNode[];
-}
-
-type HastNode = HastElement | HastText | HastParent;
 
 const COMPACT_MAX_LEN = 20;
 const PROSE_MIN_LEN = 45;
@@ -34,7 +13,7 @@ export function rehypeTableScroll(): (tree: HastNode) => void {
 }
 
 function wrapTables(node: HastNode): void {
-  if (!hasChildren(node) || isTableScrollWrapper(node)) {
+  if (!hasChildren(node) || hasClass(node, 'table-scroll')) {
     return;
   }
 
@@ -151,30 +130,4 @@ function extractPlainText(node: HastNode): string {
     return '';
   }
   return node.children.map(extractPlainText).join('');
-}
-
-function hasChildren(node: HastNode): node is HastParent & { children: HastNode[] } {
-  return 'children' in node && Array.isArray(node.children);
-}
-
-function isTableScrollWrapper(node: HastNode): boolean {
-  if (!isElement(node)) {
-    return false;
-  }
-  const className = node.properties?.className;
-  if (Array.isArray(className)) {
-    return className.includes('table-scroll');
-  }
-  if (typeof className === 'string') {
-    return className.split(/\s+/).includes('table-scroll');
-  }
-  return false;
-}
-
-function isElement(node: HastNode): node is HastElement {
-  return node.type === 'element' && 'tagName' in node;
-}
-
-function isText(node: HastNode): node is HastText {
-  return node.type === 'text' && 'value' in node;
 }

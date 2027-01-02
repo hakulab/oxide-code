@@ -55,6 +55,7 @@ kbytes
 labelledby
 libwebp
 libx264
+llms
 ltrace
 mawk
 Menlo

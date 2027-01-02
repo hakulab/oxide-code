@@ -83,17 +83,22 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/guides/getting-started/');
     await expect(page.locator('h1')).toContainText('Getting Started');
 
+    const sidebar = page.locator('nav[aria-label="Main"]');
     for (const href of [
       '/guides/getting-started/',
       '/reference/core/cli/',
       '/reference/tui/tui/',
-      '/reference/extensions/hooks/',
-      '/reference/plugins/',
-      '/reference/plugins/protocol/',
-      '/architecture/overview/',
     ]) {
-      await expect(page.locator(`nav[aria-label="Main"] a[href="${href}"]`)).toBeVisible();
+      await expect(sidebar.locator(`a[href="${href}"]`)).toBeVisible();
     }
+
+    const pluginsGroup = sidebar.locator('details', {
+      has: page.locator('> summary:has-text("Plugins")'),
+    });
+    await expect(pluginsGroup).not.toHaveAttribute('open', /.*/);
+    await pluginsGroup.locator('> summary').click();
+    await expect(sidebar.locator('a[href="/reference/plugins/"]')).toBeVisible();
+    await expect(sidebar.locator('a[href="/reference/plugins/protocol/"]')).toBeVisible();
 
     await page.goto('/reference/tui/themes/');
     await expect(page.locator('h1')).toContainText('Themes');
@@ -235,6 +240,55 @@ test.describe('oxide-code docs smoke tests', () => {
         expect(layout.hasScrollableWrapper).toBe(expectScrollable);
       }
     }
+  });
+
+  test('keybindings render tactile kbd chords across dark and light themes', async ({ page }) => {
+    const errors = collectPageErrors(page);
+
+    await page.goto('/reference/tui/keybindings/');
+
+    const firstChord = page.locator('.sl-markdown-content .kbd-chord').first();
+    await expect(firstChord).toBeVisible();
+    await expect(firstChord.locator('.kbd-sep[aria-hidden="true"]').first()).toHaveText('+');
+
+    const singleKbdMarginTop = await page
+      .locator('.sl-markdown-content kbd', { hasText: /^Esc$/ })
+      .first()
+      .evaluate((el) => getComputedStyle(el).marginTop);
+    expect(singleKbdMarginTop).toBe('0px');
+
+    const themeSelect = page.locator('starlight-theme-select select').first();
+    const kbdBackgrounds: Record<'dark' | 'light', string> = {
+      dark: '',
+      light: '',
+    };
+    for (const nextTheme of ['dark', 'light'] as const) {
+      await themeSelect.selectOption(nextTheme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
+      kbdBackgrounds[nextTheme] = await firstChord
+        .locator('kbd')
+        .first()
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+    }
+    expect(kbdBackgrounds.dark).not.toBe(kbdBackgrounds.light);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('llms.txt serves a structured Markdown docs index', async ({ page }) => {
+    const response = await page.request.get('/llms.txt');
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('text/plain');
+
+    const body = await response.text();
+    expect(body).toMatch(/^# oxide-code\n/);
+    expect(body).not.toContain('\n## Other\n');
+    expect(body).not.toMatch(/\/index\/?\)/);
+    expect(body).toContain('[Getting Started](https://ox.hakula.xyz/guides/getting-started/):');
+    expect(body).toContain('[Official Plugins](https://ox.hakula.xyz/reference/plugins/):');
+    expect(body.indexOf('/guides/getting-started/')).toBeLessThan(
+      body.indexOf('/guides/building-plugins/'),
+    );
   });
 });
 
