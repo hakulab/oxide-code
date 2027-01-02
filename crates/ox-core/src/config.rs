@@ -319,11 +319,12 @@ impl Config {
     /// Validates cross-field configuration invariants across all configured providers.
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
         for (name, provider) in &self.providers {
-            if let Err(ConfigError::ProxyConfig(message)) = provider.validate_proxy_config() {
-                return Err(ConfigError::ProxyConfig(format!(
-                    "provider `{name}`: {message}"
-                )));
-            }
+            provider.validate_proxy_config().map_err(|err| match err {
+                ConfigError::ProxyConfig(message) => {
+                    ConfigError::ProxyConfig(format!("provider `{name}`: {message}"))
+                }
+                other => other,
+            })?;
         }
         Ok(())
     }

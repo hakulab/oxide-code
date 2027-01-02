@@ -5,7 +5,6 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ox_sys::sync::lock_unpoisoned;
 use rmcp::ServiceExt as _;
 use rmcp::transport::TokioChildProcess;
@@ -15,7 +14,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{McpClient, McpError, OxMcpClientHandler, read_secret_file, with_timeout};
+use super::{
+    McpClient, McpError, OxMcpClientHandler, read_secret_file, run_secret_command, with_timeout,
+};
 use crate::config::StdioServerConfig;
 
 pub(super) const PROXY_ENV_VARS: [&str; 8] = [
@@ -31,7 +32,6 @@ pub(super) const PROXY_ENV_VARS: [&str; 8] = [
 
 pub(super) const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 pub(super) const MAX_STDERR_TAIL_LINES: usize = 10;
-pub(super) const MAX_ENV_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub(super) type StderrTail = Arc<StdMutex<VecDeque<String>>>;
@@ -198,87 +198,17 @@ async fn run_env_command(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, McpError> {
-    if cancel.is_cancelled() {
-        return Err(McpError::Cancelled);
-    }
-
-    let Some((program, args)) = command.split_first() else {
-        return Err(McpError::EnvCommand {
+    run_secret_command(
+        command,
+        timeout,
+        &format!("env_commands.{key}"),
+        cancel,
+        |reason| McpError::EnvCommand {
             key: key.to_owned(),
-            reason: "command must not be empty".to_owned(),
-        });
-    };
-    if program.trim().is_empty() {
-        return Err(McpError::EnvCommand {
-            key: key.to_owned(),
-            reason: "command executable must not be empty".to_owned(),
-        });
-    }
-
-    let mut process = Command::new(program);
-    process
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-
-    let mut child = ProcessGroupChild::spawn(&mut process).map_err(|err| McpError::EnvCommand {
-        key: key.to_owned(),
-        reason: format!("failed to spawn `{program}`: {err}"),
-    })?;
-
-    let output = match child
-        .wait_with_bounded_output(
-            None,
-            Some(timeout),
-            Some(cancel),
-            MAX_ENV_COMMAND_OUTPUT_BYTES + 1,
-        )
-        .await
-        .map_err(|err| McpError::EnvCommand {
-            key: key.to_owned(),
-            reason: format!("failed to wait for `{program}`: {err}"),
-        })? {
-        ProcessOutput::Completed(output) => output,
-        ProcessOutput::TimedOut => {
-            return Err(McpError::Timeout {
-                method: format!("env_commands.{key}"),
-                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-                stderr_tail: None,
-            });
-        }
-        ProcessOutput::Cancelled => return Err(McpError::Cancelled),
-    };
-
-    if !output.status.success() {
-        let status = output.status;
-        return Err(McpError::EnvCommand {
-            key: key.to_owned(),
-            reason: format!("`{program}` exited with {status}"),
-        });
-    }
-
-    if output.stdout.len() > MAX_ENV_COMMAND_OUTPUT_BYTES {
-        return Err(McpError::EnvCommand {
-            key: key.to_owned(),
-            reason: format!(
-                "`{program}` stdout exceeded {MAX_ENV_COMMAND_OUTPUT_BYTES} byte limit"
-            ),
-        });
-    }
-
-    let stdout = String::from_utf8(output.stdout).map_err(|_| McpError::EnvCommand {
-        key: key.to_owned(),
-        reason: format!("`{program}` produced non-UTF-8 output"),
-    })?;
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Err(McpError::EnvCommand {
-            key: key.to_owned(),
-            reason: format!("`{program}` produced empty output"),
-        });
-    }
-    Ok(trimmed.to_owned())
+            reason,
+        },
+    )
+    .await
 }
 
 pub(super) fn build_stdio_command(

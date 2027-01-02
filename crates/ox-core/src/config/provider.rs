@@ -131,7 +131,7 @@ impl ProviderConfig {
     }
 
     /// Validates proxy configuration invariants without reading external files.
-    pub fn validate_proxy_config(&self) -> Result<(), ConfigError> {
+    pub(crate) fn validate_proxy_config(&self) -> Result<(), ConfigError> {
         if self.no_proxy && (self.proxy_url.is_some() || self.proxy_url_file.is_some()) {
             return Err(ConfigError::ProxyConfig(
                 "no_proxy cannot be combined with proxy_url or proxy_url_file".to_owned(),
@@ -139,17 +139,7 @@ impl ProviderConfig {
         }
 
         if let Some(url) = &self.proxy_url {
-            let trimmed = url.trim();
-            if trimmed.is_empty() {
-                return Err(ConfigError::ProxyConfig(
-                    "proxy_url must be non-empty".to_owned(),
-                ));
-            }
-            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-                return Err(ConfigError::ProxyConfig(
-                    "proxy_url must start with http:// or https://".to_owned(),
-                ));
-            }
+            _ = parse_proxy_url(url, "proxy_url")?;
         }
 
         if let Some(path) = &self.proxy_url_file
@@ -164,13 +154,13 @@ impl ProviderConfig {
         Ok(())
     }
 
-    /// Resolves the configured proxy URL (`proxy_url` > `proxy_url_file`), validating that
-    /// `no_proxy` is not also enabled.
-    pub(crate) fn resolve_proxy_url(&self) -> Result<Option<String>, ConfigError> {
+    /// Resolves and validates the configured proxy URL (`proxy_url` > `proxy_url_file`), returning
+    /// the parsed URL for HTTP client construction.
+    pub(crate) fn resolve_proxy_url_parsed(&self) -> Result<Option<reqwest::Url>, ConfigError> {
         self.validate_proxy_config()?;
 
         if let Some(url) = &self.proxy_url {
-            return Ok(Some(url.trim().to_owned()));
+            return Ok(Some(parse_proxy_url(url, "proxy_url")?));
         }
 
         if let Some(path) = &self.proxy_url_file {
@@ -179,24 +169,40 @@ impl ProviderConfig {
                     path: path.clone(),
                     source,
                 })?;
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(ConfigError::ProxyConfig(format!(
-                    "proxy_url_file {} is empty",
-                    path.display()
-                )));
-            }
-            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-                return Err(ConfigError::ProxyConfig(format!(
-                    "proxy_url_file {} must contain an http:// or https:// URL",
-                    path.display()
-                )));
-            }
-            return Ok(Some(trimmed.to_owned()));
+            let path = path.display();
+            return Ok(Some(parse_proxy_url(
+                &raw,
+                &format!("proxy_url_file {path}"),
+            )?));
         }
 
         Ok(None)
     }
+
+    /// Resolves and validates the configured proxy URL (`proxy_url` > `proxy_url_file`) as a
+    /// normalized URL string.
+    pub fn resolve_proxy_url(&self) -> Result<Option<String>, ConfigError> {
+        self.resolve_proxy_url_parsed()
+            .map(|opt| opt.map(reqwest::Url::into))
+    }
+}
+
+fn parse_proxy_url(raw: &str, context: &str) -> Result<reqwest::Url, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::ProxyConfig(format!(
+            "{context} must be non-empty"
+        )));
+    }
+    let url = reqwest::Url::parse(trimmed).map_err(|_| {
+        ConfigError::ProxyConfig(format!("{context} must be a valid http:// or https:// URL"))
+    })?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(ConfigError::ProxyConfig(format!(
+            "{context} must be a valid http:// or https:// URL"
+        )));
+    }
+    Ok(url)
 }
 
 /// Resolved authentication credential returned by a provider configuration.
@@ -1057,7 +1063,7 @@ mod tests {
         };
         assert_eq!(
             both_set.resolve_proxy_url().unwrap().as_deref(),
-            Some("https://inline-proxy.example.invalid:8443")
+            Some("https://inline-proxy.example.invalid:8443/")
         );
 
         // proxy_url_file resolves and trims when proxy_url is unset.
@@ -1067,7 +1073,7 @@ mod tests {
         };
         assert_eq!(
             file_only.resolve_proxy_url().unwrap().as_deref(),
-            Some("http://file-proxy.example.invalid:8080")
+            Some("http://file-proxy.example.invalid:8080/")
         );
 
         // Missing proxy_url_file reports ProxyUrlFile.
@@ -1148,7 +1154,7 @@ mod tests {
                     proxy_url_file: Some(blank_file.path().to_path_buf()),
                     ..base.clone()
                 },
-                "is empty",
+                "must be non-empty",
             ),
             (
                 "unsupported proxy_url_file scheme",

@@ -485,13 +485,13 @@ pub(crate) fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Clie
             .read_timeout(timeout.min(DEFAULT_READ_TIMEOUT));
     }
 
-    let proxy_url = config.resolve_proxy_url()?;
+    let proxy_url = config.resolve_proxy_url_parsed()?;
     if config.no_proxy {
         builder = builder.no_proxy();
     } else if let Some(url) = proxy_url {
-        let proxy = reqwest::Proxy::all(&url).map_err(|_| {
+        let proxy = reqwest::Proxy::all(url).map_err(|_| {
             ClientError::Config(ConfigError::ProxyConfig(
-                "invalid proxy URL (expected an http:// or https:// URL)".to_owned(),
+                "malformed proxy URL (expected a valid http:// or https:// URL)".to_owned(),
             ))
         })?;
         // Disable system / environment proxies so an explicit provider proxy takes sole effect.

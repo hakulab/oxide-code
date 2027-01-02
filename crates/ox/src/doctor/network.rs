@@ -92,6 +92,18 @@ pub(super) fn check_tls_proxy_with_env(
                     "provider `{provider_name}` auth_command configured (not executed offline)"
                 ));
             }
+
+            match provider.resolve_proxy_url() {
+                Ok(Some(url)) => {
+                    let redacted = redact_proxy_url(&url);
+                    details.push(format!("provider `{provider_name}` proxy={redacted}"));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    has_fail = true;
+                    details.push(format!("provider `{provider_name}`: {err}"));
+                }
+            }
         }
     }
 
@@ -104,7 +116,7 @@ pub(super) fn check_tls_proxy_with_env(
     };
 
     let summary = if has_fail {
-        "TLS or credential file validation failed".to_owned()
+        "TLS, proxy, or credential file validation failed".to_owned()
     } else if has_warn {
         "TLS and proxy configuration has warnings".to_owned()
     } else if cert_count > 0 {
@@ -134,5 +146,119 @@ pub(super) fn redact_proxy_url(raw: &str) -> String {
     match authority.rfind('@') {
         Some(at_idx) => format!("{prefix}[REDACTED]@{}{suffix}", &authority[at_idx + 1..]),
         None => raw.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::formatdoc;
+    use ox_core::config::Config;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn check_tls_proxy_validates_and_redacts_provider_proxy_settings() {
+        let dir = TempDir::new().expect("tempdir");
+        let valid_proxy_file = dir.path().join("valid-proxy.url");
+        std::fs::write(
+            &valid_proxy_file,
+            "http://bob:file-secret@file-proxy.example.invalid:8080\n",
+        )
+        .expect("write valid proxy file");
+        let empty_proxy_file = dir.path().join("empty-proxy.url");
+        std::fs::write(&empty_proxy_file, "  \n ").expect("write empty proxy file");
+        let bad_proxy_file = dir.path().join("bad-proxy.url");
+        std::fs::write(
+            &bad_proxy_file,
+            "socks5://carol:bad-secret@socks.example.invalid:1080\n",
+        )
+        .expect("write bad proxy file");
+        let missing_proxy_file = dir.path().join("missing-proxy.url");
+
+        let make_loaded = |toml_body: String| -> LoadedConfig {
+            let cfg_path = dir.path().join("config.toml");
+            std::fs::write(&cfg_path, toml_body).expect("write config");
+            Config::load_from_file(&cfg_path).expect("load config")
+        };
+
+        let valid_file_str = valid_proxy_file.display();
+        let empty_file_str = empty_proxy_file.display();
+        let bad_file_str = bad_proxy_file.display();
+        let missing_file_str = missing_proxy_file.display();
+
+        let cases = [
+            (
+                "valid inline proxy_url redacts credentials",
+                make_loaded(formatdoc! {r#"
+                    [providers.corp]
+                    wire = "openai"
+                    proxy_url = "http://alice:inline-secret@proxy.example.invalid:8443"
+                "#}),
+                CheckStatus::Pass,
+                "provider `corp` proxy=http://[REDACTED]@proxy.example.invalid:8443/",
+                Some("inline-secret"),
+            ),
+            (
+                "valid proxy_url_file redacts credentials",
+                make_loaded(formatdoc! {r#"
+                    [providers.corp]
+                    wire = "openai"
+                    proxy_url_file = "{valid_file_str}"
+                "#}),
+                CheckStatus::Pass,
+                "provider `corp` proxy=http://[REDACTED]@file-proxy.example.invalid:8080/",
+                Some("file-secret"),
+            ),
+            (
+                "missing proxy_url_file fails",
+                make_loaded(formatdoc! {r#"
+                    [providers.corp]
+                    wire = "openai"
+                    proxy_url_file = "{missing_file_str}"
+                "#}),
+                CheckStatus::Fail,
+                "failed to read proxy URL file",
+                None,
+            ),
+            (
+                "empty proxy_url_file fails",
+                make_loaded(formatdoc! {r#"
+                    [providers.corp]
+                    wire = "openai"
+                    proxy_url_file = "{empty_file_str}"
+                "#}),
+                CheckStatus::Fail,
+                "must be non-empty",
+                None,
+            ),
+            (
+                "invalid scheme proxy_url_file fails without leaking credentials",
+                make_loaded(formatdoc! {r#"
+                    [providers.corp]
+                    wire = "openai"
+                    proxy_url_file = "{bad_file_str}"
+                "#}),
+                CheckStatus::Fail,
+                "must be a valid http:// or https:// URL",
+                Some("bad-secret"),
+            ),
+        ];
+
+        for (label, loaded, expected_status, expected_detail, forbidden) in cases {
+            let check = check_tls_proxy_with_env(Some(&loaded), |_| None);
+            assert_eq!(check.status, expected_status, "case `{label}` status");
+            let joined = check.details.join("\n");
+            assert!(
+                joined.contains(expected_detail),
+                "case `{label}` missing `{expected_detail}` in:\n{joined}"
+            );
+            if let Some(secret) = forbidden {
+                assert!(
+                    !joined.contains(secret),
+                    "case `{label}` leaked `{secret}` in:\n{joined}"
+                );
+            }
+        }
     }
 }

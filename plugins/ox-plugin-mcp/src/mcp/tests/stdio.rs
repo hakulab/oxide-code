@@ -98,12 +98,12 @@ async fn resolve_stdio_env_reports_env_command_failures_without_leaking_output()
     const CANARY: &str = "canary-secret-env-output-9876";
 
     let base = test_stdio_config(CommandSpec::Single("echo".to_owned()));
-    let cases: [(&str, Vec<String>, Duration); 5] = [
-        ("empty argv", Vec::new(), Duration::from_secs(5)),
+    let cases: [(&str, Vec<String>, &str); 6] = [
+        ("empty argv", Vec::new(), "command must not be empty"),
         (
             "blank executable",
             vec!["  ".into()],
-            Duration::from_secs(5),
+            "command executable must not be empty",
         ),
         (
             "non-zero exit with stdout and stderr",
@@ -112,32 +112,50 @@ async fn resolve_stdio_env_reports_env_command_failures_without_leaking_output()
                 "-c".into(),
                 format!("printf '{CANARY}'; printf '{CANARY}' >&2; exit 1"),
             ],
-            Duration::from_secs(5),
+            "exited with",
         ),
         (
             "blank stdout",
             vec!["printf".into(), "  \t\n ".into()],
-            Duration::from_secs(5),
+            "produced empty output",
         ),
         (
             "invalid utf-8 stdout",
             vec!["printf".into(), r"\377\376".into()],
-            Duration::from_secs(5),
+            "produced non-UTF-8 output",
+        ),
+        (
+            "oversized stdout",
+            vec![
+                "sh".into(),
+                "-c".into(),
+                format!(
+                    "head -c {} /dev/zero | tr '\\0' 'a'",
+                    MAX_SECRET_COMMAND_OUTPUT_BYTES + 1
+                ),
+            ],
+            "byte limit",
         ),
     ];
 
-    for (label, cmd, timeout) in cases {
+    for (label, cmd, expected_reason) in cases {
         let cfg = StdioServerConfig {
             env_commands: BTreeMap::from([("SECRET_VAR".to_owned(), cmd)]),
             ..base.clone()
         };
-        let err = resolve_stdio_env(&cfg, timeout, &CancellationToken::new())
+        let err = resolve_stdio_env(&cfg, Duration::from_secs(5), &CancellationToken::new())
             .await
             .expect_err(label);
         let rendered = format!("{err} / {err:?}");
         assert!(
-            matches!(err, McpError::EnvCommand { ref key, .. } if key == "SECRET_VAR"),
-            "case `{label}` got unexpected {err:?}"
+            matches!(
+                err,
+                McpError::EnvCommand {
+                    ref key,
+                    ref reason,
+                } if key == "SECRET_VAR" && reason.contains(expected_reason)
+            ),
+            "case `{label}` expected reason `{expected_reason}`, got {err:?}"
         );
         assert!(
             !rendered.contains(CANARY),
@@ -147,7 +165,7 @@ async fn resolve_stdio_env_reports_env_command_failures_without_leaking_output()
 
     let timeout_cfg = StdioServerConfig {
         env_commands: BTreeMap::from([("SLOW_VAR".to_owned(), vec!["sleep".into(), "5".into()])]),
-        ..base
+        ..base.clone()
     };
     let timeout_err = resolve_stdio_env(
         &timeout_cfg,
@@ -159,6 +177,27 @@ async fn resolve_stdio_env_reports_env_command_failures_without_leaking_output()
     assert!(
         matches!(timeout_err, McpError::Timeout { ref method, .. } if method == "env_commands.SLOW_VAR"),
         "unexpected timeout error: {timeout_err:?}"
+    );
+
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        cancel_trigger.cancel();
+    });
+    let cancel_cfg = StdioServerConfig {
+        env_commands: BTreeMap::from([(
+            "CANCELLED_VAR".to_owned(),
+            vec!["sleep".into(), "5".into()],
+        )]),
+        ..base
+    };
+    let cancel_err = resolve_stdio_env(&cancel_cfg, Duration::from_secs(5), &cancel)
+        .await
+        .expect_err("cancelled env_command should fail");
+    assert!(
+        matches!(cancel_err, McpError::Cancelled),
+        "unexpected cancel error: {cancel_err:?}"
     );
 }
 

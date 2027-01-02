@@ -1398,6 +1398,58 @@ fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin
     );
 }
 
+#[test]
+fn load_from_dir_validates_layered_provider_proxy_config() {
+    let dir = tempfile::tempdir().unwrap();
+    write_test_file(
+        dir.path(),
+        "config.toml",
+        indoc! {r#"
+            [providers.corp]
+            wire = "openai"
+            no_proxy = true
+        "#},
+    );
+    write_test_file(
+        dir.path(),
+        "config.d/10-proxy.toml",
+        indoc! {r#"
+            [providers.corp]
+            wire = "openai"
+            proxy_url = "http://proxy.example.invalid:8080"
+        "#},
+    );
+
+    // Named map layers replace whole provider entries, so overriding no_proxy with proxy_url works.
+    let loaded = Config::load_from_dir(dir.path()).expect("provider replacement should succeed");
+    assert!(!loaded.config.providers["corp"].no_proxy);
+    assert_eq!(
+        loaded.config.providers["corp"].proxy_url.as_deref(),
+        Some("http://proxy.example.invalid:8080")
+    );
+
+    // A conflicting provider drop-in fails Config::validate in Config::load_from_dir.
+    write_test_file(
+        dir.path(),
+        "providers/corp.toml",
+        indoc! {r#"
+            wire = "openai"
+            no_proxy = true
+            proxy_url = "http://proxy.example.invalid:8080"
+        "#},
+    );
+    let err = Config::load_from_dir(dir.path())
+        .expect_err("conflicting no_proxy + proxy_url in provider drop-in must fail");
+    assert!(
+        matches!(
+            err,
+            ConfigError::ProxyConfig(ref msg)
+                if msg.contains("provider `corp`") && msg.contains("no_proxy")
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
 fn write_test_file(root: &Path, rel: &str, content: &str) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

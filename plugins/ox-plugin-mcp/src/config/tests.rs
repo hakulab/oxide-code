@@ -543,7 +543,7 @@ fn validate_rejects_invalid_http_configs() {
 }
 
 #[test]
-fn debug_redacts_inline_secrets_and_auth_command_args() {
+fn debug_redacts_inline_secrets_and_command_args() {
     let stdio = StdioServerConfig {
         command: CommandSpec::Single("mcp-server".to_owned()),
         args: Vec::new(),

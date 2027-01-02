@@ -128,19 +128,19 @@ headers = { Authorization = "Bearer token" }
 
 ### Stdio Server Fields
 
-| Field                | Type                    | Default   | Description                                                                                                                                                       |
-| -------------------- | ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`            | `string` or `string[]`  | Required  | Executable string or full argv array (must include a non-empty executable)                                                                                        |
-| `args`               | `string[]`              | `[]`      | Additional arguments appended after `command`                                                                                                                     |
-| `env`                | `map<string, string>`   | `{}`      | Extra environment variables passed to the server process (overrides `env_files`, `env_commands`, and inherited environment)                                       |
-| `env_files`          | `map<string, string>`   | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                                            |
-| `env_commands`       | `map<string, string[]>` | `{}`      | Map of environment variable names to argv commands executed directly (without a shell) whose trimmed UTF-8 stdout provides values (arguments redacted in debug)   |
-| `clear_proxy`        | `boolean`               | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env`, `env_files`, `env_commands` |
-| `timeout_ms`         | `integer`               | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `120000`)                                                                      |
-| `startup_timeout_ms` | `integer`               | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`)             |
-| `max_list_pages`     | `integer`               | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                              |
-| `defer_tools`        | `boolean`               | Inherited | Optional per-server override for top-level `defer_tools`                                                                                                          |
-| `subagent_only`      | `boolean`               | `false`   | Exclude tools from the root agent and its `mcp_tools` prompt section, exposing them only to spawned subagents                                                     |
+| Field                | Type                    | Default   | Description                                                                                                                                                           |
+| -------------------- | ----------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`            | `string` or `string[]`  | Required  | Executable string or full argv array (must include a non-empty executable)                                                                                            |
+| `args`               | `string[]`              | `[]`      | Additional arguments appended after `command`                                                                                                                         |
+| `env`                | `map<string, string>`   | `{}`      | Extra environment variables passed to the server process (overrides `env_files`, `env_commands`, and inherited environment)                                           |
+| `env_files`          | `map<string, string>`   | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                                                |
+| `env_commands`       | `map<string, string[]>` | `{}`      | Map of environment variable names to argv commands executed directly (without a shell) whose trimmed UTF-8 stdout provides values                                     |
+| `clear_proxy`        | `boolean`               | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env`, `env_files`, and `env_commands` |
+| `timeout_ms`         | `integer`               | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `120000`)                                                                          |
+| `startup_timeout_ms` | `integer`               | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`)                 |
+| `max_list_pages`     | `integer`               | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                                  |
+| `defer_tools`        | `boolean`               | Inherited | Optional per-server override for top-level `defer_tools`                                                                                                              |
+| `subagent_only`      | `boolean`               | `false`   | Exclude tools from the root agent and its `mcp_tools` prompt section, exposing them only to spawned subagents                                                         |
 
 ### Streamable HTTP Server Fields
 
