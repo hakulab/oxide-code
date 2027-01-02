@@ -280,10 +280,10 @@ async fn models_cli_uses_xdg_user_catalog_under_config_override() {
     let xdg_user_out =
         common::run_blocking_output(xdg_user_info, "run ox --config models info xdg-user-model")
             .await;
+    let xdg_stderr = String::from_utf8_lossy(&xdg_user_out.stderr);
     assert!(
         xdg_user_out.status.success(),
-        "expected XDG user catalog model under --config: {}",
-        String::from_utf8_lossy(&xdg_user_out.stderr)
+        "expected XDG user catalog model under --config: {xdg_stderr}"
     );
     let xdg_stdout = String::from_utf8(xdg_user_out.stdout).expect("utf8 stdout");
     assert!(xdg_stdout.contains("Name: XDG User Model"), "{xdg_stdout}");
@@ -299,9 +299,14 @@ async fn models_cli_uses_xdg_user_catalog_under_config_override() {
         "run ox --config models info custom-sibling-model",
     )
     .await;
+    let sibling_stderr = String::from_utf8_lossy(&sibling_out.stderr);
     assert!(
         !sibling_out.status.success(),
         "sibling models.toml next to --config should not override $XDG_CONFIG_HOME/ox/models.toml"
+    );
+    assert!(
+        sibling_stderr.contains("not found in catalog"),
+        "expected missing-model error for sibling catalog entry, got: {sibling_stderr}"
     );
 }
 

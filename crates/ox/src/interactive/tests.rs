@@ -945,6 +945,7 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
             "},
         ),
     ] {
+        let dir = TempDir::new().expect("temp dir");
         let cfg_file = NamedTempFile::new().expect("create temp config");
         tokio::fs::write(cfg_file.path(), format!("{base}\n{section}"))
             .await
@@ -956,10 +957,8 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
                         config: Some(cfg_file.path().to_path_buf()),
                         ..ProviderArgs::default()
                     },
-                    cwd: None,
-                    max_turns: None,
-                    trust: false,
-                    mode: None,
+                    cwd: Some(dir.path().to_path_buf()),
+                    ..WorkspaceArgs::default()
                 },
                 session: ephemeral_session_args(),
                 ..ChatArgs::default()

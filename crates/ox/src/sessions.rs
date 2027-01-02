@@ -277,6 +277,26 @@ pub(crate) fn run_sessions_list(
     Ok(())
 }
 
+fn session_tree_prefix(
+    depth: usize,
+    ancestor_continuations: &[bool],
+    is_last_sibling: bool,
+) -> String {
+    if depth == 0 {
+        return String::new();
+    }
+    let mut prefix = String::with_capacity(depth * 4);
+    for &continues in ancestor_continuations {
+        prefix.push_str(if continues { "│  " } else { "   " });
+    }
+    prefix.push_str(if is_last_sibling {
+        "└─ "
+    } else {
+        "├─ "
+    });
+    prefix
+}
+
 /// Lists live running `ox` sessions discovered via the local peer registry.
 pub(crate) async fn run_sessions_live(json: bool, stdout: impl Write) -> Result<()> {
     let registry = PeerRegistry::default_registry()
@@ -347,26 +367,6 @@ async fn run_sessions_live_in(
         writeln!(stdout)?;
     }
     Ok(())
-}
-
-fn session_tree_prefix(
-    depth: usize,
-    ancestor_continuations: &[bool],
-    is_last_sibling: bool,
-) -> String {
-    if depth == 0 {
-        return String::new();
-    }
-    let mut prefix = String::with_capacity(depth * 4);
-    for &continues in ancestor_continuations {
-        prefix.push_str(if continues { "│  " } else { "   " });
-    }
-    prefix.push_str(if is_last_sibling {
-        "└─ "
-    } else {
-        "├─ "
-    });
-    prefix
 }
 
 /// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
@@ -1178,6 +1178,108 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn run_sessions_live_formats_empty_table_and_json_output() {
+        let dir = TempDir::new().expect("tempdir");
+        let registry = PeerRegistry::new(dir.path().join("peers"));
+
+        let mut empty_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut empty_out)
+            .await
+            .expect("empty live sessions");
+        assert_eq!(
+            String::from_utf8(empty_out).expect("utf8"),
+            "No live sessions found.\n"
+        );
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx, _rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, tx);
+        let handle = PeerSessionHandle::start(
+            registry.clone(),
+            mailbox,
+            ROOT_PEER_ID,
+            "live-1",
+            dir.path().to_path_buf(),
+            Some("Demo".to_owned()),
+        )
+        .expect("start live peer handle");
+
+        let mut table_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut table_out)
+            .await
+            .expect("table live sessions");
+        let table = String::from_utf8(table_out).expect("utf8");
+        assert!(table.contains("PEER"));
+        assert!(table.contains("session:live-1"));
+        assert!(table.contains("(Demo)"));
+
+        let mut json_out = Vec::new();
+        run_sessions_live_in(&registry, true, &mut json_out)
+            .await
+            .expect("json live sessions");
+        let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON array");
+        assert_eq!(parsed.as_array().map(Vec::len), Some(1));
+        assert_eq!(parsed[0]["session_id"], "live-1");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn run_sessions_live_aligns_non_ascii_repo_column_by_char_width() {
+        let dir = TempDir::new().expect("tempdir");
+        let registry = PeerRegistry::new(dir.path().join("peers"));
+        let repo_dir = dir.path().join("café");
+        std::fs::create_dir_all(&repo_dir).expect("create non-ascii repo dir");
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx, _rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, tx);
+        let handle = PeerSessionHandle::start(
+            registry.clone(),
+            mailbox,
+            ROOT_PEER_ID,
+            "live-utf8",
+            repo_dir.clone(),
+            None,
+        )
+        .expect("start live peer handle");
+
+        let mut table_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut table_out)
+            .await
+            .expect("table live sessions");
+
+        let table = String::from_utf8(table_out).expect("utf8");
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 2);
+
+        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns
+        // at the same character column.
+        let header_cwd_col = lines[0]
+            .split_once("CWD")
+            .expect("header has CWD")
+            .0
+            .chars()
+            .count();
+        let row_cwd_col = lines[1]
+            .split_once(&repo_dir.display().to_string())
+            .expect("row has cwd")
+            .0
+            .chars()
+            .count();
+        assert_eq!(
+            header_cwd_col, row_cwd_col,
+            "non-ASCII repo name must align CWD column with header:\n{table}"
+        );
+        assert!(
+            lines[0].contains("REPO  CWD"),
+            "4-char repo name should not inflate REPO column width:\n{table}"
+        );
+
+        handle.shutdown().await;
+    }
+
     #[test]
     fn run_sessions_archive_unarchive_and_list_filters() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
@@ -1567,108 +1669,6 @@ mod tests {
         let err = run_sessions_delete(&store, "session-1", &mut stdout)
             .expect_err("deleting missing session must fail");
         assert!(err.to_string().contains("session not found: session-1"));
-    }
-
-    #[tokio::test]
-    async fn run_sessions_live_formats_empty_table_and_json_output() {
-        let dir = TempDir::new().expect("tempdir");
-        let registry = PeerRegistry::new(dir.path().join("peers"));
-
-        let mut empty_out = Vec::new();
-        run_sessions_live_in(&registry, false, &mut empty_out)
-            .await
-            .expect("empty live sessions");
-        assert_eq!(
-            String::from_utf8(empty_out).expect("utf8"),
-            "No live sessions found.\n"
-        );
-
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (tx, _rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, tx);
-        let handle = PeerSessionHandle::start(
-            registry.clone(),
-            mailbox,
-            ROOT_PEER_ID,
-            "live-1",
-            dir.path().to_path_buf(),
-            Some("Demo".to_owned()),
-        )
-        .expect("start live peer handle");
-
-        let mut table_out = Vec::new();
-        run_sessions_live_in(&registry, false, &mut table_out)
-            .await
-            .expect("table live sessions");
-        let table = String::from_utf8(table_out).expect("utf8");
-        assert!(table.contains("PEER"));
-        assert!(table.contains("session:live-1"));
-        assert!(table.contains("(Demo)"));
-
-        let mut json_out = Vec::new();
-        run_sessions_live_in(&registry, true, &mut json_out)
-            .await
-            .expect("json live sessions");
-        let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON array");
-        assert_eq!(parsed.as_array().map(Vec::len), Some(1));
-        assert_eq!(parsed[0]["session_id"], "live-1");
-
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn run_sessions_live_aligns_non_ascii_repo_column_by_char_width() {
-        let dir = TempDir::new().expect("tempdir");
-        let registry = PeerRegistry::new(dir.path().join("peers"));
-        let repo_dir = dir.path().join("café");
-        std::fs::create_dir_all(&repo_dir).expect("create non-ascii repo dir");
-
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (tx, _rx) = steering_channel();
-        _ = mailbox.register(ROOT_PEER_ID, tx);
-        let handle = PeerSessionHandle::start(
-            registry.clone(),
-            mailbox,
-            ROOT_PEER_ID,
-            "live-utf8",
-            repo_dir.clone(),
-            None,
-        )
-        .expect("start live peer handle");
-
-        let mut table_out = Vec::new();
-        run_sessions_live_in(&registry, false, &mut table_out)
-            .await
-            .expect("table live sessions");
-
-        let table = String::from_utf8(table_out).expect("utf8");
-        let lines: Vec<&str> = table.lines().collect();
-        assert_eq!(lines.len(), 2);
-
-        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns
-        // at the same character column.
-        let header_cwd_col = lines[0]
-            .split_once("CWD")
-            .expect("header has CWD")
-            .0
-            .chars()
-            .count();
-        let row_cwd_col = lines[1]
-            .split_once(&repo_dir.display().to_string())
-            .expect("row has cwd")
-            .0
-            .chars()
-            .count();
-        assert_eq!(
-            header_cwd_col, row_cwd_col,
-            "non-ASCII repo name must align CWD column with header:\n{table}"
-        );
-        assert!(
-            lines[0].contains("REPO  CWD"),
-            "4-char repo name should not inflate REPO column width:\n{table}"
-        );
-
-        handle.shutdown().await;
     }
 
     #[test]

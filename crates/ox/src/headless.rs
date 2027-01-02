@@ -1696,4 +1696,19 @@ mod tests {
             String::from_utf8(stderr).expect("utf8 stderr"),
         )
     }
+
+    #[tokio::test]
+    async fn render_agent_stream_cancels_and_returns_interrupted_on_shutdown() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let cancel = super::CancellationToken::new();
+        let stream = Box::pin(stream::pending());
+
+        let err = render_agent_stream(stream, &mut stdout, &mut stderr, &cancel, async {})
+            .await
+            .expect_err("resolving shutdown future must interrupt stream");
+
+        assert!(cancel.is_cancelled());
+        assert!(err.to_string().contains("interrupted"), "{err:#}");
+    }
 }

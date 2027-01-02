@@ -225,12 +225,9 @@ async fn stop_daemon_with_timeout(
     timeout: Duration,
     stdout: &mut impl Write,
 ) -> Result<()> {
+    let socket_display = socket_path.display();
     let Some(mut client) = try_connect_daemon(socket_path).await? else {
-        writeln!(
-            stdout,
-            "ox daemon is not running ({})",
-            socket_path.display()
-        )?;
+        writeln!(stdout, "ox daemon is not running ({socket_display})")?;
         return Ok(());
     };
 
@@ -243,20 +240,15 @@ async fn stop_daemon_with_timeout(
         .filter(|&pid| pid != std::process::id());
 
     let Ok(shutdown_res) = tokio::time::timeout_at(deadline, client.shutdown(force)).await else {
-        bail!(
-            "timed out waiting for ox daemon at {} to stop (retry with --force)",
-            socket_path.display()
-        );
+        bail!("timed out waiting for ox daemon at {socket_display} to stop (retry with --force)");
     };
     shutdown_res?;
     drop(client);
 
     if !wait_for_daemon_stop(socket_path, daemon_pid, deadline).await {
-        let socket_display = socket_path.display();
         bail!("timed out waiting for ox daemon at {socket_display} to stop (retry with --force)");
     }
 
-    let socket_display = socket_path.display();
     writeln!(stdout, "ox daemon stopped ({socket_display})")?;
     Ok(())
 }
@@ -543,7 +535,8 @@ async fn resolve_attach_session_id(
                 let state = &s.state;
                 lines.push(format!("  - {session_id} [{state}] {cwd} ({title})"));
             }
-            bail!("{}", lines.join("\n"));
+            let message = lines.join("\n");
+            bail!("{message}");
         }
     }
 }

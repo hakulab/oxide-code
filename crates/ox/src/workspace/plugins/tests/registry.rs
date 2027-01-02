@@ -136,8 +136,7 @@ async fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
 }
 
 #[tokio::test]
-async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_before_profile_filter()
-{
+async fn build_tool_registry_layers_overrides_mcp_and_ask_user_before_profile_filter() {
     let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
     let hooks = HookRunner::default();
 

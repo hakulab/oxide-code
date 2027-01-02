@@ -544,37 +544,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("list.sock");
-        let server_task = spawn_mock_mcp_server(&sock, 2);
-
-        let mut list_out = Vec::new();
-        run_mcp_list(&sock, false, &mut list_out)
-            .await
-            .expect("list");
-        assert_eq!(
-            String::from_utf8(list_out).expect("utf8"),
-            indoc! {"
-                demo__echo\tEcho input
-            "}
-        );
-
-        let mut list_json_out = Vec::new();
-        run_mcp_list(&sock, true, &mut list_json_out)
-            .await
-            .expect("list --json");
-        let parsed_tools: Value =
-            serde_json::from_slice(&list_json_out).expect("valid pretty JSON array");
-        assert_eq!(
-            parsed_tools,
-            json!([{"name": "demo__echo", "description": "Echo input", "input_schema": {}}])
-        );
-
-        server_task.await.expect("server");
-    }
-
-    #[tokio::test]
     async fn run_mcp_call_handles_newlines_empty_and_errors_over_unix_socket() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("call.sock");
@@ -664,6 +633,37 @@ mod tests {
                 "invalid case `{label}`: {err:#}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("list.sock");
+        let server_task = spawn_mock_mcp_server(&sock, 2);
+
+        let mut list_out = Vec::new();
+        run_mcp_list(&sock, false, &mut list_out)
+            .await
+            .expect("list");
+        assert_eq!(
+            String::from_utf8(list_out).expect("utf8"),
+            indoc! {"
+                demo__echo\tEcho input
+            "}
+        );
+
+        let mut list_json_out = Vec::new();
+        run_mcp_list(&sock, true, &mut list_json_out)
+            .await
+            .expect("list --json");
+        let parsed_tools: Value =
+            serde_json::from_slice(&list_json_out).expect("valid pretty JSON array");
+        assert_eq!(
+            parsed_tools,
+            json!([{"name": "demo__echo", "description": "Echo input", "input_schema": {}}])
+        );
+
+        server_task.await.expect("server");
     }
 
     #[tokio::test]

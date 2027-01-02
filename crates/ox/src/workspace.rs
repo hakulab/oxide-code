@@ -347,6 +347,8 @@ pub(crate) struct ResolveWorkspaceOptions {
     pub(crate) clear_reasoning_effort: bool,
     pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
     pub(crate) force_untrusted: bool,
+    #[cfg(test)]
+    pub(crate) disable_cache_catalog: bool,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -405,6 +407,10 @@ impl WorkspaceRuntime {
         }
         lookup.default_config_path = default_config_path;
         lookup.bundled_package_dirs = options.bundled_package_dirs;
+        #[cfg(test)]
+        {
+            lookup.disable_cache_catalog = options.disable_cache_catalog;
+        }
         let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.resolve_plugins(&workdir, trust)?;
         let wire = build_wire_with_auth(

@@ -270,19 +270,12 @@ impl ResolvedRuntime {
 }
 
 #[derive(Default)]
-pub(crate) enum CacheCatalogOverride {
-    #[default]
-    Default,
-    #[cfg(test)]
-    Disabled,
-}
-
-#[derive(Default)]
 pub(crate) struct ProviderLookup<'a> {
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) default_config_path: Option<PathBuf>,
     pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
-    pub(crate) cache_catalog_path: CacheCatalogOverride,
+    #[cfg(test)]
+    pub(crate) disable_cache_catalog: bool,
     pub(crate) project_root: Option<&'a Path>,
     pub(crate) model_arg: Option<&'a str>,
     pub(crate) profile_arg: Option<&'a str>,
@@ -328,16 +321,18 @@ pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
     let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
-    let cache_path = match std::mem::take(&mut lookup.cache_catalog_path) {
-        CacheCatalogOverride::Default => cache_catalog_path(),
-        #[cfg(test)]
-        CacheCatalogOverride::Disabled => None,
+    let sources = catalog_sources(user_catalog_path.as_deref(), lookup.project_root);
+    #[cfg(test)]
+    let sources = if lookup.disable_cache_catalog {
+        CatalogSources {
+            cache_path: None,
+            ..sources
+        }
+    } else {
+        sources
     };
-    let (catalog, sources) = load_model_catalog_with_cache(
-        cache_path,
-        user_catalog_path.as_deref(),
-        lookup.project_root,
-    )?;
+    let catalog = ModelCatalog::load_layers(&sources)
+        .map_err(|err| anyhow!(format_catalog_error(&err, &sources)))?;
     let bundled_dirs = lookup
         .bundled_package_dirs
         .take()
@@ -441,6 +436,92 @@ pub(crate) async fn load_workspace_config(
     Ok((loaded, path))
 }
 
+fn resolve_runtime_from_config(
+    loaded: LoadedConfig,
+    path: &Path,
+    lookup: ProviderLookup<'_>,
+    catalog: ModelCatalog,
+    catalog_sources: &CatalogSources,
+) -> Result<ResolvedRuntime> {
+    let preamble = prepare_runtime_preamble(loaded, Some(path), &lookup)?;
+    let path_display = path.display();
+
+    catalog
+        .validate_model_configs(&preamble.cfg.models)
+        .map_err(|err| anyhow!(format_catalog_error(&err, catalog_sources)))
+        .with_context(|| format!("failed to validate model overrides from {path_display}"))?;
+
+    let raw_model_key = select_model_key(
+        preamble.cfg.default_model.as_deref(),
+        path,
+        lookup.model_arg,
+        preamble
+            .active_profile
+            .as_ref()
+            .and_then(|active| active.profile.model.as_deref()),
+    )?;
+    let model_key = preamble.resolve_model_role(raw_model_key)?;
+    let Some(model_cfg) = preamble.cfg.models.get(model_key) else {
+        if preamble.cfg.models.is_empty() {
+            bail!("model `{model_key}` not found in {path_display} (no models configured)");
+        }
+        let available = preamble
+            .cfg
+            .models
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("model `{model_key}` not found in {path_display} (available models: {available})");
+    };
+    let active_provider = model_cfg.provider.clone();
+    let mut provider_cfg = preamble
+        .cfg
+        .providers
+        .get(&active_provider)
+        .with_context(|| format!("provider `{active_provider}` not found in {path_display}"))?
+        .clone();
+    apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
+
+    let metadata = catalog.resolve_metadata_for_config(model_cfg, preamble.requested_effort);
+    let wire_model = model_cfg.model.clone();
+    let server_tools = merge_server_tools(&provider_cfg.server_tools, &model_cfg.server_tools);
+    let extra_body = merge_extra_body(&provider_cfg.extra_body, &model_cfg.extra_body);
+    let config_key = Some(model_key.to_owned());
+
+    Ok(ResolvedRuntime {
+        model: ModelRuntime {
+            config_key,
+            provider: provider_cfg,
+            wire_model,
+            display_name: metadata.display_name,
+            pricing: metadata.pricing,
+            context_window: metadata.context_window,
+            max_output_tokens: metadata.max_output_tokens,
+            reasoning_effort: metadata.reasoning_effort,
+            server_tools,
+            extra_body,
+            catalog_model: metadata.catalog_model,
+        },
+        active_profile: preamble.active_profile,
+        extensions: preamble.extensions,
+        tui: preamble.tui,
+        acp: preamble.cfg.acp,
+        subagent: SubagentRuntimeConfig {
+            providers: preamble.cfg.providers,
+            models: preamble.cfg.models,
+            model_roles: preamble.cfg.model_roles,
+            default_model_key: preamble.cfg.default_model,
+            cli_reasoning_effort: lookup.reasoning_effort_arg,
+            base_profiles: preamble.base_profiles,
+            profiles: preamble.profiles,
+            active_provider: Some(active_provider),
+            catalog,
+        },
+        auth_registry: AuthPluginRegistry::new(),
+    })
+}
+
 struct PreparedRuntimePreamble {
     tui: RawTuiConfig,
     extensions: WorkspaceExtensions,
@@ -493,97 +574,6 @@ fn prepare_runtime_preamble(
         profiles,
         active_profile,
         requested_effort,
-    })
-}
-
-fn resolve_runtime_from_config(
-    loaded: LoadedConfig,
-    path: &Path,
-    lookup: ProviderLookup<'_>,
-    catalog: ModelCatalog,
-    catalog_sources: &CatalogSources,
-) -> Result<ResolvedRuntime> {
-    let preamble = prepare_runtime_preamble(loaded, Some(path), &lookup)?;
-
-    catalog
-        .validate_model_configs(&preamble.cfg.models)
-        .map_err(|err| anyhow!(format_catalog_error(&err, catalog_sources)))
-        .with_context(|| format!("failed to validate model overrides from {}", path.display()))?;
-
-    let raw_model_key = select_model_key(
-        preamble.cfg.default_model.as_deref(),
-        path,
-        lookup.model_arg,
-        preamble
-            .active_profile
-            .as_ref()
-            .and_then(|active| active.profile.model.as_deref()),
-    )?;
-    let model_key = preamble.resolve_model_role(raw_model_key)?;
-    let Some(model_cfg) = preamble.cfg.models.get(model_key) else {
-        if preamble.cfg.models.is_empty() {
-            bail!(
-                "model `{model_key}` not found in {} (no models configured)",
-                path.display()
-            );
-        }
-        let available: Vec<&str> = preamble.cfg.models.keys().map(String::as_str).collect();
-        bail!(
-            "model `{model_key}` not found in {} (available models: {})",
-            path.display(),
-            available.join(", ")
-        );
-    };
-    let active_provider = model_cfg.provider.clone();
-    let mut provider_cfg = preamble
-        .cfg
-        .providers
-        .get(&active_provider)
-        .with_context(|| {
-            format!(
-                "provider `{active_provider}` not found in {}",
-                path.display()
-            )
-        })?
-        .clone();
-    apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
-
-    let metadata = catalog.resolve_metadata_for_config(model_cfg, preamble.requested_effort);
-    let wire_model = model_cfg.model.clone();
-    let server_tools = merge_server_tools(&provider_cfg.server_tools, &model_cfg.server_tools);
-    let extra_body = merge_extra_body(&provider_cfg.extra_body, &model_cfg.extra_body);
-    let config_key = Some(model_key.to_owned());
-
-    Ok(ResolvedRuntime {
-        model: ModelRuntime {
-            config_key,
-            provider: provider_cfg,
-            wire_model,
-            display_name: metadata.display_name,
-            pricing: metadata.pricing,
-            context_window: metadata.context_window,
-            max_output_tokens: metadata.max_output_tokens,
-            reasoning_effort: metadata.reasoning_effort,
-            server_tools,
-            extra_body,
-            catalog_model: metadata.catalog_model,
-        },
-        active_profile: preamble.active_profile,
-        extensions: preamble.extensions,
-        tui: preamble.tui,
-        acp: preamble.cfg.acp,
-        subagent: SubagentRuntimeConfig {
-            providers: preamble.cfg.providers,
-            models: preamble.cfg.models,
-            model_roles: preamble.cfg.model_roles,
-            default_model_key: preamble.cfg.default_model,
-            cli_reasoning_effort: lookup.reasoning_effort_arg,
-            base_profiles: preamble.base_profiles,
-            profiles: preamble.profiles,
-            active_provider: Some(active_provider),
-            catalog,
-        },
-        auth_registry: AuthPluginRegistry::new(),
     })
 }
 
@@ -788,19 +778,7 @@ pub(crate) fn load_model_catalog(
     user_catalog_path: Option<&Path>,
     project_root: Option<&Path>,
 ) -> Result<(ModelCatalog, CatalogSources)> {
-    load_model_catalog_with_cache(cache_catalog_path(), user_catalog_path, project_root)
-}
-
-fn load_model_catalog_with_cache(
-    cache_path: Option<PathBuf>,
-    user_catalog_path: Option<&Path>,
-    project_root: Option<&Path>,
-) -> Result<(ModelCatalog, CatalogSources)> {
-    let sources = CatalogSources {
-        cache_path,
-        user_path: user_catalog_path.map(Path::to_path_buf),
-        project_path: project_catalog_path(project_root),
-    };
+    let sources = catalog_sources(user_catalog_path, project_root);
     let catalog = ModelCatalog::load_layers(&sources)
         .map_err(|err| anyhow!(format_catalog_error(&err, &sources)))?;
     Ok((catalog, sources))
@@ -847,8 +825,8 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        CacheCatalogOverride, ProviderLookup, ResolvedRuntime, apply_provider_overrides,
-        format_catalog_error, resolve_provider, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, format_catalog_error,
+        resolve_provider, resolve_workdir,
     };
 
     #[test]
@@ -2008,9 +1986,7 @@ mod tests {
         if lookup.bundled_package_dirs.is_none() {
             lookup.bundled_package_dirs = Some(Vec::new());
         }
-        if matches!(lookup.cache_catalog_path, CacheCatalogOverride::Default) {
-            lookup.cache_catalog_path = CacheCatalogOverride::Disabled;
-        }
+        lookup.disable_cache_catalog = true;
         resolve_provider(lookup).await
     }
 
@@ -2223,7 +2199,7 @@ mod tests {
     fn isolated_lookup<'a>() -> ProviderLookup<'a> {
         ProviderLookup {
             bundled_package_dirs: Some(Vec::new()),
-            cache_catalog_path: CacheCatalogOverride::Disabled,
+            disable_cache_catalog: true,
             ..ProviderLookup::default()
         }
     }

@@ -190,9 +190,6 @@ impl ProviderArgs {
     pub(crate) fn to_lookup<'a>(&'a self, project_root: Option<&'a Path>) -> ProviderLookup<'a> {
         ProviderLookup {
             config_path: self.config.clone(),
-            default_config_path: None,
-            bundled_package_dirs: None,
-            cache_catalog_path: crate::runtime::CacheCatalogOverride::Default,
             project_root,
             model_arg: self.model.as_deref(),
             profile_arg: self.profile.as_deref(),
@@ -200,6 +197,7 @@ impl ProviderArgs {
             base_url: self.base_url.clone(),
             api_key: self.api_key.clone(),
             reasoning_effort_arg: self.reasoning_effort,
+            ..ProviderLookup::default()
         }
     }
 }

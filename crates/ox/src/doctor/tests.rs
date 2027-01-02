@@ -1795,7 +1795,7 @@ const SAMPLE_CA_PEM: &str = indoc! {"
 "};
 
 #[test]
-fn check_tls_proxy_with_env_reports_ca_certs_key_files_and_proxy_redaction() {
+fn check_tls_proxy_reports_ca_certs_key_files_and_proxy_redaction() {
     struct Case<'a> {
         label: &'a str,
         loaded: Option<LoadedConfig>,
