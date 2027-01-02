@@ -2,93 +2,58 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use async_trait::async_trait;
 use futures_util::Stream;
+use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
-    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, serialize_with_extra_body,
-    sse_event_stream_from_bytes,
+    ClientError, EventStream, HttpWire, ReasoningEffort, Request, ResponseEvent, SseParser,
+    StopReason, Usage, WireCodec, extract_base64_attachment, sse_event_stream_from_bytes,
+    wire_matches,
 };
-use crate::config::{ProviderConfig, ProviderWire};
+use crate::config::ProviderWire;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Anthropic Messages API.
-pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
+const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 
 /// Default `anthropic-version` header sent with every request.
-pub const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(crate) const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Default `max_tokens` sent when [`Request::max_output_tokens`] is `None`.
-pub const DEFAULT_MAX_TOKENS: u32 = 32_768;
+const DEFAULT_MAX_TOKENS: u32 = 32_768;
 
-/// Streaming client for the native Anthropic Messages API.
-#[derive(Debug, Clone)]
-pub struct AnthropicWire {
-    http: reqwest::Client,
-    config: ProviderConfig,
-    credentials: CredentialCache,
-}
+/// Codec for the native Anthropic Messages API.
+pub(crate) struct AnthropicCodec;
 
-impl AnthropicWire {
-    /// Creates a new [`AnthropicWire`] from a [`ProviderConfig`].
-    #[cfg(test)]
-    pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
-        Self::with_auth(None, config, None)
-    }
+impl WireCodec for AnthropicCodec {
+    const DEFAULT_BASE_URL: &'static str = DEFAULT_BASE_URL;
+    type WireRequest<'a> = AnthropicRequest<'a>;
+    type Parser = AnthropicSseParser;
 
-    /// Creates a new [`AnthropicWire`] with an optional provider name and [`AuthPluginRegistry`].
-    pub(super) fn with_auth(
-        provider_name: Option<String>,
-        config: ProviderConfig,
-        auth_registry: Option<AuthPluginRegistry>,
-    ) -> Result<Self, ClientError> {
-        let http = build_http_client(&config)
-            .map_err(|err| err.with_provider(provider_name.as_deref()))?;
-        Ok(Self {
-            http,
-            config,
-            credentials: CredentialCache::with_auth(provider_name, auth_registry),
-        })
-    }
-
-    fn endpoint(&self, dynamic_base_url: Option<&str>) -> String {
-        let base = self
-            .config
-            .base_url
-            .as_deref()
-            .or(dynamic_base_url)
-            .unwrap_or(DEFAULT_BASE_URL)
-            .trim_end_matches('/');
-        if base.ends_with("/v1") {
-            format!("{base}/messages")
+    fn endpoint(base_url: &str, _req: &Request) -> Result<String, ClientError> {
+        if base_url.ends_with("/v1") {
+            Ok(format!("{base_url}/messages"))
         } else {
-            format!("{base}/v1/messages")
+            Ok(format!("{base_url}/v1/messages"))
         }
     }
-}
 
-#[async_trait]
-impl Wire for AnthropicWire {
-    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        post_sse(
-            &self.http,
-            &self.config,
-            &self.credentials,
-            |auth| {
-                let url = self.endpoint(auth.base_url.as_deref());
-                let wire_req = AnthropicRequest::from_request(&req)?;
-                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
-                Ok((url, body))
-            },
-            AnthropicSseParser::default(),
-        )
-        .await
+    fn build_wire_request(
+        req: &Request,
+        _hints: ProviderWireHints,
+    ) -> Result<Self::WireRequest<'_>, ClientError> {
+        AnthropicRequest::from_request(req)
+    }
+
+    fn parser() -> Self::Parser {
+        AnthropicSseParser::default()
     }
 }
+
+/// Streaming client for the native Anthropic Messages API.
+pub(crate) type AnthropicWire = HttpWire<AnthropicCodec>;
 
 /// Parses a byte chunk stream of Anthropic Messages SSE frames into [`ResponseEvent`] items.
 pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
@@ -109,7 +74,7 @@ struct ActiveToolUse {
 }
 
 #[derive(Default)]
-struct AnthropicSseParser {
+pub(crate) struct AnthropicSseParser {
     input_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,
@@ -129,27 +94,27 @@ impl SseParser for AnthropicSseParser {
         event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
-        match event {
-            AnthropicSseEvent::MessageStart { message } => self.handle_message_start(message),
-            AnthropicSseEvent::ContentBlockStart { content_block } => {
+        match event.0 {
+            AnthropicSseEventInner::MessageStart { message } => self.handle_message_start(message),
+            AnthropicSseEventInner::ContentBlockStart { content_block } => {
                 self.handle_content_block_start(content_block, pending);
             }
-            AnthropicSseEvent::ContentBlockDelta { delta } => {
+            AnthropicSseEventInner::ContentBlockDelta { delta } => {
                 self.handle_content_block_delta(delta, pending);
             }
-            AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(pending),
-            AnthropicSseEvent::MessageDelta { delta, usage } => {
+            AnthropicSseEventInner::ContentBlockStop => self.handle_content_block_stop(pending),
+            AnthropicSseEventInner::MessageDelta { delta, usage } => {
                 self.handle_message_delta(delta, usage, pending);
             }
-            AnthropicSseEvent::MessageStop => {
+            AnthropicSseEventInner::MessageStop => {
                 self.saw_terminal = true;
                 self.handle_message_stop(pending);
             }
-            AnthropicSseEvent::Error { error } => {
+            AnthropicSseEventInner::Error { error } => {
                 self.saw_terminal = true;
                 Self::handle_error(&error, pending);
             }
-            AnthropicSseEvent::Ping | AnthropicSseEvent::Other => {}
+            AnthropicSseEventInner::Ping | AnthropicSseEventInner::Other => {}
         }
     }
 
@@ -229,11 +194,13 @@ impl AnthropicSseParser {
                     pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                         text,
                         signature: Some(sig),
+                        wire: Some(ProviderWire::Anthropic),
                     }));
                 } else if !text.is_empty() {
                     pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                         text,
                         signature: None,
+                        wire: Some(ProviderWire::Anthropic),
                     }));
                 }
             }
@@ -244,7 +211,10 @@ impl AnthropicSseParser {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    pending.push_back(Ok(ResponseEvent::RedactedReasoning(data.to_owned())));
+                    pending.push_back(Ok(ResponseEvent::RedactedReasoning {
+                        data: data.to_owned(),
+                        wire: Some(ProviderWire::Anthropic),
+                    }));
                 }
             }
 
@@ -292,6 +262,7 @@ impl AnthropicSseParser {
                     pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                         text: thinking,
                         signature: None,
+                        wire: Some(ProviderWire::Anthropic),
                     }));
                 }
             }
@@ -358,6 +329,7 @@ impl AnthropicSseParser {
                         name,
                         arguments,
                         thought_signature: None,
+                        wire: Some(ProviderWire::Anthropic),
                     }));
                 }
                 (Err(err), _) => pending.push_back(Err(err)),
@@ -421,6 +393,7 @@ impl AnthropicSseParser {
             pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some(signature),
+                wire: Some(ProviderWire::Anthropic),
             }));
         }
     }
@@ -477,7 +450,7 @@ impl AnthropicSseParser {
 }
 
 #[derive(Debug, Serialize)]
-struct AnthropicRequest<'a> {
+pub(crate) struct AnthropicRequest<'a> {
     model: &'a str,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -694,23 +667,35 @@ impl<'a> AnthropicContentBlock<'a> {
             ContentBlock::Reasoning {
                 text,
                 signature: Some(signature),
-            } => Ok(Some(Self::Typed(AnthropicTypedBlock::Thinking {
-                thinking: text.as_str(),
-                signature: signature.as_str(),
-            }))),
+                wire,
+            } => {
+                if wire_matches(*wire, ProviderWire::Anthropic) {
+                    Ok(Some(Self::Typed(AnthropicTypedBlock::Thinking {
+                        thinking: text.as_str(),
+                        signature: signature.as_str(),
+                    })))
+                } else {
+                    Ok(None)
+                }
+            }
             ContentBlock::Reasoning {
                 signature: None, ..
             } => Ok(None),
-            ContentBlock::RedactedReasoning { data } => {
-                Ok(Some(Self::Typed(AnthropicTypedBlock::RedactedThinking {
-                    data: data.as_str(),
-                })))
+            ContentBlock::RedactedReasoning { data, wire } => {
+                if wire_matches(*wire, ProviderWire::Anthropic) {
+                    Ok(Some(Self::Typed(AnthropicTypedBlock::RedactedThinking {
+                        data: data.as_str(),
+                    })))
+                } else {
+                    Ok(None)
+                }
             }
             ContentBlock::ToolCall {
                 id,
                 name,
                 arguments,
                 thought_signature: _,
+                wire: _,
             } => Ok(Some(Self::Typed(AnthropicTypedBlock::ToolUse {
                 id: id.as_str(),
                 name: name.as_str(),
@@ -878,8 +863,12 @@ impl<'a> AnthropicTool<'a> {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct AnthropicSseEvent(AnthropicSseEventInner);
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum AnthropicSseEvent {
+enum AnthropicSseEventInner {
     MessageStart {
         message: Option<AnthropicMessageStart>,
     },
@@ -963,7 +952,7 @@ struct AnthropicStreamError {
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
     let wire_req = AnthropicRequest::from_request(req)?;
-    let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+    let body = crate::client::serialize_with_extra_body(wire_req, &req.extra_body)?;
     serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

@@ -187,7 +187,7 @@ fn fork_session(
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
     let forked = store
-        .fork_session(source_id, ForkPoint::Head)
+        .fork_session(source_id, ForkPoint::Head, None)
         .with_context(|| format!("failed to fork session {source_id}"))?;
     let (prior_messages, has_compaction_summary) = load_hydrated_active_history(store, &forked.id)?;
     writeln!(stderr, "[session] forked {source_id} -> {}", forked.id)?;
@@ -1429,15 +1429,18 @@ mod tests {
                         ContentBlock::Reasoning {
                             text: "check the diagram first".into(),
                             signature: Some("sig-1".into()),
+                            wire: None,
                         },
                         ContentBlock::RedactedReasoning {
                             data: "opaque".into(),
+                            wire: None,
                         },
                         ContentBlock::ToolCall {
                             id: "call-1".into(),
                             name: "read".into(),
                             arguments: json!({ "path": "src/main.rs" }),
                             thought_signature: None,
+                            wire: None,
                         },
                     ],
                 ),

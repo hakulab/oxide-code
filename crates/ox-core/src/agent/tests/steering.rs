@@ -403,6 +403,7 @@ async fn interrupt_during_stream_strips_unexecuted_tool_calls() {
                     name: "write".into(),
                     arguments: json!({ "path": "never.txt", "content": "nope" }),
                     thought_signature: None,
+                    wire: None,
                 },
             ],
             vec![
@@ -472,12 +473,14 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
                 name: "blocking_tool".into(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::ToolCall {
                 id: "call_2".into(),
                 name: "blocking_tool".into(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),
@@ -564,6 +567,7 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
                     name: "blocking_tool".into(),
                     arguments: json!({}),
                     thought_signature: None,
+                    wire: None,
                 },
                 ResponseEvent::Done(StopReason::ToolUse),
             ],
@@ -768,6 +772,7 @@ async fn promote_user_interrupt_cancels_in_flight_stream_and_runs_follow_up_turn
             vec![ResponseEvent::ReasoningDelta {
                 text: "Thinking...".into(),
                 signature: None,
+                wire: None,
             }],
             vec![
                 ResponseEvent::TextDelta("Promoted follow-up reply.".into()),
@@ -843,7 +848,7 @@ fn steering_message_preserves_display_metadata_into_message() {
         });
 
     assert_eq!(steering.display_content(), raw.as_slice());
-    let cloned_msg = steering.to_message();
+    let cloned_msg = steering.clone().into_message();
     assert_eq!(cloned_msg.display_content(), raw.as_slice());
     assert_eq!(cloned_msg.context_tags, vec!["review"]);
 
@@ -906,8 +911,8 @@ fn steering_message_blocks_preserves_interleaved_order_and_empty_checks() {
     );
 
     assert!(!interleaved.is_empty());
-    assert_eq!(interleaved.content, expected_message.content);
-    assert_eq!(interleaved.to_message(), expected_message);
+    assert_eq!(interleaved.message.content, expected_message.content);
+    assert_eq!(interleaved.clone().into_message(), expected_message);
     assert_eq!(interleaved.into_message(), expected_message);
 
     assert!(SteeringMessage::blocks(Vec::new()).is_empty());
@@ -1128,6 +1133,7 @@ async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_
                 name: "write".into(),
                 arguments: json!({ "path": "a.txt", "content": "hi" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 9_000,

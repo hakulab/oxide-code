@@ -108,6 +108,7 @@ struct TurnAccumulator {
     text_citations: Vec<Value>,
     reasoning_buf: String,
     reasoning_sig: Option<String>,
+    reasoning_wire: Option<ProviderWire>,
     tool_calls: Vec<(String, String, Value)>,
     stop_reason: StopReason,
     usage: Option<Usage>,
@@ -123,6 +124,7 @@ impl TurnAccumulator {
             text_citations: Vec::new(),
             reasoning_buf: String::new(),
             reasoning_sig: None,
+            reasoning_wire: None,
             tool_calls: Vec::new(),
             stop_reason: StopReason::EndTurn,
             usage: None,
@@ -144,7 +146,11 @@ impl TurnAccumulator {
                 tx.send(AgentEvent::TextDelta(text)).is_ok()
             }
 
-            ResponseEvent::ReasoningDelta { text, signature } => {
+            ResponseEvent::ReasoningDelta {
+                text,
+                signature,
+                wire,
+            } => {
                 if !text.is_empty() {
                     self.record_first_token();
                 }
@@ -156,14 +162,17 @@ impl TurnAccumulator {
                 if signature.is_some() {
                     self.reasoning_sig = signature;
                 }
+                if wire.is_some() {
+                    self.reasoning_wire = wire;
+                }
                 text.is_empty() || tx.send(AgentEvent::ThinkingDelta(text)).is_ok()
             }
 
-            ResponseEvent::RedactedReasoning(data) => {
+            ResponseEvent::RedactedReasoning { data, wire } => {
                 self.flush_reasoning();
                 self.flush_text();
                 self.assistant_blocks
-                    .push(ContentBlock::RedactedReasoning { data });
+                    .push(ContentBlock::RedactedReasoning { data, wire });
                 true
             }
 
@@ -172,6 +181,7 @@ impl TurnAccumulator {
                 name,
                 arguments,
                 thought_signature,
+                wire,
             } => {
                 self.flush_reasoning();
                 self.flush_text();
@@ -180,6 +190,7 @@ impl TurnAccumulator {
                     name: name.clone(),
                     arguments: arguments.clone(),
                     thought_signature,
+                    wire,
                 });
                 self.tool_calls.push((id, name, arguments));
                 true
@@ -309,6 +320,7 @@ impl TurnAccumulator {
             self.assistant_blocks.push(ContentBlock::Reasoning {
                 text: std::mem::take(&mut self.reasoning_buf),
                 signature: self.reasoning_sig.take(),
+                wire: self.reasoning_wire.take(),
             });
         }
     }

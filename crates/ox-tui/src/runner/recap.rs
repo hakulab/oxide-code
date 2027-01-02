@@ -164,9 +164,11 @@ mod tests {
                     ContentBlock::Reasoning {
                         text: "private chain of thought".into(),
                         signature: None,
+                        wire: None,
                     },
                     ContentBlock::RedactedReasoning {
                         data: "opaque-redacted-payload".into(),
+                        wire: None,
                     },
                 ],
             ),
@@ -196,12 +198,14 @@ mod tests {
                     ContentBlock::Reasoning {
                         text: "hidden thought".into(),
                         signature: None,
+                        wire: None,
                     },
                     ContentBlock::ToolCall {
                         id: "call_1".into(),
                         name: "read".into(),
                         arguments: json!({ "path": "src/lib.rs" }),
                         thought_signature: None,
+                        wire: None,
                     },
                 ],
             ),

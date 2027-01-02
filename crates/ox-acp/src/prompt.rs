@@ -465,7 +465,10 @@ mod tests {
     fn into_steering_message_preserves_block_order_and_rejects_empty() {
         let plain: PromptInput = serde_json::from_value(json!("switch to plan B")).expect("valid");
         let msg = plain.into_steering_message(1024).expect("steering message");
-        assert_eq!(msg.content, vec![ContentBlock::text("switch to plan B")]);
+        assert_eq!(
+            msg.message.content,
+            vec![ContentBlock::text("switch to plan B")]
+        );
 
         let mixed: PromptInput = serde_json::from_value(json!([
             { "type": "text", "text": "line 1" },
@@ -475,7 +478,7 @@ mod tests {
         .expect("valid");
         let msg = mixed.into_steering_message(1024).expect("steering message");
         assert_eq!(
-            msg.content,
+            msg.message.content,
             vec![
                 ContentBlock::text("line 1"),
                 ContentBlock::Attachment {
@@ -497,7 +500,7 @@ mod tests {
             .into_steering_message(1024)
             .expect("attachment-only steering message");
         assert_eq!(
-            msg.content,
+            msg.message.content,
             vec![ContentBlock::Attachment {
                 media_type: "image/png".to_owned(),
                 filename: None,

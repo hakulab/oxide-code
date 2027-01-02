@@ -686,6 +686,7 @@ async fn persistent_spawn_auto_compaction_persists_boundary_and_post_compaction_
                 name: "read".into(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 9_000,
@@ -1704,12 +1705,14 @@ async fn denied_invoke_subagent_in_batch_allows_sibling() {
                 name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
                 arguments: json!({ "prompt": "deny-me" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::ToolCall {
                 id: "c_allow".to_owned(),
                 name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
                 arguments: json!({ "prompt": "allow-me" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),

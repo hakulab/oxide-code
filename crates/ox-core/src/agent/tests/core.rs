@@ -42,6 +42,7 @@ async fn single_turn_text_and_thinking() {
         ResponseEvent::ReasoningDelta {
             text: "plan".into(),
             signature: Some("sig-1".into()),
+            wire: None,
         },
         ResponseEvent::TextDelta("Hello ".into()),
         ResponseEvent::TextDelta("world".into()),
@@ -93,6 +94,7 @@ async fn single_turn_text_and_thinking() {
                     ContentBlock::Reasoning {
                         text: "plan".into(),
                         signature: Some("sig-1".into()),
+                        wire: None,
                     },
                     ContentBlock::Text {
                         text: "Hello world".into(),
@@ -116,6 +118,7 @@ async fn multi_turn_tool_call_roundtrip() {
                 name: "write".into(),
                 arguments: json!({ "path": "note.txt", "content": "hello\n" }),
                 thought_signature: Some("sig-call-1".into()),
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),
@@ -187,12 +190,16 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([
         events_turn([
-            ResponseEvent::RedactedReasoning("opaque-blob".into()),
+            ResponseEvent::RedactedReasoning {
+                data: "opaque-blob".into(),
+                wire: None,
+            },
             ResponseEvent::ToolCall {
                 id: "call_sig".into(),
                 name: "write".into(),
                 arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
                 thought_signature: Some("sig-call-1".into()),
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),
@@ -230,12 +237,14 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
         vec![
             ContentBlock::RedactedReasoning {
                 data: "opaque-blob".into(),
+                wire: None,
             },
             ContentBlock::ToolCall {
                 id: "call_sig".into(),
                 name: "write".into(),
                 arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
                 thought_signature: Some("sig-call-1".into()),
+                wire: None,
             },
         ]
     );
@@ -642,6 +651,7 @@ async fn signature_only_reasoning_is_preserved_in_assistant_message() {
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-only".into()),
+                wire: None,
             },
             ResponseEvent::Done(StopReason::EndTurn),
         ])])
@@ -660,6 +670,7 @@ async fn signature_only_reasoning_is_preserved_in_assistant_message() {
                 vec![ContentBlock::Reasoning {
                     text: String::new(),
                     signature: Some("sig-only".into()),
+                    wire: None,
                 }]
             );
         }
@@ -1520,6 +1531,7 @@ impl Wire for GatedSecondTurnWire {
                     name: self.tool_name.into(),
                     arguments: json!({}),
                     thought_signature: None,
+                    wire: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ];
@@ -2186,12 +2198,14 @@ async fn external_cancel_mid_tool_batch_preserves_replay_invariant() {
             name: "first".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::ToolCall {
             id: "c2".into(),
             name: "second".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Done(StopReason::ToolUse),
     ])]));
@@ -2261,12 +2275,14 @@ async fn dropping_event_stream_mid_tool_batch_preserves_replay_invariant() {
             name: "first".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::ToolCall {
             id: "c2".into(),
             name: "second".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Done(StopReason::ToolUse),
     ])]));
@@ -2404,12 +2420,14 @@ async fn external_cancel_before_tool_dispatch_synthesizes_cancelled_results() {
             name: "read".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::ToolCall {
             id: "pre2".into(),
             name: "read".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Done(StopReason::ToolUse),
     ])]));
@@ -2527,18 +2545,22 @@ async fn consecutive_signed_reasoning_blocks_are_preserved_without_merging() {
         ResponseEvent::ReasoningDelta {
             text: "first ".into(),
             signature: None,
+            wire: None,
         },
         ResponseEvent::ReasoningDelta {
             text: "thought".into(),
             signature: Some("sig-1".into()),
+            wire: None,
         },
         ResponseEvent::ReasoningDelta {
             text: "second thought".into(),
             signature: None,
+            wire: None,
         },
         ResponseEvent::ReasoningDelta {
             text: String::new(),
             signature: Some("sig-2".into()),
+            wire: None,
         },
         ResponseEvent::TextDelta("answer".into()),
         ResponseEvent::Done(StopReason::EndTurn),
@@ -2567,10 +2589,12 @@ async fn consecutive_signed_reasoning_blocks_are_preserved_without_merging() {
             ContentBlock::Reasoning {
                 text: "first thought".into(),
                 signature: Some("sig-1".into()),
+                wire: None,
             },
             ContentBlock::Reasoning {
                 text: "second thought".into(),
                 signature: Some("sig-2".into()),
+                wire: None,
             },
             ContentBlock::Text {
                 text: "answer".into(),

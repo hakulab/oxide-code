@@ -26,8 +26,9 @@ use self::lifecycle::{
     lifecycle_timeout, log_nonzero_shutdown_exit,
 };
 use self::transport::{PluginTransport, RpcCall, RpcDetach};
+use crate::attachments::decoded_base64_len;
 use crate::hooks::HookInput;
-use crate::message::{AttachmentSource, ContentBlock};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, format_server_tool_result};
 use crate::prompt::PromptSection;
 use crate::tools::ToolOutput;
 
@@ -1045,6 +1046,203 @@ fn wire_block_to_content_block(block: WireContentBlock) -> Result<ContentBlock, 
             "attachment/convert returned disallowed `tool_result` block".to_owned(),
         )),
     }
+}
+
+/// Attachment projection policy when converting core [`Message`] values into [`WireMessage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WireAttachmentPolicy {
+    /// Keep `BlobRef` references intact and replace inline `Base64` payloads with `Omitted`.
+    PreserveBlobRefs,
+    /// Replace every attachment source with `Omitted`, retaining only its decoded byte length.
+    OmitAll,
+}
+
+/// Optional shared byte budget applied when projecting [`Message`] blocks into [`WireMessage`].
+pub(crate) struct WireProjectionBudget {
+    pub(crate) remaining_bytes: usize,
+    pub(crate) tool_payload_max_bytes: usize,
+    pub(crate) truncated_suffix: &'static str,
+}
+
+impl WireProjectionBudget {
+    fn take_text(&mut self, text: &str, max_bytes: usize) -> String {
+        let out = truncate_utf8_with_suffix(text, max_bytes, self.truncated_suffix);
+        self.remaining_bytes = self.remaining_bytes.saturating_sub(out.len());
+        out
+    }
+
+    fn take_json(&mut self, value: &Value) -> Value {
+        let cap = self.remaining_bytes.min(self.tool_payload_max_bytes);
+        let serialized = serde_json::to_string(value).unwrap_or_default();
+        if serialized.len() <= cap {
+            self.remaining_bytes = self.remaining_bytes.saturating_sub(serialized.len());
+            value.clone()
+        } else {
+            Value::String(self.take_text(&serialized, cap))
+        }
+    }
+}
+
+/// Options controlling [`project_message_to_wire`].
+pub(crate) struct WireProjectionOptions<'a> {
+    pub(crate) attachment_policy: WireAttachmentPolicy,
+    pub(crate) preserve_signatures: bool,
+    pub(crate) budget: Option<&'a mut WireProjectionBudget>,
+}
+
+/// Projects a core [`Message`] into a protocol [`WireMessage`] according to `options`.
+pub(crate) fn project_message_to_wire(
+    message: &Message,
+    options: &mut WireProjectionOptions<'_>,
+) -> WireMessage {
+    let role = match message.role {
+        Role::User => WireRole::User,
+        Role::Assistant => WireRole::Assistant,
+    };
+    let content = message
+        .content
+        .iter()
+        .map(|block| project_block_to_wire(block, options))
+        .collect();
+    WireMessage { role, content }
+}
+
+fn project_block_to_wire(
+    block: &ContentBlock,
+    options: &mut WireProjectionOptions<'_>,
+) -> WireContentBlock {
+    match block {
+        ContentBlock::Text { text, .. } => WireContentBlock::Text {
+            text: project_text(text, options.budget.as_deref_mut(), false),
+        },
+
+        ContentBlock::Attachment {
+            media_type,
+            filename,
+            source,
+        } => {
+            let wire_source = match (options.attachment_policy, source) {
+                (
+                    WireAttachmentPolicy::PreserveBlobRefs,
+                    AttachmentSource::BlobRef { sha256, size_bytes },
+                ) => WireAttachmentSource::BlobRef {
+                    sha256: sha256.clone(),
+                    size_bytes: *size_bytes,
+                },
+                (_, AttachmentSource::Base64 { data }) => WireAttachmentSource::Omitted {
+                    size_bytes: Some(u64::try_from(decoded_base64_len(data)).unwrap_or(u64::MAX)),
+                },
+                (WireAttachmentPolicy::OmitAll, AttachmentSource::BlobRef { size_bytes, .. }) => {
+                    WireAttachmentSource::Omitted {
+                        size_bytes: Some(*size_bytes),
+                    }
+                }
+            };
+            WireContentBlock::Attachment {
+                media_type: media_type.clone(),
+                filename: filename.clone(),
+                source: Some(wire_source),
+            }
+        }
+
+        ContentBlock::Reasoning {
+            text, signature, ..
+        } => WireContentBlock::Reasoning {
+            text: project_text(text, options.budget.as_deref_mut(), false),
+            signature: options
+                .preserve_signatures
+                .then(|| signature.clone())
+                .flatten(),
+        },
+
+        ContentBlock::RedactedReasoning { data, .. } => WireContentBlock::RedactedReasoning {
+            data: project_text(data, options.budget.as_deref_mut(), false),
+        },
+
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+            ..
+        } => WireContentBlock::ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            arguments: project_json(arguments, options.budget.as_deref_mut()),
+            thought_signature: options
+                .preserve_signatures
+                .then(|| thought_signature.clone())
+                .flatten(),
+        },
+
+        ContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error,
+        } => WireContentBlock::ToolResult {
+            call_id: call_id.clone(),
+            content: project_text(content, options.budget.as_deref_mut(), true),
+            is_error: *is_error,
+        },
+
+        ContentBlock::ServerToolUse {
+            id, name, input, ..
+        } => WireContentBlock::ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            arguments: project_json(input, options.budget.as_deref_mut()),
+            thought_signature: None,
+        },
+
+        ContentBlock::ServerToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            ..
+        } => {
+            let formatted = format_server_tool_result(content, *is_error);
+            WireContentBlock::ToolResult {
+                call_id: tool_use_id.clone(),
+                content: project_text(&formatted, options.budget.as_deref_mut(), true),
+                is_error: *is_error,
+            }
+        }
+    }
+}
+
+fn project_text(
+    text: &str,
+    budget: Option<&mut WireProjectionBudget>,
+    cap_to_tool_limit: bool,
+) -> String {
+    let Some(budget) = budget else {
+        return text.to_owned();
+    };
+    let max_bytes = if cap_to_tool_limit {
+        budget.remaining_bytes.min(budget.tool_payload_max_bytes)
+    } else {
+        budget.remaining_bytes
+    };
+    budget.take_text(text, max_bytes)
+}
+
+fn project_json(value: &Value, budget: Option<&mut WireProjectionBudget>) -> Value {
+    match budget {
+        Some(budget) => budget.take_json(value),
+        None => value.clone(),
+    }
+}
+
+fn truncate_utf8_with_suffix(text: &str, max_bytes: usize, suffix: &str) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    if max_bytes <= suffix.len() {
+        return text[..text.floor_char_boundary(max_bytes)].to_owned();
+    }
+    let head_end = text.floor_char_boundary(max_bytes - suffix.len());
+    let head = &text[..head_end];
+    format!("{head}{suffix}")
 }
 
 #[cfg(test)]

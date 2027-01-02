@@ -538,7 +538,7 @@ fn fork_from_store(
     title: Option<&str>,
 ) -> anyhow::Result<Option<ForkedSession>> {
     let guard = store.lock().expect("lock store");
-    let record = guard.fork_session_with_title(source_id, at, title)?;
+    let record = guard.fork_session(source_id, at, title)?;
     let messages = guard.load_hydrated_active_messages(&record.id)?;
     Ok(Some(ForkedSession { record, messages }))
 }

@@ -253,6 +253,7 @@ async fn max_tokens_cutoff_strips_unfinished_server_tool_use_and_tool_call() {
             name: "read".into(),
             arguments: json!({}),
             thought_signature: None,
+            wire: None,
         }),
         Ok(ResponseEvent::TextDelta("Partial text".into())),
         Ok(ResponseEvent::Done(StopReason::MaxTokens)),

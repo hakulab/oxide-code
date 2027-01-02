@@ -41,6 +41,7 @@ async fn workspace_host_callback_complete_forwards_request_and_concatenates_delt
         ResponseEvent::ReasoningDelta {
             text: "ignored".into(),
             signature: None,
+            wire: None,
         },
         ResponseEvent::TextDelta("Hello, ".into()),
         ResponseEvent::TextDelta("world!".into()),

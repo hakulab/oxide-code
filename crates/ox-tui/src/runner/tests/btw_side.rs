@@ -329,7 +329,7 @@ async fn side_list_reopens_child_in_pane_using_forked_from_seq_and_close_clears_
     let forked = store
         .lock()
         .unwrap()
-        .fork_session_with_title("root-1", ox_core::session::ForkPoint::Head, Some("audit"))
+        .fork_session("root-1", ox_core::session::ForkPoint::Head, Some("audit"))
         .unwrap();
     {
         let guard = store.lock().unwrap();
@@ -1010,13 +1010,13 @@ async fn replacing_and_clearing_side_chat_closes_previous_session_but_reopening_
     let child_a = {
         let guard = store.lock().expect("lock store");
         guard
-            .fork_session(&parent_id, ForkPoint::Head)
+            .fork_session(&parent_id, ForkPoint::Head, None)
             .expect("fork child_a")
     };
     let child_b = {
         let guard = store.lock().expect("lock store");
         guard
-            .fork_session(&parent_id, ForkPoint::Head)
+            .fork_session(&parent_id, ForkPoint::Head, None)
             .expect("fork child_b")
     };
 

@@ -5,59 +5,32 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use futures_util::Stream;
 use ox_protocol::plugin::ProviderWireHints;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::client::auth::{AuthPluginRegistry, CredentialCache};
 use crate::client::{
-    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, serialize_with_extra_body,
-    sse_event_stream_from_bytes,
+    ClientError, EventStream, HttpWire, ReasoningEffort, Request, ResponseEvent, SseParser,
+    StopReason, Usage, WireCodec, extract_base64_attachment, sse_event_stream_from_bytes,
+    wire_matches,
 };
-use crate::config::{ProviderConfig, ProviderWire};
+use crate::config::ProviderWire;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Google Gemini API.
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
-/// Streaming client for the native Google Gemini API.
-///
-/// By default, tokens resolved from dynamic authentication (`auth_plugin` or `auth_command`) are
-/// sent as `Authorization: Bearer`, while static API keys, key files, and environment variables
-/// are sent as `x-goog-api-key`.
-#[derive(Debug, Clone)]
-pub struct GoogleWire {
-    http: reqwest::Client,
-    config: ProviderConfig,
-    credentials: CredentialCache,
-}
+/// Codec for the native Google Gemini API.
+pub(crate) struct GoogleCodec;
 
-impl GoogleWire {
-    /// Creates a new [`GoogleWire`] from a [`ProviderConfig`].
-    #[cfg(test)]
-    pub(super) fn new(config: ProviderConfig) -> Result<Self, ClientError> {
-        Self::with_auth(None, config, None)
-    }
+impl WireCodec for GoogleCodec {
+    const DEFAULT_BASE_URL: &'static str = DEFAULT_BASE_URL;
+    type WireRequest<'a> = GeminiRequest<'a>;
+    type Parser = GoogleSseParser;
 
-    /// Creates a new [`GoogleWire`] with an optional provider name and [`AuthPluginRegistry`].
-    pub(super) fn with_auth(
-        provider_name: Option<String>,
-        config: ProviderConfig,
-        auth_registry: Option<AuthPluginRegistry>,
-    ) -> Result<Self, ClientError> {
-        let http = build_http_client(&config)
-            .map_err(|err| err.with_provider(provider_name.as_deref()))?;
-        Ok(Self {
-            http,
-            config,
-            credentials: CredentialCache::with_auth(provider_name, auth_registry),
-        })
-    }
-
-    fn endpoint(&self, model: &str, dynamic_base_url: Option<&str>) -> Result<String, ClientError> {
+    fn endpoint(base_url: &str, req: &Request) -> Result<String, ClientError> {
+        let model = req.model.as_str();
         if model.is_empty()
             || matches!(model, "." | "..")
             || !model
@@ -66,37 +39,25 @@ impl GoogleWire {
         {
             return Err(ClientError::InvalidModel(model.to_owned()));
         }
-        let base = self
-            .config
-            .base_url
-            .as_deref()
-            .or(dynamic_base_url)
-            .unwrap_or(DEFAULT_BASE_URL)
-            .trim_end_matches('/');
         Ok(format!(
-            "{base}/models/{model}:streamGenerateContent?alt=sse"
+            "{base_url}/models/{model}:streamGenerateContent?alt=sse"
         ))
+    }
+
+    fn build_wire_request(
+        req: &Request,
+        hints: ProviderWireHints,
+    ) -> Result<Self::WireRequest<'_>, ClientError> {
+        GeminiRequest::from_request(req, hints)
+    }
+
+    fn parser() -> Self::Parser {
+        GoogleSseParser::default()
     }
 }
 
-#[async_trait]
-impl Wire for GoogleWire {
-    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        post_sse(
-            &self.http,
-            &self.config,
-            &self.credentials,
-            |auth| {
-                let url = self.endpoint(&req.model, auth.base_url.as_deref())?;
-                let wire_req = GeminiRequest::from_request(&req, auth.wire_hints)?;
-                let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
-                Ok((url, body))
-            },
-            GoogleSseParser::default(),
-        )
-        .await
-    }
-}
+/// Streaming client for the native Google Gemini API.
+pub(crate) type GoogleWire = HttpWire<GoogleCodec>;
 
 /// Parses a byte chunk stream of Google Gemini SSE frames into [`ResponseEvent`] items.
 pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
@@ -112,7 +73,7 @@ static SYNTHETIC_CALL_PREFIX: OnceLock<String> = OnceLock::new();
 static SYNTHETIC_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
-struct GoogleSseParser {
+pub(crate) struct GoogleSseParser {
     latest_usage: Option<Usage>,
     saw_tool_call: bool,
     saw_terminal: bool,
@@ -246,6 +207,7 @@ impl GoogleSseParser {
                     .args
                     .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
                 thought_signature: part.thought_signature,
+                wire: Some(ProviderWire::Google),
             }));
             return;
         }
@@ -258,6 +220,7 @@ impl GoogleSseParser {
                 pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                     text,
                     signature: part.thought_signature,
+                    wire: Some(ProviderWire::Google),
                 }));
             }
             return;
@@ -352,7 +315,7 @@ fn next_synthetic_call_id() -> String {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GeminiRequest<'a> {
+pub(crate) struct GeminiRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<GeminiContent<'a>>,
     contents: Vec<GeminiContent<'a>>,
@@ -525,10 +488,16 @@ impl<'a> GeminiPart<'a> {
                 }
             }
 
-            ContentBlock::Reasoning { text, signature } => Ok(Some(Self {
+            ContentBlock::Reasoning {
+                text,
+                signature,
+                wire,
+            } => Ok(Some(Self {
                 text: Some(text.as_str()),
                 thought: Some(true),
-                thought_signature: signature.as_deref(),
+                thought_signature: wire_matches(*wire, ProviderWire::Google)
+                    .then_some(signature.as_deref())
+                    .flatten(),
                 ..Self::default()
             })),
 
@@ -541,10 +510,13 @@ impl<'a> GeminiPart<'a> {
                 name,
                 arguments,
                 thought_signature,
+                wire,
             } => {
                 call_names.insert(id.as_str(), name.as_str());
                 Ok(Some(Self {
-                    thought_signature: thought_signature.as_deref(),
+                    thought_signature: wire_matches(*wire, ProviderWire::Google)
+                        .then_some(thought_signature.as_deref())
+                        .flatten(),
                     function_call: Some(GeminiFunctionCallOut {
                         id: id.as_str(),
                         name: name.as_str(),
@@ -658,7 +630,7 @@ struct GeminiThinkingConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GeminiChunk {
+pub(crate) struct GeminiChunk {
     candidates: Option<Vec<GeminiCandidate>>,
     usage_metadata: Option<GeminiUsageMetadata>,
     error: Option<GeminiError>,
@@ -723,7 +695,7 @@ struct GeminiUsageMetadata {
 #[cfg(test)]
 pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
     let wire_req = GeminiRequest::from_request(req, ProviderWireHints::default())?;
-    let body = serialize_with_extra_body(wire_req, &req.extra_body)?;
+    let body = crate::client::serialize_with_extra_body(wire_req, &req.extra_body)?;
     serde_json::to_string(&body).map_err(|err| ClientError::StreamParse(err.to_string()))
 }
 

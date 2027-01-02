@@ -352,16 +352,7 @@ async fn preflight_parallel_wave(
             continue;
         }
 
-        let read_only = call.read_only();
-        if let Some(blocked) = plan_mode_blocked_output(ctx, &call.name, read_only) {
-            if !push_completed_wave_slot(ctx, &mut slots, call.id, call.name, blocked) {
-                closed = true;
-                break;
-            }
-            continue;
-        }
-
-        let perm_blocked = tokio::select! {
+        let blocked = tokio::select! {
             biased;
             () = cancelled_or_pending(state.cancel) => {
                 slots.push(WaveSlot::Pending {
@@ -370,18 +361,8 @@ async fn preflight_parallel_wave(
                 });
                 break;
             }
-            out = check_tool_permission(
-                ctx,
-                state,
-                &call.id,
-                &call.name,
-                &arguments,
-                summary.as_deref(),
-                read_only,
-            ) => out,
+            out = gate_tool_dispatch(ctx, state, &call, &arguments, summary.as_deref()) => out,
         };
-
-        let blocked = perm_blocked.or_else(|| plan_mode_blocked_output(ctx, &call.name, read_only));
         if let Some(output) = blocked {
             if !push_completed_wave_slot(ctx, &mut slots, call.id, call.name, output) {
                 closed = true;
@@ -460,29 +441,15 @@ async fn dispatch_parallel_wave(
         closed = async {
             while let Some((ready, mut dispatched)) = in_flight.next().await {
                 let ReadyCall { idx, invocation } = ready;
-                let read_only = invocation.call.read_only();
-                drain_tool_context_tags(state, &mut dispatched.output);
-                let active_tags = state.sorted_active_context_tags();
-                let post_output = run_post_tool_hooks(
+                finalize_dispatched_tool(
                     ctx,
-                    PostToolHookRequest {
-                        last_assistant_message: state.last_assistant_message,
-                        name: &invocation.call.name,
-                        arguments: &invocation.arguments,
-                        out: &dispatched.output,
-                        read_only,
-                        duration_ms: dispatched.duration_ms,
-                        active_context_tags: active_tags,
-                    },
+                    state,
+                    &invocation.call,
+                    &invocation.arguments,
+                    invocation.pre_context,
+                    &mut dispatched,
                 )
                 .await;
-
-                finalize_tool_output(
-                    state,
-                    &mut dispatched.output,
-                    invocation.pre_context,
-                    post_output,
-                );
                 let (block, sent) = send_tool_result(
                     ctx,
                     invocation.call.id,
@@ -730,44 +697,60 @@ async fn run_single_tool(
         return execute_exit_plan_mode(ctx, tool_call_id, arguments, summary).await;
     }
 
-    let read_only = call.read_only();
-    if let Some(blocked) = plan_mode_blocked_output(ctx, name, read_only) {
-        return blocked;
-    }
-
-    if let Some(out) = check_tool_permission(
-        ctx,
-        state,
-        tool_call_id,
-        name,
-        arguments,
-        summary,
-        read_only,
-    )
-    .await
-    {
-        return out;
-    }
-
-    // Re-check Plan mode after awaiting permission so a concurrent mode switch cannot let a
-    // mutating tool execute.
-    if let Some(blocked) = plan_mode_blocked_output(ctx, name, read_only) {
+    if let Some(blocked) = gate_tool_dispatch(ctx, state, call, arguments, summary).await {
         return blocked;
     }
 
     let mut dispatched =
         dispatch_allowed_tool(ctx, state.cancel, state.detach, call, arguments).await;
-    activate_deferred_tools(ctx, dispatched.activated_deferred);
+    activate_deferred_tools(ctx, std::mem::take(&mut dispatched.activated_deferred));
+    finalize_dispatched_tool(ctx, state, call, arguments, pre_context, &mut dispatched).await;
+    dispatched.output
+}
+
+async fn gate_tool_dispatch(
+    ctx: &RunContext,
+    state: &ToolBatchState<'_>,
+    call: &PreparedToolCall,
+    arguments: &Value,
+    summary: Option<&str>,
+) -> Option<ToolOutput> {
+    let read_only = call.read_only();
+    if let Some(blocked) = plan_mode_blocked_output(ctx, &call.name, read_only) {
+        return Some(blocked);
+    }
+
+    if let Some(blocked) = check_tool_permission(
+        ctx, state, &call.id, &call.name, arguments, summary, read_only,
+    )
+    .await
+    {
+        return Some(blocked);
+    }
+
+    // Re-check Plan mode after awaiting permission so a concurrent mode switch cannot let a
+    // mutating tool execute.
+    plan_mode_blocked_output(ctx, &call.name, read_only)
+}
+
+async fn finalize_dispatched_tool(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    call: &PreparedToolCall,
+    arguments: &Value,
+    pre_context: Option<String>,
+    dispatched: &mut DispatchedTool,
+) {
     drain_tool_context_tags(state, &mut dispatched.output);
     let active_tags = state.sorted_active_context_tags();
     let post_output = run_post_tool_hooks(
         ctx,
         PostToolHookRequest {
             last_assistant_message: state.last_assistant_message,
-            name,
+            name: &call.name,
             arguments,
             out: &dispatched.output,
-            read_only,
+            read_only: call.read_only(),
             duration_ms: dispatched.duration_ms,
             active_context_tags: active_tags,
         },
@@ -775,7 +758,6 @@ async fn run_single_tool(
     .await;
 
     finalize_tool_output(state, &mut dispatched.output, pre_context, post_output);
-    dispatched.output
 }
 
 async fn dispatch_allowed_tool(
@@ -892,10 +874,9 @@ async fn execute_exit_plan_mode(
 
     let target_mode =
         SessionMode::default_for_classifier(ctx.runtime.hooks.has_permission_classifier());
-    let prompt_reason = format!(
-        "Exit Plan mode and switch to {} mode to enable mutating tools?",
-        target_mode.display_name()
-    );
+    let mode_name = target_mode.display_name();
+    let prompt_reason =
+        format!("Exit Plan mode and switch to {mode_name} mode to enable mutating tools?");
     let request = PermissionRequest::new(EXIT_PLAN_MODE_TOOL_NAME, arguments)
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)

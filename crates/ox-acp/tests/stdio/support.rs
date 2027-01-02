@@ -47,6 +47,7 @@ pub(super) fn compaction_wire() -> Arc<dyn Wire> {
                 name: "read".to_owned(),
                 arguments: json!({ "path": "note.txt" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),

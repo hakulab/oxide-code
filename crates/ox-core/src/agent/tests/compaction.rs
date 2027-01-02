@@ -501,7 +501,7 @@ fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlit
     let store = compacted_session_fixture();
 
     let fork_id = store
-        .fork_session("session-post-compact", ForkPoint::UserTurn(1))
+        .fork_session("session-post-compact", ForkPoint::UserTurn(1), None)
         .expect("fork after compaction")
         .id;
 
@@ -591,6 +591,7 @@ async fn auto_compact_preserves_preloaded_context_tags_and_refreshes_system_prom
                 name: "write".to_owned(),
                 arguments: json!({ "path": "out2.txt", "content": "after" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),
@@ -1046,6 +1047,7 @@ async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compacti
             name: "write".into(),
             arguments: json!({ "path": "low.txt", "content": "hi\n" }),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Usage(Usage {
             input_tokens: 1_000,
@@ -1777,6 +1779,7 @@ fn low_usage_write_turn(path: &str) -> ScriptedTurn {
             name: "write".into(),
             arguments: json!({ "path": path, "content": "ok\n" }),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Usage(Usage {
             input_tokens: 1_000,
@@ -1822,6 +1825,7 @@ fn scripted_write_usage_turn(
             name: "write".into(),
             arguments: json!({ "path": path, "content": content }),
             thought_signature: None,
+            wire: None,
         },
         ResponseEvent::Usage(Usage {
             input_tokens,

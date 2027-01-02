@@ -7,9 +7,10 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::config::ProviderWire;
+use crate::client::Wire as _;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::AttachmentSource;
-use crate::test_support::{StubTool, test_provider_config};
+use crate::test_support::{StubTool, TEST_MODEL, test_provider_config};
 use crate::tools::Tool as _;
 
 fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
@@ -21,60 +22,60 @@ fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
     }
 }
 
+const FULL_STREAM_SSE_FIXTURE: &str = indoc! {r#"
+    event: message_start
+    data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","usage":{"input_tokens":25,"cache_read_input_tokens":12,"cache_creation_input_tokens":8,"output_tokens":1}}}
+
+    event: content_block_start
+    data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking README..."}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-xyz"}}
+
+    event: content_block_stop
+    data: {"type":"content_block_stop","index":0}
+
+    event: content_block_start
+    data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted-blob"}}
+
+    event: content_block_stop
+    data: {"type":"content_block_stop","index":1}
+
+    event: content_block_start
+    data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Reading file."}}
+
+    event: content_block_stop
+    data: {"type":"content_block_stop","index":2}
+
+    event: content_block_start
+    data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tool_use_01","name":"read_file","input":{}}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"\"README.md\"}"}}
+
+    event: content_block_stop
+    data: {"type":"content_block_stop","index":3}
+
+    event: message_delta
+    data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19,"output_tokens_details":{"thinking_tokens":7}}}
+
+    event: message_stop
+    data: {"type":"message_stop"}
+
+"#};
+
 #[tokio::test]
 async fn streams_thinking_signature_text_tool_use_and_usage() {
     let server = MockServer::start().await;
-
-    let sse_body = indoc! {r#"
-        event: message_start
-        data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","usage":{"input_tokens":25,"cache_read_input_tokens":12,"cache_creation_input_tokens":8,"output_tokens":1}}}
-
-        event: content_block_start
-        data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
-
-        event: content_block_delta
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking README..."}}
-
-        event: content_block_delta
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-xyz"}}
-
-        event: content_block_stop
-        data: {"type":"content_block_stop","index":0}
-
-        event: content_block_start
-        data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted-blob"}}
-
-        event: content_block_stop
-        data: {"type":"content_block_stop","index":1}
-
-        event: content_block_start
-        data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
-
-        event: content_block_delta
-        data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Reading file."}}
-
-        event: content_block_stop
-        data: {"type":"content_block_stop","index":2}
-
-        event: content_block_start
-        data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tool_use_01","name":"read_file","input":{}}}
-
-        event: content_block_delta
-        data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
-
-        event: content_block_delta
-        data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"\"README.md\"}"}}
-
-        event: content_block_stop
-        data: {"type":"content_block_stop","index":3}
-
-        event: message_delta
-        data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19,"output_tokens_details":{"thinking_tokens":7}}}
-
-        event: message_stop
-        data: {"type":"message_stop"}
-
-    "#};
 
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -83,7 +84,7 @@ async fn streams_thinking_signature_text_tool_use_and_usage() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
-                .set_body_string(sse_body),
+                .set_body_string(FULL_STREAM_SSE_FIXTURE),
         )
         .mount(&server)
         .await;
@@ -107,11 +108,13 @@ async fn streams_thinking_signature_text_tool_use_and_usage() {
         prompt_cache_key: None,
     };
 
-    let mut stream = wire.stream(req).await.expect("stream should open");
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        events.push(item.expect("event should succeed"));
-    }
+    let events: Vec<ResponseEvent> = wire
+        .stream(req)
+        .await
+        .expect("stream should open")
+        .map(|item| item.expect("event should succeed"))
+        .collect()
+        .await;
 
     assert_eq!(
         events,
@@ -119,18 +122,24 @@ async fn streams_thinking_signature_text_tool_use_and_usage() {
             ResponseEvent::ReasoningDelta {
                 text: "Checking README...".into(),
                 signature: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-xyz".into()),
+                wire: Some(ProviderWire::Anthropic),
             },
-            ResponseEvent::RedactedReasoning("redacted-blob".into()),
+            ResponseEvent::RedactedReasoning {
+                data: "redacted-blob".into(),
+                wire: Some(ProviderWire::Anthropic),
+            },
             ResponseEvent::TextDelta("Reading file.".into()),
             ResponseEvent::ToolCall {
                 id: "tool_use_01".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "README.md"}),
                 thought_signature: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 25,
@@ -194,11 +203,13 @@ async fn handles_max_tokens_stop_reason_and_v1_base_url() {
         prompt_cache_key: None,
     };
 
-    let mut stream = wire.stream(req).await.expect("stream should open");
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        events.push(item.expect("event should succeed"));
-    }
+    let events: Vec<ResponseEvent> = wire
+        .stream(req)
+        .await
+        .expect("stream should open")
+        .map(|item| item.expect("event should succeed"))
+        .collect()
+        .await;
 
     assert_eq!(
         events,
@@ -284,6 +295,7 @@ async fn tool_use_uses_initial_input_when_no_deltas_arrive() {
                 name: "get_weather".into(),
                 arguments: serde_json::json!({"city": "Tokyo"}),
                 thought_signature: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::Done(StopReason::EndTurn),
         ]
@@ -389,8 +401,12 @@ async fn sse_start_block_initial_payloads_and_unknown_variants() {
             ResponseEvent::ReasoningDelta {
                 text: "Initial thought".into(),
                 signature: Some("sig-init".into()),
+                wire: Some(ProviderWire::Anthropic),
             },
-            ResponseEvent::RedactedReasoning("opaque-init".into()),
+            ResponseEvent::RedactedReasoning {
+                data: "opaque-init".into(),
+                wire: Some(ProviderWire::Anthropic),
+            },
             ResponseEvent::Done(StopReason::EndTurn),
         ]
     );
@@ -467,15 +483,18 @@ fn replay_request() -> Request {
                     ContentBlock::Reasoning {
                         text: "Need to inspect Cargo.toml".into(),
                         signature: Some("sig-replay".into()),
+                        wire: None,
                     },
                     ContentBlock::RedactedReasoning {
                         data: "redacted-replay-blob".into(),
+                        wire: None,
                     },
                     ContentBlock::ToolCall {
                         id: "tool_use_99".into(),
                         name: "read_file".into(),
                         arguments: serde_json::json!({"path": "Cargo.toml"}),
                         thought_signature: None,
+                        wire: None,
                     },
                 ],
             ),
@@ -761,6 +780,7 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
                 vec![ContentBlock::Reasoning {
                     text: "unsigned-only thought".into(),
                     signature: None,
+                    wire: None,
                 }],
             ),
             Message::new(
@@ -769,10 +789,12 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
                     ContentBlock::Reasoning {
                         text: "unsigned thought".into(),
                         signature: None,
+                        wire: None,
                     },
                     ContentBlock::Reasoning {
                         text: "signed thought".into(),
                         signature: Some("sig-valid".into()),
+                        wire: None,
                     },
                     ContentBlock::text("visible reply"),
                 ],
@@ -848,18 +870,22 @@ async fn concatenates_split_signature_deltas_and_separates_consecutive_thinking_
             ResponseEvent::ReasoningDelta {
                 text: "first thought".into(),
                 signature: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-1-part-b".into()),
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::ReasoningDelta {
                 text: "second thought".into(),
                 signature: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-2".into()),
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::Done(StopReason::EndTurn),
         ]
@@ -894,10 +920,12 @@ async fn message_stop_flushes_pending_thinking_signature_without_content_block_s
             ResponseEvent::ReasoningDelta {
                 text: "thought".into(),
                 signature: None,
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-tail".into()),
+                wire: Some(ProviderWire::Anthropic),
             },
             ResponseEvent::Done(StopReason::EndTurn),
         ]
@@ -1207,4 +1235,66 @@ fn preserves_trailing_unfinished_server_tool_use_on_pause_turn_but_strips_when_f
     let next_blocks = next_json["messages"][1]["content"].as_array().unwrap();
     assert_eq!(next_blocks.len(), 1);
     assert_eq!(next_blocks[0]["type"], json!("text"));
+}
+
+#[test]
+fn cross_provider_replay_omits_foreign_reasoning_signatures_and_redacted_blobs() {
+    let req = Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![
+            Message::user("continue"),
+            Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::Reasoning {
+                        text: "anthropic thought".into(),
+                        signature: Some("sig-anthropic".into()),
+                        wire: Some(ProviderWire::Anthropic),
+                    },
+                    ContentBlock::Reasoning {
+                        text: "legacy thought".into(),
+                        signature: Some("sig-legacy".into()),
+                        wire: None,
+                    },
+                    ContentBlock::Reasoning {
+                        text: "google thought".into(),
+                        signature: Some("sig-google".into()),
+                        wire: Some(ProviderWire::Google),
+                    },
+                    ContentBlock::RedactedReasoning {
+                        data: "anthropic-blob".into(),
+                        wire: Some(ProviderWire::Anthropic),
+                    },
+                    ContentBlock::RedactedReasoning {
+                        data: "legacy-blob".into(),
+                        wire: None,
+                    },
+                    ContentBlock::RedactedReasoning {
+                        data: "openai-blob".into(),
+                        wire: Some(ProviderWire::OpenAi),
+                    },
+                    ContentBlock::text("answer"),
+                ],
+            ),
+        ],
+        tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+
+    let body: Value = serde_json::from_str(&serialize_request_json(&req).unwrap()).unwrap();
+    assert_eq!(
+        body["messages"][1]["content"],
+        json!([
+            { "type": "thinking", "thinking": "anthropic thought", "signature": "sig-anthropic" },
+            { "type": "thinking", "thinking": "legacy thought", "signature": "sig-legacy" },
+            { "type": "redacted_thinking", "data": "anthropic-blob" },
+            { "type": "redacted_thinking", "data": "legacy-blob" },
+            { "type": "text", "text": "answer" }
+        ])
+    );
 }

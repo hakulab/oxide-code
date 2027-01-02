@@ -17,26 +17,24 @@ use tokio::net::TcpListener;
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
+use super::auth::tests::connect_auth_plugin;
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
-    AuthPluginRegistry, ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_DELAY, MAX_RETRY_DELAY,
-    MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser, StopReason, Usage,
-    build_http_client, build_wire, build_wire_with_auth, collect_sse_chunks, format_http_error,
-    map_sse_error, normalize_media_type, parse_retry_after, retry_backoff_policy, retry_delay,
-    send_with_retry, sse_event_stream_from_bytes,
+    ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_DELAY, MAX_RETRY_DELAY, MAX_SSE_EVENT_BYTES,
+    MAX_SSE_LINE_BYTES, Request, ResponseEvent, SseParser, StopReason, Usage, build_http_client,
+    build_wire, collect_sse_chunks, format_http_error, map_sse_error, normalize_media_type,
+    parse_retry_after, retry_backoff_policy, retry_delay, send_with_retry,
+    sse_event_stream_from_bytes,
 };
 use crate::catalog::ModelCatalog;
 use crate::config::{ConfigError, ModelConfig, ProviderConfig, ProviderWire, ProviderWireHints};
 use crate::message::Message;
-use crate::plugin::{
-    AUTH_REQUIRED_ERROR_CODE, AuthResolveParams, AuthResolveResult, METHOD_AUTH_RESOLVE,
-    PluginCapabilities, PluginManifest, RpcError,
-};
+use crate::plugin::{AUTH_REQUIRED_ERROR_CODE, AuthResolveResult, RpcError};
 use crate::subagent::{
     ConfigModelResolver, ModelResolution, ModelResolver as _, ResolvedModelTarget,
 };
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, fixture_script, test_provider_config,
+    ScriptedReply, ScriptedWire, TEST_MODEL, fixture_script, test_provider_config,
 };
 
 const TEST_CA_PEM: &str = indoc! {"
@@ -865,12 +863,16 @@ async fn cross_origin_redirects_stop_before_forwarding_authenticated_requests() 
                 .expect(1)
                 .mount(&origin)
                 .await;
-            let wire = build_wire(ProviderConfig {
-                base_url: Some(fixture.base_url(&origin.uri())),
-                api_key: Some("test-key".into()),
-                no_proxy: true,
-                ..test_provider_config(fixture.wire)
-            })
+            let wire = build_wire(
+                None,
+                ProviderConfig {
+                    base_url: Some(fixture.base_url(&origin.uri())),
+                    api_key: Some("test-key".into()),
+                    no_proxy: true,
+                    ..test_provider_config(fixture.wire)
+                },
+                None,
+            )
             .unwrap();
 
             let result = wire.stream(sample_request()).await;
@@ -931,12 +933,11 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
         if wire_kind == ProviderWire::Anthropic {
             extra_headers.insert("Anthropic-Version".into(), "2099-01-01".into());
         }
-        let wire = build_wire(auth_counter_config(
-            fixture,
-            &server.uri(),
-            &counter,
-            extra_headers,
-        ))
+        let wire = build_wire(
+            None,
+            auth_counter_config(fixture, &server.uri(), &counter, extra_headers),
+            None,
+        )
         .unwrap();
 
         for _ in 0..2 {
@@ -1004,12 +1005,11 @@ async fn google_wire_auth_command_suppresses_static_api_key_extra_header() {
     let mut extra_headers = BTreeMap::new();
     extra_headers.insert("X-Goog-Api-Key".into(), "stale-static-key".into());
     extra_headers.insert("X-Static".into(), "from-extra".into());
-    let wire = build_wire(auth_counter_config(
-        fixture,
-        &server.uri(),
-        &counter,
-        extra_headers,
-    ))
+    let wire = build_wire(
+        None,
+        auth_counter_config(fixture, &server.uri(), &counter, extra_headers),
+        None,
+    )
     .unwrap();
 
     let events: Vec<ResponseEvent> = wire
@@ -1065,12 +1065,11 @@ async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
             .mount(&server)
             .await;
 
-        let wire = build_wire(auth_counter_config(
-            fixture,
-            &server.uri(),
-            &counter,
-            BTreeMap::new(),
-        ))
+        let wire = build_wire(
+            None,
+            auth_counter_config(fixture, &server.uri(), &counter, BTreeMap::new()),
+            None,
+        )
         .unwrap();
 
         let events: Vec<ResponseEvent> = wire
@@ -1112,12 +1111,11 @@ async fn auth_command_401_retry_is_capped_at_one_refresh() {
             .mount(&server)
             .await;
 
-        let wire = build_wire(auth_counter_config(
-            fixture,
-            &server.uri(),
-            &counter,
-            BTreeMap::new(),
-        ))
+        let wire = build_wire(
+            None,
+            auth_counter_config(fixture, &server.uri(), &counter, BTreeMap::new()),
+            None,
+        )
         .unwrap();
 
         let Err(err) = wire.stream(sample_request()).await else {
@@ -1159,13 +1157,17 @@ async fn static_api_key_does_not_retry_on_401() {
             .mount(&server)
             .await;
 
-        let wire = build_wire(ProviderConfig {
-            base_url: Some(fixture.base_url(&server.uri())),
-            api_key: Some("static-key".into()),
-            no_proxy: true,
-            max_retries: Some(0),
-            ..test_provider_config(wire_kind)
-        })
+        let wire = build_wire(
+            None,
+            ProviderConfig {
+                base_url: Some(fixture.base_url(&server.uri())),
+                api_key: Some("static-key".into()),
+                no_proxy: true,
+                max_retries: Some(0),
+                ..test_provider_config(wire_kind)
+            },
+            None,
+        )
         .unwrap();
 
         let Err(err) = wire.stream(sample_request()).await else {
@@ -1222,7 +1224,7 @@ async fn auth_plugin_applies_dynamic_base_url_headers_and_wire_hints() {
         .mount(&server)
         .await;
 
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         Some("custom-openai".into()),
         ProviderConfig {
             auth_plugin: Some("test-auth".into()),
@@ -1334,7 +1336,7 @@ async fn auth_plugin_401_triggers_single_force_refresh() {
         .mount(&server)
         .await;
 
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         Some("refresh-provider".into()),
         ProviderConfig {
             auth_plugin: Some("refresh-auth".into()),
@@ -1403,7 +1405,7 @@ async fn explicit_config_base_url_overrides_auth_plugin_base_url() {
         .mount(&server)
         .await;
 
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         Some("explicit-provider".into()),
         ProviderConfig {
             base_url: Some(format!("{}/explicit", server.uri())),
@@ -1454,7 +1456,7 @@ async fn auth_plugin_dynamic_base_url_works_on_anthropic_wire() {
         .mount(&server)
         .await;
 
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         Some("anthropic-provider".into()),
         ProviderConfig {
             auth_plugin: Some("anthropic-auth".into()),
@@ -1594,7 +1596,7 @@ async fn auth_plugin_auth_required_error_is_actionable_without_leaking_secrets()
     })
     .await;
 
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         Some("login-provider".into()),
         ProviderConfig {
             auth_plugin: Some("login-auth".into()),
@@ -1622,31 +1624,6 @@ async fn auth_plugin_auth_required_error_is_actionable_without_leaking_secrets()
         !rendered.contains(CANARY) && !format!("{err:?}").contains(CANARY),
         "error must not leak secret payload: {err:?}"
     );
-}
-
-async fn connect_auth_plugin<F>(name: &str, on_resolve: F) -> AuthPluginRegistry
-where
-    F: Fn(AuthResolveParams) -> ScriptedReply + Send + Sync + 'static,
-{
-    let mut manifest = PluginManifest::new(name, "0.1.0");
-    manifest.capabilities = PluginCapabilities {
-        provider_auth: true,
-        ..PluginCapabilities::default()
-    };
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request(METHOD_AUTH_RESOLVE, move |raw| {
-                let params: AuthResolveParams =
-                    serde_json::from_value(raw).expect("valid AuthResolveParams");
-                on_resolve(params)
-            })
-            .connect()
-            .await
-            .expect("connect scripted auth plugin"),
-    );
-    let registry = AuthPluginRegistry::new();
-    registry.sync_from_clients(&[client]);
-    registry
 }
 
 fn wire_ok_sse_response(wire: ProviderWire) -> ResponseTemplate {
@@ -1733,7 +1710,7 @@ async fn http_error_formats_nested_source_cause_chain() {
         "unexpected formatted error with provider alias: {rendered_with_provider}"
     );
 
-    let wire = build_wire_with_auth(
+    let wire = build_wire(
         Some("corp-proxy".into()),
         ProviderConfig {
             base_url: Some(format!("http://{addr}")),

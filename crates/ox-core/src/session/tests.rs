@@ -5,7 +5,7 @@ use tempfile::tempdir;
 
 use super::schema::{CURRENT_SCHEMA_VERSION, sha256_hex};
 use super::*;
-use crate::test_support::TEST_MODEL;
+use crate::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
 #[test]
 fn create_get_and_update_session() {
@@ -40,10 +40,10 @@ fn create_get_and_update_session() {
 fn list_sessions_orders_by_updated_at_desc() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-a", "First", "model-a", "/work")
+        .create_session("session-a", "First", TEST_MODEL, "/work")
         .expect("create session-a");
     store
-        .create_session("session-b", "Second", "model-b", "/work")
+        .create_session("session-b", "Second", TEST_MODEL_ALT, "/work")
         .expect("create session-b");
 
     store
@@ -72,10 +72,10 @@ fn list_sessions_orders_by_updated_at_desc() {
 fn list_session_summaries_returns_counts_and_recency_order() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("s-empty", "Empty Session", "model-a", "/work/a")
+        .create_session("s-empty", "Empty Session", TEST_MODEL, "/work/a")
         .expect("create empty");
     store
-        .create_session("s-busy", "Busy Session", "model-b", "/work/b")
+        .create_session("s-busy", "Busy Session", TEST_MODEL_ALT, "/work/b")
         .expect("create busy");
     store
         .append_message("s-busy", &Message::user("hello"))
@@ -98,7 +98,7 @@ fn list_session_summaries_returns_counts_and_recency_order() {
     assert_eq!(summaries.len(), 2);
     let busy = summaries.iter().find(|s| s.id == "s-busy").expect("busy");
     assert_eq!(busy.title, "Busy Session");
-    assert_eq!(busy.model, "model-b");
+    assert_eq!(busy.model, TEST_MODEL_ALT);
     assert_eq!(busy.working_dir, "/work/b");
     assert_eq!(busy.message_count, 2);
     assert_eq!(busy.compaction_count, 1);
@@ -112,7 +112,7 @@ fn list_session_summaries_returns_counts_and_recency_order() {
 fn append_and_load_messages_preserves_order_and_blocks() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Chat", "model-a", "/work")
+        .create_session("session-1", "Chat", TEST_MODEL, "/work")
         .expect("create session");
 
     let msg_0 = Message::user("Read Cargo.toml");
@@ -122,12 +122,14 @@ fn append_and_load_messages_preserves_order_and_blocks() {
             ContentBlock::Reasoning {
                 text: "Inspecting manifest".into(),
                 signature: Some("sig-1".into()),
+                wire: None,
             },
             ContentBlock::ToolCall {
                 id: "call-1".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({ "path": "Cargo.toml" }),
                 thought_signature: None,
+                wire: None,
             },
         ],
     );
@@ -165,7 +167,7 @@ fn append_and_load_messages_preserves_order_and_blocks() {
 fn delete_session_cascades_messages() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Temp", "model-a", "/work")
+        .create_session("session-1", "Temp", TEST_MODEL, "/work")
         .expect("create session");
     store
         .append_message("session-1", &Message::user("hello"))
@@ -210,7 +212,7 @@ fn file_store_persists_across_reopen_and_migrations_are_idempotent() {
     {
         let store = SessionStore::open(&db_path).expect("open file store");
         store
-            .create_session("session-1", "Persistent", "model-a", "/work")
+            .create_session("session-1", "Persistent", TEST_MODEL, "/work")
             .expect("create session");
         store
             .append_message("session-1", &Message::user("persisted message"))
@@ -268,7 +270,7 @@ fn open_rejects_future_schema_version() {
 fn load_messages_rejects_corrupt_role_and_json() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Corrupt role", "model-a", "/work")
+        .create_session("session-1", "Corrupt role", TEST_MODEL, "/work")
         .expect("create session-1");
     store
         .conn
@@ -287,7 +289,7 @@ fn load_messages_rejects_corrupt_role_and_json() {
     assert!(matches!(role_err, SessionError::InvalidRole { role } if role == "system"));
 
     store
-        .create_session("session-2", "Corrupt json", "model-a", "/work")
+        .create_session("session-2", "Corrupt json", TEST_MODEL, "/work")
         .expect("create session-2");
     store
         .conn
@@ -350,10 +352,10 @@ fn is_user_turn_excludes_tool_result_only_and_assistant_messages() {
 fn rewind_to_message_deletes_subsequent_rows_and_preserves_seq_order() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Chat", "model-a", "/work")
+        .create_session("session-1", "Chat", TEST_MODEL, "/work")
         .expect("create session-1");
     store
-        .create_session("session-2", "Other", "model-a", "/work")
+        .create_session("session-2", "Other", TEST_MODEL, "/work")
         .expect("create session-2");
 
     let m0 = store
@@ -410,7 +412,7 @@ fn rewind_to_message_deletes_subsequent_rows_and_preserves_seq_order() {
 fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Chat", "model-a", "/work")
+        .create_session("session-1", "Chat", TEST_MODEL, "/work")
         .expect("create session-1");
 
     store
@@ -492,7 +494,7 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
 fn rewind_before_user_turn_preserves_prior_reply_and_clears_on_zero() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Chat", "model-a", "/work")
+        .create_session("session-1", "Chat", TEST_MODEL, "/work")
         .expect("create session-1");
 
     store
@@ -540,7 +542,7 @@ fn rewind_before_user_turn_preserves_prior_reply_and_clears_on_zero() {
 fn rewind_compaction_boundary_retains_inclusive_and_drops_exclusive() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-c", "Compacted", "model-a", "/work")
+        .create_session("session-c", "Compacted", TEST_MODEL, "/work")
         .expect("create session-c");
 
     let m0 = store
@@ -596,7 +598,7 @@ fn rewind_compaction_boundary_retains_inclusive_and_drops_exclusive() {
 fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-active", "Compacted", "model-a", "/work")
+        .create_session("session-active", "Compacted", TEST_MODEL, "/work")
         .expect("create session-active");
     store
         .append_message("session-active", &Message::user("u0"))
@@ -628,7 +630,7 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
         .expect("append a3");
 
     let forked = store
-        .fork_session("session-active", ForkPoint::ActiveUserTurn(0))
+        .fork_session("session-active", ForkPoint::ActiveUserTurn(0), None)
         .expect("fork at active turn 0");
 
     assert_eq!(
@@ -673,7 +675,7 @@ fn active_user_turn_rewind_and_fork_preserve_compaction_boundary() {
 fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Images", "model-a", "/work")
+        .create_session("session-1", "Images", TEST_MODEL, "/work")
         .expect("create session-1");
 
     let raw_bytes = b"\x89PNG\r\n\x1a\nhello-image";
@@ -761,7 +763,7 @@ fn hydrate_message_errors_on_missing_blob() {
 fn append_message_rejects_invalid_base64_attachment() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("session-1", "Bad base64", "model-a", "/work")
+        .create_session("session-1", "Bad base64", TEST_MODEL, "/work")
         .expect("create session-1");
 
     let msg = Message::new(
@@ -816,7 +818,7 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
     store.append_message("parent-1", &msg_2).expect("append m2");
 
     let full_fork = store
-        .fork_session("parent-1", ForkPoint::Head)
+        .fork_session("parent-1", ForkPoint::Head, None)
         .expect("full fork");
     let full_fork_id = full_fork.id;
     assert_ne!(full_fork_id, "parent-1");
@@ -864,7 +866,7 @@ fn fork_session_partial_fork_diverges_and_rejects_missing_source() {
     store.append_message("parent-1", &msg_2).expect("append m2");
 
     let partial_fork = store
-        .fork_session("parent-1", ForkPoint::Seq(1))
+        .fork_session("parent-1", ForkPoint::Seq(1), None)
         .expect("partial fork at seq 1");
     assert_ne!(partial_fork.id, "parent-1");
     assert_eq!(partial_fork.title, "Original");
@@ -902,7 +904,7 @@ fn fork_session_partial_fork_diverges_and_rejects_missing_source() {
     );
 
     let missing = store
-        .fork_session("missing", ForkPoint::Seq(1))
+        .fork_session("missing", ForkPoint::Seq(1), None)
         .expect_err("missing source must fail");
     assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 }
@@ -911,11 +913,11 @@ fn fork_session_partial_fork_diverges_and_rejects_missing_source() {
 fn fork_session_handles_empty_source_and_missing_source() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("empty-parent", "Empty", "model-a", "/work")
+        .create_session("empty-parent", "Empty", TEST_MODEL, "/work")
         .expect("create empty parent");
 
     let forked_id = store
-        .fork_session("empty-parent", ForkPoint::Head)
+        .fork_session("empty-parent", ForkPoint::Head, None)
         .expect("fork empty session")
         .id;
     let meta = store
@@ -930,7 +932,7 @@ fn fork_session_handles_empty_source_and_missing_source() {
     );
 
     let err = store
-        .fork_session("nonexistent", ForkPoint::Head)
+        .fork_session("nonexistent", ForkPoint::Head, None)
         .expect_err("missing source must fail");
     assert!(matches!(err, SessionError::NotFound { id } if id == "nonexistent"));
 }
@@ -939,7 +941,7 @@ fn fork_session_handles_empty_source_and_missing_source() {
 fn fork_session_at_user_turn_respects_turn_index_and_errors() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("parent-2", "Turns", "model-a", "/work")
+        .create_session("parent-2", "Turns", TEST_MODEL, "/work")
         .expect("create parent");
     store
         .append_message("parent-2", &Message::user("turn 0"))
@@ -952,7 +954,7 @@ fn fork_session_at_user_turn_respects_turn_index_and_errors() {
         .expect("append turn 1");
 
     let forked_id = store
-        .fork_session("parent-2", ForkPoint::UserTurn(0))
+        .fork_session("parent-2", ForkPoint::UserTurn(0), None)
         .expect("fork at turn 0")
         .id;
     let meta = store
@@ -966,12 +968,12 @@ fn fork_session_at_user_turn_respects_turn_index_and_errors() {
     assert_eq!(msgs[0].message, Message::user("turn 0"));
 
     let missing = store
-        .fork_session("missing", ForkPoint::UserTurn(0))
+        .fork_session("missing", ForkPoint::UserTurn(0), None)
         .expect_err("missing session");
     assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 
     let oob = store
-        .fork_session("parent-2", ForkPoint::UserTurn(5))
+        .fork_session("parent-2", ForkPoint::UserTurn(5), None)
         .expect_err("out of bounds turn");
     assert!(matches!(
         oob,
@@ -987,14 +989,14 @@ fn fork_session_at_user_turn_respects_turn_index_and_errors() {
 fn fork_session_clamps_seq_and_survives_parent_deletion() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("parent-del", "Parent", "model-a", "/work")
+        .create_session("parent-del", "Parent", TEST_MODEL, "/work")
         .expect("create parent");
     store
         .append_message("parent-del", &Message::user("only turn"))
         .expect("append m0");
 
     let clamped_id = store
-        .fork_session("parent-del", ForkPoint::Seq(99))
+        .fork_session("parent-del", ForkPoint::Seq(99), None)
         .expect("fork with seq above max")
         .id;
     let clamped_meta = store
@@ -1031,14 +1033,14 @@ fn fork_session_with_title_overrides_or_inherits_source_title() {
         .expect("append message");
 
     let custom = store
-        .fork_session_with_title("parent-1", ForkPoint::Head, Some("Custom Fork"))
+        .fork_session("parent-1", ForkPoint::Head, Some("Custom Fork"))
         .expect("fork with custom title");
     assert_eq!(custom.title, "Custom Fork");
     assert_eq!(custom.parent_session_id.as_deref(), Some("parent-1"));
     assert_eq!(custom.forked_from_seq, Some(0));
 
     let inherited = store
-        .fork_session_with_title("parent-1", ForkPoint::Head, None)
+        .fork_session("parent-1", ForkPoint::Head, None)
         .expect("fork with inherited title");
     assert_eq!(inherited.title, "Original Title");
     assert_eq!(inherited.parent_session_id.as_deref(), Some("parent-1"));
@@ -1051,7 +1053,7 @@ fn compaction_persistence_and_fork() {
 
     let store = SessionStore::open(&db_path).expect("open session store");
     store
-        .create_session("s1", "Compaction test", "mock-model", "/work")
+        .create_session("s1", "Compaction test", TEST_MODEL, "/work")
         .expect("create session");
     store.append_message("s1", &Message::user("u0")).unwrap();
     store
@@ -1080,7 +1082,7 @@ fn compaction_persistence_and_fork() {
 
     // Fork at seq 2 copies the valid compaction (up_to_seq 1 <= 2).
     let fork_ok = store
-        .fork_session("s1", ForkPoint::Seq(2))
+        .fork_session("s1", ForkPoint::Seq(2), None)
         .expect("fork at seq 2")
         .id;
     assert_eq!(
@@ -1092,7 +1094,7 @@ fn compaction_persistence_and_fork() {
     );
     // Fork at seq 0 excludes the compaction (up_to_seq 1 > 0).
     let fork_before = store
-        .fork_session("s1", ForkPoint::Seq(0))
+        .fork_session("s1", ForkPoint::Seq(0), None)
         .expect("fork at seq 0")
         .id;
     assert!(store.latest_compaction(&fork_before).unwrap().is_none());
@@ -1122,7 +1124,7 @@ fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epo
         .unwrap();
 
     let epoch1_fork = store
-        .fork_session_with_title(
+        .fork_session(
             "s-multi",
             ForkPoint::BeforeCompaction(1),
             Some("Multi-epoch (epoch 1)"),
@@ -1138,7 +1140,7 @@ fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epo
     );
 
     let epoch2_fork = store
-        .fork_session_with_title(
+        .fork_session(
             "s-multi",
             ForkPoint::BeforeCompaction(3),
             Some("Multi-epoch (epoch 2)"),
@@ -1168,7 +1170,7 @@ fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epo
 fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("parent-compact", "Parent", "model-a", "/work")
+        .create_session("parent-compact", "Parent", TEST_MODEL, "/work")
         .expect("create parent session");
 
     for msg in [
@@ -1231,7 +1233,7 @@ fn fork_session_rewrites_archived_transcript_session_pointer_to_fork_id() {
     assert_eq!(parent_active[0], parent_recorded.to_summary_message());
 
     let forked = store
-        .fork_session("parent-compact", ForkPoint::Head)
+        .fork_session("parent-compact", ForkPoint::Head, None)
         .expect("fork compacted session");
 
     let forked_compaction = store
@@ -1372,7 +1374,7 @@ const EPOCH_SUMMARY_TWO_REVISED: &str = "Summary two revised";
 fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("s-epochs", "Epochs", "model-a", "/work")
+        .create_session("s-epochs", "Epochs", TEST_MODEL, "/work")
         .expect("create session");
 
     assert_eq!(store.list_session_epochs("s-epochs").unwrap(), Vec::new());
@@ -1465,7 +1467,7 @@ fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
 fn load_epoch_messages_returns_inclusive_range_in_order() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("s-range", "Range", "model-a", "/work")
+        .create_session("s-range", "Range", TEST_MODEL, "/work")
         .expect("create session");
     for idx in 0..4 {
         store
@@ -1484,7 +1486,7 @@ fn load_epoch_messages_returns_inclusive_range_in_order() {
 fn load_hydrated_active_messages_hydrates_blobs_and_errors_on_missing_blob() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("s1", "Hydrate active", "model-a", "/work")
+        .create_session("s1", "Hydrate active", TEST_MODEL, "/work")
         .expect("create session");
     let attachment_msg = Message::new(
         Role::User,
@@ -1528,7 +1530,7 @@ fn load_hydrated_active_messages_hydrates_blobs_and_errors_on_missing_blob() {
 fn load_recent_messages_returns_tail_in_chronological_order_and_respects_compaction() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("s1", "Recent", "model-a", "/work")
+        .create_session("s1", "Recent", TEST_MODEL, "/work")
         .expect("create session");
     store.append_message("s1", &Message::user("m0")).unwrap();
     store
@@ -2688,7 +2690,9 @@ fn context_tags_and_compaction_preserved_tags_round_trip_across_resume_fork_and_
 
     assert_compacted_skill_queries(&store, "s-skills", &rust_skill);
 
-    let forked = store.fork_session("s-skills", ForkPoint::Head).unwrap();
+    let forked = store
+        .fork_session("s-skills", ForkPoint::Head, None)
+        .unwrap();
     let forked_active = store.load_active_messages(&forked.id).unwrap();
     assert_eq!(forked_active.len(), 2);
     assert_eq!(forked_active[0].context_tags, vec!["rust"]);
@@ -2799,7 +2803,7 @@ fn message_display_persists_deduplicates_blobs_hydrates_forks_and_titles() {
     );
 
     let forked = store
-        .fork_session("s-disp", ForkPoint::Head)
+        .fork_session("s-disp", ForkPoint::Head, None)
         .expect("fork session");
     let forked_hydrated = store
         .load_hydrated_active_messages(&forked.id)
@@ -3738,7 +3742,7 @@ async fn with_session_store_runs_on_blocking_thread_and_returns_results() {
     assert_eq!(record.title, "Async title");
 
     let missing = with_session_store(&store, |guard| {
-        guard.fork_session("missing", ForkPoint::Head)
+        guard.fork_session("missing", ForkPoint::Head, None)
     })
     .await;
     assert!(matches!(

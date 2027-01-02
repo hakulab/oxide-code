@@ -177,6 +177,7 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
                     name: "read".to_owned(),
                     arguments: json!({ "path": format!("crates/ox-core/src/mod_{idx}.rs") }),
                     thought_signature: None,
+                    wire: None,
                 },
                 ContentBlock::ToolCall {
                     id: format!("call_edit_{idx}"),
@@ -187,6 +188,7 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
                         "new_str": "fn updated() {}",
                     }),
                     thought_signature: None,
+                    wire: None,
                 },
             ],
         ));

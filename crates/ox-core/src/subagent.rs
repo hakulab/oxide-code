@@ -1216,7 +1216,7 @@ fn fork_session_in_store(
     title: Option<&str>,
 ) -> Result<ForkedSession, SpawnError> {
     let record = guard
-        .fork_session_with_title(source_id, at, title)
+        .fork_session(source_id, at, title)
         .map_err(|err| SpawnError::SessionError(err.to_string()))?;
     let messages = guard
         .load_hydrated_active_messages(&record.id)

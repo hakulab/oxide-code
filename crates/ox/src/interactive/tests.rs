@@ -134,6 +134,7 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
                 name: "bash".to_owned(),
                 arguments: serde_json::json!({ "command": "true" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),

@@ -7,7 +7,8 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::config::ProviderWire;
+use crate::client::Wire as _;
+use crate::config::{ProviderConfig, ProviderWire};
 use crate::message::AttachmentSource;
 use crate::test_support::{StubTool, TEST_MODEL, test_provider_config};
 use crate::tools::Tool as _;
@@ -73,6 +74,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
             ResponseEvent::ReasoningDelta {
                 text: "Thinking...".into(),
                 signature: Some("sig-abc".into()),
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::TextDelta("Hello ".into()),
             ResponseEvent::TextDelta("world!".into()),
@@ -81,6 +83,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "README.md"}),
                 thought_signature: Some("sig-call-42".into()),
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::Usage(Usage {
                 input_tokens: 6,
@@ -233,6 +236,7 @@ async fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "a.rs"}),
                 thought_signature: None,
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]
@@ -270,6 +274,7 @@ async fn synthesizes_missing_tool_call_ids_and_maps_non_stop_finish_reasons() {
             name,
             arguments,
             thought_signature,
+            wire: Some(ProviderWire::Google),
         } => {
             assert!(id.starts_with("call_"), "unexpected synthetic id `{id}`");
             assert_eq!(name, "list_dir");
@@ -285,6 +290,7 @@ async fn synthesizes_missing_tool_call_ids_and_maps_non_stop_finish_reasons() {
             name,
             arguments,
             thought_signature,
+            wire: Some(ProviderWire::Google),
         } => {
             assert!(id.starts_with("call_"), "unexpected synthetic id `{id}`");
             assert_eq!(name, "get_status");
@@ -416,6 +422,7 @@ fn two_tool_turn_request(prompt: &str, id1: &str, id2: &str) -> Request {
                     name: "read".into(),
                     arguments: json!({"path": "a.txt"}),
                     thought_signature: None,
+                    wire: None,
                 }],
             ),
             Message::new(
@@ -433,6 +440,7 @@ fn two_tool_turn_request(prompt: &str, id1: &str, id2: &str) -> Request {
                     name: "bash".into(),
                     arguments: json!({"command": "ls"}),
                     thought_signature: None,
+                    wire: None,
                 }],
             ),
             Message::new(
@@ -560,14 +568,17 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-only".into()),
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-empty-no-flag".into()),
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-empty-text".into()),
+                wire: Some(ProviderWire::Google),
             },
             ResponseEvent::Done(StopReason::EndTurn),
         ]
@@ -586,12 +597,14 @@ fn tool_result_resolves_originating_tool_name() {
                 vec![
                     ContentBlock::RedactedReasoning {
                         data: "ignored-by-google".into(),
+                        wire: None,
                     },
                     ContentBlock::ToolCall {
                         id: "call_99".into(),
                         name: "read_file".into(),
                         arguments: serde_json::json!({"path": "Cargo.toml"}),
                         thought_signature: Some("sig-replay-99".into()),
+                        wire: None,
                     },
                 ],
             ),
@@ -678,10 +691,12 @@ fn serializes_reasoning_block_with_thought_flag_and_signature() {
                 ContentBlock::Reasoning {
                     text: "step by step".into(),
                     signature: Some("sig-reason".into()),
+                    wire: None,
                 },
                 ContentBlock::Reasoning {
                     text: "plain thought".into(),
                     signature: None,
+                    wire: None,
                 },
             ],
         )],
@@ -943,19 +958,24 @@ async fn prompt_feedback_block_reason_emits_terminal_stream_parse_error() {
 
 #[test]
 fn endpoint_validates_model_identifier_and_rejects_url_injection() {
-    let wire = GoogleWire::new(ProviderConfig {
-        base_url: Some("https://example.test/v1beta/".into()),
-        api_key: Some("test-key".into()),
-        no_proxy: true,
-        ..test_provider_config(ProviderWire::Google)
-    })
-    .expect("create wire");
+    let base = "https://example.test/v1beta";
+    let make_req = |model: &str| Request {
+        model: model.to_owned(),
+        system: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
 
     for valid in ["gemini-helium", "model_v1.2@20260101", "a.b-c_d"] {
-        let url = wire.endpoint(valid, None).expect("valid model id");
+        let url = GoogleCodec::endpoint(base, &make_req(valid)).expect("valid model id");
         assert_eq!(
             url,
-            format!("https://example.test/v1beta/models/{valid}:streamGenerateContent?alt=sse"),
+            format!("{base}/models/{valid}:streamGenerateContent?alt=sse"),
             "valid model `{valid}`"
         );
     }
@@ -970,7 +990,7 @@ fn endpoint_validates_model_identifier_and_rejects_url_injection() {
         "a#frag",
         "model name",
     ] {
-        let err = wire.endpoint(invalid, None).expect_err("invalid model id");
+        let err = GoogleCodec::endpoint(base, &make_req(invalid)).expect_err("invalid model id");
         assert!(
             matches!(err, ClientError::InvalidModel(ref got) if got == invalid),
             "expected InvalidModel for `{invalid}`, got {err:?}"
@@ -1081,4 +1101,80 @@ fn serializes_google_server_tools_extra_body_and_strips_server_tool_history() {
             Err(ClientError::InvalidExtraBodyKey(ref got)) if got == key
         ));
     }
+}
+
+#[test]
+fn cross_provider_replay_omits_foreign_thought_signatures() {
+    let req = Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![Message::new(
+            Role::Assistant,
+            vec![
+                ContentBlock::Reasoning {
+                    text: "google thought".into(),
+                    signature: Some("sig-google".into()),
+                    wire: Some(ProviderWire::Google),
+                },
+                ContentBlock::Reasoning {
+                    text: "legacy thought".into(),
+                    signature: Some("sig-legacy".into()),
+                    wire: None,
+                },
+                ContentBlock::Reasoning {
+                    text: "anthropic thought".into(),
+                    signature: Some("sig-anthropic".into()),
+                    wire: Some(ProviderWire::Anthropic),
+                },
+                ContentBlock::ToolCall {
+                    id: "call-google".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "a.rs" }),
+                    thought_signature: Some("tool-sig-google".into()),
+                    wire: Some(ProviderWire::Google),
+                },
+                ContentBlock::ToolCall {
+                    id: "call-legacy".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "b.rs" }),
+                    thought_signature: Some("tool-sig-legacy".into()),
+                    wire: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "call-anthropic".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "c.rs" }),
+                    thought_signature: Some("tool-sig-anthropic".into()),
+                    wire: Some(ProviderWire::Anthropic),
+                },
+            ],
+        )],
+        tools: Vec::new(),
+        server_tools: Vec::new(),
+        extra_body: BTreeMap::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+    };
+
+    let body: Value = serde_json::from_str(&serialize_request_json(&req).unwrap()).unwrap();
+    assert_eq!(
+        body["contents"][0]["parts"],
+        json!([
+            { "text": "google thought", "thought": true, "thoughtSignature": "sig-google" },
+            { "text": "legacy thought", "thought": true, "thoughtSignature": "sig-legacy" },
+            { "text": "anthropic thought", "thought": true },
+            {
+                "thoughtSignature": "tool-sig-google",
+                "functionCall": { "id": "call-google", "name": "read", "args": { "path": "a.rs" } }
+            },
+            {
+                "thoughtSignature": "tool-sig-legacy",
+                "functionCall": { "id": "call-legacy", "name": "read", "args": { "path": "b.rs" } }
+            },
+            {
+                "functionCall": { "id": "call-anthropic", "name": "read", "args": { "path": "c.rs" } }
+            }
+        ])
+    );
 }

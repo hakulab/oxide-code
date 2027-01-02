@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, bail};
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
-use ox_core::client::{Wire, build_wire_with_auth};
+use ox_core::client::{Wire, build_wire};
 use ox_core::config::default_bundled_package_dirs;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
@@ -422,7 +422,7 @@ impl WorkspaceRuntime {
         lookup.bundled_package_dirs = options.bundled_package_dirs;
         let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.resolve_plugins(&workdir, trust)?;
-        let wire = build_wire_with_auth(
+        let wire = build_wire(
             runtime.subagent.active_provider.clone(),
             runtime.model.provider.clone(),
             Some(runtime.auth_registry.clone()),

@@ -650,7 +650,7 @@ pub(super) fn read_counter(path: &std::path::Path) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1081,7 +1081,7 @@ mod tests {
     async fn auth_plugin_precedence_respects_api_key_auth_command_and_extra_headers() {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_for_plugin = Arc::clone(&calls);
-        let registry = connect_scripted_auth_plugin("precedence-auth", move |_| {
+        let registry = connect_auth_plugin("precedence-auth", move |_| {
             calls_for_plugin.fetch_add(1, Ordering::SeqCst);
             ScriptedReply::Result(
                 serde_json::to_value(AuthResolveResult {
@@ -1154,7 +1154,7 @@ mod tests {
             "unexpected error: {missing_err:?}"
         );
 
-        let empty_result_registry = connect_scripted_auth_plugin("empty-auth", |_| {
+        let empty_result_registry = connect_auth_plugin("empty-auth", |_| {
             ScriptedReply::Result(
                 serde_json::to_value(AuthResolveResult::default())
                     .expect("serialize empty AuthResolveResult"),
@@ -1174,7 +1174,7 @@ mod tests {
             "unexpected error: {empty_err:?}"
         );
 
-        let rpc_registry = connect_scripted_auth_plugin("rpc-auth", |_| {
+        let rpc_registry = connect_auth_plugin("rpc-auth", |_| {
             ScriptedReply::Error(RpcError::new(-32000, "backend timeout"))
         })
         .await;
@@ -1198,7 +1198,7 @@ mod tests {
         let observed_for_plugin = Arc::clone(&observed_force_refresh);
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_for_plugin = Arc::clone(&counter);
-        let registry = connect_scripted_auth_plugin("direct-auth", move |params| {
+        let registry = connect_auth_plugin("direct-auth", move |params| {
             observed_for_plugin
                 .lock()
                 .expect("lock observed")
@@ -1261,7 +1261,7 @@ mod tests {
         let observed_for_plugin = Arc::clone(&observed_force_refresh);
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_for_plugin = Arc::clone(&counter);
-        let registry = connect_scripted_auth_plugin("dedup-auth", move |params| {
+        let registry = connect_auth_plugin("dedup-auth", move |params| {
             observed_for_plugin
                 .lock()
                 .expect("lock observed")
@@ -1324,7 +1324,10 @@ mod tests {
         );
     }
 
-    async fn connect_scripted_auth_plugin<F>(name: &str, on_resolve: F) -> AuthPluginRegistry
+    pub(in crate::client) async fn connect_auth_plugin<F>(
+        name: &str,
+        on_resolve: F,
+    ) -> AuthPluginRegistry
     where
         F: Fn(AuthResolveParams) -> ScriptedReply + Send + Sync + 'static,
     {
@@ -1381,9 +1384,7 @@ mod tests {
         clock_secs: &AtomicU64,
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let now = UNIX_EPOCH + Duration::from_secs(clock_secs.load(Ordering::SeqCst));
-        cache
-            .resolve_with(cfg, || now, |var| std::env::var(var).ok())
-            .await
+        cache.resolve_with(cfg, || now, |_| None).await
     }
 
     fn header_map(headers: &HeaderMap) -> BTreeMap<String, String> {

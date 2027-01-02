@@ -151,6 +151,7 @@ async fn per_session_prompt_queue_runs_fifo_after_mid_turn_compaction() -> Resul
                 name: "read".to_owned(),
                 arguments: json!({ "path": "note.txt" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),

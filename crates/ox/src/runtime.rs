@@ -1953,7 +1953,8 @@ mod tests {
         assert_eq!(overridden_cfg.system.as_deref(), Some("CLI system"));
         assert_eq!(overridden_cfg.max_turns, Some(12));
 
-        let parent_wire = build_wire(trusted.model.provider.clone()).expect("parent wire");
+        let parent_wire =
+            build_wire(None, trusted.model.provider.clone(), None).expect("parent wire");
         let resolver =
             trusted.build_model_resolver(Arc::clone(&parent_wire), Some(ReasoningEffort::Medium));
         let default_target = resolver

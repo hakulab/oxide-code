@@ -104,7 +104,8 @@ impl Agent {
     /// Compacts `messages` in place, persisting a non-destructive compaction record when a
     /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] and
     /// [`AgentConfig::system_breakdown`] when a [`SystemPromptRefresher`] is configured.
-    pub async fn compact(
+    #[cfg(test)]
+    pub(crate) async fn compact(
         &mut self,
         messages: &mut Vec<Message>,
         trigger: CompactionTrigger,

@@ -201,6 +201,7 @@ async fn post_tool_use_receives_last_assistant_message_from_same_turn() {
                 name: "write".into(),
                 arguments: json!({ "path": "note.txt", "content": "hi\n" }),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),
@@ -937,6 +938,7 @@ async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_fail
                 name: "write".into(),
                 arguments: json!({ "path": "a.txt" }),
                 thought_signature: None,
+                wire: None,
             }),
             Ok(ResponseEvent::Usage(Usage {
                 input_tokens: 1_000,
@@ -1580,7 +1582,6 @@ async fn idle_peer_mail_and_background_notifications_skip_user_prompt_submit_hoo
     )
     .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
 
-    // 1. PeerMail prompt_origin skips UserPromptSubmit even when the hook would block.
     let peer_events: Vec<AgentEvent> = agent
         .run(
             vec![Message::user("peer mail wake-up")],
@@ -1596,7 +1597,6 @@ async fn idle_peer_mail_and_background_notifications_skip_user_prompt_submit_hoo
     );
     assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
 
-    // 2. BackgroundNotifications message skips UserPromptSubmit even with default User origin.
     let bg_msg = Message::user("background task done").with_display(
         crate::message::MessageDisplay::BackgroundNotifications {
             notifications: Vec::new(),
@@ -1614,7 +1614,6 @@ async fn idle_peer_mail_and_background_notifications_skip_user_prompt_submit_hoo
     );
     assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
 
-    // 3. Normal user prompt still triggers UserPromptSubmit and gets blocked.
     let user_events: Vec<AgentEvent> = agent
         .run(vec![Message::user("hello")], RunOptions::default())
         .collect()
@@ -1939,12 +1938,14 @@ fn build_stop_hook_recent_messages_prioritizes_newest_strips_signatures_and_boun
                 ContentBlock::Reasoning {
                     text: "plan".to_owned(),
                     signature: Some("opaque-sig".to_owned()),
+                    wire: None,
                 },
                 ContentBlock::ToolCall {
                     id: "call_1".to_owned(),
                     name: "write".to_owned(),
                     arguments: json!({ "content": "y".repeat(4_000) }),
                     thought_signature: Some("opaque-thought".to_owned()),
+                    wire: None,
                 },
             ],
             ..Message::assistant("")
@@ -2263,12 +2264,14 @@ async fn user_prompt_submit_and_tool_context_tags_propagate_before_post_tool_use
                 name: "ok_tagged".to_owned(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::ToolCall {
                 id: "t2".to_owned(),
                 name: "err_tagged".to_owned(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             },
             ResponseEvent::Done(StopReason::ToolUse),
         ]),

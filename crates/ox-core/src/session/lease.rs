@@ -455,9 +455,21 @@ mod tests {
         fs::write(&cargo_lock, b"keep me").expect("write Cargo.lock");
         std::os::unix::fs::symlink(&unrelated, lease_dir.dir()).expect("symlink lease dir");
 
-        assert!(lease_dir.probe_live_readonly().is_err());
-        assert!(lease_dir.lock_for_prune().is_err());
-        assert!(lease_dir.acquire("session-1").is_err());
+        assert!(matches!(
+            lease_dir.probe_live_readonly(),
+            Err(super::SessionError::Io { ref source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidInput
+        ));
+        assert!(matches!(
+            lease_dir.lock_for_prune(),
+            Err(super::SessionError::Io { ref source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidInput
+        ));
+        assert!(matches!(
+            lease_dir.acquire("session-1"),
+            Err(super::SessionError::Io { ref source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidInput
+        ));
         assert!(
             cargo_lock.exists(),
             "unrelated target file must never be deleted through symlinked lease dir"

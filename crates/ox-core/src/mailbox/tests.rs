@@ -1243,7 +1243,7 @@ fn send_task_notification_emits_background_notifications_for_single_and_mixed_ba
 }
 
 fn steering_text(msg: &SteeringMessage) -> &str {
-    match msg.content.as_slice() {
+    match msg.message.content.as_slice() {
         [ContentBlock::Text { text, .. }] => text.as_str(),
         other => panic!("expected single text steering block, got {other:?}"),
     }

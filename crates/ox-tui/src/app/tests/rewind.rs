@@ -906,6 +906,7 @@ fn rewind_picker_shows_file_badges_and_footer_count_when_snapshots_exist() {
                 name: "write".into(),
                 arguments: json!({}),
                 thought_signature: None,
+                wire: None,
             }],
         ),
         Message::user("second turn"),
