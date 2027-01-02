@@ -405,6 +405,7 @@ impl ConfigAccumulator {
         let config: Config = toml::Value::Table(self.table)
             .try_into()
             .map_err(|err| ConfigError::Toml(format_toml_parse_error(None, &err)))?;
+        config.validate()?;
         Ok(LoadedConfig {
             config,
             sources: self.sources,

@@ -269,6 +269,7 @@ fn analyze_mcp_error(err: &McpError) -> McpErrorAnalysis {
         | McpError::CaCert { .. }
         | McpError::SecretFile { .. }
         | McpError::AuthCommand { .. }
+        | McpError::EnvCommand { .. }
         | McpError::AuthRequired { .. }
         | McpError::InvalidToolArguments
         | McpError::PaginationLimitExceeded { .. }

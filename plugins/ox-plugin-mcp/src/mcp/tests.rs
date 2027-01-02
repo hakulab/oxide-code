@@ -48,6 +48,7 @@ fn test_stdio_config(command: CommandSpec) -> StdioServerConfig {
         args: Vec::new(),
         env: BTreeMap::new(),
         env_files: BTreeMap::new(),
+        env_commands: BTreeMap::new(),
         clear_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: None,

@@ -151,8 +151,13 @@ pub struct StdioServerConfig {
     /// Environment variables loaded from secret files whose trimmed UTF-8 contents provide values.
     #[serde(default)]
     pub env_files: BTreeMap<String, PathBuf>,
+    /// Commands whose trimmed UTF-8 stdout provides environment variable values (arguments
+    /// redacted in [`fmt::Debug`]).
+    #[serde(default)]
+    pub env_commands: BTreeMap<String, Vec<String>>,
     /// Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase
-    /// counterparts from the child process environment before applying `env` and `env_files`.
+    /// counterparts from the child process environment before applying `env`, `env_files`, and
+    /// `env_commands`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_proxy: bool,
     /// Per-request timeout in milliseconds.
@@ -176,12 +181,18 @@ impl fmt::Debug for StdioServerConfig {
             .keys()
             .map(|k| (k.as_str(), "[REDACTED]"))
             .collect();
+        let redacted_env_commands: BTreeMap<&str, Vec<&str>> = self
+            .env_commands
+            .iter()
+            .map(|(k, cmd)| (k.as_str(), redact_command_args(cmd)))
+            .collect();
 
         f.debug_struct("StdioServerConfig")
             .field("command", &self.command)
             .field("args", &self.args)
             .field("env", &redacted_env)
             .field("env_files", &self.env_files)
+            .field("env_commands", &redacted_env_commands)
             .field("clear_proxy", &self.clear_proxy)
             .field("timeout_ms", &self.timeout_ms)
             .field("startup_timeout_ms", &self.startup_timeout_ms)
@@ -300,17 +311,7 @@ impl fmt::Debug for HttpServerConfig {
             .keys()
             .map(|k| (k.as_str(), "[REDACTED]"))
             .collect();
-        let redacted_auth_command = self.auth_command.as_ref().map(|cmd| {
-            if let Some((program, args)) = cmd.split_first() {
-                if args.is_empty() {
-                    vec![program.as_str()]
-                } else {
-                    vec![program.as_str(), "[REDACTED]"]
-                }
-            } else {
-                Vec::new()
-            }
-        });
+        let redacted_auth_command = self.auth_command.as_deref().map(redact_command_args);
 
         f.debug_struct("HttpServerConfig")
             .field("url", &self.url)
@@ -449,6 +450,7 @@ impl McpConfig {
             args: Vec::new(),
             env: BTreeMap::new(),
             env_files: BTreeMap::new(),
+            env_commands: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: None,
             startup_timeout_ms: None,
@@ -598,6 +600,18 @@ fn validate_stdio_server(name: &str, stdio: &StdioServerConfig) -> Result<(), Co
         }
     }
 
+    for (key, argv) in &stdio.env_commands {
+        if key.trim().is_empty() {
+            return Err(invalid_server(name, "env_commands keys must be non-empty"));
+        }
+        if argv.first().is_none_or(|program| program.trim().is_empty()) {
+            return Err(invalid_server(
+                name,
+                format!("env_commands entry for `{key}` must contain a non-empty executable"),
+            ));
+        }
+    }
+
     validate_positive_limits(
         stdio.timeout_ms,
         stdio.startup_timeout_ms,
@@ -711,6 +725,18 @@ fn invalid_server(name: &str, reason: impl Into<String>) -> ConfigError {
     ConfigError::InvalidServer {
         name: name.to_owned(),
         reason: reason.into(),
+    }
+}
+
+fn redact_command_args(cmd: &[String]) -> Vec<&str> {
+    if let Some((program, args)) = cmd.split_first() {
+        if args.is_empty() {
+            vec![program.as_str()]
+        } else {
+            vec![program.as_str(), "[REDACTED]"]
+        }
+    } else {
+        Vec::new()
     }
 }
 

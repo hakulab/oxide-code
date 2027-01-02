@@ -11,9 +11,12 @@ use rmcp::transport::TokioChildProcess;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{McpClient, McpError, OxMcpClientHandler, read_secret_file, with_timeout};
+use super::{
+    McpClient, McpError, OxMcpClientHandler, read_secret_file, run_secret_command, with_timeout,
+};
 use crate::config::StdioServerConfig;
 
 pub(super) const PROXY_ENV_VARS: [&str; 8] = [
@@ -69,7 +72,9 @@ impl McpClient {
             });
         };
 
-        let resolved_env = resolve_stdio_env(config).await?;
+        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
+        let deadline = Instant::now() + startup_timeout;
+        let resolved_env = resolve_stdio_env(config, startup_timeout, cancel).await?;
         let command = build_stdio_command(program, args, config, resolved_env);
 
         let (transport, child_stderr) = TokioChildProcess::builder(command)
@@ -91,7 +96,16 @@ impl McpClient {
             )))
         });
 
-        let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            drain_stderr_task(&mut stderr_task).await;
+            return Err(McpError::Timeout {
+                method: "initialize".to_owned(),
+                timeout_ms: u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX),
+                stderr_tail: snapshot_stderr_tail(&stderr_tail),
+            });
+        }
+
         let serve_result = tokio::select! {
             biased;
             () = cancel.cancelled() => {
@@ -99,7 +113,7 @@ impl McpClient {
                 return Err(McpError::Cancelled);
             }
             result = with_timeout(
-                startup_timeout,
+                remaining,
                 "initialize",
                 OxMcpClientHandler.serve(transport),
             ) => result,
@@ -115,13 +129,11 @@ impl McpClient {
                     hint: None,
                 });
             }
-            Err(McpError::Timeout {
-                method, timeout_ms, ..
-            }) => {
+            Err(McpError::Timeout { method, .. }) => {
                 drain_stderr_task(&mut stderr_task).await;
                 return Err(McpError::Timeout {
                     method,
-                    timeout_ms,
+                    timeout_ms: u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX),
                     stderr_tail: snapshot_stderr_tail(&stderr_tail),
                 });
             }
@@ -146,6 +158,8 @@ impl McpClient {
 
 pub(super) async fn resolve_stdio_env(
     config: &StdioServerConfig,
+    timeout: Duration,
+    cancel: &CancellationToken,
 ) -> Result<BTreeMap<String, String>, McpError> {
     let mut env = config.env.clone();
     for (key, path) in &config.env_files {
@@ -155,7 +169,46 @@ pub(super) async fn resolve_stdio_env(
         let value = read_secret_file(key, path).await?;
         env.insert(key.clone(), value);
     }
+
+    if !config.env_commands.is_empty() {
+        let deadline = Instant::now() + timeout;
+        for (key, command) in &config.env_commands {
+            if env.contains_key(key) {
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(McpError::Timeout {
+                    method: format!("env_commands.{key}"),
+                    timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                    stderr_tail: None,
+                });
+            }
+            let value = run_env_command(key, command, remaining, cancel).await?;
+            env.insert(key.clone(), value);
+        }
+    }
+
     Ok(env)
+}
+
+async fn run_env_command(
+    key: &str,
+    command: &[String],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<String, McpError> {
+    run_secret_command(
+        command,
+        timeout,
+        &format!("env_commands.{key}"),
+        cancel,
+        |reason| McpError::EnvCommand {
+            key: key.to_owned(),
+            reason,
+        },
+    )
+    .await
 }
 
 pub(super) fn build_stdio_command(

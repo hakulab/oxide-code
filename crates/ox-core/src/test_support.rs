@@ -958,6 +958,8 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
         extra_body: BTreeMap::new(),
         extra_ca_certs: Vec::new(),
         no_proxy: false,
+        proxy_url: None,
+        proxy_url_file: None,
         timeout_ms: None,
         max_retries: None,
         retry_base_delay_ms: None,

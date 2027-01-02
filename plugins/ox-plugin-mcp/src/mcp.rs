@@ -9,9 +9,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use rmcp::ClientHandler;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ErrorCode, GetPromptRequestParams,
@@ -20,6 +22,7 @@ use rmcp::model::{
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
 use serde_json::{Map, Value};
 use thiserror::Error;
+use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -90,6 +93,14 @@ pub(crate) enum McpError {
     /// Failed to obtain a bearer token from `auth_command`.
     #[error("MCP auth_command failed: {reason}")]
     AuthCommand {
+        /// Failure detail (never includes command stdout or stderr).
+        reason: String,
+    },
+    /// Failed to resolve an environment variable from `env_commands`.
+    #[error("MCP env_commands failed for `{key}`: {reason}")]
+    EnvCommand {
+        /// Environment variable name.
+        key: String,
         /// Failure detail (never includes command stdout or stderr).
         reason: String,
     },
@@ -487,6 +498,80 @@ impl McpClient {
             .peer_info()
             .is_some_and(|info| info.capabilities.prompts.is_some())
     }
+}
+
+pub(crate) const MAX_SECRET_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
+
+pub(crate) async fn run_secret_command<F>(
+    command: &[String],
+    timeout: Duration,
+    timeout_method: &str,
+    cancel: &CancellationToken,
+    map_error: F,
+) -> Result<String, McpError>
+where
+    F: Fn(String) -> McpError,
+{
+    if cancel.is_cancelled() {
+        return Err(McpError::Cancelled);
+    }
+
+    let Some((program, args)) = command.split_first() else {
+        return Err(map_error("command must not be empty".to_owned()));
+    };
+    if program.trim().is_empty() {
+        return Err(map_error("command executable must not be empty".to_owned()));
+    }
+
+    let mut process = Command::new(program);
+    process
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = ProcessGroupChild::spawn(&mut process)
+        .map_err(|err| map_error(format!("failed to spawn `{program}`: {err}")))?;
+
+    let output = match child
+        .wait_with_bounded_output(
+            None,
+            Some(timeout),
+            Some(cancel),
+            MAX_SECRET_COMMAND_OUTPUT_BYTES + 1,
+        )
+        .await
+        .map_err(|err| map_error(format!("failed to wait for `{program}`: {err}")))?
+    {
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut => {
+            return Err(McpError::Timeout {
+                method: timeout_method.to_owned(),
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                stderr_tail: None,
+            });
+        }
+        ProcessOutput::Cancelled => return Err(McpError::Cancelled),
+    };
+
+    if !output.status.success() {
+        let status = output.status;
+        return Err(map_error(format!("`{program}` exited with {status}")));
+    }
+
+    if output.stdout.len() > MAX_SECRET_COMMAND_OUTPUT_BYTES {
+        return Err(map_error(format!(
+            "`{program}` stdout exceeded {MAX_SECRET_COMMAND_OUTPUT_BYTES} byte limit"
+        )));
+    }
+
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|_| map_error(format!("`{program}` produced non-UTF-8 output")))?;
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err(map_error(format!("`{program}` produced empty output")));
+    }
+    Ok(trimmed.to_owned())
 }
 
 pub(crate) async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {

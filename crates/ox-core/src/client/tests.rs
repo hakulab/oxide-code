@@ -26,7 +26,7 @@ use super::{
     send_with_retry, sse_event_stream_from_bytes,
 };
 use crate::catalog::ModelCatalog;
-use crate::config::{ModelConfig, ProviderConfig, ProviderWire, ProviderWireHints};
+use crate::config::{ConfigError, ModelConfig, ProviderConfig, ProviderWire, ProviderWireHints};
 use crate::message::Message;
 use crate::plugin::{
     AUTH_REQUIRED_ERROR_CODE, AuthResolveParams, AuthResolveResult, METHOD_AUTH_RESOLVE,
@@ -242,6 +242,91 @@ async fn build_http_client_follows_same_origin_307_and_308_and_stops_on_302() {
         .unwrap();
 
     assert_eq!(stopped.status(), 302);
+}
+
+#[tokio::test]
+async fn build_http_client_routes_requests_through_proxy_url_and_proxy_url_file() {
+    for via_file in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let n = socket.read(&mut req_buf).await.unwrap();
+            let request_head = String::from_utf8_lossy(&req_buf[..n]).into_owned();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied",
+                )
+                .await
+                .unwrap();
+            _ = socket.shutdown().await;
+            request_head
+        });
+
+        let proxy_url = format!("http://{proxy_addr}");
+        let mut temp_file = None;
+        let cfg = if via_file {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), format!("  {proxy_url}\n")).unwrap();
+            let path = file.path().to_path_buf();
+            temp_file = Some(file);
+            ProviderConfig {
+                proxy_url_file: Some(path),
+                ..test_provider_config(ProviderWire::OpenAi)
+            }
+        } else {
+            ProviderConfig {
+                proxy_url: Some(proxy_url),
+                ..test_provider_config(ProviderWire::OpenAi)
+            }
+        };
+
+        let http = build_http_client(&cfg).expect("build proxied HTTP client");
+        let response = http
+            .get("http://proxied-target.example.invalid/v1/models")
+            .send()
+            .await
+            .expect("send request via local proxy");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "proxied");
+
+        let request_head = proxy_task.await.unwrap();
+        assert!(
+            request_head.starts_with("GET http://proxied-target.example.invalid/v1/models HTTP/"),
+            "expected absolute-URI HTTP proxy request, got: {request_head}"
+        );
+        drop(temp_file);
+    }
+}
+
+#[test]
+fn build_http_client_rejects_conflicting_or_malformed_proxy_without_leaking_credentials() {
+    let conflict = ProviderConfig {
+        no_proxy: true,
+        proxy_url: Some("http://proxy.example.invalid:8080".into()),
+        ..test_provider_config(ProviderWire::OpenAi)
+    };
+    let conflict_err = build_http_client(&conflict).expect_err("no_proxy + proxy_url must fail");
+    assert!(matches!(
+        conflict_err,
+        ClientError::Config(ConfigError::ProxyConfig(_))
+    ));
+
+    let malformed = ProviderConfig {
+        proxy_url: Some("http://user:proxy-canary-secret@:invalid-port".into()),
+        ..test_provider_config(ProviderWire::OpenAi)
+    };
+    let malformed_err = build_http_client(&malformed).expect_err("malformed proxy_url must fail");
+    let rendered = format!("{malformed_err} / {malformed_err:?}");
+    assert!(matches!(
+        malformed_err,
+        ClientError::Config(ConfigError::ProxyConfig(_))
+    ));
+    assert!(
+        !rendered.contains("proxy-canary-secret"),
+        "malformed proxy error leaked credentials: {rendered}"
+    );
 }
 
 #[tokio::test]

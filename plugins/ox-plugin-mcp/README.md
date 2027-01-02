@@ -128,18 +128,19 @@ headers = { Authorization = "Bearer token" }
 
 ### Stdio Server Fields
 
-| Field                | Type                   | Default   | Description                                                                                                                                           |
-| -------------------- | ---------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`            | `string` or `string[]` | Required  | Executable string or full argv array (must include a non-empty executable)                                                                            |
-| `args`               | `string[]`             | `[]`      | Additional arguments appended after `command`                                                                                                         |
-| `env`                | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process (overrides `env_files` and inherited environment)                                            |
-| `env_files`          | `map<string, string>`  | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                                |
-| `clear_proxy`        | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` and `env_files`  |
-| `timeout_ms`         | `integer`              | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `120000`)                                                          |
-| `startup_timeout_ms` | `integer`              | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
-| `max_list_pages`     | `integer`              | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                  |
-| `defer_tools`        | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
-| `subagent_only`      | `boolean`              | `false`   | Exclude tools from the root agent and its `mcp_tools` prompt section, exposing them only to spawned subagents                                         |
+| Field                | Type                    | Default   | Description                                                                                                                                                           |
+| -------------------- | ----------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`            | `string` or `string[]`  | Required  | Executable string or full argv array (must include a non-empty executable)                                                                                            |
+| `args`               | `string[]`              | `[]`      | Additional arguments appended after `command`                                                                                                                         |
+| `env`                | `map<string, string>`   | `{}`      | Extra environment variables passed to the server process (overrides `env_files`, `env_commands`, and inherited environment)                                           |
+| `env_files`          | `map<string, string>`   | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                                                |
+| `env_commands`       | `map<string, string[]>` | `{}`      | Map of environment variable names to argv commands executed directly (without a shell) whose trimmed UTF-8 stdout provides values                                     |
+| `clear_proxy`        | `boolean`               | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env`, `env_files`, and `env_commands` |
+| `timeout_ms`         | `integer`               | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `120000`)                                                                          |
+| `startup_timeout_ms` | `integer`               | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`)                 |
+| `max_list_pages`     | `integer`               | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                                  |
+| `defer_tools`        | `boolean`               | Inherited | Optional per-server override for top-level `defer_tools`                                                                                                              |
+| `subagent_only`      | `boolean`               | `false`   | Exclude tools from the root agent and its `mcp_tools` prompt section, exposing them only to spawned subagents                                                         |
 
 ### Streamable HTTP Server Fields
 
@@ -163,9 +164,9 @@ headers = { Authorization = "Bearer token" }
 Credential and environment precedence (highest to lowest):
 
 - **HTTP headers & auth**: `headers` > `header_files` > `bearer_token_file` > `auth_command` > `oauth`
-- **Stdio environment**: `env` > `env_files` > inherited environment (after `clear_proxy` strips proxy variables)
+- **Stdio environment**: `env` > `env_files` > `env_commands` > inherited environment (after `clear_proxy` strips proxy variables)
 
-Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output. `auth_command` caches tokens in memory, refreshes proactively within `min(60s, ttl / 2)` before expiry, and performs a single-flight refresh on HTTP `401` (at most one retry per request) without logging command output.
+Secret files, `env_commands`, and `auth_command` are resolved when connecting to the server, command output is never logged, and inline secrets and command arguments are redacted in debug output. `auth_command` caches tokens in memory, refreshes proactively within `min(60s, ttl / 2)` before expiry, and performs a single-flight refresh on HTTP `401` (at most one retry per request).
 
 ### OAuth 2.1 + PKCE (`[servers.<name>.oauth]`)
 

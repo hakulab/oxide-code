@@ -2,11 +2,9 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::ServiceExt as _;
 use rmcp::service::ClientInitializeError;
@@ -14,7 +12,6 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
 };
-use tokio::process::Command;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +19,8 @@ use super::reconnect::{
     ReconnectPolicy, RetryFailure, classify_mcp_error, http_diagnostic_hint, retry_with_backoff,
 };
 use super::{
-    McpClient, McpError, OxMcpClientHandler, auth_required_message, read_secret_file, with_timeout,
+    McpClient, McpError, OxMcpClientHandler, auth_required_message, read_secret_file,
+    run_secret_command, with_timeout,
 };
 use crate::auth::oauth::OAuthTokenProvider;
 use crate::auth::token_store::{TokenStore, default_token_store};
@@ -313,60 +311,8 @@ pub(crate) async fn run_auth_command(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, McpError> {
-    if cancel.is_cancelled() {
-        return Err(McpError::Cancelled);
-    }
-
-    let Some((program, args)) = command.split_first() else {
-        return Err(McpError::AuthCommand {
-            reason: "command must not be empty".to_owned(),
-        });
-    };
-
-    let mut process = Command::new(program);
-    process
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-
-    let mut child =
-        ProcessGroupChild::spawn(&mut process).map_err(|err| McpError::AuthCommand {
-            reason: format!("failed to spawn `{program}`: {err}"),
-        })?;
-
-    let output = match child
-        .wait_with_output(None, Some(timeout), Some(cancel))
-        .await
-        .map_err(|err| McpError::AuthCommand {
-            reason: format!("failed to wait for `{program}`: {err}"),
-        })? {
-        ProcessOutput::Completed(output) => output,
-        ProcessOutput::TimedOut => {
-            return Err(McpError::Timeout {
-                method: "auth_command".to_owned(),
-                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-                stderr_tail: None,
-            });
-        }
-        ProcessOutput::Cancelled => return Err(McpError::Cancelled),
-    };
-
-    if !output.status.success() {
-        let status = output.status;
-        return Err(McpError::AuthCommand {
-            reason: format!("`{program}` exited with {status}"),
-        });
-    }
-
-    let stdout = String::from_utf8(output.stdout).map_err(|_| McpError::AuthCommand {
-        reason: format!("`{program}` produced non-UTF-8 output"),
-    })?;
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Err(McpError::AuthCommand {
-            reason: format!("`{program}` produced empty output"),
-        });
-    }
-    Ok(trimmed.to_owned())
+    run_secret_command(command, timeout, "auth_command", cancel, |reason| {
+        McpError::AuthCommand { reason }
+    })
+    .await
 }

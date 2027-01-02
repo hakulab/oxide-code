@@ -10,6 +10,7 @@ fn stdio_argv_flattens_command_and_args() {
         args: vec!["-y".to_owned(), "mcp-server".to_owned()],
         env: BTreeMap::new(),
         env_files: BTreeMap::new(),
+        env_commands: BTreeMap::new(),
         clear_proxy: false,
         timeout_ms: None,
         startup_timeout_ms: None,
@@ -30,6 +31,7 @@ fn stdio_argv_flattens_command_and_args() {
         args: vec!["server".to_owned()],
         env: BTreeMap::new(),
         env_files: BTreeMap::new(),
+        env_commands: BTreeMap::new(),
         clear_proxy: false,
         timeout_ms: Some(5_000),
         startup_timeout_ms: None,
@@ -276,6 +278,7 @@ fn from_file_parses_enterprise_tls_secret_files_and_proxy_fields() {
             [servers.internal_stdio]
             command = ["mcp-local"]
             env_files = { API_TOKEN = "/run/secrets/stdio-token" }
+            env_commands = { DYNAMIC_TOKEN = ["corp-auth", "print-token"] }
             clear_proxy = true
         "#},
     )
@@ -310,6 +313,10 @@ fn from_file_parses_enterprise_tls_secret_files_and_proxy_fields() {
         stdio.env_files.get("API_TOKEN"),
         Some(&PathBuf::from("/run/secrets/stdio-token"))
     );
+    assert_eq!(
+        stdio.env_commands.get("DYNAMIC_TOKEN"),
+        Some(&vec!["corp-auth".to_owned(), "print-token".to_owned()])
+    );
     assert!(stdio.clear_proxy);
 }
 
@@ -320,6 +327,7 @@ fn validate_rejects_invalid_stdio_configs() {
         args: Vec::new(),
         env: BTreeMap::new(),
         env_files: BTreeMap::new(),
+        env_commands: BTreeMap::new(),
         clear_proxy: false,
         timeout_ms: None,
         startup_timeout_ms: None,
@@ -359,6 +367,27 @@ fn validate_rejects_invalid_stdio_configs() {
             "empty_env_file_path",
             McpServerConfig::Stdio(StdioServerConfig {
                 env_files: BTreeMap::from([("TOKEN".to_owned(), PathBuf::new())]),
+                ..base_stdio.clone()
+            }),
+        ),
+        (
+            "empty_env_command_key",
+            McpServerConfig::Stdio(StdioServerConfig {
+                env_commands: BTreeMap::from([(" ".to_owned(), vec!["echo".to_owned()])]),
+                ..base_stdio.clone()
+            }),
+        ),
+        (
+            "empty_env_command_argv",
+            McpServerConfig::Stdio(StdioServerConfig {
+                env_commands: BTreeMap::from([("TOKEN".to_owned(), Vec::new())]),
+                ..base_stdio.clone()
+            }),
+        ),
+        (
+            "blank_env_command_exec",
+            McpServerConfig::Stdio(StdioServerConfig {
+                env_commands: BTreeMap::from([("TOKEN".to_owned(), vec!["  ".to_owned()])]),
                 ..base_stdio.clone()
             }),
         ),
@@ -514,7 +543,7 @@ fn validate_rejects_invalid_http_configs() {
 }
 
 #[test]
-fn debug_redacts_inline_secrets_and_auth_command_args() {
+fn debug_redacts_inline_secrets_and_command_args() {
     let stdio = StdioServerConfig {
         command: CommandSpec::Single("mcp-server".to_owned()),
         args: Vec::new(),
@@ -523,6 +552,17 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
             "OTHER_TOKEN".to_owned(),
             PathBuf::from("/run/secrets/other"),
         )]),
+        env_commands: BTreeMap::from([
+            (
+                "CMD_WITH_ARGS".to_owned(),
+                vec![
+                    "env-helper".to_owned(),
+                    "--token".to_owned(),
+                    "super-secret-cmd-arg".to_owned(),
+                ],
+            ),
+            ("CMD_PROG_ONLY".to_owned(), vec!["bare-helper".to_owned()]),
+        ]),
         clear_proxy: true,
         timeout_ms: None,
         startup_timeout_ms: None,
@@ -532,7 +572,11 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
     };
     let stdio_rendered = format!("{stdio:?}");
     assert!(!stdio_rendered.contains("super-secret-env"));
+    assert!(!stdio_rendered.contains("super-secret-cmd-arg"));
     assert!(stdio_rendered.contains("API_TOKEN"));
+    assert!(stdio_rendered.contains("CMD_WITH_ARGS"));
+    assert!(stdio_rendered.contains("env-helper"));
+    assert!(stdio_rendered.contains("bare-helper"));
     assert!(stdio_rendered.contains("[REDACTED]"));
     assert!(stdio_rendered.contains("/run/secrets/other"));
     assert!(stdio_rendered.contains("clear_proxy: true"));

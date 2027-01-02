@@ -2142,6 +2142,8 @@ fn test_resolved_runtime() -> ResolvedRuntime {
                 extra_body: std::collections::BTreeMap::new(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
+                proxy_url: None,
+                proxy_url_file: None,
                 timeout_ms: None,
                 max_retries: None,
                 retry_base_delay_ms: None,

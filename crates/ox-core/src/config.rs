@@ -126,6 +126,17 @@ pub enum ConfigError {
         /// Underlying I/O error.
         source: std::io::Error,
     },
+    /// Failed to read a provider proxy URL file.
+    #[error("failed to read proxy URL file {path}: {source}")]
+    ProxyUrlFile {
+        /// Path to the unreadable proxy URL file.
+        path: PathBuf,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+    /// Provider proxy configuration was invalid or mutually exclusive.
+    #[error("invalid proxy configuration: {0}")]
+    ProxyConfig(String),
     /// `auth_command` was empty.
     #[error("auth_command must contain at least an executable name")]
     EmptyAuthCommand,
@@ -299,8 +310,23 @@ pub struct Config {
 impl Config {
     /// Parses a [`Config`] from a TOML string.
     pub fn from_toml(input: &str) -> Result<Self, ConfigError> {
-        toml::from_str(input)
-            .map_err(|err| ConfigError::Toml(format_toml_parse_error(Some(input), &err)))
+        let config: Self = toml::from_str(input)
+            .map_err(|err| ConfigError::Toml(format_toml_parse_error(Some(input), &err)))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates cross-field configuration invariants across all configured providers.
+    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        for (name, provider) in &self.providers {
+            provider.validate_proxy_config().map_err(|err| match err {
+                ConfigError::ProxyConfig(message) => {
+                    ConfigError::ProxyConfig(format!("provider `{name}`: {message}"))
+                }
+                other => other,
+            })?;
+        }
+        Ok(())
     }
 
     /// Loads a config file, `config.d/*.toml`, per-kind directories, and declared `package_roots`.
@@ -697,5 +723,43 @@ mod tests {
         assert_eq!(format_max_parallel_tool_calls(None), CONCURRENCY_UNLIMITED);
         assert_eq!(format_max_parallel_tool_calls(Some(0)), "1");
         assert_eq!(format_max_parallel_tool_calls(Some(4)), "4");
+    }
+
+    #[test]
+    fn from_toml_parses_proxy_url_fields_and_rejects_no_proxy_conflict() {
+        let valid = indoc! {r#"
+            [providers.via_url]
+            wire = "openai"
+            proxy_url = "http://proxy.example.invalid:8080"
+
+            [providers.via_file]
+            wire = "anthropic"
+            proxy_url_file = "/run/secrets/proxy.url"
+        "#};
+        let cfg = Config::from_toml(valid).expect("valid proxy config");
+        assert_eq!(
+            cfg.providers["via_url"].proxy_url.as_deref(),
+            Some("http://proxy.example.invalid:8080")
+        );
+        assert_eq!(
+            cfg.providers["via_file"].proxy_url_file.as_deref(),
+            Some(Path::new("/run/secrets/proxy.url"))
+        );
+
+        let conflict = indoc! {r#"
+            [providers.broken]
+            wire = "openai"
+            no_proxy = true
+            proxy_url = "http://proxy.example.invalid:8080"
+        "#};
+        let err = Config::from_toml(conflict).expect_err("no_proxy + proxy_url must fail");
+        assert!(
+            matches!(
+                err,
+                ConfigError::ProxyConfig(ref msg)
+                    if msg.contains("provider `broken`") && msg.contains("no_proxy")
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 }
