@@ -166,7 +166,6 @@ async fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.compacted = false;
     active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
-    host.refresh_catalog_if_changed(app);
     active_turn.stream = Some(host.start_turn(messages, rx, cancel, detach, origin));
     if tx.is_closed() {
         app.set_active_steering(None);

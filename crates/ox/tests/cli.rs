@@ -24,6 +24,7 @@ fn help_lists_subcommands() {
     assert!(stdout.contains("acp"));
     assert!(stdout.contains("chat"));
     assert!(stdout.contains("complete"));
+    assert!(stdout.contains("models"));
     assert!(stdout.contains("run"));
     assert!(stdout.contains("sessions"));
 }
@@ -141,4 +142,131 @@ async fn complete_and_run_stream_from_mock_server() {
         String::from_utf8(run_output.stdout).expect("utf8 stdout"),
         "Hello from mock!\n"
     );
+}
+
+#[tokio::test]
+async fn models_cli_sync_list_info_and_project_trust() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_models_dev_payload()))
+        .mount(&server)
+        .await;
+
+    let sandbox = TempDir::new().expect("create sandbox dir");
+    let workdir = TempDir::new().expect("create project workdir");
+    let project_catalog = workdir.path().join(".ox/models.toml");
+    std::fs::create_dir_all(project_catalog.parent().expect("project .ox dir"))
+        .expect("create .ox dir");
+    std::fs::write(
+        &project_catalog,
+        indoc! {r#"
+            [[models]]
+            id = "local-project-model"
+            name = "Local Project Model"
+            provider_wire = "openai"
+            context_window = 64000
+            max_output_tokens = 8192
+        "#},
+    )
+    .expect("write project models.toml");
+
+    let url = format!("{}/api.json", server.uri());
+    let mut sync_cmd = common::isolated_ox_cmd(sandbox.path());
+    sync_cmd
+        .env("OX_MODELS_DEV_URL", &url)
+        .args(["models", "sync"]);
+    let sync_out = common::run_blocking_output(sync_cmd, "run ox models sync").await;
+    assert!(
+        sync_out.status.success(),
+        "ox models sync failed: {}",
+        String::from_utf8_lossy(&sync_out.stderr)
+    );
+    let sync_stdout = String::from_utf8(sync_out.stdout).expect("utf8 stdout");
+    assert!(sync_stdout.contains("Synced 3 models"), "{sync_stdout}");
+
+    // Untrusted workdir: synced model is visible, project-local .ox/models.toml is ignored.
+    let mut untrusted_list = common::isolated_ox_cmd(sandbox.path());
+    untrusted_list
+        .current_dir(workdir.path())
+        .args(["models", "list", "cli-1"]);
+    let list_out = common::run_blocking_output(untrusted_list, "run ox models list").await;
+    assert!(list_out.status.success());
+    let list_stdout = String::from_utf8(list_out.stdout).expect("utf8 stdout");
+    assert!(list_stdout.contains("acme-cli-1"), "{list_stdout}");
+
+    let mut untrusted_info = common::isolated_ox_cmd(sandbox.path());
+    untrusted_info
+        .current_dir(workdir.path())
+        .args(["models", "info", "local-project-model"]);
+    let untrusted_info_out =
+        common::run_blocking_output(untrusted_info, "run ox models info untrusted").await;
+    assert!(
+        !untrusted_info_out.status.success(),
+        "untrusted project model should not load"
+    );
+
+    // Trusted workdir: project-local .ox/models.toml is merged.
+    let trusted_path = sandbox.path().join("xdg_state/ox/trusted.toml");
+    let mut trust_store =
+        ox_core::trust::TrustStore::load(&trusted_path).expect("load trust store");
+    trust_store
+        .trust(workdir.path())
+        .expect("canonicalize workdir for trust store");
+    trust_store.save().expect("save trusted.toml");
+
+    let mut trusted_info = common::isolated_ox_cmd(sandbox.path());
+    trusted_info
+        .current_dir(workdir.path())
+        .args(["models", "info", "local-project-model"]);
+    let trusted_info_out =
+        common::run_blocking_output(trusted_info, "run ox models info trusted").await;
+    assert!(
+        trusted_info_out.status.success(),
+        "trusted project model failed: {}",
+        String::from_utf8_lossy(&trusted_info_out.stderr)
+    );
+    let info_stdout = String::from_utf8(trusted_info_out.stdout).expect("utf8 stdout");
+    assert!(
+        info_stdout.contains("Name: Local Project Model"),
+        "{info_stdout}"
+    );
+}
+
+fn sample_models_dev_payload() -> serde_json::Value {
+    serde_json::json!({
+        "anthropic": {
+            "models": {
+                "acme-cli-1": {
+                    "id": "acme-cli-1",
+                    "name": "Acme CLI 1",
+                    "reasoning": true,
+                    "reasoning_options": [
+                        { "type": "effort", "values": ["low", "high"] }
+                    ],
+                    "limit": { "context": 200_000, "output": 32_000 },
+                    "modalities": { "input": ["text", "image"], "output": ["text"] },
+                    "cost": { "input": 3.0, "output": 15.0 }
+                }
+            }
+        },
+        "openai": {
+            "models": {
+                "nova-cli-1": {
+                    "id": "nova-cli-1",
+                    "name": "Nova CLI 1",
+                    "limit": { "context": 128_000, "output": 16_384 }
+                }
+            }
+        },
+        "google": {
+            "models": {
+                "orion-cli-1": {
+                    "id": "orion-cli-1",
+                    "name": "Orion CLI 1",
+                    "limit": { "context": 1_000_000, "output": 65_536 }
+                }
+            }
+        }
+    })
 }

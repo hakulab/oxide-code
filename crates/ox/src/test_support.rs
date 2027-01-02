@@ -8,10 +8,6 @@ use indoc::indoc;
 
 pub(crate) const DISABLE_OFFICIAL_PLUGINS_TOML: &str = indoc! {r#"
     [[plugins]]
-    name = "catalog"
-    enabled = false
-
-    [[plugins]]
     name = "compaction"
     enabled = false
 

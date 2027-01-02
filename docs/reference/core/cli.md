@@ -198,6 +198,16 @@ Calls, authenticates, and inspects MCP servers via [`ox-plugin-mcp`][MCP Plugin]
 
 - `ox mcp call <tool> [json]`: Call `<server>__<tool>` over the local Unix socket with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 
+### `ox models`
+
+Inspects and refreshes the layered [model catalog][Models]:
+
+| Command                    | Description                                                                              |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `ox models sync [--force]` | Fetch `models.dev` into `$XDG_CACHE_HOME/ox/catalog/models.toml` (ETag cached)           |
+| `ox models list [filter]`  | List models from the merged catalog, optionally filtered by ID, display name, or wire    |
+| `ox models info <id>`      | Print resolved metadata, capabilities, reasoning efforts, and pricing for a single model |
+
 ### `ox plugin`
 
 Inspects and validates out-of-process stdio JSON-RPC plugins. `ox plugin test` runs offline protocol conformance checks against a plugin executable, configured `[[plugins]]` name, or official plugin name (see [Plugin Protocol conformance harness]):

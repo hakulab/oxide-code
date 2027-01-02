@@ -1,0 +1,65 @@
+name: Sync Model Catalog
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-catalog-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync Model Catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Nix
+        uses: hakulab/devkit/.github/actions/setup-nix@v13
+
+      - name: Sync catalog from models.dev
+        run: |
+          nix develop -c \
+            cargo run --quiet --bin ox -- \
+              models sync \
+                --force \
+                --output crates/ox-core/catalog/models.toml \
+                --overrides crates/ox-core/catalog/overrides.toml
+          nix develop -c taplo format crates/ox-core/catalog/models.toml
+
+      - name: Open or update pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet -- crates/ox-core/catalog/models.toml; then
+            echo "Model catalog is already up to date."
+            exit 0
+          fi
+
+          branch="chore/sync-model-catalog"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$branch" || true
+          git checkout -B "$branch"
+          git add crates/ox-core/catalog/models.toml
+          git commit -m "chore(catalog): sync bundled models.toml from models.dev"
+          git push --force-with-lease origin "$branch"
+
+          if [ "$(gh pr list --state open --head "$branch" --json number --jq 'length')" -eq 0 ]; then
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore(catalog): sync bundled models.toml from models.dev" \
+              --body "Automated weekly sync of \`crates/ox-core/catalog/models.toml\` from \`models.dev\` merged with \`crates/ox-core/catalog/overrides.toml\`."
+          fi

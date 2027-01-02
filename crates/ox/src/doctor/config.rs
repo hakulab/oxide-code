@@ -215,7 +215,7 @@ pub(super) fn check_models_catalog_with_sources(
                     details.push(format!("synced catalog cache: {}", cache_path.display()));
                 } else {
                     details.push(format!(
-                        "synced catalog cache: not found ({}, run `/models sync` to populate)",
+                        "synced catalog cache: not found ({}, run `ox models sync` to populate)",
                         cache_path.display()
                     ));
                 }
