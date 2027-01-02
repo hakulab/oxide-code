@@ -291,8 +291,8 @@ impl ConfigModelResolver {
         Arc::clone(&read_unpoisoned(&self.catalog_state).catalog)
     }
 
-    /// Returns the monotonic generation counter incremented each time [`Self::reload_catalog_if_changed`]
-    /// swaps in a newly loaded catalog snapshot.
+    /// Returns the monotonic generation counter incremented each time
+    /// [`Self::reload_catalog_if_changed`] swaps in a newly loaded catalog snapshot.
     #[must_use]
     pub fn catalog_generation(&self) -> u64 {
         read_unpoisoned(&self.catalog_state).generation

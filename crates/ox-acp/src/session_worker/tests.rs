@@ -40,6 +40,7 @@ use super::{
 };
 use crate::AcpSession;
 use crate::client_router::{AttachMode, AttachedClientRouter, DetachedPermissionPolicy};
+use crate::config::build_config_options;
 use crate::event_bus::SessionEventBus;
 use crate::permissions::permission_channel;
 use crate::server::protocol::AcpClientCapabilities;
@@ -3562,7 +3563,7 @@ async fn refresh_catalog_if_changed_updates_agent_even_after_read_only_reload() 
     .expect("write cache");
 
     // Simulate a read-only reload via build_config_options before the worker refreshes.
-    let _options = crate::config::build_config_options(&worker.session);
+    _ = build_config_options(&worker.session);
     assert_eq!(resolver.catalog_generation(), 1);
 
     let status = worker.refresh_catalog_if_changed().await;
