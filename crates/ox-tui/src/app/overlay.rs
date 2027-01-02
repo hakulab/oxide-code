@@ -75,7 +75,8 @@ impl App {
             })
             .collect();
         let details = self.format_mode_picker_details();
-        let title = format!("Session Mode (current: {})", current.display_name());
+        let current_name = current.display_name();
+        let title = format!("Session Mode (current: {current_name})");
         self.open_overlay_with_kind(
             Overlay::select(title, items)
                 .with_selected(selected)
@@ -300,11 +301,13 @@ impl App {
             self.notify_permission_pending();
             return;
         }
-        if next.is_some() {
+        let opening_overlay = next.is_some();
+        self.cancel_mouse_gesture();
+        let previous = mem::replace(&mut self.overlay, next);
+        if opening_overlay {
             self.close_fullscreen();
         }
-        self.cancel_mouse_gesture();
-        match mem::replace(&mut self.overlay, next) {
+        match previous {
             Some(ActiveOverlay {
                 kind: OverlayKind::ThemePicker { previous, .. },
                 ..

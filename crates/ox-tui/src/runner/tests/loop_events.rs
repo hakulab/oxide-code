@@ -3997,6 +3997,246 @@ async fn idle_injected_shell_persists_before_fork_and_clear() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn plugin_view_resize_debounces_60ms_and_catches_up_after_apply() {
+    let viewports = Arc::new(Mutex::new(Vec::<(u16, u16)>::new()));
+    let viewports_cb = Arc::clone(&viewports);
+    let mut app = test_app();
+    let initial_view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
+        "title": "Stats",
+        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
+    }))
+    .expect("valid view");
+    app.open_plugin_view(
+        "stats".into(),
+        "stats".into(),
+        initial_view,
+        String::new(),
+        (80, 24),
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut host = TestHost::<TestBackend> {
+        daemon_mode: true,
+        on_invoke_daemon_plugin_command: Box::new(move |req, _tx| {
+            viewports_cb.lock().expect("lock").push(req.viewport);
+            true
+        }),
+        ..TestHost::default()
+    };
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+
+    // Two resizes within 60 ms coalesce into a single deadline for the latest size.
+    let t0 = tokio::time::Instant::now();
+    _ = handle_terminal_select(
+        Some(Ok(Event::Resize(100, 30))),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await
+    .expect("first resize");
+    assert_eq!(
+        state.plugin_view_resize_deadline,
+        Some(t0 + Duration::from_millis(60))
+    );
+
+    tokio::time::advance(Duration::from_millis(30)).await;
+    let t1 = tokio::time::Instant::now();
+    _ = handle_terminal_select(
+        Some(Ok(Event::Resize(120, 36))),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await
+    .expect("second resize");
+    let coalesced = t1 + Duration::from_millis(60);
+    assert_eq!(state.plugin_view_resize_deadline, Some(coalesced));
+    assert!(viewports.lock().expect("lock").is_empty());
+
+    // Driving the timer to the coalesced deadline invokes a single refresh at (120, 36).
+    tokio::time::sleep_until(state.plugin_view_resize_deadline.expect("deadline")).await;
+    assert_eq!(tokio::time::Instant::now(), coalesced);
+    state.plugin_view_resize_deadline = None;
+    flush_plugin_view_resize_debounce(
+        &mut app,
+        &mut host,
+        state.terminal_size,
+        &state.background_tx,
+    );
+    assert_eq!(*viewports.lock().expect("lock"), vec![(120, 36)]);
+
+    let Some(FullscreenMode::PluginView(pv)) = app.fullscreen() else {
+        panic!("expected open PluginView");
+    };
+    let gen1 = pv.generation;
+
+    // A pending resize debounce defers post-apply catch-up until that debounce fires.
+    _ = handle_terminal_select(
+        Some(Ok(Event::Resize(140, 40))),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await
+    .expect("third resize while refresh in flight");
+    assert!(state.plugin_view_resize_deadline.is_some());
+    handle_background_event(
+        BackgroundEvent::PluginCommand(Box::new(plugin_view_resize_outcome((120, 36), gen1))),
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await;
+    assert_eq!(
+        *viewports.lock().expect("lock"),
+        vec![(120, 36)],
+        "pending resize debounce must defer immediate post-apply catch-up"
+    );
+
+    // Once no debounce is pending, applying a stale-viewport response immediately catches up.
+    state.plugin_view_resize_deadline = None;
+    handle_background_event(
+        BackgroundEvent::PluginCommand(Box::new(plugin_view_resize_outcome((120, 36), gen1))),
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await;
+    assert_eq!(*viewports.lock().expect("lock"), vec![(120, 36), (140, 40)]);
+}
+
+#[tokio::test]
+async fn focus_lost_and_resize_cancel_active_mouse_drag() {
+    let mut app = test_app();
+    _ = app.submit_user_message("selectable transcript line".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("assistant response text".into()));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+    draw_synchronized(&mut terminal, &mut app).expect("initial draw");
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    for (label, cancel_event) in [
+        ("FocusLost", Event::FocusLost),
+        ("Resize", Event::Resize(90, 20)),
+    ] {
+        _ = handle_terminal_select(
+            Some(Ok(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            }))),
+            &mut terminal,
+            &mut app,
+            &mut state,
+            &mut host,
+        )
+        .await
+        .expect("mouse down");
+        _ = handle_terminal_select(
+            Some(Ok(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: 10,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            }))),
+            &mut terminal,
+            &mut app,
+            &mut state,
+            &mut host,
+        )
+        .await
+        .expect("mouse drag");
+        assert!(
+            app.is_selecting_text(),
+            "{label}: drag must enter selection"
+        );
+
+        _ = handle_terminal_select(
+            Some(Ok(cancel_event)),
+            &mut terminal,
+            &mut app,
+            &mut state,
+            &mut host,
+        )
+        .await
+        .expect("cancel event");
+        assert!(
+            !app.is_selecting_text(),
+            "{label}: must cancel active mouse drag"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mouse_move_preserves_idle_compaction_and_activity_state() {
+    let mut app = test_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    let earlier = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
+    app.record_activity(earlier);
+    let (_gen, compact_cancel) = state.active_idle_compact.start();
+
+    _ = handle_terminal_select(
+        Some(Ok(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }))),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await
+    .expect("mouse moved");
+    assert!(
+        !compact_cancel.is_cancelled() && state.active_idle_compact.is_active(),
+        "MouseEventKind::Moved must not cancel active idle compaction"
+    );
+    assert_eq!(
+        app.last_activity_at(),
+        earlier,
+        "MouseEventKind::Moved must not advance activity timestamp"
+    );
+
+    _ = handle_terminal_select(
+        Some(Ok(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }))),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await
+    .expect("mouse click");
+    assert!(
+        compact_cancel.is_cancelled() && !state.active_idle_compact.is_active(),
+        "non-move mouse event must cancel active idle compaction"
+    );
+    assert_ne!(app.last_activity_at(), earlier);
+}
+
 fn line_events(text: &str) -> Vec<io::Result<Event>> {
     text.chars()
         .map(|ch| Ok(Event::Key(key(ch))))
@@ -4208,223 +4448,4 @@ fn plugin_view_resize_outcome(
             context_tags: Vec::new(),
         }),
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn plugin_view_resize_debounces_60ms_and_catches_up_after_apply() {
-    let viewports = Arc::new(Mutex::new(Vec::<(u16, u16)>::new()));
-    let viewports_cb = Arc::clone(&viewports);
-    let mut app = test_app();
-    let initial_view = crate::render::plugin_view_types::CachedPluginView::from_value(json!({
-        "title": "Stats",
-        "tabs": [{ "id": "t", "label": "Tab", "lines": ["row"] }]
-    }))
-    .expect("valid view");
-    app.open_plugin_view(
-        "stats".into(),
-        "stats".into(),
-        initial_view,
-        String::new(),
-        (80, 24),
-    );
-
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
-    let mut host = TestHost::<TestBackend> {
-        daemon_mode: true,
-        on_invoke_daemon_plugin_command: Box::new(move |req, _tx| {
-            viewports_cb.lock().expect("lock").push(req.viewport);
-            true
-        }),
-        ..TestHost::default()
-    };
-    let mut state = LoopState::new((80, 24), &mut app, &host);
-
-    // Two resizes within 60 ms coalesce into a single deadline for the latest size.
-    let t0 = tokio::time::Instant::now();
-    _ = handle_terminal_select(
-        Some(Ok(Event::Resize(100, 30))),
-        &mut terminal,
-        &mut app,
-        &mut state,
-        &mut host,
-    )
-    .await
-    .expect("first resize");
-    assert_eq!(
-        state.plugin_view_resize_deadline,
-        Some(t0 + Duration::from_millis(60))
-    );
-
-    tokio::time::advance(Duration::from_millis(30)).await;
-    let t1 = tokio::time::Instant::now();
-    _ = handle_terminal_select(
-        Some(Ok(Event::Resize(120, 36))),
-        &mut terminal,
-        &mut app,
-        &mut state,
-        &mut host,
-    )
-    .await
-    .expect("second resize");
-    assert_eq!(
-        state.plugin_view_resize_deadline,
-        Some(t1 + Duration::from_millis(60))
-    );
-    assert!(viewports.lock().expect("lock").is_empty());
-
-    // Firing the coalesced deadline invokes a single refresh at (120, 36).
-    tokio::time::advance(Duration::from_millis(60)).await;
-    state.plugin_view_resize_deadline = None;
-    flush_plugin_view_resize_debounce(
-        &mut app,
-        &mut host,
-        state.terminal_size,
-        &state.background_tx,
-    );
-    assert_eq!(*viewports.lock().expect("lock"), vec![(120, 36)]);
-
-    let Some(FullscreenMode::PluginView(pv)) = app.fullscreen() else {
-        panic!("expected open PluginView");
-    };
-    let gen1 = pv.generation;
-
-    // A later resize applied while the first refresh is in flight updates terminal_size; once the
-    // first response is applied and no debounce is pending, handle_background_event catches up.
-    state.terminal_size = (140, 40);
-    handle_background_event(
-        BackgroundEvent::PluginCommand(Box::new(plugin_view_resize_outcome((120, 36), gen1))),
-        &mut app,
-        &mut state,
-        &mut host,
-    )
-    .await;
-
-    assert_eq!(*viewports.lock().expect("lock"), vec![(120, 36), (140, 40)]);
-}
-
-#[tokio::test]
-async fn focus_lost_and_resize_cancel_active_mouse_drag() {
-    let mut app = test_app();
-    _ = app.submit_user_message("selectable transcript line".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::TextDelta("assistant response text".into()));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
-
-    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
-    draw_synchronized(&mut terminal, &mut app).expect("initial draw");
-    let mut host = TestHost::<TestBackend>::default();
-    let mut state = LoopState::new((80, 16), &mut app, &host);
-
-    for (label, cancel_event) in [
-        ("FocusLost", Event::FocusLost),
-        ("Resize", Event::Resize(90, 20)),
-    ] {
-        _ = handle_terminal_select(
-            Some(Ok(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 2,
-                row: 2,
-                modifiers: KeyModifiers::NONE,
-            }))),
-            &mut terminal,
-            &mut app,
-            &mut state,
-            &mut host,
-        )
-        .await
-        .expect("mouse down");
-        _ = handle_terminal_select(
-            Some(Ok(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: 10,
-                row: 2,
-                modifiers: KeyModifiers::NONE,
-            }))),
-            &mut terminal,
-            &mut app,
-            &mut state,
-            &mut host,
-        )
-        .await
-        .expect("mouse drag");
-        assert!(
-            app.is_selecting_text(),
-            "{label}: drag must enter selection"
-        );
-
-        _ = handle_terminal_select(
-            Some(Ok(cancel_event)),
-            &mut terminal,
-            &mut app,
-            &mut state,
-            &mut host,
-        )
-        .await
-        .expect("cancel event");
-        assert!(
-            !app.is_selecting_text(),
-            "{label}: must cancel active mouse drag"
-        );
-    }
-}
-
-#[tokio::test]
-async fn mouse_move_preserves_idle_compaction_and_activity_state() {
-    let mut app = test_app();
-    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
-    let mut host = TestHost::<TestBackend>::default();
-    let mut state = LoopState::new((80, 16), &mut app, &host);
-
-    let earlier = Instant::now()
-        .checked_sub(Duration::from_secs(60))
-        .unwrap_or_else(Instant::now);
-    app.record_activity(earlier);
-    let (_gen, compact_cancel) = state.active_idle_compact.start();
-
-    _ = handle_terminal_select(
-        Some(Ok(Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Moved,
-            column: 5,
-            row: 5,
-            modifiers: KeyModifiers::NONE,
-        }))),
-        &mut terminal,
-        &mut app,
-        &mut state,
-        &mut host,
-    )
-    .await
-    .expect("mouse moved");
-    assert!(
-        !compact_cancel.is_cancelled() && state.active_idle_compact.is_active(),
-        "MouseEventKind::Moved must not cancel active idle compaction"
-    );
-    assert_eq!(
-        app.last_activity_at(),
-        earlier,
-        "MouseEventKind::Moved must not advance activity timestamp"
-    );
-
-    _ = handle_terminal_select(
-        Some(Ok(Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 5,
-            row: 5,
-            modifiers: KeyModifiers::NONE,
-        }))),
-        &mut terminal,
-        &mut app,
-        &mut state,
-        &mut host,
-    )
-    .await
-    .expect("mouse click");
-    assert!(
-        compact_cancel.is_cancelled() && !state.active_idle_compact.is_active(),
-        "non-move mouse event must cancel active idle compaction"
-    );
-    assert_ne!(app.last_activity_at(), earlier);
 }

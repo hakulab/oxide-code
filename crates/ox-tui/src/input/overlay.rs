@@ -360,10 +360,12 @@ impl Overlay {
 
     #[must_use]
     pub fn with_selected(mut self, selected: usize) -> Self {
-        if let Self::Select { list, .. } = &mut self
-            && !list.items.is_empty()
-        {
-            list.selected = selected.min(list.items.len() - 1);
+        if let Self::Select { list, .. } = &mut self {
+            if !list.items.is_empty() {
+                list.selected = selected.min(list.items.len() - 1);
+            }
+        } else {
+            debug_assert!(false, "Overlay::with_selected requires Overlay::Select");
         }
         self
     }
@@ -372,14 +374,18 @@ impl Overlay {
     pub fn with_details(mut self, details: Vec<String>) -> Self {
         if let Self::Select { details: slot, .. } = &mut self {
             *slot = details;
+        } else {
+            debug_assert!(false, "Overlay::with_details requires Overlay::Select");
         }
         self
     }
 
     #[must_use]
-    pub const fn non_filterable(mut self) -> Self {
+    pub fn non_filterable(mut self) -> Self {
         if let Self::Select { filterable, .. } = &mut self {
             *filterable = false;
+        } else {
+            debug_assert!(false, "Overlay::non_filterable requires Overlay::Select");
         }
         self
     }
@@ -391,17 +397,21 @@ impl Overlay {
         } = &mut self
         {
             *slot = placeholder;
+        } else {
+            debug_assert!(false, "Overlay::with_placeholder requires Overlay::Select");
         }
         self
     }
 
     #[must_use]
-    pub const fn with_allow_custom(mut self, allow_custom: bool) -> Self {
+    pub fn with_allow_custom(mut self, allow_custom: bool) -> Self {
         if let Self::Select {
             allow_custom: slot, ..
         } = &mut self
         {
             *slot = allow_custom;
+        } else {
+            debug_assert!(false, "Overlay::with_allow_custom requires Overlay::Select");
         }
         self
     }
@@ -420,9 +430,11 @@ impl Overlay {
     }
 
     #[must_use]
-    pub const fn with_default(mut self, default_selected: bool) -> Self {
+    pub fn with_default(mut self, default_selected: bool) -> Self {
         if let Self::Confirm { selected, .. } = &mut self {
             *selected = default_selected;
+        } else {
+            debug_assert!(false, "Overlay::with_default requires Overlay::Confirm");
         }
         self
     }
@@ -441,6 +453,8 @@ impl Overlay {
         {
             *confirm_slot = confirm_label.into();
             *cancel_slot = cancel_label.into();
+        } else {
+            debug_assert!(false, "Overlay::with_labels requires Overlay::Confirm");
         }
         self
     }
@@ -472,10 +486,16 @@ impl Overlay {
         } = &mut self
         {
             *slot = arguments;
+        } else {
+            debug_assert!(
+                false,
+                "Overlay::with_arguments requires Overlay::Permission"
+            );
         }
         self
     }
 
+    #[must_use]
     pub fn input(title: impl Into<String>) -> Self {
         Self::Input {
             title: title.into(),
@@ -484,6 +504,7 @@ impl Overlay {
         }
     }
 
+    #[must_use]
     pub fn help(
         title: impl Into<String>,
         entries: Vec<HelpEntry>,
@@ -505,6 +526,7 @@ impl Overlay {
         }
     }
 
+    #[must_use]
     pub fn info(title: impl Into<String>, body: impl Into<String>, streaming: bool) -> Self {
         Self::Info {
             title: title.into(),

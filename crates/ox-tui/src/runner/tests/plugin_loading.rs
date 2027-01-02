@@ -1051,6 +1051,62 @@ async fn service_restart_refreshes_dynamic_prompt_sections() {
     assert_eq!(sections[0].content, "Refreshed MCP prompt after restart");
 }
 
+#[tokio::test]
+async fn apply_plugin_load_outcome_dispatches_queued_root_prompt_while_busy_subagent_focused() {
+    let mut app = App::new(TEST_MODEL);
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "worker-1".into(),
+        description: "audit".into(),
+        profile: None,
+        model: TEST_MODEL.into(),
+        reasoning_effort: None,
+        context_window: None,
+        usage: Usage::default(),
+        lifecycle: SpawnLifecycle::Persistent,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("sub-1".into()),
+    }));
+    app.begin_plugin_load(PluginLoadKind::Startup);
+    app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "queued for root".into(),
+            citations: Vec::new(),
+        }],
+        Vec::new(),
+        None,
+    );
+    assert!(app.focus_subagent("worker-1"));
+    assert!(app.is_busy());
+    assert!(!app.root_is_busy());
+
+    let started = Arc::new(Mutex::new(Vec::<Vec<Message>>::new()));
+    let started_cb = Arc::clone(&started);
+    let mut host = TestHost::<TestBackend> {
+        start_turn: Box::new(move |messages, _steering, _cancel| {
+            started_cb.lock().expect("lock").push(messages);
+            Box::pin(stream::pending())
+        }),
+        ..TestHost::default()
+    };
+    let mut active_turn = ActiveTurn::default();
+    let outcome = PluginLoadOutcome {
+        kind: PluginLoadKind::Startup,
+        payload: PreparedPluginPayload::InPlace(PluginReloadOutcome {
+            plugins: Vec::new(),
+            failed: Vec::new(),
+        }),
+    };
+
+    apply_plugin_load_outcome(&mut app, outcome, &mut active_turn, &mut host).await;
+
+    let recorded = started.lock().expect("lock");
+    assert_eq!(recorded.len(), 1, "queued root prompt must dispatch");
+    assert_eq!(recorded[0], vec![Message::user("queued for root")]);
+    assert!(active_turn.stream.is_some());
+    assert!(app.root_is_busy());
+}
+
 async fn wait_for_prepare(started_rx: &mut mpsc::UnboundedReceiver<bool>) -> bool {
     tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
         .await
@@ -1312,60 +1368,4 @@ fn service_manifest(
         services: vec![service],
         ..PluginManifest::new(name, "0.1.0")
     }
-}
-
-#[tokio::test]
-async fn apply_plugin_load_outcome_dispatches_queued_root_prompt_while_busy_subagent_focused() {
-    let mut app = App::new(TEST_MODEL);
-    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
-        name: "worker-1".into(),
-        description: "audit".into(),
-        profile: None,
-        model: TEST_MODEL.into(),
-        reasoning_effort: None,
-        context_window: None,
-        usage: Usage::default(),
-        lifecycle: SpawnLifecycle::Persistent,
-        state: TeammateState::Running,
-        turns: 1,
-        session_id: Some("sub-1".into()),
-    }));
-    app.begin_plugin_load(PluginLoadKind::Startup);
-    app.queue_pending_submit(
-        vec![ContentBlock::Text {
-            text: "queued for root".into(),
-            citations: Vec::new(),
-        }],
-        Vec::new(),
-        None,
-    );
-    assert!(app.focus_subagent("worker-1"));
-    assert!(app.is_busy());
-    assert!(!app.root_is_busy());
-
-    let started = Arc::new(Mutex::new(Vec::<Vec<Message>>::new()));
-    let started_cb = Arc::clone(&started);
-    let mut host = TestHost::<TestBackend> {
-        start_turn: Box::new(move |messages, _steering, _cancel| {
-            started_cb.lock().expect("lock").push(messages);
-            Box::pin(stream::pending())
-        }),
-        ..TestHost::default()
-    };
-    let mut active_turn = ActiveTurn::default();
-    let outcome = PluginLoadOutcome {
-        kind: PluginLoadKind::Startup,
-        payload: PreparedPluginPayload::InPlace(PluginReloadOutcome {
-            plugins: Vec::new(),
-            failed: Vec::new(),
-        }),
-    };
-
-    apply_plugin_load_outcome(&mut app, outcome, &mut active_turn, &mut host).await;
-
-    let recorded = started.lock().expect("lock");
-    assert_eq!(recorded.len(), 1, "queued root prompt must dispatch");
-    assert_eq!(recorded[0], vec![Message::user("queued for root")]);
-    assert!(active_turn.stream.is_some());
-    assert!(app.root_is_busy());
 }
