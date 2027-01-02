@@ -181,7 +181,13 @@ async fn run_models_sync<W: Write>(options: &SyncOptions, out: &mut W) -> Result
                 options.dest_path.display()
             )
         })?;
-        if existing.as_deref() != Some(content.as_str()) {
+        let expected =
+            ModelCatalog::from_toml(&content).context("failed to parse generated model catalog")?;
+        let matches = existing
+            .as_deref()
+            .and_then(|raw| ModelCatalog::from_toml(raw).ok())
+            .is_some_and(|parsed| parsed == expected);
+        if !matches {
             bail!(
                 "{} is out of date. Run `ox models sync` to refresh it",
                 options.dest_path.display()
@@ -275,10 +281,6 @@ fn resolve_models_dev_url() -> String {
 }
 
 fn apply_overrides(models: Vec<CatalogModel>, overrides_path: &Path) -> Result<Vec<CatalogModel>> {
-    let base_toml = toml::to_string_pretty(&SerializedCatalog { models })
-        .context("failed to serialize base catalog before applying overrides")?;
-    let mut catalog =
-        ModelCatalog::from_toml(&base_toml).context("failed to parse normalized base catalog")?;
     let overrides_raw = std::fs::read_to_string(overrides_path).with_context(|| {
         format!(
             "failed to read catalog overrides {}",
@@ -291,8 +293,14 @@ fn apply_overrides(models: Vec<CatalogModel>, overrides_path: &Path) -> Result<V
             overrides_path.display()
         )
     })?;
-    catalog.merge(overrides);
-    Ok(catalog.models().cloned().collect())
+    let mut by_id: BTreeMap<String, CatalogModel> = models
+        .into_iter()
+        .map(|model| (model.id.clone(), model))
+        .collect();
+    for model in overrides.models() {
+        by_id.insert(model.id.clone(), model.clone());
+    }
+    Ok(by_id.into_values().collect())
 }
 
 #[derive(Debug, Deserialize)]
@@ -952,7 +960,12 @@ mod tests {
         assert!(parsed.get("showcase-synth-1").is_some());
         assert!(parsed.get("acme-pro-1").is_some());
 
-        // --check passes when file matches freshly generated output.
+        // --check tolerates formatting-only differences (for example after taplo format).
+        let reformatted = format!(
+            "# reformatted\n\n{}\n",
+            std::fs::read_to_string(&out_path).unwrap()
+        );
+        std::fs::write(&out_path, reformatted).unwrap();
         let mut check_out = Vec::new();
         run_models_sync(
             &SyncOptions {
