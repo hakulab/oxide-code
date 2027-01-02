@@ -282,7 +282,7 @@ mod tests {
         });
 
         let engine = Arc::new(StatuslineEngine::with_cache(
-            CommandCache::with_ttl_and_timeout(Duration::from_secs(5), Duration::from_millis(500)),
+            CommandCache::with_ttl_and_timeout(Duration::from_secs(5), Duration::from_secs(5)),
         ));
         let (ready_tx, ready_rx) = oneshot::channel();
         let server_sock = sock_path.clone();

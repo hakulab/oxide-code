@@ -28,8 +28,8 @@ if [ -n "$sleep_secs" ]; then
 fi
 
 printf 'x\n' >>"$counter_file"
-count="$(
-  wc -l <"$counter_file" \
-    | tr -d '[:space:]'
-)"
+count=0
+while IFS= read -r _; do
+  count=$((count + 1))
+done <"$counter_file"
 printf '%s-%d\n' "$prefix" "$count"
