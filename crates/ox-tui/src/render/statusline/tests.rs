@@ -29,7 +29,7 @@ use super::{
 };
 use crate::app::PluginLoadKind;
 use crate::input::keymap::{CommandId, KeySequence, Keymap};
-use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
+use crate::render::hit_map::{HitMap, HitTarget, SurfaceSlashCommand};
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
@@ -463,6 +463,25 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
             region(0, 5, 0, 1, "/context"),
             region(0, 5, 4, 0, "/context"),
             region(out_of_bounds_row, 0, 4, 1, "/context"),
+            SurfaceHitRegion {
+                row: 0,
+                col: 0,
+                width: 5,
+                height: 1,
+                action: HitRegionAction::Reinvoke {
+                    args: "30d".to_owned(),
+                },
+            },
+            SurfaceHitRegion {
+                row: 0,
+                col: 6,
+                width: 5,
+                height: 1,
+                action: HitRegionAction::Inspect {
+                    title: Some("Day".to_owned()),
+                    content: "detail".to_owned(),
+                },
+            },
         ],
         MAX_EXTERNAL_STATUSLINE_LINES + 1,
     );
@@ -471,31 +490,31 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
         vec![
             StatuslineHitRegion {
                 local_area: Rect::new(0, 0, 5, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Resume),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Resume),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(6, 0, 5, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Diff),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Diff),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(12, 0, 7, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Model),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Model),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(20, 0, 6, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Effort),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Effort),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(27, 0, 7, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Context),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(35, 0, 7, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Stats),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Stats),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(2, last_valid_row, 5, 1),
-                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
+                target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Context),
             },
         ]
     );
@@ -558,15 +577,11 @@ fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
     assert_eq!(hits.hit_test(9, 5), None);
     assert_eq!(
         hits.hit_test(10, 5),
-        Some(HitTarget::StatuslineCommand(
-            StatuslineSlashCommand::Context
-        ))
+        Some(HitTarget::StatuslineCommand(SurfaceSlashCommand::Context))
     );
     assert_eq!(
         hits.hit_test(12, 5),
-        Some(HitTarget::StatuslineCommand(
-            StatuslineSlashCommand::Context
-        ))
+        Some(HitTarget::StatuslineCommand(SurfaceSlashCommand::Context))
     );
     assert_eq!(hits.hit_test(13, 5), None);
     assert_eq!(hits.hit_test(10, 6), None);
@@ -603,7 +618,7 @@ fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions()
         rendered.regions(),
         &[StatuslineHitRegion {
             local_area: Rect::new(4, 1, 3, 1),
-            target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
+            target: HitTarget::StatuslineCommand(SurfaceSlashCommand::Context),
         }]
     );
 
@@ -622,15 +637,11 @@ fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions()
     assert_eq!(hits.hit_test(6, 6), None);
     assert_eq!(
         hits.hit_test(7, 6),
-        Some(HitTarget::StatuslineCommand(
-            StatuslineSlashCommand::Context
-        ))
+        Some(HitTarget::StatuslineCommand(SurfaceSlashCommand::Context))
     );
     assert_eq!(
         hits.hit_test(9, 6),
-        Some(HitTarget::StatuslineCommand(
-            StatuslineSlashCommand::Context
-        ))
+        Some(HitTarget::StatuslineCommand(SurfaceSlashCommand::Context))
     );
     assert_eq!(hits.hit_test(10, 6), None);
     assert_eq!(hits.hit_test(3, 7), None);
@@ -717,7 +728,7 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
     assert_eq!(rendered.regions().len(), 1);
     assert_eq!(
         rendered.regions()[0].target,
-        HitTarget::StatuslineCommand(StatuslineSlashCommand::Stats)
+        HitTarget::StatuslineCommand(SurfaceSlashCommand::Stats)
     );
 
     let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");

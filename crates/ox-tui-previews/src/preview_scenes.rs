@@ -325,7 +325,13 @@ fn preview_stats_view(app: &App, viewport: (u16, u16)) -> CachedPluginView {
     let snapshot = preview_stats_context_snapshot(app);
     let cmd_ctx = app.plugin_command_context(Some(viewport));
     let render_ctx = RenderContext::from_value(cmd_ctx.render.as_ref());
-    let stats_view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &render_ctx);
+    let stats_view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        Some(&snapshot),
+        &render_ctx,
+        None,
+    );
     let raw = serde_json::to_value(stats_view).expect("serialize preview stats view");
     CachedPluginView::from_value(raw).expect("parse preview stats view")
 }
@@ -1191,7 +1197,8 @@ mod tests {
             year: 2026,
             month: 3,
         };
-        let stats_view = build_stats_view(calendar_range, &report, Some(&snapshot), &render_ctx);
+        let stats_view =
+            build_stats_view(calendar_range, &report, Some(&snapshot), &render_ctx, None);
         let raw = serde_json::to_value(stats_view).expect("serialize stats view");
         let cached = CachedPluginView::from_value(raw).expect("parse cached stats view");
 

@@ -351,6 +351,166 @@ async fn custom_command_prefix_propagates_to_hints_palette_model_notice_inspecto
     );
 }
 
+#[test]
+fn render_plugin_view_body_hit_regions_clip_with_scroll_and_preserve_drag_selection() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-plugin-stats".into(),
+        "stats".into(),
+        sample_interactive_body_view(),
+        "30d".into(),
+        (80, 10),
+    );
+
+    // Height 10 => header(1) + top_div(1) + body(6, rows 2..8) + bottom_div(1) + footer(1).
+    _ = render_buffer(&app, 80, 10);
+    {
+        let hits = app.hit_map().borrow();
+        assert_eq!(
+            hits.hit_test(1, 2),
+            Some(HitTarget::PluginViewBodyRegion(0))
+        );
+        assert_eq!(
+            hits.hit_test(6, 2),
+            Some(HitTarget::PluginViewBodyRegion(0))
+        );
+        assert_eq!(hits.hit_test(7, 2), None);
+        assert_eq!(
+            hits.hit_test(1, 3),
+            Some(HitTarget::PluginViewBodyRegion(1))
+        );
+        assert_eq!(
+            hits.hit_test(1, 5),
+            Some(HitTarget::PluginViewBodyRegion(1))
+        );
+        assert_eq!(
+            hits.hit_test(1, 7),
+            Some(HitTarget::PluginViewBodyRegion(2))
+        );
+        assert_eq!(
+            hits.hit_test_matching(1, 7, |t| matches!(t, HitTarget::PluginViewBodyRegion(3))),
+            None
+        );
+    }
+
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 1,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: 6,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 6,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+        Some(AppAction::CopyToClipboard("Row 00".into()))
+    );
+
+    if let Some(FullscreenMode::PluginView(state)) = app.fullscreen() {
+        state.scroll.set_offset(2);
+    }
+    _ = render_buffer(&app, 80, 10);
+    {
+        let hits = app.hit_map().borrow();
+        assert_eq!(
+            hits.hit_test(1, 2),
+            Some(HitTarget::PluginViewBodyRegion(1))
+        );
+        assert_eq!(
+            hits.hit_test(1, 3),
+            Some(HitTarget::PluginViewBodyRegion(1))
+        );
+        assert_eq!(hits.hit_test(1, 4), None);
+        assert_eq!(
+            hits.hit_test(1, 5),
+            Some(HitTarget::PluginViewBodyRegion(2))
+        );
+        assert_eq!(
+            hits.hit_test(1, 7),
+            Some(HitTarget::PluginViewBodyRegion(2))
+        );
+    }
+}
+
+#[test]
+fn render_plugin_view_body_hit_regions_dispatch_reinvoke_inspect_and_slash_command() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-plugin-stats".into(),
+        "stats".into(),
+        sample_interactive_body_view(),
+        "30d".into(),
+        (80, 10),
+    );
+    _ = render_buffer(&app, 80, 10);
+
+    assert_eq!(
+        click_cell(&mut app, 2, 2),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-plugin-stats".into(),
+            command: "stats".into(),
+            args: "30d --sort cost".into(),
+        })
+    );
+
+    assert_eq!(click_cell(&mut app, 2, 3), None);
+    assert_eq!(
+        app.fullscreen_notice().map(|n| n.message.as_str()),
+        Some("2026-04-15: 12.4k tokens · $0.42")
+    );
+    let notice_screen = buffer_snapshot(&render_buffer(&app, 80, 10));
+    assert!(
+        notice_screen.contains("2026-04-15: 12.4k tokens"),
+        "expected inspect notice in footer:\n{notice_screen}"
+    );
+
+    assert_eq!(click_cell(&mut app, 30, 3), None);
+    assert!(app.fullscreen_notice().is_none());
+
+    if let Some(FullscreenMode::PluginView(state)) = app.fullscreen() {
+        state.scroll.set_offset(2);
+    }
+    _ = render_buffer(&app, 80, 10);
+    assert_eq!(click_cell(&mut app, 2, 5), None);
+    assert_eq!(
+        app.fullscreen_notice().map(|n| n.message.as_str()),
+        Some("Bottom clipped notice")
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert!(app.fullscreen_notice().is_none());
+
+    if let Some(FullscreenMode::PluginView(state)) = app.fullscreen() {
+        state.scroll.set_offset(4);
+    }
+    _ = render_buffer(&app, 80, 10);
+    assert_eq!(
+        app.hit_map().borrow().hit_test(1, 7),
+        Some(HitTarget::PluginViewBodyRegion(3))
+    );
+
+    assert_eq!(click_cell(&mut app, 1, 7), None);
+    assert!(app.fullscreen().is_none());
+    assert!(
+        app.overlay().is_some(),
+        "clicking allowlisted /effort region should open effort overlay"
+    );
+}
+
 fn config_for_preset(preset: &str) -> TuiConfig {
     let table = load_builtin_tui_preset(preset).expect("load builtin preset");
     resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve builtin preset")
@@ -387,4 +547,68 @@ fn sample_multi_tab_view() -> CachedPluginView {
         ],
     }))
     .expect("valid sample multi-tab view")
+}
+
+fn sample_interactive_body_view() -> CachedPluginView {
+    let lines: Vec<String> = (0..12).map(|i| format!("Row {i:02} body text")).collect();
+    CachedPluginView::from_value(json!({
+        "title": "Interactive",
+        "lines": lines,
+        "regions": [
+            {
+                "row": 0,
+                "col": 0,
+                "width": 6,
+                "height": 1,
+                "action": { "type": "reinvoke", "args": "30d --sort cost" },
+            },
+            {
+                "row": 1,
+                "col": 0,
+                "width": 6,
+                "height": 3,
+                "action": {
+                    "type": "inspect",
+                    "title": "2026-04-15",
+                    "content": "12.4k tokens · $0.42",
+                },
+            },
+            {
+                "row": 5,
+                "col": 0,
+                "width": 6,
+                "height": 3,
+                "action": {
+                    "type": "inspect",
+                    "content": "Bottom clipped notice",
+                },
+            },
+            {
+                "row": 9,
+                "col": 0,
+                "width": 6,
+                "height": 1,
+                "action": { "type": "slash_command", "command": "/effort" },
+            },
+        ],
+    }))
+    .expect("valid view with body regions")
+}
+
+fn click_cell(app: &mut App, column: u16, row: u16) -> Option<AppAction> {
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
 }

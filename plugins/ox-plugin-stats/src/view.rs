@@ -15,13 +15,13 @@ use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr as _;
 
 use self::context::build_context_lines;
-use self::heatmap::{render_heatmap, render_heatmap_and_table};
-use self::table::{TableCol, TableSpec, render_table_lines};
+use self::heatmap::{render_heatmap_and_table_with_regions, render_heatmap_with_regions};
+use self::table::{TableCol, TableSpec, render_table_lines, render_table_lines_with_regions};
 use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
 use crate::db::{
-    CostCoverage, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
-    SubagentSummary, ToolUsageSummary, UsageSummary, compute_share_pct,
+    CostCoverage, ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange,
+    StatsReport, SubagentSummary, ToolUsageSummary, UsageSummary, compute_share_pct,
 };
 use crate::format::{
     format_active_duration_ms, format_bytes, format_calls, format_cost_coverage, format_days,
@@ -36,12 +36,92 @@ const TOP_MODELS_LIMIT: usize = 5;
 /// Fullscreen shell view payload serialized into `command/invoke` responses for `/stats`.
 pub type StatsView = PluginViewPayload;
 
-/// Builds a [`StatsView`] using the viewport width, glyphs, and theme from `render_ctx`.
+/// Column sort order for `/stats` breakdown tables, passed via `--sort <key>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsSort {
+    /// Sort rows alphabetically by primary label (`name`).
+    Name,
+    /// Sort by total tokens descending (`tokens`).
+    Tokens,
+    /// Sort by turn count descending (`turns`).
+    Turns,
+    /// Sort by input tokens descending (`in`).
+    Input,
+    /// Sort by output tokens descending (`out`).
+    Output,
+    /// Sort by cache hit rate descending (`cache`).
+    Cache,
+    /// Sort by output tokens per second descending (`tps`).
+    Tps,
+    /// Sort by estimated cost descending (`cost`).
+    Cost,
+    /// Sort by session count descending (`sessions`).
+    Sessions,
+    /// Sort by active duration descending (`active`).
+    Active,
+    /// Sort by tool call count descending (`calls`).
+    Calls,
+    /// Sort by tool error rate descending (`errors`).
+    Errors,
+    /// Sort by tool average duration descending (`duration`).
+    Duration,
+    /// Sort by tool average output size descending (`output`).
+    OutputBytes,
+}
+
+impl StatsSort {
+    /// Parses a `--sort` value into a [`StatsSort`].
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "name" | "model" | "provider" | "project" | "tool" => Ok(Self::Name),
+            "tokens" => Ok(Self::Tokens),
+            "turns" => Ok(Self::Turns),
+            "in" | "input" => Ok(Self::Input),
+            "out" | "output_tokens" => Ok(Self::Output),
+            "cache" => Ok(Self::Cache),
+            "tps" => Ok(Self::Tps),
+            "cost" => Ok(Self::Cost),
+            "sessions" => Ok(Self::Sessions),
+            "active" => Ok(Self::Active),
+            "calls" | "share" => Ok(Self::Calls),
+            "errors" | "err" => Ok(Self::Errors),
+            "duration" | "time" => Ok(Self::Duration),
+            "output" | "out_bytes" => Ok(Self::OutputBytes),
+            other => Err(format!(
+                "invalid --sort value {other:?}: expected one of name, tokens, turns, in, out, cache, tps, cost, sessions, active, calls, errors, duration, output"
+            )),
+        }
+    }
+
+    /// Returns the canonical `--sort` argument key for this sort order.
+    #[must_use]
+    pub const fn as_arg(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Tokens => "tokens",
+            Self::Turns => "turns",
+            Self::Input => "in",
+            Self::Output => "out",
+            Self::Cache => "cache",
+            Self::Tps => "tps",
+            Self::Cost => "cost",
+            Self::Sessions => "sessions",
+            Self::Active => "active",
+            Self::Calls => "calls",
+            Self::Errors => "errors",
+            Self::Duration => "duration",
+            Self::OutputBytes => "output",
+        }
+    }
+}
+
+/// Builds a [`StatsView`] using the viewport width, glyphs, theme, and optional table sort order.
 pub fn build_stats_view(
     range: StatsRange,
     report: &StatsReport,
     session_context: Option<&SessionContextSnapshot>,
     render_ctx: &RenderContext,
+    sort: Option<StatsSort>,
 ) -> StatsView {
     let ctx = DrawCtx {
         theme: render_ctx.theme,
@@ -49,6 +129,11 @@ pub fn build_stats_view(
         breakpoint: Breakpoint::from_width(render_ctx.width),
     };
     let width = render_ctx.width;
+    let range_arg = range.filter_id();
+    let filter_args = |id: &str| match sort {
+        Some(sort) => format!("{id} --sort {}", sort.as_arg()),
+        None => id.to_owned(),
+    };
     let mut filters: Vec<ViewFilter> = [
         ("24h", "24h"),
         ("7d", "7d"),
@@ -60,29 +145,29 @@ pub fn build_stats_view(
     .map(|(id, label)| ViewFilter {
         id: id.to_owned(),
         label: label.to_owned(),
-        args: id.to_owned(),
+        args: filter_args(id),
     })
     .collect();
     if range.is_calendar_period() {
-        let id = range.filter_id().into_owned();
+        let id = range_arg.as_ref().to_owned();
         filters.push(ViewFilter {
-            id: id.clone(),
+            args: filter_args(&id),
+            id,
             label: range.label().into_owned(),
-            args: id,
         });
     }
 
     PluginViewPayload {
         title: "Stats".to_owned(),
         filters,
-        active_filter: Some(range.filter_id().into_owned()),
+        active_filter: Some(range_arg.as_ref().to_owned()),
         tabs: Some(vec![
             build_overview_tab(range, report, width, ctx),
-            build_models_tab(range, &report.usage, width, ctx),
-            build_providers_tab(range, &report.usage, &report.by_provider, width, ctx),
-            build_projects_tab(range, &report.usage, &report.by_project, width, ctx),
+            build_models_tab(range, &report.usage, width, ctx, sort),
+            build_providers_tab(range, &report.usage, &report.by_provider, width, ctx, sort),
+            build_projects_tab(range, &report.usage, &report.by_project, width, ctx, sort),
             build_subagents_tab(range, &report.usage, &report.subagents, width, ctx),
-            build_tools_tab(range, &report.tools, width, ctx),
+            build_tools_tab(range, &report.tools, width, ctx, sort),
             build_context_tab(session_context, width, ctx),
         ]),
         ..PluginViewPayload::default()
@@ -96,6 +181,7 @@ fn build_overview_tab(
     ctx: DrawCtx,
 ) -> ViewTab {
     let mut lines = Vec::new();
+    let mut regions = Vec::new();
     let usage = &report.usage;
     let sep = ctx.glyphs.sep;
 
@@ -109,7 +195,16 @@ fn build_overview_tab(
         ));
         if report.heatmap.iter().any(|day| day.value > 0) {
             lines.push(String::new());
-            lines.extend(render_heatmap(&report.heatmap, width, ctx));
+            let heatmap_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+            let (hm_lines, hm_regions) = render_heatmap_with_regions(
+                &report.heatmap,
+                &report.daily_trends,
+                width,
+                ctx,
+                heatmap_row,
+            );
+            lines.extend(hm_lines);
+            regions.extend(hm_regions);
         }
     } else {
         lines.extend(render_kpi_strip(&build_kpi_items(usage, sep), width, ctx));
@@ -119,15 +214,30 @@ fn build_overview_tab(
             lines.extend(render_table_lines(&highlights, width, ctx));
         } else if ctx.breakpoint == Breakpoint::Wide {
             let (_, sep_w) = wide_vertical_divider(ctx);
-            lines.extend(render_heatmap_and_table(
+            let left_w = wide_kpi_center_split_x(width, sep_w);
+            let heatmap_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+            let (hm_lines, hm_regions) = render_heatmap_and_table_with_regions(
                 &report.heatmap,
+                &report.daily_trends,
                 &highlights,
                 width,
-                wide_kpi_center_split_x(width, sep_w),
+                left_w,
                 ctx,
-            ));
+                heatmap_row,
+            );
+            lines.extend(hm_lines);
+            regions.extend(hm_regions);
         } else {
-            lines.extend(render_heatmap(&report.heatmap, width, ctx));
+            let heatmap_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+            let (hm_lines, hm_regions) = render_heatmap_with_regions(
+                &report.heatmap,
+                &report.daily_trends,
+                width,
+                ctx,
+                heatmap_row,
+            );
+            lines.extend(hm_lines);
+            regions.extend(hm_regions);
             lines.push(String::new());
             lines.extend(render_table_lines(&highlights, width, ctx));
         }
@@ -161,6 +271,7 @@ fn build_overview_tab(
         scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
+        regions,
     }
 }
 
@@ -170,11 +281,49 @@ struct BreakdownTabMeta {
     label: &'static str,
     empty_prefix: &'static str,
     bar_title: &'static str,
+    sort_keys: &'static [Option<&'static str>],
 }
 
-fn build_models_tab(range: StatsRange, usage: &UsageSummary, width: u16, ctx: DrawCtx) -> ViewTab {
-    let items: Vec<BarItem> = usage
-        .by_model
+const USAGE_BREAKDOWN_SORT_KEYS: &[Option<&str>] = &[
+    Some("name"),
+    Some("turns"),
+    Some("in"),
+    Some("out"),
+    Some("cache"),
+    Some("tps"),
+    Some("cost"),
+];
+
+const PROJECT_SORT_KEYS: &[Option<&str>] = &[
+    Some("name"),
+    Some("sessions"),
+    Some("turns"),
+    Some("tokens"),
+    Some("active"),
+    Some("cost"),
+];
+
+const TOOL_SORT_KEYS: &[Option<&str>] = &[
+    Some("name"),
+    Some("calls"),
+    Some("calls"),
+    Some("errors"),
+    Some("duration"),
+    Some("output"),
+];
+
+fn build_models_tab(
+    range: StatsRange,
+    usage: &UsageSummary,
+    width: u16,
+    ctx: DrawCtx,
+    sort: Option<StatsSort>,
+) -> ViewTab {
+    let mut models: Vec<&ModelUsageSummary> = usage.by_model.iter().collect();
+    if let Some(sort) = sort {
+        sort_models(&mut models, sort);
+    }
+    let items: Vec<BarItem> = models
         .iter()
         .map(|m| {
             (
@@ -191,10 +340,11 @@ fn build_models_tab(range: StatsRange, usage: &UsageSummary, width: u16, ctx: Dr
             label: "Models",
             empty_prefix: "No model usage recorded",
             bar_title: "Token Share by Model",
+            sort_keys: USAGE_BREAKDOWN_SORT_KEYS,
         },
         range,
         &items,
-        &build_models_table_spec(usage),
+        &build_models_table_spec(usage, &models),
         width,
         ctx,
     )
@@ -206,8 +356,13 @@ fn build_providers_tab(
     providers: &[ProviderUsageSummary],
     width: u16,
     ctx: DrawCtx,
+    sort: Option<StatsSort>,
 ) -> ViewTab {
-    let items: Vec<BarItem> = providers
+    let mut sorted: Vec<&ProviderUsageSummary> = providers.iter().collect();
+    if let Some(sort) = sort {
+        sort_providers(&mut sorted, sort);
+    }
+    let items: Vec<BarItem> = sorted
         .iter()
         .map(|p| {
             (
@@ -224,10 +379,11 @@ fn build_providers_tab(
             label: "Providers",
             empty_prefix: "No provider usage recorded",
             bar_title: "Token Share by Provider",
+            sort_keys: USAGE_BREAKDOWN_SORT_KEYS,
         },
         range,
         &items,
-        &build_providers_table_spec(usage, providers),
+        &build_providers_table_spec(usage, &sorted),
         width,
         ctx,
     )
@@ -239,12 +395,16 @@ fn build_projects_tab(
     projects: &[ProjectUsageSummary],
     width: u16,
     ctx: DrawCtx,
+    sort: Option<StatsSort>,
 ) -> ViewTab {
     let roots: Vec<Option<&str>> = projects.iter().map(|p| p.project_root.as_deref()).collect();
-    let labels = shorten_project_labels(&roots);
-    let items: Vec<BarItem> = projects
+    let raw_labels = shorten_project_labels(&roots);
+    let mut paired: Vec<(&ProjectUsageSummary, String)> = projects.iter().zip(raw_labels).collect();
+    if let Some(sort) = sort {
+        sort_projects(&mut paired, sort);
+    }
+    let items: Vec<BarItem> = paired
         .iter()
-        .zip(&labels)
         .map(|(p, label)| {
             (
                 label.clone(),
@@ -260,10 +420,11 @@ fn build_projects_tab(
             label: "Projects",
             empty_prefix: "No project usage recorded",
             bar_title: "Token Share by Project",
+            sort_keys: PROJECT_SORT_KEYS,
         },
         range,
         &items,
-        &build_projects_table_spec(usage, projects, &labels),
+        &build_projects_table_spec(usage, &paired),
         width,
         ctx,
     )
@@ -278,6 +439,7 @@ fn build_breakdown_tab(
     ctx: DrawCtx,
 ) -> ViewTab {
     let mut lines = Vec::new();
+    let mut regions = Vec::new();
     if items.is_empty() {
         lines.extend(render_notice(
             ctx.glyphs.notice_info,
@@ -289,7 +451,18 @@ fn build_breakdown_tab(
     } else {
         lines.extend(render_bar_list(meta.bar_title, items, width, ctx));
         lines.push(String::new());
-        lines.extend(render_table_lines(table, width, ctx));
+        let table_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let range_arg = range.filter_id();
+        let (table_lines, table_regions) = render_table_lines_with_regions(
+            table,
+            width,
+            ctx,
+            table_row,
+            meta.sort_keys,
+            range_arg.as_ref(),
+        );
+        lines.extend(table_lines);
+        regions.extend(table_regions);
     }
 
     ViewTab {
@@ -298,6 +471,7 @@ fn build_breakdown_tab(
         scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
+        regions,
     }
 }
 
@@ -347,6 +521,7 @@ fn build_subagents_tab(
         scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
+        regions: Vec::new(),
     }
 }
 
@@ -355,8 +530,10 @@ fn build_tools_tab(
     tools: &[ToolUsageSummary],
     width: u16,
     ctx: DrawCtx,
+    sort: Option<StatsSort>,
 ) -> ViewTab {
     let mut lines = Vec::new();
+    let mut regions = Vec::new();
     if tools.is_empty() {
         lines.extend(render_notice(
             ctx.glyphs.notice_info,
@@ -366,7 +543,11 @@ fn build_tools_tab(
             ctx,
         ));
     } else {
-        let items: Vec<BarItem> = tools
+        let mut sorted: Vec<&ToolUsageSummary> = tools.iter().collect();
+        if let Some(sort) = sort {
+            sort_tools(&mut sorted, sort);
+        }
+        let items: Vec<BarItem> = sorted
             .iter()
             .map(|t| {
                 (
@@ -393,7 +574,7 @@ fn build_tools_tab(
                 ("Avg Time", Alignment::Right, 2),
                 ("Avg Out", Alignment::Right, 3),
             ],
-            rows: tools
+            rows: sorted
                 .iter()
                 .map(|t| {
                     vec![
@@ -417,7 +598,18 @@ fn build_tools_tab(
             ]),
             post_footer_rows: Vec::new(),
         };
-        lines.extend(render_table_lines(&table, width, ctx));
+        let table_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let range_arg = range.filter_id();
+        let (table_lines, table_regions) = render_table_lines_with_regions(
+            &table,
+            width,
+            ctx,
+            table_row,
+            TOOL_SORT_KEYS,
+            range_arg.as_ref(),
+        );
+        lines.extend(table_lines);
+        regions.extend(table_regions);
     }
 
     ViewTab {
@@ -426,6 +618,7 @@ fn build_tools_tab(
         scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
+        regions,
     }
 }
 
@@ -451,6 +644,7 @@ fn build_context_tab(
         scope_label: Some("Current session".to_owned()),
         filterable: false,
         lines,
+        regions: Vec::new(),
     }
 }
 
@@ -832,9 +1026,8 @@ fn format_usage_breakdown_row(
     ]
 }
 
-fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
-    let rows = usage
-        .by_model
+fn build_models_table_spec(usage: &UsageSummary, models: &[&ModelUsageSummary]) -> TableSpec {
+    let rows = models
         .iter()
         .map(|m| {
             format_usage_breakdown_row(
@@ -853,7 +1046,7 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
 
 fn build_providers_table_spec(
     usage: &UsageSummary,
-    providers: &[ProviderUsageSummary],
+    providers: &[&ProviderUsageSummary],
 ) -> TableSpec {
     let rows = providers
         .iter()
@@ -900,8 +1093,7 @@ fn build_usage_breakdown_table_spec(
 
 fn build_projects_table_spec(
     usage: &UsageSummary,
-    projects: &[ProjectUsageSummary],
-    labels: &[String],
+    projects: &[(&ProjectUsageSummary, String)],
 ) -> TableSpec {
     TableSpec {
         title: Some("Project Breakdown"),
@@ -917,7 +1109,6 @@ fn build_projects_table_spec(
         ],
         rows: projects
             .iter()
-            .zip(labels)
             .map(|(p, label)| {
                 vec![
                     label.clone(),
@@ -939,6 +1130,138 @@ fn build_projects_table_spec(
             format_cost_coverage(usage.cost_coverage()),
         ]),
         post_footer_rows: Vec::new(),
+    }
+}
+
+struct UsageSortKey<'a> {
+    name: &'a str,
+    turns: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    total_tokens: u64,
+    cache_hit_pct: Option<f64>,
+    output_tps: Option<f64>,
+    cost: CostCoverage,
+}
+
+fn sort_models(models: &mut [&ModelUsageSummary], sort: StatsSort) {
+    models.sort_by(|a, b| {
+        let ka = UsageSortKey {
+            name: &a.model,
+            turns: a.turns,
+            input_tokens: a.input_tokens,
+            output_tokens: a.output_tokens,
+            total_tokens: a.total_tokens(),
+            cache_hit_pct: a.cache_hit_pct,
+            output_tps: a.output_tps,
+            cost: a.cost_coverage(),
+        };
+        let kb = UsageSortKey {
+            name: &b.model,
+            turns: b.turns,
+            input_tokens: b.input_tokens,
+            output_tokens: b.output_tokens,
+            total_tokens: b.total_tokens(),
+            cache_hit_pct: b.cache_hit_pct,
+            output_tps: b.output_tps,
+            cost: b.cost_coverage(),
+        };
+        cmp_usage_breakdown(&ka, &kb, sort)
+    });
+}
+
+fn sort_providers(providers: &mut [&ProviderUsageSummary], sort: StatsSort) {
+    providers.sort_by(|a, b| {
+        let ka = UsageSortKey {
+            name: &a.provider,
+            turns: a.turns,
+            input_tokens: a.input_tokens,
+            output_tokens: a.output_tokens,
+            total_tokens: a.total_tokens(),
+            cache_hit_pct: a.cache_hit_pct,
+            output_tps: a.output_tps,
+            cost: a.cost_coverage(),
+        };
+        let kb = UsageSortKey {
+            name: &b.provider,
+            turns: b.turns,
+            input_tokens: b.input_tokens,
+            output_tokens: b.output_tokens,
+            total_tokens: b.total_tokens(),
+            cache_hit_pct: b.cache_hit_pct,
+            output_tps: b.output_tps,
+            cost: b.cost_coverage(),
+        };
+        cmp_usage_breakdown(&ka, &kb, sort)
+    });
+}
+
+fn sort_projects(projects: &mut [(&ProjectUsageSummary, String)], sort: StatsSort) {
+    projects.sort_by(|(a, a_label), (b, b_label)| {
+        let primary = match sort {
+            StatsSort::Name => a_label.cmp(b_label),
+            StatsSort::Sessions => b.sessions.cmp(&a.sessions),
+            StatsSort::Turns => b.turns.cmp(&a.turns),
+            StatsSort::Active => b.active_duration_ms.cmp(&a.active_duration_ms),
+            StatsSort::Cost => {
+                cost_sort_key(b.cost_coverage()).cmp(&cost_sort_key(a.cost_coverage()))
+            }
+            _ => b.total_tokens().cmp(&a.total_tokens()),
+        };
+        primary
+            .then_with(|| b.total_tokens().cmp(&a.total_tokens()))
+            .then_with(|| a_label.cmp(b_label))
+    });
+}
+
+fn sort_tools(tools: &mut [&ToolUsageSummary], sort: StatsSort) {
+    tools.sort_by(|a, b| {
+        let primary = match sort {
+            StatsSort::Name => a.tool_name.cmp(&b.tool_name),
+            StatsSort::Errors => b.error_pct.total_cmp(&a.error_pct),
+            StatsSort::Duration => opt_f64_desc(a.avg_duration_ms, b.avg_duration_ms),
+            StatsSort::OutputBytes => opt_f64_desc(a.avg_output_bytes, b.avg_output_bytes),
+            _ => b.calls.cmp(&a.calls),
+        };
+        primary
+            .then_with(|| b.calls.cmp(&a.calls))
+            .then_with(|| a.tool_name.cmp(&b.tool_name))
+    });
+}
+
+fn cmp_usage_breakdown(
+    a: &UsageSortKey<'_>,
+    b: &UsageSortKey<'_>,
+    sort: StatsSort,
+) -> std::cmp::Ordering {
+    let primary = match sort {
+        StatsSort::Name => a.name.cmp(b.name),
+        StatsSort::Turns => b.turns.cmp(&a.turns),
+        StatsSort::Input => b.input_tokens.cmp(&a.input_tokens),
+        StatsSort::Output => b.output_tokens.cmp(&a.output_tokens),
+        StatsSort::Cache => opt_f64_desc(a.cache_hit_pct, b.cache_hit_pct),
+        StatsSort::Tps => opt_f64_desc(a.output_tps, b.output_tps),
+        StatsSort::Cost => cost_sort_key(b.cost).cmp(&cost_sort_key(a.cost)),
+        _ => b.total_tokens.cmp(&a.total_tokens),
+    };
+    primary
+        .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+        .then_with(|| a.name.cmp(b.name))
+}
+
+fn opt_f64_desc(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => y.total_cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn cost_sort_key(cov: CostCoverage) -> i64 {
+    match cov {
+        CostCoverage::Complete(c) | CostCoverage::Partial { cost_micros: c, .. } => c,
+        CostCoverage::None => i64::MIN,
     }
 }
 

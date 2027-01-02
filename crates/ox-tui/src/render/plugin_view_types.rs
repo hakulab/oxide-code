@@ -4,11 +4,13 @@ use std::borrow::Cow;
 
 use anyhow::{Context as _, Result, bail};
 use ox_protocol::display::sanitize_single_line_checked;
-use ox_protocol::tui::PluginViewPayload;
 pub use ox_protocol::tui::ViewFilter;
+use ox_protocol::tui::{HitRegionAction, PluginViewPayload, SurfaceHitRegion};
+use ratatui::layout::Rect;
 use ratatui::text::Line;
 use serde_json::Value;
 
+use crate::render::hit_map::SurfaceSlashCommand;
 use crate::render::plugin_render::parse_single_ansi_line;
 
 pub const MAX_VIEW_TABS: usize = 8;
@@ -17,6 +19,21 @@ pub const MAX_VIEW_LINES_PER_TAB: usize = 2_000;
 pub const MAX_VIEW_LINE_BYTES: usize = 4_096;
 pub const MAX_VIEW_TOTAL_BYTES: usize = 512 * 1024;
 pub const MAX_VIEW_LABEL_CHARS: usize = 120;
+pub const MAX_VIEW_HIT_REGIONS: usize = 256;
+pub const MAX_VIEW_INSPECT_CHARS: usize = 240;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CachedHitAction {
+    SlashCommand(SurfaceSlashCommand),
+    Reinvoke(String),
+    Inspect(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CachedHitRegion {
+    pub(crate) local_area: Rect,
+    pub(crate) action: CachedHitAction,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedViewTab {
@@ -25,6 +42,7 @@ pub struct CachedViewTab {
     pub scope_label: Option<String>,
     pub filterable: bool,
     pub lines: Vec<Line<'static>>,
+    pub(crate) regions: Vec<CachedHitRegion>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,12 +95,14 @@ impl CachedPluginView {
                             .unwrap_or_else(|| format!("tab-{idx}"));
                         let scope_label = raw_tab.scope_label.as_deref().and_then(sanitize_label);
                         let lines = parse_tab_lines(&raw_tab.lines, &mut remaining_bytes);
+                        let regions = parse_tab_regions(&raw_tab.regions, lines.len());
                         Some(CachedViewTab {
                             id,
                             label,
                             scope_label,
                             filterable: raw_tab.filterable,
                             lines,
+                            regions,
                         })
                     })
                     .collect::<Vec<_>>();
@@ -99,12 +119,14 @@ impl CachedPluginView {
                     title.clone()
                 };
                 let lines = parse_tab_lines(&raw_lines, &mut remaining_bytes);
+                let regions = parse_tab_regions(&parsed.regions, lines.len());
                 let tab = CachedViewTab {
                     id: "main".to_owned(),
                     label,
                     scope_label: subtitle.clone(),
                     filterable: !filters.is_empty(),
                     lines,
+                    regions,
                 };
                 (vec![tab], true)
             }
@@ -218,8 +240,47 @@ fn parse_tab_lines(raw_lines: &[String], remaining_bytes: &mut usize) -> Vec<Lin
     out
 }
 
+fn parse_tab_regions(raw_regions: &[SurfaceHitRegion], line_count: usize) -> Vec<CachedHitRegion> {
+    raw_regions
+        .iter()
+        .take(MAX_VIEW_HIT_REGIONS)
+        .filter_map(|region| {
+            let row = usize::from(region.row);
+            if region.width == 0 || region.height == 0 || row >= line_count {
+                return None;
+            }
+            let max_height = u16::try_from(line_count - row).unwrap_or(u16::MAX);
+            let height = region.height.min(max_height);
+            let action = match &region.action {
+                HitRegionAction::SlashCommand { command } => {
+                    CachedHitAction::SlashCommand(SurfaceSlashCommand::parse(command)?)
+                }
+                HitRegionAction::Reinvoke { args } => {
+                    CachedHitAction::Reinvoke(sanitize_label(args).unwrap_or_default())
+                }
+                HitRegionAction::Inspect { title, content } => {
+                    let content = sanitize_inspect_content(content)?;
+                    let message = match title.as_deref().and_then(sanitize_label) {
+                        Some(title) => format!("{title}: {content}"),
+                        None => content,
+                    };
+                    CachedHitAction::Inspect(message)
+                }
+            };
+            Some(CachedHitRegion {
+                local_area: Rect::new(region.col, region.row, region.width, height),
+                action,
+            })
+        })
+        .collect()
+}
+
 fn sanitize_label(raw: &str) -> Option<String> {
     sanitize_single_line_checked(raw, MAX_VIEW_LABEL_CHARS).0
+}
+
+fn sanitize_inspect_content(raw: &str) -> Option<String> {
+    sanitize_single_line_checked(raw, MAX_VIEW_INSPECT_CHARS).0
 }
 
 #[cfg(test)]
@@ -445,5 +506,97 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(blank_untitled.format_tab_text(0), None);
+    }
+
+    #[test]
+    fn from_value_validates_and_sanitizes_hit_regions() {
+        let multi = CachedPluginView::from_value(json!({
+            "title": "Stats",
+            "tabs": [
+                {
+                    "id": "overview",
+                    "label": "Overview",
+                    "lines": ["row 0", "row 1"],
+                    "regions": [
+                        {
+                            "row": 0, "col": 0, "width": 0, "height": 1,
+                            "action": { "type": "reinvoke", "args": "ignored" },
+                        },
+                        {
+                            "row": 0, "col": 0, "width": 4, "height": 0,
+                            "action": { "type": "reinvoke", "args": "ignored" },
+                        },
+                        {
+                            "row": 2, "col": 0, "width": 4, "height": 1,
+                            "action": { "type": "reinvoke", "args": "out-of-bounds" },
+                        },
+                        {
+                            "row": 0, "col": 0, "width": 4, "height": 1,
+                            "action": { "type": "slash_command", "command": "/quit" },
+                        },
+                        {
+                            "row": 0, "col": 0, "width": 4, "height": 1,
+                            "action": { "type": "inspect", "title": "Day", "content": "   \t " },
+                        },
+                        {
+                            "row": 0, "col": 1, "width": 5,
+                            "action": { "type": "reinvoke", "args": "  30d\n--sort cost  " },
+                        },
+                        {
+                            "row": 1, "col": 2, "width": 3,
+                            "action": { "type": "slash_command", "command": " /context " },
+                        },
+                        {
+                            "row": 1, "col": 6, "width": 1, "height": 5,
+                            "action": {
+                                "type": "inspect",
+                                "title": "2026-04-15\x1b[31m",
+                                "content": "12.4k tokens\n$0.42",
+                            },
+                        },
+                    ],
+                }
+            ],
+        }))
+        .unwrap();
+
+        assert_eq!(
+            multi.tabs[0].regions,
+            vec![
+                CachedHitRegion {
+                    local_area: Rect::new(1, 0, 5, 1),
+                    action: CachedHitAction::Reinvoke("30d --sort cost".to_owned()),
+                },
+                CachedHitRegion {
+                    local_area: Rect::new(2, 1, 3, 1),
+                    action: CachedHitAction::SlashCommand(SurfaceSlashCommand::Context),
+                },
+                CachedHitRegion {
+                    local_area: Rect::new(6, 1, 1, 1),
+                    action: CachedHitAction::Inspect("2026-04-15: 12.4k tokens $0.42".to_owned()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn from_value_caps_hit_regions_to_max() {
+        let many_regions: Vec<Value> = (0..MAX_VIEW_HIT_REGIONS + 10)
+            .map(|i| {
+                json!({
+                    "row": 0,
+                    "col": u16::try_from(i % 80).unwrap_or(0),
+                    "width": 1,
+                    "action": { "type": "reinvoke", "args": format!("arg-{i}") },
+                })
+            })
+            .collect();
+        let capped = CachedPluginView::from_value(json!({
+            "title": "Single",
+            "lines": ["only row"],
+            "regions": many_regions,
+        }))
+        .unwrap();
+        assert_eq!(capped.tabs[0].regions.len(), MAX_VIEW_HIT_REGIONS);
     }
 }

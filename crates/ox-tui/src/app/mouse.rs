@@ -14,10 +14,12 @@ use super::{
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::notices::{DEFAULT_TOAST_DURATION, NoticeSeverity};
 use crate::render::hit_map::{
     EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
     RewindFooterAction, TaskPreviewFooterAction, WelcomeAction,
 };
+use crate::render::plugin_view_types::CachedHitAction;
 use crate::render::selection::{SelectionRange, clamp_to_rect, extract_selected_text};
 
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
@@ -158,7 +160,7 @@ impl App {
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
-            Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse),
+            Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse, now),
             Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_mouse(mouse),
             Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_mouse(mouse),
             None => None,
@@ -392,7 +394,7 @@ impl App {
         false
     }
 
-    fn handle_plugin_view_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+    fn handle_plugin_view_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -421,6 +423,33 @@ impl App {
                             return None;
                         };
                         state.select_filter_action(idx)
+                    }
+
+                    Some(HitTarget::PluginViewBodyRegion(idx)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        let action = state
+                            .active_tab()
+                            .and_then(|tab| tab.regions.get(idx))
+                            .map(|region| region.action.clone())?;
+                        match action {
+                            CachedHitAction::SlashCommand(cmd) => {
+                                _ = self.take_fullscreen();
+                                self.dispatch_slash_input(cmd.command_name())
+                            }
+                            CachedHitAction::Reinvoke(args) => Some(state.invoke_action(args)),
+                            CachedHitAction::Inspect(message) => {
+                                self.set_fullscreen_notice_at(
+                                    NoticeSeverity::Info,
+                                    message,
+                                    DEFAULT_TOAST_DURATION,
+                                    now,
+                                );
+                                None
+                            }
+                        }
                     }
 
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {

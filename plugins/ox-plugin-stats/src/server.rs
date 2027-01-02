@@ -29,7 +29,7 @@ use crate::export::{
 use crate::html::render_html_report;
 use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
 use crate::report::{format_full_markdown, format_usage_markdown};
-use crate::view::{RenderContext, build_stats_view};
+use crate::view::{RenderContext, StatsSort, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
@@ -45,6 +45,7 @@ enum ParsedStatsCommand {
     View {
         range: StatsRange,
         plain: bool,
+        sort: Option<StatsSort>,
     },
     Report {
         range: StatsRange,
@@ -162,7 +163,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [range] [--plain] or /stats report [range] [--format html|json|md] [--open] for usage analytics."
+            text: "Run /stats [range] [--sort <key>] [--plain] or /stats report [range] [--format html|json|md] [--open] for analytics."
                 .to_owned(),
             priority: 0,
         }],
@@ -178,7 +179,7 @@ fn stats_command() -> PluginCommand {
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
             description: Some(
-                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --plain), or report [range] [--format html|json|md] [--open]"
+                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --sort <key> and --plain), or report [range] [--format html|json|md] [--open]"
                     .to_owned(),
             ),
             required: false,
@@ -214,7 +215,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
     })?;
 
     match parsed {
-        ParsedStatsCommand::View { range, plain } => {
+        ParsedStatsCommand::View { range, plain, sort } => {
             let content = format_usage_markdown(range, &report.usage);
             let description = format!("Usage summary ({})", range.label());
             let view = if plain {
@@ -226,6 +227,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
                     &report,
                     invoke.context.session_context.as_ref(),
                     &render_ctx,
+                    sort,
                 );
                 Some(serde_json::to_value(&stats_view).map_err(|err| {
                     RpcError::internal_error(format!("failed to serialize stats view: {err}"))
@@ -318,7 +320,15 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
             if token.eq_ignore_ascii_case("--plain") {
                 return Err("--plain is not supported with /stats report".to_owned());
             }
-            if let Some(value) = extract_format_value(token, &mut tokens)? {
+            if matches_flag(token, "--sort") {
+                return Err("--sort is not supported with /stats report".to_owned());
+            }
+            if let Some(value) = extract_flag_value(
+                token,
+                &mut tokens,
+                "--format",
+                "--format requires a value: html, json, or md",
+            )? {
                 if format.is_some() {
                     return Err("--format may only be specified once".to_owned());
                 }
@@ -347,20 +357,29 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
 
     let mut range: Option<StatsRange> = None;
     let mut plain = false;
+    let mut sort: Option<StatsSort> = None;
 
-    for token in tokens {
+    while let Some(token) = tokens.next() {
         if token.eq_ignore_ascii_case("--plain") {
             plain = true;
+            continue;
+        }
+        if let Some(value) = extract_flag_value(
+            token,
+            &mut tokens,
+            "--sort",
+            "--sort requires a column key (for example: cost, turns, name)",
+        )? {
+            if sort.is_some() {
+                return Err("--sort may only be specified once".to_owned());
+            }
+            sort = Some(StatsSort::parse(value)?);
             continue;
         }
         if token.eq_ignore_ascii_case("--open") {
             return Err("--open is only supported with /stats report".to_owned());
         }
-        if token.eq_ignore_ascii_case("--format")
-            || token
-                .split_once('=')
-                .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case("--format"))
-        {
+        if matches_flag(token, "--format") {
             return Err("--format is only supported with /stats report".to_owned());
         }
         if token.eq_ignore_ascii_case("report") {
@@ -371,7 +390,7 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
         }
         if range.is_some() {
             return Err(format!(
-                "unexpected extra argument {token:?}: expected at most one range and optional --plain"
+                "unexpected extra argument {token:?}: expected at most one range and optional --sort / --plain"
             ));
         }
         range = Some(StatsRange::parse(token)?);
@@ -380,21 +399,29 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
     Ok(ParsedStatsCommand::View {
         range: range.unwrap_or(StatsRange::Month),
         plain,
+        sort,
     })
 }
 
-fn extract_format_value<'a>(
+fn matches_flag(token: &str, flag_name: &str) -> bool {
+    token.eq_ignore_ascii_case(flag_name)
+        || token
+            .split_once('=')
+            .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case(flag_name))
+}
+
+fn extract_flag_value<'a>(
     token: &'a str,
     tokens: &mut impl Iterator<Item = &'a str>,
+    flag_name: &str,
+    missing_err: &str,
 ) -> std::result::Result<Option<&'a str>, String> {
-    if token.eq_ignore_ascii_case("--format") {
-        let value = tokens
-            .next()
-            .ok_or_else(|| "--format requires a value: html, json, or md".to_owned())?;
+    if token.eq_ignore_ascii_case(flag_name) {
+        let value = tokens.next().ok_or_else(|| missing_err.to_owned())?;
         return Ok(Some(value));
     }
     if let Some((flag, value)) = token.split_once('=')
-        && flag.eq_ignore_ascii_case("--format")
+        && flag.eq_ignore_ascii_case(flag_name)
     {
         return Ok(Some(value));
     }

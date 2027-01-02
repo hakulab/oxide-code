@@ -34,7 +34,7 @@ To regenerate the deterministic light and dark HTML report previews in `docs/ass
 
 | Command                                                    | Description                                                                                                              |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `/stats [range] [--plain]`                                 | View usage over a rolling window (`30d` default), calendar year (`YYYY`), month (`YYYY-MM`), or `YYYY-MM-DD..YYYY-MM-DD` |
+| `/stats [range] [--sort <key>] [--plain]`                  | View usage over a rolling window (`30d` default), calendar year (`YYYY`), month (`YYYY-MM`), or `YYYY-MM-DD..YYYY-MM-DD` |
 | `/stats report [range] [--format html\|json\|md] [--open]` | Export an offline analytics report (`html` default, `markdown` alias for `md`) and return a clickable `file://` URI      |
 
 Range shortcuts accept `24h`, `7d`, `30d`, `90d`, `all`, `day`, `today`, `1d`, `week`, `month`, and `quarter`. Pass `--plain` to render only the Markdown summary table without opening the interactive ANSI view. Pass `--open` with HTML reports to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere), reporting launcher failures as a non-fatal warning after the link.
@@ -43,6 +43,8 @@ Inside the fullscreen view:
 
 - **Switch tabs**: Press `Tab`, press a tab's number, or click its header.
 - **Change the time range**: Press `[` / `]`, press `f` / `t`, or click a filter pill. The `Context` tab always shows the active session.
+- **Inspect activity days**: Click any cell in the Overview 24-week heatmap to show that date's token, cost, session, and turn summary in the footer notice.
+- **Sort breakdown tables**: Click a column header in the Models, Providers, Projects, or Tools table (or pass `--sort <key>` with one of `name`, `tokens`, `turns`, `in`, `out`, `cache`, `tps`, `cost`, `sessions`, `active`, `calls`, `errors`, `duration`, or `output`) to re-invoke `/stats` sorted by that column.
 
 When `/stats` runs, `ox-plugin-stats`:
 

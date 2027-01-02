@@ -23,6 +23,7 @@ use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_m
 use crate::export::ReportFormat;
 use crate::open::{ReportLauncher, file_uri_from_path};
 use crate::test_support::{AttributionRow, read_attribution_rows};
+use crate::view::StatsSort;
 
 #[test]
 fn parse_command_args_handles_view_report_flags_and_errors() {
@@ -32,6 +33,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             ParsedStatsCommand::View {
                 range: StatsRange::Month,
                 plain: false,
+                sort: None,
             },
         ),
         (
@@ -39,6 +41,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             ParsedStatsCommand::View {
                 range: StatsRange::Month,
                 plain: true,
+                sort: None,
             },
         ),
         (
@@ -46,6 +49,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             ParsedStatsCommand::View {
                 range: StatsRange::Week,
                 plain: true,
+                sort: None,
             },
         ),
         (
@@ -53,6 +57,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             ParsedStatsCommand::View {
                 range: StatsRange::All,
                 plain: true,
+                sort: None,
             },
         ),
         (
@@ -113,6 +118,49 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
         ),
         ("report 7d 30d", "unexpected extra argument"),
         ("report century", "invalid range"),
+    ] {
+        let err = parse_command_args(raw).expect_err(&format!("raw `{raw}` should fail"));
+        assert!(
+            err.contains(expected_substr),
+            "raw `{raw}` expected `{expected_substr}` in `{err}`"
+        );
+    }
+}
+
+#[test]
+fn parse_command_args_handles_sort_flag_and_errors() {
+    for (raw, expected) in [
+        (
+            "30d --sort cost",
+            ParsedStatsCommand::View {
+                range: StatsRange::Month,
+                plain: false,
+                sort: Some(StatsSort::Cost),
+            },
+        ),
+        (
+            "--sort=errors 7d",
+            ParsedStatsCommand::View {
+                range: StatsRange::Week,
+                plain: false,
+                sort: Some(StatsSort::Errors),
+            },
+        ),
+    ] {
+        assert_eq!(parse_command_args(raw), Ok(expected), "raw `{raw}`");
+    }
+
+    for (raw, expected_substr) in [
+        (
+            "report --sort cost",
+            "--sort is not supported with /stats report",
+        ),
+        ("--sort", "--sort requires a column key"),
+        ("--sort bogus", "invalid --sort value"),
+        (
+            "--sort cost --sort turns",
+            "--sort may only be specified once",
+        ),
     ] {
         let err = parse_command_args(raw).expect_err(&format!("raw `{raw}` should fail"));
         assert!(
@@ -206,6 +254,7 @@ fn parse_command_args_handles_quarter_and_calendar_ranges() {
             ParsedStatsCommand::View {
                 range: StatsRange::Quarter,
                 plain: false,
+                sort: None,
             },
         ),
         (
@@ -213,6 +262,7 @@ fn parse_command_args_handles_quarter_and_calendar_ranges() {
             ParsedStatsCommand::View {
                 range: StatsRange::Quarter,
                 plain: true,
+                sort: None,
             },
         ),
         (
@@ -223,6 +273,7 @@ fn parse_command_args_handles_quarter_and_calendar_ranges() {
                     month: 3,
                 },
                 plain: false,
+                sort: None,
             },
         ),
         (
@@ -230,6 +281,7 @@ fn parse_command_args_handles_quarter_and_calendar_ranges() {
             ParsedStatsCommand::View {
                 range: StatsRange::CalendarYear { year: 2026 },
                 plain: false,
+                sort: None,
             },
         ),
         (

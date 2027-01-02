@@ -684,6 +684,7 @@ fn sample_view(active_filter: Option<&str>, tab_count: usize) -> CachedPluginVie
             lines: (0..20)
                 .map(|line_idx| Line::raw(format!("Tab {idx} line {line_idx}")))
                 .collect(),
+            regions: Vec::new(),
         })
         .collect();
 
